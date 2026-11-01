@@ -1,0 +1,31 @@
+export enum Role {
+  TRAVELER = 'TRAVELER',
+  ADMIN = 'ADMIN',
+  AIRLINE_MODERATOR = 'AIRLINE_MODERATOR',
+  HOTEL_MODERATOR = 'HOTEL_MODERATOR',
+}
+
+export enum CabinClass {
+  ECONOMY = 'ECONOMY',
+  PREMIUM_ECONOMY = 'PREMIUM_ECONOMY',
+  BUSINESS = 'BUSINESS',
+  FIRST = 'FIRST',
+}
+
+// COMPLETED applies to hotel bookings only; FlightBooking restricts its status.
+export enum BookingStatus {
+  PENDING_PAYMENT = 'PENDING_PAYMENT',
+  CONFIRMED = 'CONFIRMED',
+  EXPIRED = 'EXPIRED',
+  CANCELLED = 'CANCELLED',
+  COMPLETED = 'COMPLETED',
+}
+
+export enum PaymentStatus {
+  PENDING = 'PENDING',
+  PROCESSING = 'PROCESSING',
+  SUCCEEDED = 'SUCCEEDED',
+  FAILED = 'FAILED',
+  CANCELED = 'CANCELED',
+  EXPIRED = 'EXPIRED',
+}

@@ -1,0 +1,860 @@
+# Doomigo — MongoDB Schema Contract (v1)
+
+> **Rule for agents:** implement exactly what is written here. Do not add collections or fields that are not listed. Items marked **[VERIFY-n]** are defaults chosen because the workbook was not available. Implement the default, add a `// TODO(VERIFY-n)` comment at that spot, and put every such constant in `src/config/business.constants.ts` so it can be changed in one place.
+
+## 0. Global conventions
+
+### 0.1 Mongoose
+- Every top-level schema: `@Schema({ timestamps: true, collection: '<name>' })`. Exceptions: `audit_logs` and `stripe_events`, where `timestamps` is `{ createdAt: true, updatedAt: false }`.
+- References: `Types.ObjectId` with `ref: '<ModelName>'`.
+- Embedded subdocuments that are addressed by id in an API route keep `_id`. Pure snapshot subdocs use `{ _id: false }`.
+- `toJSON` transform removes `__v` and `passwordHash`. `passwordHash` also has `select: false`.
+- Enums are TypeScript string enums. Their values are `UPPER_SNAKE_CASE`.
+- Validate on both sides: DTO (`class-validator`) **and** schema. Never trust the client for amounts, ownership, status, or role.
+
+### 0.2 Value types
+| Kind                | Representation                                       | Validation                                             |                   |
+| ------------------- | ---------------------------------------------------- | ------------------------------------------------------ | ----------------- |
+| Money               | `amountMinor: number` (integer) + `currency: string` | `Number.isInteger`, `>= 0`; currency `^[A-Z]{3}$`      |                   |
+| Instant             | `Date` (UTC)                                         | —                                                      |                   |
+| Calendar date       | `string` `YYYY-MM-DD`                                | regex + real-date check                                |                   |
+| Local time          | `string` `HH:mm`                                     | regex `^([01]\d                                        | 2[0-3]):[0-5]\d$` |
+| Time zone           | IATA string, e.g. `Africa/Cairo`                     | must be valid per `Intl.supportedValuesOf('timeZone')` |                   |
+| Official dataset id | `string`                                             | preserved verbatim from the dataset                    |                   |
+
+### 0.3 Booking currency
+- All flight and hotel inventory prices are stored in **one platform booking currency**, `BOOKING_CURRENCY` (env, default `USD`). **[VERIFY-1]**
+- The service rejects any inventory price in a different currency.
+- Itinerary budgets may use any currency; they are converted when displayed (§8).
+- Minor-unit exponent: use a lookup `CURRENCY_EXPONENT` (default 2; JPY = 0; KWD/BHD/OMR/JOD/TND = 3). This matters for Stripe amounts and display.
+
+### 0.4 Shared embedded subschemas
+
+**`Image`** (keeps `_id`, because routes delete images by `:imageId`)
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `_id` | ObjectId | ✓ | |
+| `url` | string | ✓ | public URL |
+| `storageKey` | string | ✓ | key used by `StorageService` to delete the file |
+| `mimeType` | enum `image/jpeg \| image/png \| image/webp` | ✓ | |
+| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (default 5 MB) **[VERIFY-2]** |
+| `uploadedAt` | Date | ✓ | |
+
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08).
+
+**`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
+| Field | Type | Default |
+|---|---|---|
+| `isHidden` | boolean | `false` |
+| `hiddenAt` | Date \| null | null |
+| `hiddenBy` | ObjectId(User) \| null | null |
+| `reason` | string \| null | null |
+
+Every **public** read query must include `'moderation.isHidden': false`. The owner and admins can still see hidden items.
+
+**`CancellationPolicy`** (`_id: false`) **[VERIFY-3: shape and rules]**
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `version` | number | ✓ | starts at 1, `+1` on every PUT |
+| `updatedAt` | Date | ✓ | |
+| `refundable` | boolean | ✓ | if false, the refund is always 0 |
+| `tiers` | `[{ minHoursBefore: number, refundPercent: number(0–100), flatFeeMinor: number }]` | ✓ | may be empty; sorted descending by `minHoursBefore` |
+| `description` | string | | human-readable text shown before payment |
+
+Refund rule:
+1. `h` = hours between "now" and departure (flights) or check-in (hotels: `checkInDate` + `checkInTime` in `hotel.timeZone`).
+2. Pick the tier with the largest `minHoursBefore <= h`. If there is none, refund = 0.
+3. `refund = max(0, floor(paidMinor * refundPercent / 100) - flatFeeMinor)`.
+
+**`BaggagePolicy`** (`_id: false`) **[VERIFY-4: shape]**
+| Field | Type | Req |
+|---|---|---|
+| `version` | number | ✓ |
+| `updatedAt` | Date | ✓ |
+| `allowances` | `[{ cabinClass: CabinClass, carryOnPieces, carryOnKgPerPiece, checkedPieces, checkedKgPerPiece }]` (numbers) | ✓ |
+| `extraBag` | `{ priceMinor, kgPerBag, maxExtraBagsPerPassenger }` | ✓ |
+| `description` | string | |
+
+### 0.5 Business constants (`business.constants.ts`)
+| Constant | Default | Tag |
+|---|---|---|
+| `FLIGHT_HOLD_MINUTES` | 15 | [VERIFY-5] |
+| `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
+| `MAX_FAILED_LOGINS` | 5 | [VERIFY-6] |
+| `LOCKOUT_MINUTES` | 15 | [VERIFY-6] |
+| `JWT_TTL_MINUTES` | 60 | [VERIFY-7] |
+| `PASSWORD_RULE` | min 8, upper, lower, digit, symbol | [VERIFY-8] |
+| `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
+| `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
+| `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
+| `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
+| `MAX_ACTIVITIES_PER_DAY` | 30 | |
+| `MAX_IMAGES_PER_ENTITY` | 10 | [VERIFY-2] |
+| `MAX_TAGS_PER_POST` | 10 | |
+| `FX_CACHE_TTL_MINUTES` | 60 | |
+| `HOLD_SWEEP_CRON` | every minute | |
+| `STATUS_HISTORY_MAX` | 20 | |
+
+---
+
+## 1. Module → collection ownership (24 collections)
+
+| Module | Collections owned | Notes |
+|---|---|---|
+| `auth` | — | uses `UsersService`; defines no model |
+| `users` | `users` | |
+| `administration` | `content_reports`, `audit_logs` | `AuditService` is exported for every module |
+| `notifications` | `notifications` | `NotificationsService` is exported |
+| `reference-data` | `countries`, `cities`, `airports`, `attractions` | seeded, read-only through the API; `GET /api/airports` is served here |
+| `flights` | `airlines`, `flights` | cabin inventory is **embedded** in `flights` |
+| `flight-bookings` | `flight_holds`, `flight_bookings` | |
+| `hotels` | `hotels`, `rooms`, `room_availabilities` | |
+| `hotel-bookings` | `hotel_bookings`, `reviews` | |
+| `payments` | `payments`, `refunds`, `stripe_events` | |
+| `itineraries` | `itineraries` | `FxService` lives here (or in a small `fx` provider); no collection |
+| `blog` | `blog_posts`, `comments`, `likes` | |
+
+Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
+
+**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs), AuthSession (replaced by `User.tokenVersion` — see [VERIFY-7]: if the workbook requires an idle timeout or per-device logout, add an `auth_sessions` collection with a TTL index).
+
+---
+
+## 2. Identity, administration, notifications
+
+### 2.1 `users` — model `User`
+| Field | Type | Req | Default | Constraints / notes |
+|---|---|---|---|---|
+| `name` | string | ✓ | | 1–100 chars, trimmed |
+| `email` | string | ✓ | | lowercased + trimmed before save; unique |
+| `passwordHash` | string | ✓ | | bcrypt/argon2; `select: false` |
+| `role` | enum `Role` | ✓ | `TRAVELER` | `TRAVELER \| ADMIN \| AIRLINE_MODERATOR \| HOTEL_MODERATOR` |
+| `status` | enum `AccountStatus` | ✓ | `ACTIVE` | `ACTIVE \| SUSPENDED \| DEACTIVATED` |
+| `moderatorAssignment` | subdoc \| null | | null | see below |
+| `profile` | `{ phone?: string, country?: ObjectId(Country), bio?: string }` | | `{}` | **[VERIFY-12]** align with ACC-09 |
+| `preferences` | `{ displayCurrency?: string }` | | `{}` | ISO 4217 |
+| `failedLoginAttempts` | number | ✓ | 0 | |
+| `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
+| `tokenVersion` | number | ✓ | 0 | incremented on logout, password change, admin reset, suspension |
+| `passwordChangedAt` | Date \| null | | null | |
+| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a) |
+| `lastLoginAt` | Date \| null | | null | |
+| `deactivatedAt` | Date \| null | | null | |
+
+**`ModeratorAssignment`** (`_id: false`): `{ providerType: 'AIRLINE' | 'HOTEL', providerId: ObjectId, assignedAt: Date, assignedBy: ObjectId(User) }`
+
+**Invariants**
+- `role ∈ {AIRLINE_MODERATOR, HOTEL_MODERATOR}` ⇔ `moderatorAssignment != null` (pre-validate hook).
+- `AIRLINE_MODERATOR` ⇒ `providerType = AIRLINE`, and `providerId` must exist in `airlines`. Same for hotels.
+- One moderator manages exactly one provider. A provider **may** have several moderators (do not add a unique index).
+- `ADMIN` accounts are created only by the seed script (env `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`). Registration DTOs never accept `role`.
+- `DEACTIVATED` (ACC-12) is a soft delete. Set `deactivatedAt`, increment `tokenVersion`, and keep the email reserved. **[VERIFY-13]**: whether the email can be reused.
+
+**Auth contract**
+- JWT in an httpOnly, `Secure`, `SameSite=Lax` cookie with claims `{ sub, role, tv }`.
+- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`.
+- Login: if `lockedUntil > now`, return 423. A wrong password increments `failedLoginAttempts`; when it reaches `MAX_FAILED_LOGINS`, set `lockedUntil` and reset the counter. On success, reset the counter and set `lastLoginAt`.
+- Logout: clear the cookie and increment `tokenVersion`. This logs out all devices, which is accepted behaviour.
+- Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
+
+**Indexes**
+- `{ email: 1 }` unique
+- `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
+- `{ 'moderatorAssignment.providerId': 1 }`
+
+### 2.2 `content_reports` — model `ContentReport`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `reporterUserId` | ObjectId(User) | ✓ | | |
+| `targetType` | enum `ReportTargetType` | ✓ | | default set `BLOG_POST \| COMMENT \| REVIEW` **[VERIFY-14]** (possibly `ITINERARY`) |
+| `targetId` | ObjectId | ✓ | | must exist when the report is created |
+| `targetOwnerId` | ObjectId(User) | ✓ | | copied from the target |
+| `targetExcerpt` | string | ✓ | | first 500 chars of the target text, taken at report time |
+| `reason` | enum `SPAM \| HARASSMENT \| HATE \| INAPPROPRIATE \| MISINFORMATION \| OTHER` | ✓ | | **[VERIFY-14]** |
+| `details` | string | | | max 1000 |
+| `status` | enum `OPEN \| RESOLVED` | ✓ | `OPEN` | |
+| `resolutionAction` | enum `DISMISSED \| HIDDEN \| DELETED` \| null | | null | required when `RESOLVED` |
+| `resolutionNote` | string \| null | | null | |
+| `reviewedBy` | ObjectId(User) \| null | | null | |
+| `reviewedAt` | Date \| null | | null | |
+
+Rules: users cannot report their own content. Resolving a report writes an AuditLog entry. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action.
+
+**Indexes**
+- `{ status: 1, createdAt: -1 }`
+- `{ targetType: 1, targetId: 1 }`
+- `{ reporterUserId: 1, targetType: 1, targetId: 1 }` unique, `partialFilterExpression: { status: 'OPEN' }`
+
+### 2.3 `audit_logs` — model `AuditLog` (append-only; no updates, no deletes)
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `actorUserId` | ObjectId(User) \| null | | null when the actor is the system |
+| `actorRole` | enum `Role \| 'SYSTEM'` | ✓ | snapshot at write time |
+| `action` | enum `AuditAction` | ✓ | list below |
+| `targetType` | string | ✓ | collection-level name, e.g. `USER`, `BLOG_POST` |
+| `targetId` | ObjectId \| null | | |
+| `metadata` | object | | bounded; include a `before`/`after` summary or a deleted-content excerpt |
+| `ip` | string \| null | | |
+| `createdAt` | Date | ✓ | |
+
+`AuditAction`: `MODERATOR_CREATED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, ADMIN_PASSWORD_RESET, REPORT_RESOLVED, CONTENT_HIDDEN, CONTENT_UNHIDDEN, CONTENT_DELETED, BOOKING_CANCELLED_BY_ADMIN, FLIGHT_CANCELLED, FLIGHT_SCHEDULE_CHANGED, POLICY_UPDATED, REFUND_ISSUED, LATE_PAYMENT_AUTO_REFUND`. **[VERIFY-15]**: extend this list if the workbook names more actions.
+
+**Indexes:** `{ createdAt: -1 }`, `{ actorUserId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`
+
+### 2.4 `notifications` — model `Notification`
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | recipient |
+| `type` | enum `NotificationType` | ✓ | list below |
+| `title` | string | ✓ | max 150 |
+| `message` | string | ✓ | max 1000 |
+| `payload` | object | | e.g. `{ bookingType, bookingId }`; bounded |
+| `readAt` | Date \| null | | null |
+
+`NotificationType`: `BOOKING_CONFIRMED, BOOKING_CANCELLED, BOOKING_EXPIRED, PAYMENT_FAILED, REFUND_ISSUED, FLIGHT_SCHEDULE_CHANGED, FLIGHT_CANCELLED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PASSWORD_RESET_BY_ADMIN, CONTENT_MODERATED, REVIEW_ELIGIBLE`. **[VERIFY-16]**
+
+Endpoints to add (PDF §8.10 allows extra endpoints): `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`.
+
+**Indexes:** `{ userId: 1, readAt: 1, createdAt: -1 }`
+
+---
+
+## 3. Reference data (seeded, read-only)
+
+### 3.0 Source and seeding
+- Commit the official reference file(s) **unmodified** under `backend/seed/reference/`. The seed script parses them by **header name**, never by column position, and reads them as UTF-8 (names contain non-ASCII characters, e.g. `Römerberg`).
+- Expected headers (exact):
+  | Sheet | Headers |
+  |---|---|
+  | Countries | `code`, `name`, `currency` |
+  | Cities | `city_id`, `name`, `country_code` |
+  | Airports | `iata_code`, `name`, `city_id`, `country_code`, `time_zone` |
+  | Attractions | `attraction_id`, `name`, `city_id` |
+- A missing expected header → seeding fails. An unexpected extra header → a warning is logged and the column is ignored.
+- Every value is trimmed before validation.
+- **Official IDs are the `_id`** of these four collections (type `String`). The API exposes them as `id`. Every other collection references them with `type: String, ref: '<Model>'`.
+- Order: countries → cities → airports → attractions, then derive the city time zones (§3.2).
+- Idempotent: `bulkWrite` with `updateOne({ _id }, { $set }, { upsert: true })`. Records present in the database but absent from the file are **not** deleted; log them as a warning.
+- **Fail loudly (exit non-zero, write nothing for that sheet)** on any of:
+  - a duplicate id within a sheet;
+  - an empty required value;
+  - an invalid format (see the per-collection rules);
+  - a child whose parent id does not exist;
+  - an airport whose `country_code` differs from its city's `country_code`;
+  - an invalid IANA zone.
+- The seed command (`npm run seed`) also seeds the admin account (§2.1). It is safe to run repeatedly.
+
+### 3.1 `countries` — `Country`
+| Field | Source column | Type | Req | Validation |
+|---|---|---|---|---|
+| `_id` | `code` | string | ✓ | `^[A-Z]{2}$` (ISO 3166-1 alpha-2) |
+| `name` | `name` | string | ✓ | non-empty |
+| `currency` | `currency` | string | ✓ | `^[A-Z]{3}$` (ISO 4217) |
+
+`currency` is the country's local currency. It is used as a **suggested** itinerary display currency and in the minor-unit exponent lookup (§0.3; e.g. `JPY` = 0 decimals). It does **not** change `BOOKING_CURRENCY`.
+Indexes: `{ name: 1 }`
+
+### 3.2 `cities` — `City`
+| Field | Source column | Type | Req | Validation |
+|---|---|---|---|---|
+| `_id` | `city_id` | string | ✓ | non-empty, no whitespace (dataset uses slugs like `new_york`) |
+| `name` | `name` | string | ✓ | non-empty |
+| `countryCode` | `country_code` | string, ref `Country` | ✓ | must exist in `countries` |
+| `timeZone` | *derived* | string \| null | | see below |
+
+**Time-zone derivation (after the airports are seeded):**
+- If all of the city's airports share one IANA zone, set `timeZone` to it.
+- If the city has no airports, or its airports disagree, set it to `null` and log a warning.
+- The sample data gives every city exactly one airport, so every city receives a zone.
+
+Indexes: `{ countryCode: 1, name: 1 }`, `{ name: 'text' }`
+
+### 3.3 `airports` — `Airport`
+| Field | Source column | Type | Req | Validation |
+|---|---|---|---|---|
+| `_id` | `iata_code` | string | ✓ | `^[A-Z]{3}$` |
+| `name` | `name` | string | ✓ | non-empty |
+| `cityId` | `city_id` | string, ref `City` | ✓ | must exist in `cities` |
+| `countryCode` | `country_code` | string, ref `Country` | ✓ | must equal `city.countryCode` |
+| `timeZone` | `time_zone` | string | ✓ | valid IANA zone (`Intl.supportedValuesOf('timeZone')`) |
+
+`countryCode` is kept, although it is redundant with the city's country, because it is in the official file and makes country filtering possible without a join. The seed enforces that the two agree.
+
+Indexes: `{ cityId: 1 }`, `{ countryCode: 1 }`, `{ name: 1 }`
+
+### 3.4 `attractions` — `Attraction`
+| Field | Source column | Type | Req | Validation |
+|---|---|---|---|---|
+| `_id` | `attraction_id` | string | ✓ | non-empty, no whitespace (dataset uses `att-N`) |
+| `name` | `name` | string | ✓ | non-empty |
+| `cityId` | `city_id` | string, ref `City` | ✓ | must exist in `cities` |
+
+Indexes: `{ cityId: 1, name: 1 }`
+## 4. Flights
+
+### 4.1 `airlines` — `Airline`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `name` | string | ✓ | | |
+| `code` | string | ✓ | | 2 chars, uppercase alphanumeric, unique |
+| `description` | string | | | |
+| `logo` | Image \| null | | null | |
+| `baggagePolicy` | BaggagePolicy \| null | | null | set by `PUT /airlines/:id/baggage-policy` (FLT-04, FLT-08) |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /airlines/:id/cancellation-policy` (FLT-09) |
+| `isActive` | boolean | ✓ | true | |
+
+- Each PUT replaces the subdoc, increments `version`, sets `updatedAt`, and writes an AuditLog entry (`POLICY_UPDATED`).
+- There is no version-history array. Historical policies live in the booking snapshots.
+- A flight whose airline has no `baggagePolicy` and no `cancellationPolicy` is **not bookable**.
+
+Indexes: `{ code: 1 }` unique, `{ name: 1 }`
+
+### 4.2 `flights` — `Flight` (cabin inventory embedded)
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `airlineId` | ObjectId(Airline) | ✓ | | |
+| `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
+| `originAirportId` | ObjectId(Airport) | ✓ | | |
+| `destinationAirportId` | ObjectId(Airport) | ✓ | | ≠ origin |
+| `departureUtc` | Date | ✓ | | |
+| `arrivalUtc` | Date | ✓ | | > `departureUtc` |
+| `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
+| `cabins` | `CabinInventory[]` | ✓ | `[]` | at most one entry per `cabinClass` (validated in a pre-validate hook) |
+| `cancelledAt` | Date \| null | | null | |
+| `cancellationReason` | string \| null | | null | |
+| `lastScheduleChangeAt` | Date \| null | | null | |
+
+**`CabinInventory`** (keeps `_id`; that id is `:cabinId` in the routes)
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `_id` | ObjectId | ✓ | |
+| `cabinClass` | enum `ECONOMY \| PREMIUM_ECONOMY \| BUSINESS \| FIRST` | ✓ | |
+| `capacity` | int | ✓ | ≥ 0 |
+| `seatsAvailable` | int | ✓ | starts equal to `capacity` |
+| `heldCount` | int | ✓ | starts at 0 |
+| `confirmedCount` | int | ✓ | starts at 0 |
+| `fares` | `{ adultMinor: int, childMinor: int, infantMinor: int }` | ✓ | per-passenger price; child/infant default to adult if not provided **[VERIFY-18]** |
+| `currency` | string | ✓ | must equal `BOOKING_CURRENCY` |
+
+**Invariant (must hold after every write):** `capacity === seatsAvailable + heldCount + confirmedCount`, and every counter is ≥ 0.
+
+**Inventory operations.** All of them are single conditional updates on one flight document:
+- **Reserve n:**
+  `updateOne({ _id, status: { $in: ['SCHEDULED','DELAYED'] }, departureUtc: { $gt: now }, cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: n } } } }, { $inc: { 'cabins.$.seatsAvailable': -n, 'cabins.$.heldCount': n } })`
+  If `modifiedCount === 0`, return 409 `INSUFFICIENT_INVENTORY`.
+- **Release hold n:** `heldCount -= n`, `seatsAvailable += n`.
+- **Confirm n:** `heldCount -= n`, `confirmedCount += n`.
+- **Cancel confirmed n:** `confirmedCount -= n`. Then `seatsAvailable += n` only if the flight is not `CANCELLED` and has not departed.
+- **Moderator capacity change (FLT-05):** conditional on `newCapacity >= heldCount + confirmedCount`. Set `capacity = new` and `seatsAvailable = new - held - confirmed`.
+
+**Schedule change / cancellation (FLT-05, FLT-06)**
+1. Find the affected bookings via `flight_bookings` `{ 'segments.flightId': id, status: { $in: ['PENDING_PAYMENT','CONFIRMED'] } }`.
+2. Notify each owner (`FLIGHT_SCHEDULE_CHANGED` / `FLIGHT_CANCELLED`) and write AuditLog.
+3. On flight cancellation:
+   - Confirmed bookings → `CANCELLED` (`cancelledBy: 'AIRLINE'`) with a **100% refund**. **[VERIFY-19]**
+   - Pending bookings → `CANCELLED`, and their holds are released.
+
+**Search (FLT-11, FLT-12, FLT-15)**
+- Each requested date is a calendar date at the **origin airport**. Convert `[date 00:00, date+1 00:00)` in `originAirport.timeZone` to a UTC range.
+- Seats needed = adults + children (+ infants if `INFANTS_OCCUPY_SEAT`).
+- The query filters cabins with `$elemMatch: { cabinClass, seatsAvailable: { $gte: seats } }`.
+- Price filtering and sorting use the total for the requested passenger mix (computed in an aggregation).
+- Round trip = two independent queries (outbound and return). The response pairs them, or returns them as two lists.
+- Every time in the response is returned as the UTC instant **plus** the airport's IANA zone.
+
+**Indexes**
+- `{ originAirportId: 1, destinationAirportId: 1, status: 1, departureUtc: 1 }`
+- `{ airlineId: 1, departureUtc: -1 }`
+- `{ airlineId: 1, flightNumber: 1, departureUtc: 1 }` unique
+- `{ status: 1, departureUtc: 1 }` (completion job)
+
+---
+
+## 5. Flight booking
+
+### 5.1 State machines
+- **FlightHold:** `ACTIVE → CONSUMED | EXPIRED | RELEASED`
+- **FlightBooking:** `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → CANCELLED`
+- Any other transition is a 409 `INVALID_STATE_TRANSITION`.
+- Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`), so concurrent workers cannot apply the same transition twice.
+
+### 5.2 `flight_holds` — `FlightHold` (one per checkout)
+| Field             | Type                                                                                                                        | Req | Default  | Notes                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- | --- | -------- | -------------------------------------------------------- |
+| `userId`          | ObjectId(User)                                                                                                              | ✓   |          |                                                          |
+| `tripType`        | enum `ONE_WAY \| ROUND_TRIP`                                                                                                | ✓   |          |                                                          |
+| `items`           | `[{ direction: 'OUTBOUND' \| 'RETURN', flightId: ObjectId, cabinId: ObjectId, cabinClass, seatCount: int }]` (`_id: false`) | ✓   |          | 1 item for ONE_WAY, 2 for ROUND_TRIP                     |
+| `passengerCounts` | `{ adults: int ≥1, children: int ≥0, infants: int ≥0 }`                                                                     | ✓   |          | total ≤ `MAX_PASSENGERS_PER_BOOKING`; `infants ≤ adults` |
+| `status`          | enum `HoldStatus`                                                                                                           | ✓   | `ACTIVE` |                                                          |
+| `expiresAt`       | Date                                                                                                                        | ✓   |          | `now + FLIGHT_HOLD_MINUTES`                              |
+| `bookingId`       | ObjectId(FlightBooking) \| null                                                                                             |     | null     | set when the booking is created                          |
+| `releasedAt`      | Date \| null                                                                                                                |     | null     |                                                          |
+| `releaseReason`   | enum `EXPIRED \| USER_CANCELLED \| BOOKING_CANCELLED \| FLIGHT_CANCELLED` \| null                                           |     | null     |                                                          |
+
+**`POST /api/flight-bookings/hold` (FLT-22)**
+- Run in a **transaction**: reserve inventory for every item (§4.2), then insert the hold.
+- If any reservation fails, abort the whole transaction (no partial holds).
+- Retry on `TransientTransactionError`.
+- ROUND_TRIP validation: the return's origin is the outbound's destination and vice versa, and the return departs after the outbound arrives.
+
+**Expiry sweep (cron `HOLD_SWEEP_CRON`, also run lazily when a hold is read)**
+- For each `{ status: 'ACTIVE', expiresAt: { $lte: now } }`, run a transaction:
+  1. Conditional update `ACTIVE → EXPIRED`. If it matched nothing, stop.
+  2. Release inventory for every item.
+  3. If `bookingId` is set and that booking is `PENDING_PAYMENT`, set it to `EXPIRED` and send the `BOOKING_EXPIRED` notification.
+- Do **not** use a TTL index to delete holds.
+
+Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
+
+### 5.3 `flight_bookings` — `FlightBooking`
+| Field                | Type                                                                             | Req | Default           | Notes                                                                |
+| -------------------- | -------------------------------------------------------------------------------- | --- | ----------------- | -------------------------------------------------------------------- |
+| `userId`             | ObjectId(User)                                                                   | ✓   |                   |                                                                      |
+| `holdId`             | ObjectId(FlightHold)                                                             | ✓   |                   | the hold must be `ACTIVE`, owned by the user, and not already linked |
+| `tripType`           | enum                                                                             | ✓   |                   | copied from the hold                                                 |
+| `segments`           | `Segment[]`                                                                      | ✓   |                   | 1 or 2                                                               |
+| `passengers`         | `Passenger[]`                                                                    | ✓   |                   | counts must match `hold.passengerCounts`                             |
+| `passengerCounts`    | as in the hold                                                                   | ✓   |                   |                                                                      |
+| `priceSnapshot`      | `PriceSnapshot`                                                                  | ✓   |                   | computed by the server                                               |
+| `policySnapshots`    | `[{ airlineId, airlineName, baggagePolicy, cancellationPolicy }]` (`_id: false`) |     | `[]`              | one per distinct airline; **written at policy acceptance**           |
+| `policyAcceptedAt`   | Date \| null                                                                     |     | null              | PAY-02                                                               |
+| `status`             | enum `BookingStatus`                                                             | ✓   | `PENDING_PAYMENT` |                                                                      |
+| `bookingReference`   | string \| null                                                                   |     | null              | 6 chars `[A-Z0-9]`; assigned **only at confirmation**                |
+| `confirmedAt`        | Date \| null                                                                     |     | null              |                                                                      |
+| `paymentStatus`      | enum `PaymentStatus` \| null                                                     |     | null              | copy of the latest payment's status                                  |
+| `latestPaymentId`    | ObjectId(Payment) \| null                                                        |     | null              |                                                                      |
+| `cancelledAt`        | Date \| null                                                                     |     | null              |                                                                      |
+| `cancelledBy`        | enum `USER \| AIRLINE \| ADMIN \| SYSTEM` \| null                                |     | null              |                                                                      |
+| `cancellationReason` | string \| null                                                                   |     | null              |                                                                      |
+| `refundDueMinor`     | int \| null                                                                      |     | null              | computed by the refund rule at cancellation                          |
+
+**`Segment`** (`_id: false`)
+`direction` (`OUTBOUND|RETURN`) · `flightId` · `cabinId` · `cabinClass` · `flightSnapshot: { airlineId, airlineName, airlineCode, flightNumber, originAirportId, originCode, originTimeZone, destinationAirportId, destinationCode, destinationTimeZone, departureUtc, arrivalUtc }` · `fareSnapshot: { adultMinor, childMinor, infantMinor, currency }`
+
+**`Passenger`** (keeps `_id`)
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `firstName` | string | ✓ | |
+| `lastName` | string | ✓ | |
+| `passengerType` | enum `ADULT \| CHILD \| INFANT` | ✓ | must agree with `dateOfBirth` relative to the first departure date (adult ≥12, child 2–11, infant <2) **[VERIFY-20]** |
+| `dateOfBirth` | string `YYYY-MM-DD` | ✓ | |
+| `documentNumber` | string | | **[VERIFY-21]** |
+| `nationality` | ObjectId(Country) | | **[VERIFY-21]** |
+| `extraBags` | `[{ direction, count: int }]` (`_id: false`) | ✓ (may be `[]`) | `count ≤ extraBag.maxExtraBagsPerPassenger` |
+| `ticketNumber` | string \| null | | assigned at confirmation; unique |
+
+**`PriceSnapshot`** (`_id: false`)
+`currency` · `lines: [{ kind: 'FARE' | 'EXTRA_BAG', direction, passengerType?, unitMinor, quantity, totalMinor }]` · `totalMinor`
+`totalMinor` must equal the sum of the line totals; the server recomputes it on every write.
+
+**Flow**
+1. `POST /flight-bookings/hold` → hold.
+2. `POST /flight-bookings { holdId, passengers }` → booking in `PENDING_PAYMENT`; set `hold.bookingId`.
+3. `GET /bookings/flight/:id/policies` → returns the airline's current policies.
+4. `POST /bookings/flight/:id/accept-policies` → writes `policySnapshots` and `policyAcceptedAt`.
+5. `POST /payments` (§7).
+6. Confirmation (§7.4), in one transaction:
+   - booking `PENDING_PAYMENT → CONFIRMED`;
+   - assign `bookingReference` and the ticket numbers;
+   - hold `ACTIVE → CONSUMED`;
+   - inventory: confirm n for each item;
+   - send the `BOOKING_CONFIRMED` notification.
+
+**E-ticket (FLT-23):** generated on request from the snapshot data. Only available when `status = CONFIRMED`. Nothing extra is stored.
+
+**Cancellation (FLT-26):**
+- `CONFIRMED`: compute the refund from the snapshotted `cancellationPolicy` (first departure). Then cancel the confirmed inventory, create the Refund (§7.5), and notify.
+- `PENDING_PAYMENT`: release the hold; no refund.
+
+**Indexes**
+- `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
+- `{ 'passengers.ticketNumber': 1 }` unique, `partialFilterExpression: { 'passengers.ticketNumber': { $type: 'string' } }`
+- `{ userId: 1, createdAt: -1 }`
+- `{ 'segments.flightId': 1, status: 1 }` (FLT-29 bookings and passenger export, flight cancellation)
+- `{ holdId: 1 }` unique
+- `{ status: 1, createdAt: -1 }` (admin listing, ACC-17)
+
+---
+
+## 6. Hotels
+
+### 6.1 `hotels` — `Hotel`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `name` | string | ✓ | | |
+| `cityId` | ObjectId(City) | ✓ | | |
+| `address` | string | ✓ | | |
+| `description` | string | | | |
+| `starRating` | int 1–5 | | | |
+| `amenities` | string[] | | `[]` | lowercase normalized; used for filtering (HTL-12) **[VERIFY-22]** |
+| `images` | Image[] | | `[]` | |
+| `timeZone` | IANA string | ✓ | | used for check-in instants, cancellation deadlines and stay completion |
+| `checkInTime` | `HH:mm` | ✓ | | |
+| `checkOutTime` | `HH:mm` | ✓ | | |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /hotels/:id/policies` (HTL-08, HTL-10) |
+| `houseRules` | string | | | |
+| `avgRating` | number | ✓ | 0 | kept in sync on review create, edit and delete |
+| `reviewCount` | int | ✓ | 0 | |
+| `isActive` | boolean | ✓ | true | |
+
+A hotel with no `cancellationPolicy` is not bookable.
+Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
+
+### 6.2 `rooms` — `Room` (individually bookable)
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `hotelId` | ObjectId(Hotel) | ✓ | | |
+| `roomNumber` | string | ✓ | | unique within the hotel |
+| `roomType` | string | ✓ | | e.g. `DOUBLE`, `SUITE` |
+| `maxOccupancy` | int ≥1 | ✓ | | |
+| `bedConfiguration` | string | | | |
+| `amenities` | string[] | | `[]` | |
+| `images` | Image[] | | `[]` | |
+| `basePriceMinor` | int | ✓ | | default nightly price when availability rows are created |
+| `currency` | string | ✓ | | equals `BOOKING_CURRENCY` |
+| `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
+| `deletedAt` | Date \| null | | null | |
+
+`DELETE /hotels/:id/rooms/:roomId` (HTL-06):
+- If the room has future `HELD`/`BOOKED` nights, return 409 `ROOM_HAS_FUTURE_BOOKINGS`.
+- Otherwise soft delete: set `status = INACTIVE` and `deletedAt`, and delete its future `AVAILABLE`/`BLOCKED` rows.
+
+Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
+
+### 6.3 `room_availabilities` — `RoomAvailability` (one document per room per night)
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `roomId` | ObjectId(Room) | ✓ | | |
+| `hotelId` | ObjectId(Hotel) | ✓ | | copied from the room |
+| `localDate` | `YYYY-MM-DD` | ✓ | | the night that starts on this date |
+| `status` | enum `AVAILABLE \| BLOCKED \| HELD \| BOOKED` | ✓ | `AVAILABLE` | |
+| `priceMinor` | int | ✓ | | nightly price |
+| `currency` | string | ✓ | | |
+| `bookingId` | ObjectId(HotelBooking) \| null | | null | set when `HELD`/`BOOKED` |
+| `heldUntil` | Date \| null | | null | set when `HELD` |
+| `blockedReason` | string \| null | | null | set when `BLOCKED` |
+
+**Semantics**
+- A night is bookable **only if** a row exists with status `AVAILABLE`.
+- A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
+- `POST …/availability` (HTL-04) bulk-inserts a date range, at most `MAX_AVAILABILITY_RANGE_DAYS`. Dates that already have a row are skipped.
+- `PATCH …/availability` (HTL-05, HTL-06): change price or block/unblock. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
+
+**Indexes**
+- `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking
+- `{ hotelId: 1, localDate: 1, status: 1 }` (hotel availability view, HTL-08; search)
+- `{ status: 1, heldUntil: 1 }` (sweep)
+- `{ bookingId: 1 }`
+
+---
+
+## 7. Hotel booking, reviews, payments
+
+### 7.1 `hotel_bookings` — `HotelBooking`
+State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → COMPLETED | CANCELLED`.
+
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | | |
+| `hotelId` | ObjectId(Hotel) | ✓ | | every room must belong to this hotel |
+| `rooms` | `[{ roomId, roomNumber, roomType, maxOccupancy, nights: [{ localDate, priceMinor }], subtotalMinor }]` (`_id: false`) | ✓ | | ≥1 room, no duplicates |
+| `checkInDate` | `YYYY-MM-DD` | ✓ | | ≥ today in `hotel.timeZone` |
+| `checkOutDate` | `YYYY-MM-DD` | ✓ | | > `checkInDate` |
+| `nightCount` | int | ✓ | | |
+| `guestCount` | int ≥1 | ✓ | | ≤ sum of the rooms' `maxOccupancy` |
+| `status` | enum `BookingStatus` | ✓ | `PENDING_PAYMENT` | |
+| `holdExpiresAt` | Date | ✓ | | `now + HOTEL_HOLD_MINUTES` |
+| `priceSnapshot` | `{ currency, totalMinor }` | ✓ | | sum of the room subtotals |
+| `policySnapshot` | `{ cancellationPolicy, houseRules, checkInTime, checkOutTime, timeZone }` \| null | | null | written at acceptance |
+| `policyAcceptedAt` | Date \| null | | null | |
+| `bookingReference` | string \| null | | null | assigned at confirmation |
+| `confirmedAt` / `completedAt` | Date \| null | | null | |
+| `paymentStatus` / `latestPaymentId` | as in FlightBooking | | null | |
+| `cancelledAt` / `cancelledBy` / `cancellationReason` / `refundDueMinor` | as in FlightBooking (`cancelledBy`: `USER \| HOTEL \| ADMIN \| SYSTEM`) | | null | |
+
+**`POST /api/hotel-bookings` (HTL-16, HTL-18).** One **transaction**:
+1. `updateMany({ roomId: { $in: roomIds }, localDate: { $in: nights }, status: 'AVAILABLE' }, { $set: { status: 'HELD', bookingId, heldUntil } })`.
+2. If `modifiedCount !== rooms × nights`, abort and return 409 `ROOMS_UNAVAILABLE`.
+3. Read the held rows to build the `nights` prices.
+4. Insert the booking.
+
+Retry on `TransientTransactionError`. (Atlas runs a replica set, so transactions are available.)
+
+**Transitions**
+- **Expiry sweep:** for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its rows back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`.
+- **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
+- **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
+- **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
+
+**Indexes**
+- `{ bookingReference: 1 }` unique, partial `$type: 'string'`
+- `{ userId: 1, createdAt: -1 }`
+- `{ hotelId: 1, checkInDate: 1 }` (HTL-22)
+- `{ status: 1, holdExpiresAt: 1 }`
+- `{ status: 1, checkOutDate: 1 }`
+
+### 7.2 `reviews` — `Review`
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `hotelBookingId` | ObjectId(HotelBooking) | ✓ | unique |
+| `hotelId` | ObjectId(Hotel) | ✓ | |
+| `authorUserId` | ObjectId(User) | ✓ | must be the booking owner |
+| `rating` | int 1–5 | ✓ | |
+| `text` | string | ✓ | max 2000 |
+| `moderation` | Moderation | ✓ | |
+| `editedAt` | Date \| null | | |
+
+- Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. **[VERIFY-23]**: any submission window.
+- Create, edit and delete recompute `hotel.avgRating` and `hotel.reviewCount`. A hidden review is excluded from the aggregate.
+- Moderator reply (HTL-26) is a bonus and is **not implemented**.
+
+Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
+
+### 7.3 `payments` — `Payment`
+State machine: `PENDING → PROCESSING → SUCCEEDED | FAILED | CANCELED`; `PENDING → EXPIRED`.
+
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | | the booking owner |
+| `bookingType` | enum `FLIGHT \| HOTEL` | ✓ | | matches `:type` in `/api/bookings/:type/:id` |
+| `bookingId` | ObjectId | ✓ | | refers to `flight_bookings` or `hotel_bookings` depending on `bookingType` |
+| `attemptNumber` | int | ✓ | | 1, 2, … per booking |
+| `amountMinor` | int | ✓ | | **always** taken from the booking's `priceSnapshot.totalMinor`; never from the client |
+| `currency` | string | ✓ | | |
+| `status` | enum `PaymentStatus` | ✓ | `PENDING` | |
+| `stripePaymentIntentId` | string \| null | | null | |
+| `idempotencyKey` | string | ✓ | | generated by the server per attempt, also sent to Stripe |
+| `failureReason` | string \| null | | null | |
+| `verifiedAt` | Date \| null | | null | |
+| `statusHistory` | `[{ status, at, source: 'API' \| 'WEBHOOK' \| 'SWEEP' }]` (`_id: false`) | ✓ | `[]` | capped at `STATUS_HISTORY_MAX` with `$push` + `$slice` |
+
+Never store card data or the Stripe `client_secret`. Return the client secret in the response only.
+
+**`POST /api/payments` preconditions**
+- The caller owns the booking.
+- The booking is `PENDING_PAYMENT`.
+- `policyAcceptedAt != null`.
+- The hold (flight) or `holdExpiresAt` (hotel) has not expired.
+- No other payment for the booking is `PENDING` or `PROCESSING`.
+
+`POST /payments/:id/retry` creates a **new** Payment with the next `attemptNumber`.
+
+**Indexes**
+- `{ idempotencyKey: 1 }` unique
+- `{ stripePaymentIntentId: 1 }` unique, `partialFilterExpression: { stripePaymentIntentId: { $type: 'string' } }` (do **not** use `sparse`: Mongoose may write explicit `null`)
+- `{ bookingType: 1, bookingId: 1, status: 1 }` unique, `partialFilterExpression: { status: 'SUCCEEDED' }` (at most one successful payment per booking)
+- `{ bookingType: 1, bookingId: 1, createdAt: -1 }`
+- `{ userId: 1, createdAt: -1 }`
+
+### 7.4 `stripe_events` — `StripeEvent`
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `eventId` | string | ✓ | Stripe `evt_…`; unique |
+| `type` | string | ✓ | |
+| `status` | enum `RECEIVED \| PROCESSED \| FAILED` | ✓ | |
+| `error` | string \| null | | |
+| `processedAt` | Date \| null | | |
+| `createdAt` | Date | ✓ | |
+
+**Webhook (`POST /api/payments/webhook`)**
+1. Verify the Stripe signature against the **raw body**.
+2. Insert the `StripeEvent`. On a duplicate-key error, return 200 and stop.
+3. **Re-retrieve the PaymentIntent from Stripe.** Do not trust the event payload alone.
+4. Update the Payment with a conditional status transition and sync `booking.paymentStatus`.
+5. On `SUCCEEDED`, run booking confirmation (§5.3 step 6 / §7.1). The booking module decides; payments never set booking status directly.
+6. **Late success:** the hold or room hold has already expired. Try to reacquire the inventory in one transaction. If that fails, create a full Refund (`reason: LATE_PAYMENT_NO_INVENTORY`), set the booking to `EXPIRED`, notify the user, and write AuditLog `LATE_PAYMENT_AUTO_REFUND`.
+7. On `FAILED` or `CANCELED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry. Send the `PAYMENT_FAILED` notification.
+
+Indexes: `{ eventId: 1 }` unique
+
+### 7.5 `refunds` — `Refund`
+State machine: `PENDING → SUCCEEDED | FAILED`.
+
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `paymentId` | ObjectId(Payment) | ✓ | must be a `SUCCEEDED` payment |
+| `userId` | ObjectId(User) | ✓ | |
+| `bookingType` / `bookingId` | as in Payment | ✓ | |
+| `amountMinor` | int > 0 | ✓ | the sum of non-failed refunds for a payment must be ≤ `payment.amountMinor` |
+| `currency` | string | ✓ | |
+| `status` | enum `RefundStatus` | ✓ | default `PENDING` |
+| `stripeRefundId` | string \| null | | |
+| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY` | ✓ | |
+| `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment |
+| `failureReason` | string \| null | | |
+
+If the computed refund is 0, **no Refund document is created**. The booking records `refundDueMinor: 0`.
+
+Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }`, `{ userId: 1, createdAt: -1 }`
+
+---
+
+## 8. Itineraries
+
+### 8.1 `itineraries` — `Itinerary`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `ownerUserId` | ObjectId(User) | ✓ | | |
+| `title` | string | ✓ | | max 150 |
+| `description` | string | | | max 5000 |
+| `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
+| `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
+| `visibility` | enum `PRIVATE \| PUBLIC` | ✓ | `PRIVATE` | |
+| `publishedAt` | Date \| null | | null | set when it first becomes PUBLIC |
+| `displayCurrency` | string | ✓ | `BOOKING_CURRENCY` | |
+| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS`; **array position is the order** |
+| `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
+| `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
+
+**`ItineraryDay`** (keeps `_id` = `:dayId`): `cityId` (ObjectId(City), ✓; must be in one of `countryIds`) · `notes` · `activities: Activity[]` (≤ `MAX_ACTIVITIES_PER_DAY`; array order) · `budgetEntries: BudgetEntry[]`
+**Do not store** `order`, `dayNumber`, or `date`. They are computed when the itinerary is read:
+- `dayNumber = index + 1`
+- `date = startDate + index days`
+- **city groups** = runs of consecutive days with the same `cityId`
+
+Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no recalculation writes. `PATCH /days/reorder` takes the complete ordered list of `dayId`s; it must be a permutation of the existing ids.
+
+**`Activity`** (keeps `_id`): `title` (✓) · `description` · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `images: Image[]`
+
+**`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
+
+**`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
+
+**Top-level subdocument routes** (`PATCH|DELETE /api/activities/:id`, `/api/budgets/:id`, `/api/transport-costs/:id`)
+- Locate the parent with `{ 'days.activities._id': id }` (and the equivalents).
+- Update with `arrayFilters`, e.g. `{ $set: { 'days.$[d].activities.$[a].title': … } }` with `arrayFilters: [{ 'd.activities._id': id }, { 'a._id': id }]`.
+- Always add `ownerUserId: currentUser` to the filter. A non-owner gets 404 (do not reveal that the item exists).
+
+**Budget summary (ITN-14, ITN-18)**
+- Every amount is converted to `displayCurrency` (or `?currency=`) via `FxService`.
+- The response contains per-day totals, per-category totals, the transport total, the grand total, the rates used, and `ratesFetchedAt`.
+
+**FxService (FXRatesAPI, backend only)**
+- The API key comes from env (`FXRATES_API_KEY`) and is never sent to the frontend.
+- In-memory cache per base currency for `FX_CACHE_TTL_MINUTES`.
+- Errors:
+  - Unknown currency code → 400 `INVALID_CURRENCY`.
+  - No rate available, or the API fails with no cached value → 503 `FX_UNAVAILABLE`, and the body includes the unconverted totals grouped by currency.
+  - API failure with a stale cached value → serve the stale value with `stale: true`.
+
+**Clone (ITN-21)**
+- Only for PUBLIC itineraries owned by someone else.
+- Deep copy with **new** `_id`s for every subdoc. The copy is `visibility: PRIVATE` and owned by the caller, with the `clonedFrom` snapshot filled in.
+- Images are **copied** in storage (new `storageKey`), so deleting the source never breaks the clone.
+
+**Itinerary-context search (ITN-09, ITN-26):** use the day's `cityId` → hotels in that city, and → airports in that city for the flight search. Search dates come from the computed day dates.
+
+**Bonus, not implemented:** attaching bookings (ITN-27), PDF export (ITN-28).
+
+**Indexes**
+- `{ ownerUserId: 1, updatedAt: -1 }`
+- `{ visibility: 1, countryIds: 1, publishedAt: -1 }`
+- `{ title: 'text', description: 'text' }`
+- `{ 'days.activities._id': 1 }`, `{ 'days.budgetEntries._id': 1 }`, `{ 'transportCosts._id': 1 }`, `{ 'days._id': 1 }`
+
+---
+
+## 9. Blog
+
+### 9.1 `blog_posts` — `BlogPost`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `authorUserId` | ObjectId(User) | ✓ | | |
+| `title` | string | ✓ | | max 200 |
+| `slug` | string | ✓ | | generated from the title plus a short id; unique |
+| `body` | string | ✓ | | max 50 000 |
+| `status` | enum `DRAFT \| PUBLISHED` | ✓ | `DRAFT` | |
+| `publishedAt` | Date \| null | | null | set on the first publish |
+| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST`, each ≤ 30 chars |
+| `images` | Image[] | | `[]` | |
+| `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
+| `commentCount` | int | ✓ | 0 | same, for comments |
+| `moderation` | Moderation | ✓ | | |
+
+- Public visibility: `status = PUBLISHED` and not hidden. Drafts are visible only to their author.
+- Deleting a post (by the author or an admin) deletes its comments and likes and resolves its open reports. An admin delete also writes AuditLog `CONTENT_DELETED` with an excerpt in the metadata.
+- Attaching an itinerary (BLG-13) is a bonus and is **not implemented**.
+
+**Indexes**
+- `{ slug: 1 }` unique
+- `{ status: 1, 'moderation.isHidden': 1, publishedAt: -1 }`
+- `{ tags: 1, status: 1, publishedAt: -1 }`
+- `{ authorUserId: 1, status: 1, publishedAt: -1 }`
+- `{ title: 'text', body: 'text', tags: 'text' }`
+
+### 9.2 `comments` — `Comment`
+`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 2000) · `moderation` (✓) · `editedAt` (Date \| null)
+Only the author may edit their comment. The author or an admin may delete it.
+Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
+
+### 9.3 `likes` — `Like`
+`postId` (✓) · `userId` (✓) · `createdAt`
+- `POST /posts/:id/like` is idempotent. On a duplicate key, return 200 with the current state and do **not** increment `likeCount`.
+- `DELETE` decrements the count only if a document was actually deleted.
+
+Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
+
+---
+
+## 10. Cross-cutting rules
+
+### 10.1 Transactions required
+| Operation | Documents touched |
+|---|---|
+| Flight hold create / expire / release | `flights` (1–2), `flight_holds`, `flight_bookings` |
+| Flight booking confirm / cancel | `flight_bookings`, `flight_holds`, `flights`, `refunds` |
+| Hotel booking create / expire / confirm / cancel | `room_availabilities` (many), `hotel_bookings`, `refunds` |
+| Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
+| Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
+
+Every transaction is wrapped in a helper that retries on `TransientTransactionError` and `UnknownTransactionCommitResult`, up to 3 times.
+
+### 10.2 Deletion policy
+| Entity | Policy |
+|---|---|
+| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay with the author displayed as "Deactivated user" **[VERIFY-13]** |
+| Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
+| Room | soft delete (§6.2) |
+| Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
+| BlogPost | hard delete, cascading to comments and likes |
+| Comment, Review | hard delete; a review delete recomputes the hotel's rating |
+| Itinerary | hard delete; clones are unaffected (attribution snapshot, copied images) |
+| Image | deleting the subdoc also deletes the stored file via `storageKey` |
+
+### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+
+### 10.4 Pagination
+- Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).
+- Responses use `{ items, page, limit, total }`.
+- Sorting is restricted to an allowlist per endpoint.
+
+---
+
+## 11. Open items ([VERIFY] index)
+| Tag | Topic                                                                            |
+| --- | -------------------------------------------------------------------------------- |
+| 1   | Booking currency                                                                 |
+| 2   | Image size and count limits                                                      |
+| 3   | Cancellation-policy shape and refund rule                                        |
+| 4   | Baggage-policy shape: per cabin or per airline                                   |
+| 5   | Hold durations (flight, hotel)                                                   |
+| 6   | Lockout threshold and duration                                                   |
+| 7   | Session expiry semantics (absolute vs idle; per-device logout → `auth_sessions`) |
+| 8   | Password rules                                                                   |
+| 9   | Maximum passengers per booking                                                   |
+| 10  | Whether infants occupy seats                                                     |
+| 11  | Maximum itinerary days                                                           |
+| 12  | Profile fields (ACC-09)                                                          |
+| 13  | Whether a deactivated email can be reused; content display after deactivation    |
+| 14  | Reportable content types and reasons                                             |
+| 15  | Audit action list                                                                |
+| 16  | Notification types                                                               |
+| 17  | Dataset column mapping and airport time zones                                    |
+| 18  | Fares by passenger type                                                          |
+| 19  | Refund amount when an airline cancels a flight                                   |
+| 20  | Passenger age thresholds                                                         |
+| 21  | Passenger document fields                                                        |
+| 22  | Hotel search filters and amenities list                                          |
+| 23  | Review submission window                                                         |
+

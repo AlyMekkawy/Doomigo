@@ -26,7 +26,8 @@ Doomigo is a travel planning and booking platform with authentication, flight an
 | `auth` | Login/logout, registration orchestration, password-change/reset authentication flows, session/token handling, authentication guards | A second user schema or profile persistence |
 | `users` | User schema, profile data, account status, roles and moderator-provider assignments, account-domain operations | A separate authentication store; independent admin copies of users |
 | `administration` | Admin-only HTTP endpoints, cross-domain oversight, content-report workflow coordination, audit log access and audit recording | Duplicate user/booking/blog collections or independently reimplemented domain rules |
-| `flights` | Airlines, airports, flight schedules, cabin inventory, fares, baggage/cancellation policies and inventory mutation primitives | Customer booking lifecycle and payment transactions |
+| `reference-data` | Seeded, read-only countries, cities, airports and attractions | Writes through the API; flight or hotel inventory |
+| `flights` | Airlines, flight schedules, cabin inventory, fares, baggage/cancellation policies and inventory mutation primitives | Customer booking lifecycle and payment transactions |
 | `flight-bookings` | Passengers, flight booking records, seat-hold orchestration and expiry, booking state, e-tickets | Raw flight inventory updates outside `flights`; Stripe transaction records |
 | `hotels` | Hotel records, room records, availability, pricing, blocked dates, hotel policies | Customer reservation lifecycle and Stripe records |
 | `hotel-bookings` | Hotel reservation records, date-overlap/room-allocation workflow, booking state, eligible reviews | Uncontrolled room inventory updates outside `hotels` |
@@ -58,6 +59,7 @@ backend/
       auth/
       users/
       administration/
+      reference-data/
       flights/
       flight-bookings/
       hotels/
