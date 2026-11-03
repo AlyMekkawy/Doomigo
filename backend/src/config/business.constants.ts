@@ -1,0 +1,33 @@
+export const DEFAULT_BOOKING_CURRENCY = 'USD'; // TODO(VERIFY-1)
+
+// Read lazily: schema files load before ConfigModule has applied .env.
+export const getBookingCurrency = (): string =>
+  process.env.BOOKING_CURRENCY ?? DEFAULT_BOOKING_CURRENCY;
+
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
+export const MAX_IMAGES_PER_ENTITY = 10; // TODO(VERIFY-2)
+export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
+export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
+export const MAX_ACTIVITIES_PER_DAY = 30;
+export const MAX_TAGS_PER_POST = 10;
+export const STATUS_HISTORY_MAX = 20;
+
+export const ADULT_MIN_AGE = 12; // TODO(VERIFY-20)
+export const CHILD_MIN_AGE = 2; // TODO(VERIFY-20)
+
+export const MAX_USER_NAME_LENGTH = 100;
+export const MAX_REPORT_EXCERPT_LENGTH = 500;
+export const MAX_REPORT_DETAILS_LENGTH = 1000;
+export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
+export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
+export const MAX_REVIEW_TEXT_LENGTH = 2000;
+export const MAX_ITINERARY_TITLE_LENGTH = 150;
+export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
+export const MAX_BLOG_TITLE_LENGTH = 200;
+export const MAX_BLOG_BODY_LENGTH = 50_000;
+export const MAX_TAG_LENGTH = 30;
+export const MAX_COMMENT_BODY_LENGTH = 2000;
+
+// Min 8 characters with an uppercase letter, a lowercase letter, a digit and a symbol.
+export const PASSWORD_RULE =
+  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/; // TODO(VERIFY-8)

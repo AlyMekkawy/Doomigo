@@ -15,6 +15,7 @@ import { ItinerariesModule } from './modules/itineraries/itineraries.module';
 import { BlogModule } from './modules/blog/blog.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { AdministrationModule } from './modules/administration/administration.module';
+import { ReferenceDataModule } from './modules/reference-data/reference-data.module';
 
 @Module({
   imports: [
@@ -54,6 +55,8 @@ import { AdministrationModule } from './modules/administration/administration.mo
     NotificationsModule,
 
     AdministrationModule,
+
+    ReferenceDataModule,
   ],
 })
 export class AppModule {}
