@@ -27,3 +27,7 @@ export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
 export const MAX_COMMENT_BODY_LENGTH = 2000;
+
+// Min 8 characters with an uppercase letter, a lowercase letter, a digit and a symbol.
+export const PASSWORD_RULE =
+  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/; // TODO(VERIFY-8)
