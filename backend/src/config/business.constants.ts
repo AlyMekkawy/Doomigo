@@ -28,6 +28,8 @@ export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
 export const MAX_COMMENT_BODY_LENGTH = 2000;
 
-// Min 8 characters with an uppercase letter, a lowercase letter, a digit and a symbol.
-export const PASSWORD_RULE =
-  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/; // TODO(VERIFY-8)
+// Min 8 characters with at least one letter and one digit (ACC-01).
+export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
+
+// bcryptjs cost used by the seed script and the auth module.
+export const PASSWORD_HASH_ROUNDS = 10;

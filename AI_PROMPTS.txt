@@ -1,0 +1,21 @@
+================================================
+Format that should be followed:
+Date: 2026-10-10
+Student: Student Name
+Tool: ChatGPT
+Related Requirement: FLT-22
+
+Prompt: How can concurrent flight bookings be handled?
+
+How the output was used: Used the explanation to design the inventory-hold implementation. (Brief one sentence description)
+================================================
+
+Date: 2026-11-04
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-01
+
+Prompt: Implement the user sign-up flow only as a single /api/auth/register endpoint: name, unique email, password (min 8 chars with a letter and a digit) and terms-and-privacy consent; reject invalid email, already-registered email, bad password or missing consent with inline errors. Write black-box tests for the endpoint first and make the implementation pass them; read AGENTS.md before implementing.
+
+How the output was used: Generated the e2e black-box tests (in-memory MongoDB), the RegisterDto, UsersService.createTraveler, AuthService.register, the register route and the field-keyed validation error envelope; reviewed and kept.
+================================================

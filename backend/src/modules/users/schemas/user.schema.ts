@@ -53,6 +53,20 @@ export class UserPreferences {
 export const UserPreferencesSchema =
   SchemaFactory.createForClass(UserPreferences);
 
+// ACC-01: terms-and-privacy consent captured at registration.
+// SERVICE-RULE: revoking consent sets revokedAt and soft-deletes the account
+// (status DEACTIVATED, deactivatedAt set, tokenVersion incremented).
+@Schema({ _id: false })
+export class TermsConsent {
+  @Prop({ type: Date, required: true })
+  acceptedAt: Date;
+
+  @Prop({ type: Date, default: null })
+  revokedAt: Date | null;
+}
+
+export const TermsConsentSchema = SchemaFactory.createForClass(TermsConsent);
+
 // SERVICE-RULE: ADMIN accounts come only from the seed script; registration DTOs never accept role.
 // SERVICE-RULE: deactivation sets deactivatedAt, increments tokenVersion and keeps the email reserved.
 // SERVICE-RULE: follow the auth contract in SCHEMA.md §2.1 for login lockout, tokenVersion and the status check on every request.
@@ -103,6 +117,10 @@ export class User {
 
   @Prop({ type: UserPreferencesSchema, default: () => ({}) })
   preferences: UserPreferences;
+
+  // null only for seeded accounts that never went through registration.
+  @Prop({ type: TermsConsentSchema, default: null })
+  termsConsent: TermsConsent | null;
 
   @Prop({
     type: Number,

@@ -83,7 +83,7 @@ Refund rule:
 | `MAX_FAILED_LOGINS` | 5 | [VERIFY-6] |
 | `LOCKOUT_MINUTES` | 15 | [VERIFY-6] |
 | `JWT_TTL_MINUTES` | 60 | [VERIFY-7] |
-| `PASSWORD_RULE` | min 8, upper, lower, digit, symbol | [VERIFY-8] |
+| `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
@@ -133,6 +133,7 @@ Only the owning module's service writes to a collection. Other modules call that
 | `moderatorAssignment` | subdoc \| null | | null | see below |
 | `profile` | `{ phone?: string, country?: ObjectId(Country), bio?: string }` | | `{}` | **[VERIFY-12]** align with ACC-09 |
 | `preferences` | `{ displayCurrency?: string }` | | `{}` | ISO 4217 |
+| `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
 | `tokenVersion` | number | ✓ | 0 | incremented on logout, password change, admin reset, suspension |
@@ -148,6 +149,7 @@ Only the owning module's service writes to a collection. Other modules call that
 - `AIRLINE_MODERATOR` ⇒ `providerType = AIRLINE`, and `providerId` must exist in `airlines`. Same for hotels.
 - One moderator manages exactly one provider. A provider **may** have several moderators (do not add a unique index).
 - `ADMIN` accounts are created only by the seed script (env `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`). Registration DTOs never accept `role`.
+- Revoking terms consent sets `termsConsent.revokedAt` and soft-deletes the account (`DEACTIVATED`, as below).
 - `DEACTIVATED` (ACC-12) is a soft delete. Set `deactivatedAt`, increment `tokenVersion`, and keep the email reserved. **[VERIFY-13]**: whether the email can be reused.
 
 **Auth contract**

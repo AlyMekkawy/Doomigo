@@ -2,11 +2,9 @@ import { hash } from 'bcryptjs';
 import { Types } from 'mongoose';
 
 import { Role } from '../common/enums/shared.enums';
+import { PASSWORD_HASH_ROUNDS } from '../config/business.constants';
 import { ProviderType } from '../modules/users/users.enums';
 import { AnyModel, SeedReport, insertOnly, warn } from './seed.utils';
-
-// The auth module must hash and compare with bcryptjs at this cost.
-export const PASSWORD_HASH_ROUNDS = 10;
 
 export const TEST_USER_EMAILS = {
   traveler: 'traveler@doomigo.test',
