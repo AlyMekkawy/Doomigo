@@ -19,3 +19,13 @@ Prompt: Implement the user sign-up flow only as a single /api/auth/register endp
 
 How the output was used: Generated the e2e black-box tests (in-memory MongoDB), the RegisterDto, UsersService.createTraveler, AuthService.register, the register route and the field-keyed validation error envelope; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-05, ACC-06
+
+Prompt: Implement the login endpoint /api/auth/login used by registered users, admins and moderators: email and password in, role returned for the home page; generic "Invalid email or password" on failure, "account suspended" only for suspended accounts with correct credentials; lock the account for 15 minutes after 5 consecutive failed attempts with a lockout message; successful logins reset the counter; secure httpOnly cookies only.
+
+How the output was used: Generated the black-box login e2e tests and shared test helper, LoginDto, AuthService.login, the atomic failed-login lockout in UsersService, JWT cookie issuing and the related unit tests; reviewed and kept.
+================================================

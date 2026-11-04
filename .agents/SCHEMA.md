@@ -80,8 +80,8 @@ Refund rule:
 |---|---|---|
 | `FLIGHT_HOLD_MINUTES` | 15 | [VERIFY-5] |
 | `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
-| `MAX_FAILED_LOGINS` | 5 | [VERIFY-6] |
-| `LOCKOUT_MINUTES` | 15 | [VERIFY-6] |
+| `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
+| `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
 | `JWT_TTL_MINUTES` | 60 | [VERIFY-7] |
 | `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |

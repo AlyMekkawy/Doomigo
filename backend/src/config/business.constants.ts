@@ -33,3 +33,11 @@ export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 
 // bcryptjs cost used by the seed script and the auth module.
 export const PASSWORD_HASH_ROUNDS = 10;
+
+// ACC-06: consecutive failed logins before the account is locked, and the lock duration.
+export const MAX_FAILED_LOGINS = 5;
+export const LOCKOUT_MINUTES = 15;
+
+// ACC-05: session lifetime of the JWT and of its cookie.
+export const JWT_TTL_MINUTES = 60; // TODO(VERIFY-7)
+export const AUTH_COOKIE_NAME = 'access_token';

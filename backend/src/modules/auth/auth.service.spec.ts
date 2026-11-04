@@ -1,16 +1,24 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, HttpStatus } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
-import { compare } from 'bcryptjs';
+import { compare, hash } from 'bcryptjs';
 import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 
 describe('AuthService', () => {
   let service: AuthService;
-  const usersService = { createTraveler: jest.fn() };
+  const usersService = {
+    createTraveler: jest.fn(),
+    findByEmailForLogin: jest.fn(),
+    recordFailedLogin: jest.fn(),
+    recordSuccessfulLogin: jest.fn(),
+  };
+  const jwtService = { signAsync: jest.fn() };
 
   const dto: RegisterDto = {
     name: 'Jane Traveler',
@@ -22,7 +30,11 @@ describe('AuthService', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [AuthService, { provide: UsersService, useValue: usersService }],
+      providers: [
+        AuthService,
+        { provide: UsersService, useValue: usersService },
+        { provide: JwtService, useValue: jwtService },
+      ],
     }).compile();
 
     service = module.get<AuthService>(AuthService);
@@ -76,5 +88,120 @@ describe('AuthService', () => {
     await expect(service.register(dto)).rejects.toBeInstanceOf(
       ConflictException,
     );
+  });
+
+  describe('login', () => {
+    const password = 'secret123';
+    let passwordHash: string;
+
+    beforeAll(async () => {
+      passwordHash = await hash(password, 4);
+    });
+
+    const account = (overrides: Record<string, unknown> = {}) => ({
+      _id: new Types.ObjectId(),
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: Role.ADMIN,
+      status: AccountStatus.ACTIVE,
+      lockedUntil: null,
+      tokenVersion: 2,
+      passwordHash,
+      ...overrides,
+    });
+
+    const statusOf = (promise: Promise<unknown>) =>
+      promise.then(
+        () => 'resolved',
+        (e: { getStatus: () => number; getResponse: () => unknown }) => ({
+          status: e.getStatus(),
+          body: e.getResponse(),
+        }),
+      );
+
+    it('signs { sub, role, tv } and resets the counter on success', async () => {
+      const user = account();
+      usersService.findByEmailForLogin.mockResolvedValue(user);
+      jwtService.signAsync.mockResolvedValue('jwt');
+
+      const result = await service.login({ email: user.email, password });
+
+      expect(jwtService.signAsync).toHaveBeenCalledWith({
+        sub: user._id.toString(),
+        role: Role.ADMIN,
+        tv: 2,
+      });
+      expect(usersService.recordSuccessfulLogin).toHaveBeenCalledWith(
+        user._id,
+        expect.any(Date),
+      );
+      expect(result).toEqual({
+        token: 'jwt',
+        user: { id: user._id.toString(), name: 'Jane', email: user.email, role: Role.ADMIN },
+      });
+    });
+
+    it.each([
+      ['unknown', null],
+      ['deactivated', { status: AccountStatus.DEACTIVATED }],
+    ])('returns the generic 401 for a %s account without counting', async (_l, overrides) => {
+      usersService.findByEmailForLogin.mockResolvedValue(
+        overrides ? account(overrides) : null,
+      );
+
+      const outcome = await statusOf(service.login({ email: 'x@y.z', password }));
+
+      expect(outcome).toEqual({
+        status: HttpStatus.UNAUTHORIZED,
+        body: expect.objectContaining({ message: 'Invalid email or password' }),
+      });
+      expect(usersService.recordFailedLogin).not.toHaveBeenCalled();
+    });
+
+    it('returns 423 while locked without checking the password', async () => {
+      const lockedUntil = new Date(Date.now() + 60_000);
+      usersService.findByEmailForLogin.mockResolvedValue(account({ lockedUntil }));
+
+      const outcome = await statusOf(service.login({ email: 'x@y.z', password }));
+
+      expect(outcome).toEqual({
+        status: HttpStatus.LOCKED,
+        body: expect.objectContaining({ code: 'ACCOUNT_LOCKED' }),
+      });
+      expect(usersService.recordFailedLogin).not.toHaveBeenCalled();
+      expect(usersService.recordSuccessfulLogin).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [false, HttpStatus.UNAUTHORIZED],
+      [true, HttpStatus.LOCKED],
+    ])('a wrong password that locks=%s returns %s', async (locked, status) => {
+      usersService.findByEmailForLogin.mockResolvedValue(account());
+      usersService.recordFailedLogin.mockResolvedValue(
+        locked
+          ? { locked: true, lockedUntil: new Date() }
+          : { locked: false, lockedUntil: null },
+      );
+
+      const outcome = await statusOf(service.login({ email: 'x@y.z', password: 'nope1234' }));
+
+      expect(outcome).toEqual(expect.objectContaining({ status }));
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('reveals a suspension only with correct credentials and does not reset the counter', async () => {
+      usersService.findByEmailForLogin.mockResolvedValue(
+        account({ status: AccountStatus.SUSPENDED }),
+      );
+
+      const outcome = await statusOf(service.login({ email: 'x@y.z', password }));
+
+      expect(outcome).toEqual({
+        status: HttpStatus.FORBIDDEN,
+        body: expect.objectContaining({ code: 'ACCOUNT_SUSPENDED', message: 'Account suspended' }),
+      });
+      expect(usersService.recordSuccessfulLogin).not.toHaveBeenCalled();
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
   });
 });

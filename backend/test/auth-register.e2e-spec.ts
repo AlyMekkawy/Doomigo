@@ -1,16 +1,10 @@
 // Black-box tests for POST /api/auth/register (ACC-01).
 // They talk to the app only over HTTP; the database is a throwaway in-memory MongoDB,
 // never the shared Atlas instance.
-import { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import { getConnectionToken } from '@nestjs/mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Connection } from 'mongoose';
 import request from 'supertest';
-import { App } from 'supertest/types';
 
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
+import { TestApp, createTestApp } from './utils/test-app';
 
 jest.setTimeout(120_000);
 
@@ -24,12 +18,11 @@ const validPayload = () => ({
 });
 
 describe('POST /api/auth/register (e2e)', () => {
-  let app: INestApplication<App>;
-  let mongo: MongoMemoryServer;
+  let testApp: TestApp;
   let connection: Connection;
 
   const register = (body: Record<string, unknown>) =>
-    request(app.getHttpServer()).post(URL).send(body);
+    request(testApp.app.getHttpServer()).post(URL).send(body);
 
   const expectValidationError = (
     res: request.Response,
@@ -44,21 +37,8 @@ describe('POST /api/auth/register (e2e)', () => {
   };
 
   beforeAll(async () => {
-    mongo = await MongoMemoryServer.create();
-    process.env.MONGODB_URI = mongo.getUri('doomigo-test');
-
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleRef.createNestApplication();
-    configureApp(app);
-    await app.init();
-
-    connection = app.get<Connection>(getConnectionToken());
-    await Promise.all(
-      Object.values(connection.models).map((model) => model.syncIndexes()),
-    );
+    testApp = await createTestApp();
+    connection = testApp.connection;
   });
 
   beforeEach(async () => {
@@ -66,8 +46,7 @@ describe('POST /api/auth/register (e2e)', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
-    await mongo?.stop();
+    await testApp?.close();
   });
 
   describe('success', () => {
