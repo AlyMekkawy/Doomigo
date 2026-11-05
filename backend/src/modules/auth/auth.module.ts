@@ -9,6 +9,7 @@ import { AuthSessionsService } from './auth-sessions.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { RolesGuard } from './guards/roles.guard';
 import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
 
 @Module({
@@ -26,8 +27,16 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthSessionsService, JwtAuthGuard],
-  // Other modules import AuthModule to protect routes with JwtAuthGuard.
-  exports: [JwtAuthGuard, AuthSessionsService, JwtModule, UsersModule],
+  providers: [AuthService, AuthSessionsService, JwtAuthGuard, RolesGuard],
+  // Other modules import AuthModule to protect routes (JwtAuthGuard + RolesGuard)
+  // and to delegate credential flows such as admin password resets (AuthService).
+  exports: [
+    AuthService,
+    JwtAuthGuard,
+    RolesGuard,
+    AuthSessionsService,
+    JwtModule,
+    UsersModule,
+  ],
 })
 export class AuthModule {}

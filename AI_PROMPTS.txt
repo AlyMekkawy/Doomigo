@@ -39,3 +39,13 @@ Prompt: Implement the logout functionality. When a user logs out, clear the auth
 
 How the output was used: Generated the auth_sessions schema with hashed rotating refresh tokens, the JWT auth guard enforcing the 30-minute idle timeout, the logout/refresh/me endpoints, cookie helpers, black-box session e2e tests and unit tests; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-07a
+
+Prompt: Implement the endpoint /api/admin/users/:id/reset-password [POST]. An admin can reset a user or moderator password to a temporary password that meets the password rules. At the next login they must set a new password that meets the password rules; if credentials match using the temp password, they are not issued a session until they set a new password. TDD as always. (Follow-up in the same task: replace the /api/auth/refresh endpoint with silent refresh inside the auth guard, without refresh-token rotation.)
+
+How the output was used: Generated the admin reset endpoint with roles guard and audit logging, the temporary-password generator, the password-change token and POST /api/auth/reset-password, the silent-refresh auth guard, black-box e2e tests and unit tests; reviewed and kept.
+================================================

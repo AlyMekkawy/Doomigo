@@ -3,13 +3,12 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
-import { AccountStatus } from './users.enums';
-
 import {
   LOCKOUT_MINUTES,
   MAX_FAILED_LOGINS,
 } from '../../config/business.constants';
 import { User, UserDocument } from './schemas/user.schema';
+import { AccountStatus } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
@@ -21,6 +20,23 @@ export interface AuthUser {
   status: AccountStatus;
   tokenVersion: number;
 }
+
+export interface PasswordChangeUser extends AuthUser {
+  mustChangePassword: boolean;
+  passwordHash: string;
+}
+
+// ACC-07a: roles whose passwords an admin may reset. Admin accounts are excluded.
+export const RESETTABLE_ROLES: Role[] = [
+  Role.TRAVELER,
+  Role.AIRLINE_MODERATOR,
+  Role.HOTEL_MODERATOR,
+];
+
+export type AdminResetResult =
+  | { outcome: 'RESET'; userId: Types.ObjectId; role: Role }
+  | { outcome: 'NOT_FOUND' }
+  | { outcome: 'FORBIDDEN_TARGET' };
 
 export type FailedLoginResult =
   | { locked: true; lockedUntil: Date }
@@ -61,7 +77,7 @@ export class UsersService {
     }
   }
 
-  // ACC-05: the only lookup that loads passwordHash (select: false elsewhere).
+  // ACC-05: loads passwordHash (select: false elsewhere) to verify a login.
   findByEmailForLogin(email: string): Promise<UserDocument | null> {
     return this.userModel
       .findOne({ email: email.trim().toLowerCase() })
@@ -77,6 +93,89 @@ export class UsersService {
       .select({ name: 1, email: 1, role: 1, status: 1, tokenVersion: 1 })
       .lean<AuthUser>()
       .exec();
+  }
+
+  // ACC-07a: loads the hash and reset state to complete a forced password change.
+  findForPasswordChange(id: string): Promise<PasswordChangeUser | null> {
+    if (!isValidObjectId(id)) return Promise.resolve(null);
+    return this.userModel
+      .findById(id)
+      .select('name email role status tokenVersion mustChangePassword +passwordHash')
+      .lean<PasswordChangeUser>()
+      .exec();
+  }
+
+  // ACC-07a: an admin replaces a traveler's or moderator's password with a temporary one.
+  // In one conditional update: new hash, forced change at next login, lockout lifted,
+  // tokenVersion bumped (invalidates every access token and session).
+  async adminResetPassword(
+    id: string,
+    passwordHash: string,
+  ): Promise<AdminResetResult> {
+    if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
+    const target = await this.userModel
+      .findById(id)
+      .select({ role: 1, status: 1 })
+      .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
+      .exec();
+    if (!target || target.status === AccountStatus.DEACTIVATED) {
+      return { outcome: 'NOT_FOUND' };
+    }
+    if (!RESETTABLE_ROLES.includes(target.role)) {
+      return { outcome: 'FORBIDDEN_TARGET' };
+    }
+
+    const result = await this.userModel
+      .updateOne(
+        {
+          _id: target._id,
+          role: { $in: RESETTABLE_ROLES },
+          status: { $ne: AccountStatus.DEACTIVATED },
+        },
+        {
+          $set: {
+            passwordHash,
+            mustChangePassword: true,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1
+      ? { outcome: 'RESET', userId: target._id, role: target.role }
+      : { outcome: 'NOT_FOUND' };
+  }
+
+  // ACC-07a: the user replaces the temporary password. Conditional on the tokenVersion the
+  // change token was issued for, so each token works once even under concurrency.
+  async completePasswordChange(
+    id: string,
+    tokenVersion: number,
+    passwordHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.userModel
+      .updateOne(
+        {
+          _id: id,
+          tokenVersion,
+          mustChangePassword: true,
+          status: AccountStatus.ACTIVE,
+        },
+        {
+          $set: {
+            passwordHash,
+            mustChangePassword: false,
+            passwordChangedAt: now,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1;
   }
 
   // ACC-06: one atomic update, so parallel failures cannot skip or double-apply the lock.

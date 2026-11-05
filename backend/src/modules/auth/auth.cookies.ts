@@ -3,6 +3,8 @@ import type { CookieOptions, Response } from 'express';
 import {
   ACCESS_COOKIE_NAME,
   ACCESS_TOKEN_TTL_MINUTES,
+  PASSWORD_CHANGE_COOKIE_NAME,
+  PASSWORD_CHANGE_TOKEN_TTL_MINUTES,
   REFRESH_COOKIE_NAME,
   SESSION_IDLE_MINUTES,
 } from '../../config/business.constants';
@@ -15,12 +17,21 @@ const ACCESS_COOKIE_BASE: CookieOptions = {
   path: '/',
 };
 
-// The refresh token is only ever sent to the auth endpoints.
+// Sent with every request so the auth guard can silently renew an expired access token.
+// SameSite=Strict keeps it off cross-site requests.
 const REFRESH_COOKIE_BASE: CookieOptions = {
   httpOnly: true,
   secure: true,
   sameSite: 'strict',
-  path: '/api/auth',
+  path: '/',
+};
+
+// ACC-07a: only ever sent to the endpoint that consumes it.
+const PASSWORD_CHANGE_COOKIE_BASE: CookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'strict',
+  path: '/api/auth/reset-password',
 };
 
 export const ACCESS_COOKIE_OPTIONS: CookieOptions = {
@@ -31,6 +42,11 @@ export const ACCESS_COOKIE_OPTIONS: CookieOptions = {
 export const REFRESH_COOKIE_OPTIONS: CookieOptions = {
   ...REFRESH_COOKIE_BASE,
   maxAge: SESSION_IDLE_MINUTES * 60_000,
+};
+
+export const PASSWORD_CHANGE_COOKIE_OPTIONS: CookieOptions = {
+  ...PASSWORD_CHANGE_COOKIE_BASE,
+  maxAge: PASSWORD_CHANGE_TOKEN_TTL_MINUTES * 60_000,
 };
 
 export const setSessionCookies = (
@@ -45,4 +61,12 @@ export const setSessionCookies = (
 export const clearSessionCookies = (res: Response): void => {
   res.clearCookie(ACCESS_COOKIE_NAME, ACCESS_COOKIE_BASE);
   res.clearCookie(REFRESH_COOKIE_NAME, REFRESH_COOKIE_BASE);
+};
+
+export const setPasswordChangeCookie = (res: Response, token: string): void => {
+  res.cookie(PASSWORD_CHANGE_COOKIE_NAME, token, PASSWORD_CHANGE_COOKIE_OPTIONS);
+};
+
+export const clearPasswordChangeCookie = (res: Response): void => {
+  res.clearCookie(PASSWORD_CHANGE_COOKIE_NAME, PASSWORD_CHANGE_COOKIE_BASE);
 };

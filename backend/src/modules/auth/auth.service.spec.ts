@@ -5,6 +5,7 @@ import { compare, hash } from 'bcryptjs';
 import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
+import { PASSWORD_RULE } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
@@ -19,13 +20,16 @@ describe('AuthService', () => {
     recordFailedLogin: jest.fn(),
     recordSuccessfulLogin: jest.fn(),
     findForAuth: jest.fn(),
+    findForPasswordChange: jest.fn(),
+    adminResetPassword: jest.fn(),
+    completePasswordChange: jest.fn(),
   };
-  const jwtService = { signAsync: jest.fn(), verify: jest.fn() };
+  const jwtService = { signAsync: jest.fn(), verify: jest.fn(), verifyAsync: jest.fn() };
   const sessions = {
     create: jest.fn(),
-    rotate: jest.fn(),
     revokeById: jest.fn(),
     revokeByRefreshToken: jest.fn(),
+    revokeAllForUser: jest.fn(),
   };
 
   const dto: RegisterDto = {
@@ -115,6 +119,7 @@ describe('AuthService', () => {
       status: AccountStatus.ACTIVE,
       lockedUntil: null,
       tokenVersion: 2,
+      mustChangePassword: false,
       passwordHash,
       ...overrides,
     });
@@ -148,6 +153,7 @@ describe('AuthService', () => {
         expect.any(Date),
       );
       expect(result).toEqual({
+        kind: 'SESSION',
         tokens: { accessToken: 'jwt', refreshToken: 'refresh-raw' },
         user: { id: user._id.toString(), name: 'Jane', email: user.email, role: Role.ADMIN },
       });
@@ -215,63 +221,136 @@ describe('AuthService', () => {
       expect(usersService.recordSuccessfulLogin).not.toHaveBeenCalled();
       expect(jwtService.signAsync).not.toHaveBeenCalled();
     });
+
+    it('issues only a password-change token for a correct temporary password (ACC-07a)', async () => {
+      const user = account({ mustChangePassword: true });
+      usersService.findByEmailForLogin.mockResolvedValue(user);
+      jwtService.signAsync.mockResolvedValue('change-jwt');
+
+      const result = await service.login({ email: user.email, password });
+
+      expect(result).toEqual({ kind: 'PASSWORD_CHANGE_REQUIRED', changeToken: 'change-jwt' });
+      expect(jwtService.signAsync).toHaveBeenCalledWith(
+        { sub: user._id.toString(), tv: 2 },
+        { audience: 'password-change', expiresIn: 600 },
+      );
+      expect(sessions.create).not.toHaveBeenCalled();
+    });
   });
 
-  describe('refresh', () => {
+  describe('adminResetPassword (ACC-07a)', () => {
     const userId = new Types.ObjectId();
-    const rotated = {
-      sessionId: 'sid-1',
-      userId,
-      tokenVersion: 0,
-      refreshToken: 'new-refresh',
-    };
-    const activeUser = {
+
+    it('stores a hash of a rule-compliant temporary password and logs the user out everywhere', async () => {
+      usersService.adminResetPassword.mockResolvedValue({
+        outcome: 'RESET',
+        userId,
+        role: Role.HOTEL_MODERATOR,
+      });
+
+      const result = await service.adminResetPassword(userId.toString());
+
+      expect(result.temporaryPassword).toMatch(PASSWORD_RULE);
+      const [id, storedHash] = usersService.adminResetPassword.mock.calls[0];
+      expect(id).toBe(userId.toString());
+      expect(storedHash).not.toBe(result.temporaryPassword);
+      await expect(compare(result.temporaryPassword, storedHash)).resolves.toBe(true);
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(userId, expect.any(Date));
+      expect(result).toEqual(
+        expect.objectContaining({ userId, targetRole: Role.HOTEL_MODERATOR }),
+      );
+    });
+
+    it.each([
+      ['NOT_FOUND', HttpStatus.NOT_FOUND],
+      ['FORBIDDEN_TARGET', HttpStatus.FORBIDDEN],
+    ])('maps %s to %s without touching sessions', async (outcome, status) => {
+      usersService.adminResetPassword.mockResolvedValue({ outcome });
+
+      const error = await service.adminResetPassword('x').catch((e) => e);
+
+      expect(error.getStatus()).toBe(status);
+      expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completePasswordReset (ACC-07a)', () => {
+    const userId = new Types.ObjectId();
+    const temporary = 'TempPass2345';
+    let tempHash: string;
+
+    beforeAll(async () => {
+      tempHash = await hash(temporary, 4);
+    });
+
+    const pendingUser = (overrides: Record<string, unknown> = {}) => ({
       _id: userId,
       name: 'Jane',
       email: 'jane@example.com',
       role: Role.TRAVELER,
       status: AccountStatus.ACTIVE,
-      tokenVersion: 0,
-    };
+      tokenVersion: 3,
+      mustChangePassword: true,
+      passwordHash: tempHash,
+      ...overrides,
+    });
 
-    const code = (promise: Promise<unknown>) =>
+    const statusOf = (promise: Promise<unknown>) =>
       promise.then(
-        () => 'resolved',
-        (e: { getResponse: () => { code: string } }) => e.getResponse().code,
+        () => 200,
+        (e: { getStatus: () => number }) => e.getStatus(),
       );
 
-    it('issues a new access token for the rotated session', async () => {
-      sessions.rotate.mockResolvedValue(rotated);
-      usersService.findForAuth.mockResolvedValue(activeUser);
-      jwtService.signAsync.mockResolvedValue('jwt');
+    beforeEach(() => {
+      jwtService.verifyAsync.mockResolvedValue({ sub: userId.toString(), tv: 3 });
+      usersService.findForPasswordChange.mockResolvedValue(pendingUser());
+      usersService.completePasswordChange.mockResolvedValue(true);
+      sessions.create.mockResolvedValue({ sessionId: 'sid-9', refreshToken: 'refresh-raw' });
+      jwtService.signAsync.mockResolvedValue('access-jwt');
+    });
 
-      const result = await service.refresh('old-refresh');
+    it('changes the password once and starts a session on the bumped token version', async () => {
+      const result = await service.completePasswordReset('change-jwt', 'brandnew42');
 
-      expect(result.tokens).toEqual({ accessToken: 'jwt', refreshToken: 'new-refresh' });
-      expect(jwtService.signAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ sub: userId.toString(), sid: 'sid-1', tv: 0 }),
-      );
+      expect(jwtService.verifyAsync).toHaveBeenCalledWith('change-jwt', {
+        audience: 'password-change',
+      });
+      const [id, tv, newHash] = usersService.completePasswordChange.mock.calls[0];
+      expect([id, tv]).toEqual([userId.toString(), 3]);
+      await expect(compare('brandnew42', newHash)).resolves.toBe(true);
+      expect(sessions.create).toHaveBeenCalledWith(userId, 4, expect.any(Date));
+      expect(result.tokens).toEqual({ accessToken: 'access-jwt', refreshToken: 'refresh-raw' });
+    });
+
+    it('rejects a missing or unverifiable change token', async () => {
+      await expect(statusOf(service.completePasswordReset(undefined, 'brandnew42'))).resolves.toBe(401);
+
+      jwtService.verifyAsync.mockRejectedValue(new Error('jwt expired'));
+      await expect(statusOf(service.completePasswordReset('bad', 'brandnew42'))).resolves.toBe(401);
+      expect(usersService.completePasswordChange).not.toHaveBeenCalled();
     });
 
     it.each([
-      ['missing', undefined],
-      ['dead or reused', 'stale'],
-    ])('rejects a %s refresh token with SESSION_EXPIRED', async (_l, token) => {
-      sessions.rotate.mockResolvedValue(null);
-
-      await expect(code(service.refresh(token))).resolves.toBe('SESSION_EXPIRED');
-    });
-
-    it.each([
+      ['no longer pending', { mustChangePassword: false }],
+      ['superseded by a newer reset', { tokenVersion: 4 }],
       ['suspended', { status: AccountStatus.SUSPENDED }],
-      ['token version bumped', { tokenVersion: 1 }],
-    ])('revokes the session when the account is %s', async (_l, change) => {
-      sessions.rotate.mockResolvedValue(rotated);
-      usersService.findForAuth.mockResolvedValue({ ...activeUser, ...change });
+    ])('rejects a token for a user who is %s', async (_l, overrides) => {
+      usersService.findForPasswordChange.mockResolvedValue(pendingUser(overrides));
 
-      await expect(code(service.refresh('old-refresh'))).resolves.toBe('SESSION_EXPIRED');
-      expect(sessions.revokeById).toHaveBeenCalledWith('sid-1', expect.any(Date));
-      expect(jwtService.signAsync).not.toHaveBeenCalled();
+      await expect(statusOf(service.completePasswordReset('change-jwt', 'brandnew42'))).resolves.toBe(401);
+      expect(usersService.completePasswordChange).not.toHaveBeenCalled();
+    });
+
+    it('rejects reusing the temporary password', async () => {
+      await expect(statusOf(service.completePasswordReset('change-jwt', temporary))).resolves.toBe(400);
+      expect(usersService.completePasswordChange).not.toHaveBeenCalled();
+    });
+
+    it('rejects when a concurrent request already used the token', async () => {
+      usersService.completePasswordChange.mockResolvedValue(false);
+
+      await expect(statusOf(service.completePasswordReset('change-jwt', 'brandnew42'))).resolves.toBe(401);
+      expect(sessions.create).not.toHaveBeenCalled();
     });
   });
 

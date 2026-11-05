@@ -137,9 +137,9 @@ Only the owning module's service writes to a collection. Other modules call that
 | `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
-| `tokenVersion` | number | ✓ | 0 | incremented on logout, password change, admin reset, suspension |
+| `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), suspension; **not** on logout (per-device sessions) |
 | `passwordChangedAt` | Date \| null | | null | |
-| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a) |
+| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a); cleared by `POST /api/auth/reset-password` |
 | `lastLoginAt` | Date \| null | | null | |
 | `deactivatedAt` | Date \| null | | null | |
 
@@ -156,9 +156,16 @@ Only the owning module's service writes to a collection. Other modules call that
 **Auth contract**
 - Two httpOnly, `Secure` cookies:
   - `access_token`: JWT with claims `{ sub, role, tv, sid }`, `SameSite=Lax`, `Path=/`, lifetime `ACCESS_TOKEN_TTL_MINUTES`.
-  - `refresh_token`: opaque random token, `SameSite=Strict`, `Path=/api/auth`. Only its SHA-256 hash is stored, in `auth_sessions`. It is rotated on every `POST /api/auth/refresh`; a rotated token no longer works.
-- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`. It then atomically checks that session `sid` is live and slides its `expiresAt` to now + `SESSION_IDLE_MINUTES`. 30 minutes without an authenticated request (or a refresh) expires the session: 401 `SESSION_EXPIRED`, a new login is required.
-- 401 codes: `UNAUTHENTICATED` (no or invalid token), `ACCESS_TOKEN_EXPIRED` (call `/api/auth/refresh`), `SESSION_EXPIRED` (log in again; cookies are cleared).
+  - `refresh_token`: opaque random token, `SameSite=Strict`, `Path=/`, Max-Age `SESSION_IDLE_MINUTES`. Only its SHA-256 hash is stored, in `auth_sessions`. It is **not rotated**: it stays fixed for the session's life and dies on logout, idle expiry or a `tokenVersion` bump.
+- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`. It then atomically checks that session `sid` is live and slides its `expiresAt` to now + `SESSION_IDLE_MINUTES`. 30 minutes without an authenticated request expires the session: 401 `SESSION_EXPIRED`, a new login is required.
+- **Silent refresh** (no separate endpoint): when the access JWT is missing or expired and a `refresh_token` cookie is present, the guard finds the live session by token hash (sliding it), checks the user (ACTIVE, `tokenVersion` equals the session's), signs a new access JWT and re-sets both cookies on the same response. A forged or malformed access JWT never falls back to the refresh cookie. Parallel requests are safe because the refresh token is not rotated.
+- 401 codes: `UNAUTHENTICATED` (no or invalid token), `SESSION_EXPIRED` (log in again; cookies are cleared).
+- **Admin password reset (ACC-07a)**, `POST /api/admin/users/:id/reset-password`, ADMIN only:
+  - Targets TRAVELER and moderators only (an ADMIN target → 403; unknown, malformed or DEACTIVATED → 404).
+  - One conditional update: new hash of a server-generated temporary password (`TEMP_PASSWORD_LENGTH`, meets `PASSWORD_RULE`), `mustChangePassword = true`, lockout cleared, `tokenVersion` incremented. Then every session of the user is revoked.
+  - Response 200 `{ userId, temporaryPassword, mustChangePassword }` with `Cache-Control: no-store`. AuditLog `ADMIN_PASSWORD_RESET` with `metadata.targetRole`; the password is never logged or audited.
+- **Login with `mustChangePassword = true`** (correct credentials, ACTIVE): no session. 403 `PASSWORD_CHANGE_REQUIRED` and a `password_change_token` cookie: a JWT `{ sub, tv }` with `aud: 'password-change'`, `PASSWORD_CHANGE_TOKEN_TTL_MINUTES` (10), httpOnly, Secure, SameSite=Strict, `Path=/api/auth/reset-password`.
+- **`POST /api/auth/reset-password { newPassword }`**: verifies the change token (audience, expiry, `tv === tokenVersion`, `mustChangePassword`). `newPassword` must meet `PASSWORD_RULE` and differ from the temporary password. One conditional update on `{ _id, tokenVersion: tv, mustChangePassword: true }` sets the hash, clears the flag, sets `passwordChangedAt` and increments `tokenVersion`, so each change token works once. It then starts a normal session and clears the change cookie.
 - Login: if `lockedUntil > now`, return 423. A wrong password increments `failedLoginAttempts`; when it reaches `MAX_FAILED_LOGINS`, set `lockedUntil` and reset the counter. On success, reset the counter and set `lastLoginAt`.
 - Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
@@ -175,12 +182,12 @@ One document per logged-in device. A session is **live** when `revokedAt = null`
 |---|---|---|---|---|
 | `userId` | ObjectId(User) | ✓ | | |
 | `refreshTokenHash` | string | ✓ | | SHA-256 hex of the refresh token; the raw token is never stored |
-| `tokenVersion` | number | ✓ | | `User.tokenVersion` at login; a later bump invalidates the session on refresh |
+| `tokenVersion` | number | ✓ | | `User.tokenVersion` at login; a later bump invalidates the session on silent refresh |
 | `lastActivityAt` | Date | ✓ | | |
-| `expiresAt` | Date | ✓ | | `lastActivityAt + SESSION_IDLE_MINUTES`; slid by every authenticated request and refresh |
+| `expiresAt` | Date | ✓ | | `lastActivityAt + SESSION_IDLE_MINUTES`; slid by every authenticated request, including silent refreshes |
 | `revokedAt` | Date \| null | | null | set by logout, together with `expiresAt = now` |
 
-Every check-and-extend (guard `touch`, refresh rotation) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently.
+Every check-and-extend (guard `touch` by session id, silent refresh by token hash) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently. An admin password reset revokes all of a user's sessions.
 
 **Indexes:** `{ refreshTokenHash: 1 }` unique, `{ userId: 1 }`, `{ expiresAt: 1 }` TTL (`expireAfterSeconds: 0`) to delete dead sessions.
 

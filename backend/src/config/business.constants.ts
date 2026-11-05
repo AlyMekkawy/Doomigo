@@ -44,3 +44,9 @@ export const ACCESS_TOKEN_TTL_MINUTES = 15;
 export const SESSION_IDLE_MINUTES = 30;
 export const ACCESS_COOKIE_NAME = 'access_token';
 export const REFRESH_COOKIE_NAME = 'refresh_token';
+
+// ACC-07a: admin password reset. The temporary password is single-purpose: logging in
+// with it yields only a short-lived change token for POST /api/auth/reset-password.
+export const TEMP_PASSWORD_LENGTH = 16;
+export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
+export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';

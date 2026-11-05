@@ -60,23 +60,17 @@ export class AuthSessionsService {
     return result.matchedCount === 1;
   }
 
-  // Atomically swaps the refresh token for a new one and slides the idle deadline.
-  // A revoked, expired, unknown or already-rotated token yields null.
-  async rotate(
+  // Silent refresh: finds the live session for a refresh token and slides its idle
+  // deadline in one atomic update. The token itself is not rotated, so parallel
+  // requests presenting it all succeed. Returns null if revoked, expired or unknown.
+  async touchByRefreshToken(
     refreshToken: string,
     now: Date,
-  ): Promise<(LiveSession & { refreshToken: string }) | null> {
-    const next = newRefreshToken();
+  ): Promise<LiveSession | null> {
     const session = await this.sessionModel
       .findOneAndUpdate(
         { refreshTokenHash: hashToken(refreshToken), ...live(now) },
-        {
-          $set: {
-            refreshTokenHash: hashToken(next),
-            lastActivityAt: now,
-            expiresAt: idleDeadline(now),
-          },
-        },
+        { $set: { lastActivityAt: now, expiresAt: idleDeadline(now) } },
         { returnDocument: 'after' },
       )
       .lean()
@@ -86,7 +80,6 @@ export class AuthSessionsService {
       sessionId: session._id.toString(),
       userId: session.userId,
       tokenVersion: session.tokenVersion,
-      refreshToken: next,
     };
   }
 
@@ -105,6 +98,16 @@ export class AuthSessionsService {
     await this.sessionModel
       .updateOne(
         { _id: sessionId, revokedAt: null },
+        { $set: { revokedAt: now, expiresAt: now } },
+      )
+      .exec();
+  }
+
+  // ACC-07a: an admin password reset logs the user out on every device.
+  async revokeAllForUser(userId: Types.ObjectId, now: Date): Promise<void> {
+    await this.sessionModel
+      .updateMany(
+        { userId, revokedAt: null },
         { $set: { revokedAt: now, expiresAt: now } },
       )
       .exec();

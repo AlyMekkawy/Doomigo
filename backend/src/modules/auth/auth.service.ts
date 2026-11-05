@@ -1,12 +1,15 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
+import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import {
@@ -16,9 +19,18 @@ import {
 import { AccountStatus } from '../users/users.enums';
 import { AuthUser, UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
-import { sessionExpired } from './auth.errors';
+import { passwordChangeExpired } from './auth.errors';
+import {
+  PASSWORD_CHANGE_AUDIENCE,
+  PasswordChangeClaims,
+  signAccessToken,
+  signPasswordChangeToken,
+} from './auth.tokens';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { generateTemporaryPassword } from './temporary-password';
+
+export type { JwtClaims } from './auth.tokens';
 
 export interface RegisteredUser {
   id: string;
@@ -36,16 +48,20 @@ export interface LoggedInUser {
   role: Role;
 }
 
-export interface JwtClaims {
-  sub: string;
-  role: Role;
-  tv: number;
-  sid: string;
-}
-
 export interface SessionTokens {
   accessToken: string;
   refreshToken: string;
+}
+
+// Correct credentials either start a session, or (ACC-07a) only allow a forced password change.
+export type LoginResult =
+  | { kind: 'SESSION'; user: LoggedInUser; tokens: SessionTokens }
+  | { kind: 'PASSWORD_CHANGE_REQUIRED'; changeToken: string };
+
+export interface AdminPasswordReset {
+  userId: Types.ObjectId;
+  targetRole: Role;
+  temporaryPassword: string;
 }
 
 const INVALID_CREDENTIALS = 'Invalid email or password';
@@ -74,6 +90,30 @@ const accountSuspended = () =>
     code: 'ACCOUNT_SUSPENDED',
     message: 'Account suspended',
   });
+
+const userNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'User not found',
+  });
+
+const adminTargetForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'Administrator passwords cannot be reset here',
+  });
+
+const sameAsTemporaryPassword = () => {
+  const message = 'New password must be different from the temporary password';
+  return new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { newPassword: [message] },
+  });
+};
 
 @Injectable()
 export class AuthService {
@@ -107,9 +147,7 @@ export class AuthService {
   }
 
   // ACC-05 login, ACC-06 lockout. Shared by travelers, admins and moderators.
-  async login(
-    dto: LoginDto,
-  ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
+  async login(dto: LoginDto): Promise<LoginResult> {
     const now = new Date();
     const user = await this.usersService.findByEmailForLogin(dto.email);
 
@@ -135,48 +173,69 @@ export class AuthService {
 
     await this.usersService.recordSuccessfulLogin(user._id, now);
 
-    const { sessionId, refreshToken } = await this.sessions.create(
-      user._id,
-      user.tokenVersion,
-      now,
-    );
+    // ACC-07a: a temporary password never yields a session, only a change token.
+    if (user.mustChangePassword) {
+      return {
+        kind: 'PASSWORD_CHANGE_REQUIRED',
+        changeToken: await signPasswordChangeToken(this.jwtService, user),
+      };
+    }
 
-    return {
-      user: toLoggedInUser(user),
-      tokens: {
-        accessToken: await this.signAccessToken(user, sessionId),
-        refreshToken,
-      },
-    };
+    return { kind: 'SESSION', ...(await this.startSession(user, now)) };
   }
 
-  // Exchanges a live refresh token for a new access token and a rotated refresh token.
-  // Also counts as activity, sliding the session's idle deadline.
-  async refresh(
-    refreshToken: string | undefined,
+  // ACC-07a: replaces the temporary password and starts a normal session.
+  async completePasswordReset(
+    changeToken: string | undefined,
+    newPassword: string,
   ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
-    const now = new Date();
-    const session = refreshToken
-      ? await this.sessions.rotate(refreshToken, now)
-      : null;
-    if (!session) throw sessionExpired();
+    const claims = changeToken ? await this.verifyChangeToken(changeToken) : null;
+    if (!claims) throw passwordChangeExpired();
 
-    const user = await this.usersService.findForAuth(session.userId);
+    const user = await this.usersService.findForPasswordChange(claims.sub);
     if (
       !user ||
       user.status !== AccountStatus.ACTIVE ||
-      user.tokenVersion !== session.tokenVersion
+      !user.mustChangePassword ||
+      user.tokenVersion !== claims.tv
     ) {
-      await this.sessions.revokeById(session.sessionId, now);
-      throw sessionExpired();
+      throw passwordChangeExpired();
     }
 
+    if (await compare(newPassword, user.passwordHash)) {
+      throw sameAsTemporaryPassword();
+    }
+
+    const now = new Date();
+    const changed = await this.usersService.completePasswordChange(
+      claims.sub,
+      claims.tv,
+      await hash(newPassword, PASSWORD_HASH_ROUNDS),
+      now,
+    );
+    // Someone else used this token (or a new reset happened) in the meantime.
+    if (!changed) throw passwordChangeExpired();
+
+    return this.startSession({ ...user, tokenVersion: claims.tv + 1 }, now);
+  }
+
+  // ACC-07a: issues a temporary password for a traveler or moderator and logs them
+  // out everywhere. The caller (administration) records the audit entry.
+  async adminResetPassword(targetId: string): Promise<AdminPasswordReset> {
+    const temporaryPassword = generateTemporaryPassword();
+    const result = await this.usersService.adminResetPassword(
+      targetId,
+      await hash(temporaryPassword, PASSWORD_HASH_ROUNDS),
+    );
+
+    if (result.outcome === 'NOT_FOUND') throw userNotFound();
+    if (result.outcome === 'FORBIDDEN_TARGET') throw adminTargetForbidden();
+
+    await this.sessions.revokeAllForUser(result.userId, new Date());
     return {
-      user: toLoggedInUser(user),
-      tokens: {
-        accessToken: await this.signAccessToken(user, session.sessionId),
-        refreshToken: session.refreshToken,
-      },
+      userId: result.userId,
+      targetRole: result.role,
+      temporaryPassword,
     };
   }
 
@@ -196,28 +255,49 @@ export class AuthService {
     }
   }
 
+  private async startSession(
+    user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'tokenVersion'>,
+    now: Date,
+  ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
+    const { sessionId, refreshToken } = await this.sessions.create(
+      user._id,
+      user.tokenVersion,
+      now,
+    );
+    return {
+      user: toLoggedInUser(user),
+      tokens: {
+        accessToken: await signAccessToken(this.jwtService, user, sessionId),
+        refreshToken,
+      },
+    };
+  }
+
+  private async verifyChangeToken(
+    token: string,
+  ): Promise<PasswordChangeClaims | null> {
+    try {
+      const claims = await this.jwtService.verifyAsync<PasswordChangeClaims>(
+        token,
+        { audience: PASSWORD_CHANGE_AUDIENCE },
+      );
+      return typeof claims.sub === 'string' && typeof claims.tv === 'number'
+        ? claims
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   private sessionIdFrom(accessToken: string): string | null {
     try {
-      const claims = this.jwtService.verify<JwtClaims>(accessToken, {
+      const claims = this.jwtService.verify<{ sid?: unknown }>(accessToken, {
         ignoreExpiration: true,
       });
       return typeof claims.sid === 'string' ? claims.sid : null;
     } catch {
       return null;
     }
-  }
-
-  private signAccessToken(
-    user: Pick<AuthUser, '_id' | 'role' | 'tokenVersion'>,
-    sessionId: string,
-  ): Promise<string> {
-    const claims: JwtClaims = {
-      sub: user._id.toString(),
-      role: user.role,
-      tv: user.tokenVersion,
-      sid: sessionId,
-    };
-    return this.jwtService.signAsync(claims);
   }
 }
 

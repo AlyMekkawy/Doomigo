@@ -1,6 +1,9 @@
 import { ConflictException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+
+import { Role } from '../../common/enums/shared.enums';
+import { AccountStatus } from './users.enums';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { User } from './schemas/user.schema';
@@ -12,6 +15,7 @@ describe('UsersService', () => {
     create: jest.fn(),
     findOneAndUpdate: jest.fn(),
     findById: jest.fn(),
+    updateOne: jest.fn(),
   };
   // Mimics a Mongoose query chain ending in exec().
   const query = (value: unknown) => {
@@ -123,6 +127,82 @@ describe('UsersService', () => {
       });
       expect(Array.isArray(update)).toBe(true);
       expect(options).toEqual(expect.objectContaining({ updatePipeline: true }));
+    });
+  });
+
+  describe('adminResetPassword (ACC-07a)', () => {
+    const id = new Types.ObjectId();
+
+    it('resets a traveler or moderator atomically', async () => {
+      userModel.findById.mockReturnValue(query({ _id: id, role: Role.AIRLINE_MODERATOR, status: AccountStatus.ACTIVE }));
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.adminResetPassword(id.toString(), 'new-hash')).resolves.toEqual({
+        outcome: 'RESET',
+        userId: id,
+        role: Role.AIRLINE_MODERATOR,
+      });
+
+      const [filter, update] = userModel.updateOne.mock.calls[0];
+      expect(filter).toEqual({
+        _id: id,
+        role: { $in: [Role.TRAVELER, Role.AIRLINE_MODERATOR, Role.HOTEL_MODERATOR] },
+        status: { $ne: AccountStatus.DEACTIVATED },
+      });
+      expect(update).toEqual({
+        $set: {
+          passwordHash: 'new-hash',
+          mustChangePassword: true,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+        $inc: { tokenVersion: 1 },
+      });
+    });
+
+    it('never resets an admin', async () => {
+      userModel.findById.mockReturnValue(query({ _id: id, role: Role.ADMIN, status: AccountStatus.ACTIVE }));
+
+      await expect(service.adminResetPassword(id.toString(), 'h')).resolves.toEqual({
+        outcome: 'FORBIDDEN_TARGET',
+      });
+      expect(userModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['malformed', 'nope', undefined],
+      ['unknown', new Types.ObjectId().toString(), null],
+      ['deactivated', new Types.ObjectId().toString(), { role: Role.TRAVELER, status: AccountStatus.DEACTIVATED }],
+    ])('reports NOT_FOUND for a %s id', async (_l, targetId, found) => {
+      if (found !== undefined) userModel.findById.mockReturnValue(query(found));
+
+      await expect(service.adminResetPassword(targetId, 'h')).resolves.toEqual({ outcome: 'NOT_FOUND' });
+      expect(userModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completePasswordChange (ACC-07a)', () => {
+    it('only matches the pending reset for the token version, and bumps it', async () => {
+      const id = new Types.ObjectId().toString();
+      const now = new Date();
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.completePasswordChange(id, 3, 'new-hash', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, tokenVersion: 3, mustChangePassword: true, status: AccountStatus.ACTIVE },
+        {
+          $set: { passwordHash: 'new-hash', mustChangePassword: false, passwordChangedAt: now },
+          $inc: { tokenVersion: 1 },
+        },
+      );
+    });
+
+    it('reports false when the token was already used or superseded', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+      await expect(
+        service.completePasswordChange(new Types.ObjectId().toString(), 3, 'h', new Date()),
+      ).resolves.toBe(false);
     });
   });
 });

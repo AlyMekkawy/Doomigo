@@ -1,6 +1,6 @@
-// Black-box tests for sessions: logout, refresh-token rotation, GET /api/auth/me
-// and the 30-minute idle timeout. Requests go over HTTP only; the database is
-// touched solely to arrange fixtures and to simulate the passage of time.
+// Black-box tests for sessions: logout, GET /api/auth/me, silent refresh in the
+// auth guard and the 30-minute idle timeout. Requests go over HTTP only; the
+// database is touched solely to arrange fixtures and to simulate the passage of time.
 import { JwtService } from '@nestjs/jwt';
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
@@ -18,6 +18,7 @@ jest.setTimeout(120_000);
 const EMAIL = 'user@example.com';
 const PASSWORD = 'secret123';
 const IDLE_MS = 30 * 60_000;
+const jwt = new JwtService({ secret: TEST_JWT_SECRET });
 
 describe('Auth sessions (e2e)', () => {
   let testApp: TestApp;
@@ -28,10 +29,6 @@ describe('Auth sessions (e2e)', () => {
   const login = () => http().post('/api/auth/login').send({ email: EMAIL, password: PASSWORD });
   const me = (cookie?: string) => {
     const req = http().get('/api/auth/me');
-    return cookie ? req.set('Cookie', cookie) : req;
-  };
-  const refresh = (cookie?: string) => {
-    const req = http().post('/api/auth/refresh');
     return cookie ? req.set('Cookie', cookie) : req;
   };
   const logout = (cookie?: string) => {
@@ -45,6 +42,27 @@ describe('Auth sessions (e2e)', () => {
     return cookieHeader(res);
   };
 
+  const part = (cookie: string, name: string) =>
+    cookie.split('; ').find((c) => c.startsWith(`${name}=`))!;
+  const valueOf = (cookie: string, name: string) =>
+    part(cookie, name).slice(name.length + 1);
+
+  // Same session, but the access JWT has already expired (as after 15 minutes).
+  const withExpiredAccess = (cookie: string) => {
+    const claims = jwt.decode(valueOf(cookie, 'access_token'));
+    const expired = jwt.sign({
+      sub: claims.sub,
+      role: claims.role,
+      tv: claims.tv,
+      sid: claims.sid,
+      exp: Math.floor(Date.now() / 1000) - 10,
+    });
+    return `access_token=${expired}; ${part(cookie, 'refresh_token')}`;
+  };
+
+  // The browser dropped the access cookie at its Max-Age; only the refresh cookie remains.
+  const refreshOnly = (cookie: string) => part(cookie, 'refresh_token');
+
   const sessions = () => connection.collection('auth_sessions');
 
   const expectCookiesCleared = (res: request.Response) => {
@@ -53,7 +71,7 @@ describe('Auth sessions (e2e)', () => {
     expect(isClearedCookie(access)).toBe(true);
     expect(isClearedCookie(refreshCookie)).toBe(true);
     expect(access).toMatch(/;\s*Path=\/(;|$)/i);
-    expect(refreshCookie).toMatch(/;\s*Path=\/api\/auth/i);
+    expect(refreshCookie).toMatch(/;\s*Path=\/(;|$)/i);
   };
 
   beforeAll(async () => {
@@ -76,7 +94,7 @@ describe('Auth sessions (e2e)', () => {
   });
 
   describe('login cookies', () => {
-    it('sets a short-lived access cookie and a refresh cookie scoped to /api/auth', async () => {
+    it('sets a short-lived access cookie and a strict refresh cookie', async () => {
       const res = await login();
 
       const access = findSetCookie(res, 'access_token');
@@ -90,7 +108,7 @@ describe('Auth sessions (e2e)', () => {
       expect(refreshCookie).toMatch(/;\s*HttpOnly/i);
       expect(refreshCookie).toMatch(/;\s*Secure/i);
       expect(refreshCookie).toMatch(/;\s*SameSite=Strict/i);
-      expect(refreshCookie).toMatch(/;\s*Path=\/api\/auth/i);
+      expect(refreshCookie).toMatch(/;\s*Path=\/(;|$)/i);
       expect(refreshCookie).toMatch(/;\s*Max-Age=1800/i);
 
       const body = JSON.stringify(res.body);
@@ -138,33 +156,97 @@ describe('Auth sessions (e2e)', () => {
       expect(res.status).toBe(401);
     });
 
-    it('rejects an expired access token with ACCESS_TOKEN_EXPIRED', async () => {
-      const cookie = await loggedIn();
-      const token = cookie.split('; ')[0].slice('access_token='.length);
-      const claims = new JwtService({ secret: TEST_JWT_SECRET }).decode(token);
-      const expired = new JwtService({ secret: TEST_JWT_SECRET }).sign({
-        sub: claims.sub,
-        role: claims.role,
-        tv: claims.tv,
-        sid: claims.sid,
-        exp: Math.floor(Date.now() / 1000) - 10,
-      });
-
-      const res = await me(`access_token=${expired}`);
-
-      expect(res.status).toBe(401);
-      expect(res.body.code).toBe('ACCESS_TOKEN_EXPIRED');
-    });
-
     it.each([
       ['the account is suspended', { status: 'SUSPENDED' }],
       ['the token version changes', { tokenVersion: 1 }],
-    ])('rejects the session once %s', async (_label, change) => {
+    ])('rejects the session once %s, on both the access and the refresh path', async (_label, change) => {
       const cookie = await loggedIn();
       await connection.collection('users').updateOne({ _id: userId }, { $set: change });
 
       expect((await me(cookie)).status).toBe(401);
-      expect((await refresh(cookie)).status).toBe(401);
+      expect((await me(withExpiredAccess(cookie))).status).toBe(401);
+    });
+  });
+
+  describe('silent refresh', () => {
+    it('renews an expired access token from a live refresh session', async () => {
+      const cookie = await loggedIn();
+
+      const res = await me(withExpiredAccess(cookie));
+
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(userId.toString());
+
+      const access = findSetCookie(res, 'access_token');
+      expect(access).toMatch(/;\s*HttpOnly/i);
+      expect(access).toMatch(/;\s*Max-Age=900/i);
+      const claims = jwt.verify(cookieValue(access)!);
+      expect(claims).toEqual(expect.objectContaining({ sub: userId.toString(), tv: 0 }));
+
+      // No rotation: the same refresh token, re-set with a fresh 30-minute lifetime.
+      const refreshCookie = findSetCookie(res, 'refresh_token');
+      expect(cookieValue(refreshCookie)).toBe(valueOf(cookie, 'refresh_token'));
+      expect(refreshCookie).toMatch(/;\s*Max-Age=1800/i);
+
+      // The renewed access token works on its own.
+      expect((await me(`access_token=${cookieValue(access)}`)).status).toBe(200);
+    });
+
+    it('renews when the browser has already dropped the access cookie', async () => {
+      const cookie = await loggedIn();
+
+      const res = await me(refreshOnly(cookie));
+
+      expect(res.status).toBe(200);
+      expect(findSetCookie(res, 'access_token')).toBeDefined();
+    });
+
+    it('counts as activity and slides the idle window', async () => {
+      const cookie = await loggedIn();
+      await sessions().updateMany({}, { $set: { expiresAt: new Date(Date.now() + 60_000) } });
+
+      const before = Date.now();
+      expect((await me(withExpiredAccess(cookie))).status).toBe(200);
+      const after = Date.now();
+
+      const [session] = await sessions().find({}).toArray();
+      const expiresAt = (session.expiresAt as Date).getTime();
+      expect(expiresAt).toBeGreaterThanOrEqual(before + IDLE_MS);
+      expect(expiresAt).toBeLessThanOrEqual(after + IDLE_MS);
+    });
+
+    it('serves parallel requests with the same expired access token', async () => {
+      const cookie = withExpiredAccess(await loggedIn());
+
+      const results = await Promise.all(Array.from({ length: 5 }, () => me(cookie)));
+
+      expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    });
+
+    it('requires a new login when the access token expired and there is no refresh cookie', async () => {
+      const cookie = withExpiredAccess(await loggedIn());
+      const accessOnly = part(cookie, 'access_token');
+
+      const res = await me(accessOnly);
+
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('SESSION_EXPIRED');
+    });
+
+    it('does not fall back to the refresh cookie for a forged access token', async () => {
+      const cookie = await loggedIn();
+
+      const res = await me(`access_token=forged.token.value; ${refreshOnly(cookie)}`);
+
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('UNAUTHENTICATED');
+      expect(findSetCookie(res, 'access_token')).toBeUndefined();
+    });
+
+    it('no longer exposes a separate refresh endpoint', async () => {
+      const cookie = await loggedIn();
+      const res = await http().post('/api/auth/refresh').set('Cookie', cookie);
+      expect(res.status).toBe(404);
     });
   });
 
@@ -182,7 +264,10 @@ describe('Auth sessions (e2e)', () => {
 
       // The access JWT itself has not expired; only server-side revocation can reject it.
       expect((await me(cookie)).status).toBe(401);
-      expect((await refresh(cookie)).status).toBe(401);
+
+      const viaRefresh = await me(withExpiredAccess(cookie));
+      expect(viaRefresh.status).toBe(401);
+      expect(viaRefresh.body.code).toBe('SESSION_EXPIRED');
     });
 
     it('is idempotent and works without cookies', async () => {
@@ -198,9 +283,8 @@ describe('Auth sessions (e2e)', () => {
 
     it('revokes the session even when only the refresh cookie is sent', async () => {
       const cookie = await loggedIn();
-      const refreshOnly = cookie.split('; ').find((c) => c.startsWith('refresh_token='))!;
 
-      expect((await logout(refreshOnly)).status).toBe(204);
+      expect((await logout(refreshOnly(cookie))).status).toBe(204);
       expect((await me(cookie)).status).toBe(401);
     });
 
@@ -228,9 +312,10 @@ describe('Auth sessions (e2e)', () => {
       expect(res.body.code).toBe('SESSION_EXPIRED');
       expectCookiesCleared(res);
 
-      const refreshed = await refresh(cookie);
-      expect(refreshed.status).toBe(401);
-      expect(refreshed.body.code).toBe('SESSION_EXPIRED');
+      const viaRefresh = await me(withExpiredAccess(cookie));
+      expect(viaRefresh.status).toBe(401);
+      expect(viaRefresh.body.code).toBe('SESSION_EXPIRED');
+      expectCookiesCleared(viaRefresh);
 
       expect((await me(await loggedIn())).status).toBe(200);
     });
@@ -248,31 +333,6 @@ describe('Auth sessions (e2e)', () => {
       const expiresAt = (session.expiresAt as Date).getTime();
       expect(expiresAt).toBeGreaterThanOrEqual(before + IDLE_MS);
       expect(expiresAt).toBeLessThanOrEqual(after + IDLE_MS);
-    });
-  });
-
-  describe('POST /api/auth/refresh', () => {
-    it('rotates the refresh token and issues a working access token', async () => {
-      const original = await loggedIn();
-
-      const res = await refresh(original);
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual(expect.objectContaining({ id: userId.toString(), role: 'TRAVELER' }));
-
-      const rotated = cookieHeader(res);
-      expect(cookieValue(findSetCookie(res, 'refresh_token'))).not.toBe(
-        original.split('; ').find((c) => c.startsWith('refresh_token='))!.split('=')[1],
-      );
-      expect(findSetCookie(res, 'refresh_token')).toMatch(/;\s*Max-Age=1800/i);
-      expect((await me(rotated)).status).toBe(200);
-
-      // The old refresh token was rotated away and cannot be reused.
-      expect((await refresh(original)).status).toBe(401);
-    });
-
-    it('rejects a missing refresh token', async () => {
-      const res = await refresh();
-      expect(res.status).toBe(401);
     });
   });
 });

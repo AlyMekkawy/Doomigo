@@ -13,6 +13,7 @@ describe('AuthSessionsService', () => {
   const model = {
     create: jest.fn(),
     updateOne: jest.fn(),
+    updateMany: jest.fn(),
     findOneAndUpdate: jest.fn(),
   };
   // Mimics a Mongoose query chain ending in exec().
@@ -77,22 +78,37 @@ describe('AuthSessionsService', () => {
     expect(model.updateOne).not.toHaveBeenCalled();
   });
 
-  it('rotate swaps the stored hash for a new token on a live session only', async () => {
-    const session = { _id: new Types.ObjectId(), userId: new Types.ObjectId(), tokenVersion: 0 };
+  it('touchByRefreshToken slides a live session found by token hash, without rotating', async () => {
+    const session = { _id: new Types.ObjectId(), userId: new Types.ObjectId(), tokenVersion: 2 };
     model.findOneAndUpdate.mockReturnValue(query(session));
 
-    const result = await service.rotate('old-token', now);
+    const result = await service.touchByRefreshToken('raw-token', now);
 
     const [filter, update] = model.findOneAndUpdate.mock.calls[0];
-    expect(filter).toEqual({ refreshTokenHash: sha256('old-token'), ...liveFilter });
-    expect(result!.refreshToken).not.toBe('old-token');
-    expect(update.$set.refreshTokenHash).toBe(sha256(result!.refreshToken));
-    expect(update.$set.expiresAt).toEqual(thirtyMinutesLater);
+    expect(filter).toEqual({ refreshTokenHash: sha256('raw-token'), ...liveFilter });
+    expect(update).toEqual({ $set: { lastActivityAt: now, expiresAt: thirtyMinutesLater } });
+    expect(result).toEqual({
+      sessionId: session._id.toString(),
+      userId: session.userId,
+      tokenVersion: 2,
+    });
   });
 
-  it('rotate returns null for a dead or reused token', async () => {
+  it('touchByRefreshToken returns null for a revoked, expired or unknown token', async () => {
     model.findOneAndUpdate.mockReturnValue(query(null));
-    await expect(service.rotate('stale', now)).resolves.toBeNull();
+    await expect(service.touchByRefreshToken('stale', now)).resolves.toBeNull();
+  });
+
+  it('revokeAllForUser revokes every live session of the user', async () => {
+    const userId = new Types.ObjectId();
+    model.updateMany.mockReturnValue(query({}));
+
+    await service.revokeAllForUser(userId, now);
+
+    expect(model.updateMany).toHaveBeenCalledWith(
+      { userId, revokedAt: null },
+      { $set: { revokedAt: now, expiresAt: now } },
+    );
   });
 
   it('revocation marks the session revoked and expires it for the TTL index', async () => {
