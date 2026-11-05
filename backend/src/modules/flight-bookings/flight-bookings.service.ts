@@ -1,4 +1,114 @@
 import { Injectable } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, QueryFilter, Types } from 'mongoose';
+
+import { BookingStatus } from '../../common/enums/shared.enums';
+import { FlightBooking } from './schemas/flight-booking.schema';
+
+export interface AdminFlightBookingFilter {
+  status?: BookingStatus;
+  createdFrom?: Date; // inclusive
+  createdBefore?: Date; // exclusive
+  take: number; // the newest `take` bookings are returned
+}
+
+// ACC-17: one flight booking as shown in the admin booking list (snapshot data only).
+export interface AdminFlightBookingRow {
+  id: string;
+  userId: string;
+  reference: string | null;
+  airlines: { id: string; name: string }[];
+  travelStart: Date;
+  travelEnd: Date;
+  amount: { totalMinor: number; currency: string };
+  status: BookingStatus;
+  createdAt: Date;
+}
+
+interface StoredAdminFlightBooking {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  bookingReference: string | null;
+  segments: {
+    flightSnapshot: {
+      airlineId: Types.ObjectId;
+      airlineName: string;
+      departureUtc: Date;
+      arrivalUtc: Date;
+    };
+  }[];
+  priceSnapshot: { totalMinor: number; currency: string };
+  status: BookingStatus;
+  createdAt: Date;
+}
+
+const toAdminRow = (row: StoredAdminFlightBooking): AdminFlightBookingRow => {
+  const snapshots = row.segments.map((segment) => segment.flightSnapshot);
+  const airlines = new Map<string, string>();
+  for (const snapshot of snapshots) {
+    airlines.set(snapshot.airlineId.toString(), snapshot.airlineName);
+  }
+  const departures = snapshots.map((s) => s.departureUtc.getTime());
+  const arrivals = snapshots.map((s) => s.arrivalUtc.getTime());
+
+  return {
+    id: row._id.toString(),
+    userId: row.userId.toString(),
+    reference: row.bookingReference ?? null,
+    airlines: [...airlines].map(([id, name]) => ({ id, name })),
+    travelStart: new Date(Math.min(...departures)),
+    travelEnd: new Date(Math.max(...arrivals)),
+    amount: {
+      totalMinor: row.priceSnapshot.totalMinor,
+      currency: row.priceSnapshot.currency,
+    },
+    status: row.status,
+    createdAt: row.createdAt,
+  };
+};
 
 @Injectable()
-export class FlightBookingsService {}
+export class FlightBookingsService {
+  constructor(
+    @InjectModel(FlightBooking.name)
+    private readonly flightBookingModel: Model<FlightBooking>,
+  ) {}
+
+  // ACC-17: read-only admin listing, newest booking first, with the matching total.
+  async listForAdmin(
+    filter: AdminFlightBookingFilter,
+  ): Promise<{ rows: AdminFlightBookingRow[]; total: number }> {
+    const query: QueryFilter<FlightBooking> = {};
+    if (filter.status) query.status = filter.status;
+    if (filter.createdFrom || filter.createdBefore) {
+      query.createdAt = {
+        ...(filter.createdFrom && { $gte: filter.createdFrom }),
+        ...(filter.createdBefore && { $lt: filter.createdBefore }),
+      };
+    }
+
+    const [rows, total] = await Promise.all([
+      this.flightBookingModel
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(filter.take)
+        .select({
+          userId: 1,
+          bookingReference: 1,
+          'segments.flightSnapshot.airlineId': 1,
+          'segments.flightSnapshot.airlineName': 1,
+          'segments.flightSnapshot.departureUtc': 1,
+          'segments.flightSnapshot.arrivalUtc': 1,
+          'priceSnapshot.totalMinor': 1,
+          'priceSnapshot.currency': 1,
+          status: 1,
+          createdAt: 1,
+        })
+        .lean<StoredAdminFlightBooking[]>()
+        .exec(),
+      this.flightBookingModel.countDocuments(query).exec(),
+    ]);
+
+    return { rows: rows.map(toAdminRow), total };
+  }
+}

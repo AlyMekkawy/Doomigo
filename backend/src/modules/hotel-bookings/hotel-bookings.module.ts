@@ -16,6 +16,7 @@ import { Review, ReviewSchema } from './schemas/review.schema';
     ]),
   ],
   controllers: [HotelBookingsController],
-  providers: [HotelBookingsService]
+  providers: [HotelBookingsService],
+  exports: [HotelBookingsService],
 })
 export class HotelBookingsModule {}

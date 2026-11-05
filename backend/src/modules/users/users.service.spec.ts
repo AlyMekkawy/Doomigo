@@ -387,4 +387,25 @@ describe('UsersService', () => {
       expect(pattern.test('aXbbc')).toBe(false);
     });
   });
+
+  describe('findSummariesByIds (ACC-17)', () => {
+    it('looks up each valid id once, any status, and maps id to name and email', async () => {
+      const id = new Types.ObjectId();
+      userModel.find.mockReturnValue(
+        query([{ _id: id, name: 'Gone User', email: 'gone@example.com' }]),
+      );
+
+      const users = await service.findSummariesByIds([id.toString(), id.toString(), 'bad']);
+
+      expect(userModel.find).toHaveBeenCalledWith({ _id: { $in: [id.toString()] } });
+      expect(users).toEqual(
+        new Map([[id.toString(), { name: 'Gone User', email: 'gone@example.com' }]]),
+      );
+    });
+
+    it('skips the query when there is no valid id', async () => {
+      await expect(service.findSummariesByIds([])).resolves.toEqual(new Map());
+      expect(userModel.find).not.toHaveBeenCalled();
+    });
+  });
 });

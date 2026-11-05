@@ -52,3 +52,9 @@ export enum AuditAction {
   REFUND_ISSUED = 'REFUND_ISSUED',
   LATE_PAYMENT_AUTO_REFUND = 'LATE_PAYMENT_AUTO_REFUND',
 }
+
+// ACC-17: booking types shown in the admin booking list.
+export enum AdminBookingType {
+  FLIGHT = 'FLIGHT',
+  HOTEL = 'HOTEL',
+}

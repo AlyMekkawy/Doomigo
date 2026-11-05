@@ -1,7 +1,11 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
+import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
+import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
+import { HotelsModule } from '../hotels/hotels.module';
 import { AdminAccountsController } from './admin-accounts.controller';
+import { AdminBookingsController } from './admin-bookings.controller';
 import { AdministrationController } from './administration.controller';
 import { AdministrationService } from './administration.service';
 import { AuditService } from './audit.service';
@@ -14,12 +18,19 @@ import {
 @Module({
   imports: [
     AuthModule,
+    FlightBookingsModule,
+    HotelBookingsModule,
+    HotelsModule,
     MongooseModule.forFeature([
       { name: ContentReport.name, schema: ContentReportSchema },
       { name: AuditLog.name, schema: AuditLogSchema },
     ]),
   ],
-  controllers: [AdministrationController, AdminAccountsController],
+  controllers: [
+    AdministrationController,
+    AdminAccountsController,
+    AdminBookingsController,
+  ],
   providers: [AdministrationService, AuditService],
   exports: [AuditService],
 })
