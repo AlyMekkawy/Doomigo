@@ -69,3 +69,13 @@ Prompt: Create TDD tests and implement PATCH /api/users/me so any logged-in user
 
 How the output was used: Generated the profile-update DTO, guarded users endpoint, atomic UsersService update, schema validation, Swagger documentation, and unit/e2e test coverage; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-14
+
+Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a paginated list of all accounts (name, email, role, status, registration date) and to search by name or email and filter by role and status.
+
+How the output was used: Generated GET /api/admin/users, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
+================================================

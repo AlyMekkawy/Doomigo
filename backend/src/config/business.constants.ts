@@ -50,3 +50,10 @@ export const REFRESH_COOKIE_NAME = 'refresh_token';
 export const TEMP_PASSWORD_LENGTH = 16;
 export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
 export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
+
+// Pagination for every list endpoint (SCHEMA.md §10.4).
+export const DEFAULT_PAGE_LIMIT = 20;
+export const MAX_PAGE_LIMIT = 100;
+
+// ACC-14: longest accepted search term for the admin account list.
+export const MAX_ACCOUNT_SEARCH_LENGTH = 100;
