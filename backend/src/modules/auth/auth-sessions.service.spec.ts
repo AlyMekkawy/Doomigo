@@ -121,4 +121,22 @@ describe('AuthSessionsService', () => {
       { $set: { revokedAt: now, expiresAt: now } },
     );
   });
+
+  it('rebindAfterPasswordChange ends other sessions and moves this one to the new token version', async () => {
+    const userId = new Types.ObjectId();
+    const keep = new Types.ObjectId();
+    model.updateMany.mockReturnValue(query({}));
+    model.updateOne.mockReturnValue(query({}));
+
+    await service.rebindAfterPasswordChange(userId, keep.toString(), 7, now);
+
+    expect(model.updateMany).toHaveBeenCalledWith(
+      { userId, _id: { $ne: keep }, revokedAt: null },
+      { $set: { revokedAt: now, expiresAt: now } },
+    );
+    expect(model.updateOne).toHaveBeenCalledWith(
+      { _id: keep, userId },
+      { $set: { tokenVersion: 7 } },
+    );
+  });
 });

@@ -205,4 +205,29 @@ describe('UsersService', () => {
       ).resolves.toBe(false);
     });
   });
+
+  describe('changePassword (ACC-08)', () => {
+    it('is conditional on the token version and resets the failure counter', async () => {
+      const id = new Types.ObjectId().toString();
+      const now = new Date();
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.changePassword(id, 2, 'new-hash', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, tokenVersion: 2, status: AccountStatus.ACTIVE },
+        {
+          $set: { passwordHash: 'new-hash', passwordChangedAt: now, failedLoginAttempts: 0 },
+          $inc: { tokenVersion: 1 },
+        },
+      );
+    });
+
+    it('reports false when the account moved on concurrently', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+      await expect(
+        service.changePassword(new Types.ObjectId().toString(), 2, 'h', new Date()),
+      ).resolves.toBe(false);
+    });
+  });
 });

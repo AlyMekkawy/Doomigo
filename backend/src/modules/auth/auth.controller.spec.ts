@@ -1,3 +1,9 @@
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -17,6 +23,7 @@ describe('AuthController', () => {
     register: jest.fn(),
     login: jest.fn(),
     completePasswordReset: jest.fn(),
+    changePassword: jest.fn(),
     logout: jest.fn(),
   };
   const usersService = { findForAuth: jest.fn() };
@@ -168,5 +175,42 @@ describe('AuthController', () => {
     await expect(
       controller.me({ id: id.toString(), role: 'ADMIN' as never, sessionId: 's' }),
     ).resolves.toEqual({ id: id.toString(), name: 'Jane', email: 'jane@example.com', role: 'ADMIN' });
+  });
+
+  describe('changePassword (ACC-08)', () => {
+    const current = { id: '1', role: 'TRAVELER' as never, sessionId: 'sid-1' };
+    const dto = { currentPassword: 'secret123', newPassword: 'brandnew42' };
+
+    it('sets only the new access cookie on success', async () => {
+      authService.changePassword.mockResolvedValue({ accessToken: 'new-access' });
+      const res = response();
+
+      await controller.changePassword(dto, current, res as never);
+
+      expect(authService.changePassword).toHaveBeenCalledWith(current, dto);
+      expect(res.cookie).toHaveBeenCalledTimes(1);
+      expect(res.cookie).toHaveBeenCalledWith('access_token', 'new-access', ACCESS_COOKIE_OPTIONS);
+      expect(res.clearCookie).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a lock', new HttpException('locked', HttpStatus.LOCKED)],
+      ['a lost session', new UnauthorizedException()],
+    ])('clears the session cookies on %s', async (_l, error) => {
+      authService.changePassword.mockRejectedValue(error);
+      const res = response();
+
+      await expect(controller.changePassword(dto, current, res as never)).rejects.toBe(error);
+      expectCleared(res);
+    });
+
+    it('keeps the session on a field error', async () => {
+      const error = new BadRequestException();
+      authService.changePassword.mockRejectedValue(error);
+      const res = response();
+
+      await expect(controller.changePassword(dto, current, res as never)).rejects.toBe(error);
+      expect(res.clearCookie).not.toHaveBeenCalled();
+    });
   });
 });

@@ -57,6 +57,11 @@ export const setSessionCookies = (
   res.cookie(REFRESH_COOKIE_NAME, tokens.refreshToken, REFRESH_COOKIE_OPTIONS);
 };
 
+// Replaces only the access token, e.g. after a password change on the current session.
+export const setAccessCookie = (res: Response, accessToken: string): void => {
+  res.cookie(ACCESS_COOKIE_NAME, accessToken, ACCESS_COOKIE_OPTIONS);
+};
+
 // Must use the same name, path and flags as when set, or browsers keep the cookie.
 export const clearSessionCookies = (res: Response): void => {
   res.clearCookie(ACCESS_COOKIE_NAME, ACCESS_COOKIE_BASE);

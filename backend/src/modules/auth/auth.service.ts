@@ -19,15 +19,17 @@ import {
 import { AccountStatus } from '../users/users.enums';
 import { AuthUser, UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
-import { passwordChangeExpired } from './auth.errors';
+import { passwordChangeExpired, sessionExpired } from './auth.errors';
 import {
   PASSWORD_CHANGE_AUDIENCE,
   PasswordChangeClaims,
   signAccessToken,
   signPasswordChangeToken,
 } from './auth.tokens';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import type { AuthenticatedUser } from './guards/jwt-auth.guard';
 import { generateTemporaryPassword } from './temporary-password';
 
 export type { JwtClaims } from './auth.tokens';
@@ -105,15 +107,20 @@ const adminTargetForbidden = () =>
     message: 'Administrator passwords cannot be reset here',
   });
 
-const sameAsTemporaryPassword = () => {
-  const message = 'New password must be different from the temporary password';
-  return new BadRequestException({
+// Same shape as DTO validation errors, so the frontend shows it inline on the field.
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
     statusCode: HttpStatus.BAD_REQUEST,
     code: 'VALIDATION_FAILED',
     message: 'Validation failed',
-    details: { newPassword: [message] },
+    details: { [field]: [message] },
   });
-};
+
+const sameAsTemporaryPassword = () =>
+  fieldError(
+    'newPassword',
+    'New password must be different from the temporary password',
+  );
 
 @Injectable()
 export class AuthService {
@@ -217,6 +224,63 @@ export class AuthService {
     if (!changed) throw passwordChangeExpired();
 
     return this.startSession({ ...user, tokenVersion: claims.tv + 1 }, now);
+  }
+
+  // ACC-08: a logged-in user changes their password after re-entering the current one.
+  // Wrong current passwords share the ACC-06 lockout counter with login; the lock logs
+  // the user out everywhere. On success the current session continues on the new
+  // tokenVersion and every other session ends. Returns the new access token.
+  async changePassword(
+    current: AuthenticatedUser,
+    dto: ChangePasswordDto,
+  ): Promise<{ accessToken: string }> {
+    const now = new Date();
+    const user = await this.usersService.findForPasswordChange(current.id);
+    if (!user || user.status !== AccountStatus.ACTIVE) throw sessionExpired();
+
+    if (user.lockedUntil && user.lockedUntil > now) {
+      throw accountLocked(user.lockedUntil);
+    }
+
+    if (!(await compare(dto.currentPassword, user.passwordHash))) {
+      const result = await this.usersService.recordFailedLogin(user._id, now);
+      if (result.locked) {
+        await this.sessions.revokeAllForUser(user._id, now);
+        throw accountLocked(result.lockedUntil);
+      }
+      throw fieldError('currentPassword', 'Current password is incorrect');
+    }
+
+    if (await compare(dto.newPassword, user.passwordHash)) {
+      throw fieldError(
+        'newPassword',
+        'New password must be different from the current password',
+      );
+    }
+
+    const changed = await this.usersService.changePassword(
+      current.id,
+      user.tokenVersion,
+      await hash(dto.newPassword, PASSWORD_HASH_ROUNDS),
+      now,
+    );
+    // A concurrent change or admin reset already moved the account on.
+    if (!changed) throw sessionExpired();
+
+    const tokenVersion = user.tokenVersion + 1;
+    await this.sessions.rebindAfterPasswordChange(
+      user._id,
+      current.sessionId,
+      tokenVersion,
+      now,
+    );
+    return {
+      accessToken: await signAccessToken(
+        this.jwtService,
+        { ...user, tokenVersion },
+        current.sessionId,
+      ),
+    };
   }
 
   // ACC-07a: issues a temporary password for a traveler or moderator and logs them

@@ -23,6 +23,7 @@ describe('AuthService', () => {
     findForPasswordChange: jest.fn(),
     adminResetPassword: jest.fn(),
     completePasswordChange: jest.fn(),
+    changePassword: jest.fn(),
   };
   const jwtService = { signAsync: jest.fn(), verify: jest.fn(), verifyAsync: jest.fn() };
   const sessions = {
@@ -30,6 +31,7 @@ describe('AuthService', () => {
     revokeById: jest.fn(),
     revokeByRefreshToken: jest.fn(),
     revokeAllForUser: jest.fn(),
+    rebindAfterPasswordChange: jest.fn(),
   };
 
   const dto: RegisterDto = {
@@ -374,6 +376,147 @@ describe('AuthService', () => {
       await expect(service.logout(undefined, 'forged')).resolves.toBeUndefined();
       expect(sessions.revokeById).not.toHaveBeenCalled();
       expect(sessions.revokeByRefreshToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('changePassword (ACC-08)', () => {
+    const userId = new Types.ObjectId();
+    const current = { id: userId.toString(), role: Role.TRAVELER, sessionId: 'sid-1' };
+    const currentPassword = 'secret123';
+    let currentHash: string;
+
+    beforeAll(async () => {
+      currentHash = await hash(currentPassword, 4);
+    });
+
+    const account = (overrides: Record<string, unknown> = {}) => ({
+      _id: userId,
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: Role.TRAVELER,
+      status: AccountStatus.ACTIVE,
+      tokenVersion: 5,
+      mustChangePassword: false,
+      lockedUntil: null,
+      passwordHash: currentHash,
+      ...overrides,
+    });
+
+    const outcome = (promise: Promise<unknown>) =>
+      promise.then(
+        () => ({ status: 204 }),
+        (e: { getStatus: () => number; getResponse: () => { code?: string; details?: object } }) => ({
+          status: e.getStatus(),
+          code: e.getResponse().code,
+          details: e.getResponse().details,
+        }),
+      );
+
+    beforeEach(() => {
+      usersService.findForPasswordChange.mockResolvedValue(account());
+      usersService.changePassword.mockResolvedValue(true);
+      jwtService.signAsync.mockResolvedValue('new-access');
+    });
+
+    it('stores the new hash, keeps this session on the new token version and ends the others', async () => {
+      const result = await service.changePassword(current, {
+        currentPassword,
+        newPassword: 'brandnew42',
+      });
+
+      const [id, tv, newHash] = usersService.changePassword.mock.calls[0];
+      expect([id, tv]).toEqual([userId.toString(), 5]);
+      await expect(compare('brandnew42', newHash)).resolves.toBe(true);
+      expect(sessions.rebindAfterPasswordChange).toHaveBeenCalledWith(
+        userId,
+        'sid-1',
+        6,
+        expect.any(Date),
+      );
+      expect(jwtService.signAsync).toHaveBeenCalledWith({
+        sub: userId.toString(),
+        role: Role.TRAVELER,
+        tv: 6,
+        sid: 'sid-1',
+      });
+      expect(result).toEqual({ accessToken: 'new-access' });
+    });
+
+    it('reports an incorrect current password as a field error and counts it', async () => {
+      usersService.recordFailedLogin.mockResolvedValue({ locked: false, lockedUntil: null });
+
+      const res = await outcome(
+        service.changePassword(current, { currentPassword: 'wrong-pass1', newPassword: 'brandnew42' }),
+      );
+
+      expect(res).toEqual({
+        status: 400,
+        code: 'VALIDATION_FAILED',
+        details: { currentPassword: ['Current password is incorrect'] },
+      });
+      expect(usersService.recordFailedLogin).toHaveBeenCalledWith(userId, expect.any(Date));
+      expect(usersService.changePassword).not.toHaveBeenCalled();
+      expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+    });
+
+    it('locks and logs out everywhere on the failure that reaches the limit', async () => {
+      usersService.recordFailedLogin.mockResolvedValue({ locked: true, lockedUntil: new Date() });
+
+      const res = await outcome(
+        service.changePassword(current, { currentPassword: 'wrong-pass1', newPassword: 'brandnew42' }),
+      );
+
+      expect(res).toEqual(expect.objectContaining({ status: 423, code: 'ACCOUNT_LOCKED' }));
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(userId, expect.any(Date));
+    });
+
+    it('refuses while the account is locked, without checking the password', async () => {
+      usersService.findForPasswordChange.mockResolvedValue(
+        account({ lockedUntil: new Date(Date.now() + 60_000) }),
+      );
+
+      const res = await outcome(
+        service.changePassword(current, { currentPassword, newPassword: 'brandnew42' }),
+      );
+
+      expect(res.status).toBe(423);
+      expect(usersService.recordFailedLogin).not.toHaveBeenCalled();
+      expect(usersService.changePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects reusing the current password', async () => {
+      const res = await outcome(
+        service.changePassword(current, { currentPassword, newPassword: currentPassword }),
+      );
+
+      expect(res).toEqual(
+        expect.objectContaining({ status: 400, details: { newPassword: [expect.any(String)] } }),
+      );
+      expect(usersService.changePassword).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing', null],
+      ['suspended', { status: AccountStatus.SUSPENDED }],
+    ])('ends the session when the account is %s', async (_l, overrides) => {
+      usersService.findForPasswordChange.mockResolvedValue(overrides ? account(overrides) : null);
+
+      const res = await outcome(
+        service.changePassword(current, { currentPassword, newPassword: 'brandnew42' }),
+      );
+
+      expect(res).toEqual(expect.objectContaining({ status: 401, code: 'SESSION_EXPIRED' }));
+    });
+
+    it('ends the session when a concurrent change won', async () => {
+      usersService.changePassword.mockResolvedValue(false);
+
+      const res = await outcome(
+        service.changePassword(current, { currentPassword, newPassword: 'brandnew42' }),
+      );
+
+      expect(res.status).toBe(401);
+      expect(sessions.rebindAfterPasswordChange).not.toHaveBeenCalled();
     });
   });
 });

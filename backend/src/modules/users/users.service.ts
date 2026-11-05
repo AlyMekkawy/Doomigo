@@ -24,6 +24,7 @@ export interface AuthUser {
 export interface PasswordChangeUser extends AuthUser {
   mustChangePassword: boolean;
   passwordHash: string;
+  lockedUntil: Date | null;
 }
 
 // ACC-07a: roles whose passwords an admin may reset. Admin accounts are excluded.
@@ -95,12 +96,14 @@ export class UsersService {
       .exec();
   }
 
-  // ACC-07a: loads the hash and reset state to complete a forced password change.
+  // ACC-07a / ACC-08: loads the hash, reset and lockout state for a password change.
   findForPasswordChange(id: string): Promise<PasswordChangeUser | null> {
     if (!isValidObjectId(id)) return Promise.resolve(null);
     return this.userModel
       .findById(id)
-      .select('name email role status tokenVersion mustChangePassword +passwordHash')
+      .select(
+        'name email role status tokenVersion mustChangePassword lockedUntil +passwordHash',
+      )
       .lean<PasswordChangeUser>()
       .exec();
   }
@@ -234,5 +237,31 @@ export class UsersService {
         },
       )
       .exec();
+  }
+
+  // ACC-08: a logged-in user replaces their password after re-authenticating.
+  // Conditional on the tokenVersion read before the check, so a concurrent change or
+  // admin reset wins; resets the failed-login counter (correct password was given).
+  async changePassword(
+    id: string,
+    tokenVersion: number,
+    passwordHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.userModel
+      .updateOne(
+        { _id: id, tokenVersion, status: AccountStatus.ACTIVE },
+        {
+          $set: {
+            passwordHash,
+            passwordChangedAt: now,
+            failedLoginAttempts: 0,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1;
   }
 }

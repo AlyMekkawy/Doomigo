@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Req,
   Res,
@@ -33,6 +34,7 @@ import { UsersService } from '../users/users.service';
 import {
   clearPasswordChangeCookie,
   clearSessionCookies,
+  setAccessCookie,
   setPasswordChangeCookie,
   setSessionCookies,
 } from './auth.cookies';
@@ -42,6 +44,7 @@ import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import type { AuthenticatedUser } from './guards/jwt-auth.guard';
 
@@ -137,6 +140,45 @@ export class AuthController {
     clearPasswordChangeCookie(res);
     setSessionCookies(res, tokens);
     return user;
+  }
+
+  @Patch('change-password')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Change your password after re-entering the current one (ACC-08)' })
+  @ApiNoContentResponse({
+    description:
+      'Password changed. A new access cookie is set; this session continues and every other session is logged out.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.currentPassword (incorrect or missing) or details.newPassword (breaks the rules, missing or equal to the current password).',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid session.',
+  })
+  @ApiResponse({
+    status: HttpStatus.LOCKED,
+    description:
+      'ACCOUNT_LOCKED: the account is locked, or this was the 5th consecutive wrong password (shared with login); every session is logged out.',
+  })
+  async changePassword(
+    @Body() dto: ChangePasswordDto,
+    @CurrentUser() current: AuthenticatedUser,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    try {
+      const { accessToken } = await this.authService.changePassword(current, dto);
+      setAccessCookie(res, accessToken);
+    } catch (error) {
+      // A lock or a lost session ends this session too; field errors keep it.
+      const status = (error as { getStatus?: () => number }).getStatus?.();
+      if (status === HttpStatus.LOCKED || status === HttpStatus.UNAUTHORIZED) {
+        clearSessionCookies(res);
+      }
+      throw error;
+    }
   }
 
   @Post('logout')

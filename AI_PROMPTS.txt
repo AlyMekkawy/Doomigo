@@ -49,3 +49,13 @@ Prompt: Implement the endpoint /api/admin/users/:id/reset-password [POST]. An ad
 
 How the output was used: Generated the admin reset endpoint with roles guard and audit logging, the temporary-password generator, the password-change token and POST /api/auth/reset-password, the silent-refresh auth guard, black-box e2e tests and unit tests; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-08
+
+Prompt: Implement endpoint PATCH /api/auth/change-password. Requirements: user is logged in; user enters their current password (re-auth); user enters a new one that meets the password criteria.
+
+How the output was used: Generated the change-password endpoint (re-authentication sharing the ACC-06 lockout counter, keep-current/end-other sessions), black-box e2e tests and unit tests; reviewed and kept.
+================================================

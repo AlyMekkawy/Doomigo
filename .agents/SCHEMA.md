@@ -160,6 +160,11 @@ Only the owning module's service writes to a collection. Other modules call that
 - The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`. It then atomically checks that session `sid` is live and slides its `expiresAt` to now + `SESSION_IDLE_MINUTES`. 30 minutes without an authenticated request expires the session: 401 `SESSION_EXPIRED`, a new login is required.
 - **Silent refresh** (no separate endpoint): when the access JWT is missing or expired and a `refresh_token` cookie is present, the guard finds the live session by token hash (sliding it), checks the user (ACTIVE, `tokenVersion` equals the session's), signs a new access JWT and re-sets both cookies on the same response. A forged or malformed access JWT never falls back to the refresh cookie. Parallel requests are safe because the refresh token is not rotated.
 - 401 codes: `UNAUTHENTICATED` (no or invalid token), `SESSION_EXPIRED` (log in again; cookies are cleared).
+- **Change password (ACC-08)**, `PATCH /api/auth/change-password { currentPassword, newPassword }`, any logged-in user:
+  - Account locked (`lockedUntil > now`) → 423 without checking the password.
+  - Wrong `currentPassword` → counts as a failed login on the **same** ACC-06 counter as login. Below the limit: 400 `details.currentPassword`. On the `MAX_FAILED_LOGINS`-th consecutive failure: the account is locked, every session is revoked, cookies are cleared, 423.
+  - `newPassword` must meet `PASSWORD_RULE` and differ from the current password (400 `details.newPassword`).
+  - Success: one conditional update on `{ _id, tokenVersion, status: ACTIVE }` sets the hash and `passwordChangedAt`, resets `failedLoginAttempts` and increments `tokenVersion`. The **current** session is moved to the new `tokenVersion` and gets a new access cookie; every **other** session is revoked. 204.
 - **Admin password reset (ACC-07a)**, `POST /api/admin/users/:id/reset-password`, ADMIN only:
   - Targets TRAVELER and moderators only (an ADMIN target → 403; unknown, malformed or DEACTIVATED → 404).
   - One conditional update: new hash of a server-generated temporary password (`TEMP_PASSWORD_LENGTH`, meets `PASSWORD_RULE`), `mustChangePassword = true`, lockout cleared, `tokenVersion` incremented. Then every session of the user is revoked.

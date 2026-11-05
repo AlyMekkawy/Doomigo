@@ -112,4 +112,25 @@ export class AuthSessionsService {
       )
       .exec();
   }
+
+  // ACC-08: after a password change, keep the current session (moved to the new
+  // tokenVersion so silent refresh keeps working) and log out every other device.
+  async rebindAfterPasswordChange(
+    userId: Types.ObjectId | string,
+    keepSessionId: string,
+    tokenVersion: number,
+    now: Date,
+  ): Promise<void> {
+    const owner = new Types.ObjectId(userId);
+    const keep = new Types.ObjectId(keepSessionId);
+    await this.sessionModel
+      .updateMany(
+        { userId: owner, _id: { $ne: keep }, revokedAt: null },
+        { $set: { revokedAt: now, expiresAt: now } },
+      )
+      .exec();
+    await this.sessionModel
+      .updateOne({ _id: keep, userId: owner }, { $set: { tokenVersion } })
+      .exec();
+  }
 }
