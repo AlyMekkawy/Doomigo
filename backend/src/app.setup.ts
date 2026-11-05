@@ -4,6 +4,7 @@ import {
   ValidationError,
   ValidationPipe,
 } from '@nestjs/common';
+import cookieParser from 'cookie-parser';
 
 export type FieldErrors = Record<string, string[]>;
 
@@ -45,5 +46,7 @@ export const createValidationPipe = (): ValidationPipe =>
 // Shared by main.ts and the e2e tests so both run the same HTTP configuration.
 export const configureApp = (app: INestApplication): void => {
   app.setGlobalPrefix('api');
+  // Session tokens arrive only as httpOnly cookies.
+  app.use(cookieParser());
   app.useGlobalPipes(createValidationPipe());
 };

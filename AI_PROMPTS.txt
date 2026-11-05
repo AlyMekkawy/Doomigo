@@ -29,3 +29,13 @@ Prompt: Implement the login endpoint /api/auth/login used by registered users, a
 
 How the output was used: Generated the black-box login e2e tests and shared test helper, LoginDto, AuthService.login, the atomic failed-login lockout in UsersService, JWT cookie issuing and the related unit tests; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-06, ACC-19
+
+Prompt: Implement the logout functionality. When a user logs out, clear the authentication cookie and revoke the refresh token stored in the server. A session expires if no authenticated request happens in 30 minutes, at which point a new login is required.
+
+How the output was used: Generated the auth_sessions schema with hashed rotating refresh tokens, the JWT auth guard enforcing the 30-minute idle timeout, the logout/refresh/me endpoints, cookie helpers, black-box session e2e tests and unit tests; reviewed and kept.
+================================================

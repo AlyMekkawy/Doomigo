@@ -82,7 +82,8 @@ Refund rule:
 | `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
 | `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
 | `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
-| `JWT_TTL_MINUTES` | 60 | [VERIFY-7] |
+| `ACCESS_TOKEN_TTL_MINUTES` | 15 | VERIFY-7 resolved |
+| `SESSION_IDLE_MINUTES` | 30 | session expires after 30 min without an authenticated request (VERIFY-7 resolved) |
 | `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
@@ -97,11 +98,11 @@ Refund rule:
 
 ---
 
-## 1. Module → collection ownership (24 collections)
+## 1. Module → collection ownership (25 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
-| `auth` | — | uses `UsersService`; defines no model |
+| `auth` | `auth_sessions` | uses `UsersService` for accounts; owns sessions and refresh tokens (§2.1a) |
 | `users` | `users` | |
 | `administration` | `content_reports`, `audit_logs` | `AuditService` is exported for every module |
 | `notifications` | `notifications` | `NotificationsService` is exported |
@@ -116,7 +117,7 @@ Refund rule:
 
 Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
 
-**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs), AuthSession (replaced by `User.tokenVersion` — see [VERIFY-7]: if the workbook requires an idle timeout or per-device logout, add an `auth_sessions` collection with a TTL index).
+**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
 
 ---
 
@@ -153,16 +154,35 @@ Only the owning module's service writes to a collection. Other modules call that
 - `DEACTIVATED` (ACC-12) is a soft delete. Set `deactivatedAt`, increment `tokenVersion`, and keep the email reserved. **[VERIFY-13]**: whether the email can be reused.
 
 **Auth contract**
-- JWT in an httpOnly, `Secure`, `SameSite=Lax` cookie with claims `{ sub, role, tv }`.
-- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`.
+- Two httpOnly, `Secure` cookies:
+  - `access_token`: JWT with claims `{ sub, role, tv, sid }`, `SameSite=Lax`, `Path=/`, lifetime `ACCESS_TOKEN_TTL_MINUTES`.
+  - `refresh_token`: opaque random token, `SameSite=Strict`, `Path=/api/auth`. Only its SHA-256 hash is stored, in `auth_sessions`. It is rotated on every `POST /api/auth/refresh`; a rotated token no longer works.
+- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`. It then atomically checks that session `sid` is live and slides its `expiresAt` to now + `SESSION_IDLE_MINUTES`. 30 minutes without an authenticated request (or a refresh) expires the session: 401 `SESSION_EXPIRED`, a new login is required.
+- 401 codes: `UNAUTHENTICATED` (no or invalid token), `ACCESS_TOKEN_EXPIRED` (call `/api/auth/refresh`), `SESSION_EXPIRED` (log in again; cookies are cleared).
 - Login: if `lockedUntil > now`, return 423. A wrong password increments `failedLoginAttempts`; when it reaches `MAX_FAILED_LOGINS`, set `lockedUntil` and reset the counter. On success, reset the counter and set `lastLoginAt`.
-- Logout: clear the cookie and increment `tokenVersion`. This logs out all devices, which is accepted behaviour.
+- Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
 
 **Indexes**
 - `{ email: 1 }` unique
 - `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
 - `{ 'moderatorAssignment.providerId': 1 }`
+
+### 2.1a `auth_sessions` — model `AuthSession` (owned by `auth`)
+One document per logged-in device. A session is **live** when `revokedAt = null` and `expiresAt > now`.
+
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | | |
+| `refreshTokenHash` | string | ✓ | | SHA-256 hex of the refresh token; the raw token is never stored |
+| `tokenVersion` | number | ✓ | | `User.tokenVersion` at login; a later bump invalidates the session on refresh |
+| `lastActivityAt` | Date | ✓ | | |
+| `expiresAt` | Date | ✓ | | `lastActivityAt + SESSION_IDLE_MINUTES`; slid by every authenticated request and refresh |
+| `revokedAt` | Date \| null | | null | set by logout, together with `expiresAt = now` |
+
+Every check-and-extend (guard `touch`, refresh rotation) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently.
+
+**Indexes:** `{ refreshTokenHash: 1 }` unique, `{ userId: 1 }`, `{ expiresAt: 1 }` TTL (`expireAfterSeconds: 0`) to delete dead sessions.
 
 ### 2.2 `content_reports` — model `ContentReport`
 | Field | Type | Req | Default | Notes |
@@ -842,7 +862,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |
 | 6   | Lockout threshold and duration                                                   |
-| 7   | Session expiry semantics (absolute vs idle; per-device logout → `auth_sessions`) |
+| 7   | Session expiry semantics — **resolved**: 30-min idle expiry, per-device logout, `auth_sessions` (§2.1a) |
 | 8   | Password rules                                                                   |
 | 9   | Maximum passengers per booking                                                   |
 | 10  | Whether infants occupy seats                                                     |

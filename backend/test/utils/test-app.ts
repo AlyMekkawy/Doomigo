@@ -26,7 +26,9 @@ export const createTestApp = async (): Promise<TestApp> => {
 
   try {
     // Imported only now: ConfigModule.forRoot validates the env when AppModule loads.
-    const { AppModule } = await import('../../src/app.module');
+    const { AppModule } = jest.requireActual<
+      typeof import('../../src/app.module')
+    >('../../src/app.module');
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],

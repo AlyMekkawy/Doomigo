@@ -1,6 +1,9 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model, Types, isValidObjectId } from 'mongoose';
+
+import { Role } from '../../common/enums/shared.enums';
+import { AccountStatus } from './users.enums';
 
 import {
   LOCKOUT_MINUTES,
@@ -9,6 +12,15 @@ import {
 import { User, UserDocument } from './schemas/user.schema';
 
 const MONGO_DUPLICATE_KEY = 11000;
+
+export interface AuthUser {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  tokenVersion: number;
+}
 
 export type FailedLoginResult =
   | { locked: true; lockedUntil: Date }
@@ -54,6 +66,16 @@ export class UsersService {
     return this.userModel
       .findOne({ email: email.trim().toLowerCase() })
       .select('+passwordHash')
+      .exec();
+  }
+
+  // Used by the auth guard and token refresh on every authenticated request.
+  findForAuth(id: string | Types.ObjectId): Promise<AuthUser | null> {
+    if (!isValidObjectId(id)) return Promise.resolve(null);
+    return this.userModel
+      .findById(id)
+      .select({ name: 1, email: 1, role: 1, status: 1, tokenVersion: 1 })
+      .lean<AuthUser>()
       .exec();
   }
 

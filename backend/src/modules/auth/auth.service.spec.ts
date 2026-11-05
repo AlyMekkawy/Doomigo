@@ -7,6 +7,7 @@ import { Types } from 'mongoose';
 import { Role } from '../../common/enums/shared.enums';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
+import { AuthSessionsService } from './auth-sessions.service';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 
@@ -17,8 +18,15 @@ describe('AuthService', () => {
     findByEmailForLogin: jest.fn(),
     recordFailedLogin: jest.fn(),
     recordSuccessfulLogin: jest.fn(),
+    findForAuth: jest.fn(),
   };
-  const jwtService = { signAsync: jest.fn() };
+  const jwtService = { signAsync: jest.fn(), verify: jest.fn() };
+  const sessions = {
+    create: jest.fn(),
+    rotate: jest.fn(),
+    revokeById: jest.fn(),
+    revokeByRefreshToken: jest.fn(),
+  };
 
   const dto: RegisterDto = {
     name: 'Jane Traveler',
@@ -34,6 +42,7 @@ describe('AuthService', () => {
         AuthService,
         { provide: UsersService, useValue: usersService },
         { provide: JwtService, useValue: jwtService },
+        { provide: AuthSessionsService, useValue: sessions },
       ],
     }).compile();
 
@@ -119,24 +128,27 @@ describe('AuthService', () => {
         }),
       );
 
-    it('signs { sub, role, tv } and resets the counter on success', async () => {
+    it('creates a session, signs { sub, role, tv, sid } and resets the counter on success', async () => {
       const user = account();
       usersService.findByEmailForLogin.mockResolvedValue(user);
+      sessions.create.mockResolvedValue({ sessionId: 'sid-1', refreshToken: 'refresh-raw' });
       jwtService.signAsync.mockResolvedValue('jwt');
 
       const result = await service.login({ email: user.email, password });
 
+      expect(sessions.create).toHaveBeenCalledWith(user._id, 2, expect.any(Date));
       expect(jwtService.signAsync).toHaveBeenCalledWith({
         sub: user._id.toString(),
         role: Role.ADMIN,
         tv: 2,
+        sid: 'sid-1',
       });
       expect(usersService.recordSuccessfulLogin).toHaveBeenCalledWith(
         user._id,
         expect.any(Date),
       );
       expect(result).toEqual({
-        token: 'jwt',
+        tokens: { accessToken: 'jwt', refreshToken: 'refresh-raw' },
         user: { id: user._id.toString(), name: 'Jane', email: user.email, role: Role.ADMIN },
       });
     });
@@ -202,6 +214,87 @@ describe('AuthService', () => {
       });
       expect(usersService.recordSuccessfulLogin).not.toHaveBeenCalled();
       expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refresh', () => {
+    const userId = new Types.ObjectId();
+    const rotated = {
+      sessionId: 'sid-1',
+      userId,
+      tokenVersion: 0,
+      refreshToken: 'new-refresh',
+    };
+    const activeUser = {
+      _id: userId,
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: Role.TRAVELER,
+      status: AccountStatus.ACTIVE,
+      tokenVersion: 0,
+    };
+
+    const code = (promise: Promise<unknown>) =>
+      promise.then(
+        () => 'resolved',
+        (e: { getResponse: () => { code: string } }) => e.getResponse().code,
+      );
+
+    it('issues a new access token for the rotated session', async () => {
+      sessions.rotate.mockResolvedValue(rotated);
+      usersService.findForAuth.mockResolvedValue(activeUser);
+      jwtService.signAsync.mockResolvedValue('jwt');
+
+      const result = await service.refresh('old-refresh');
+
+      expect(result.tokens).toEqual({ accessToken: 'jwt', refreshToken: 'new-refresh' });
+      expect(jwtService.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: userId.toString(), sid: 'sid-1', tv: 0 }),
+      );
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['dead or reused', 'stale'],
+    ])('rejects a %s refresh token with SESSION_EXPIRED', async (_l, token) => {
+      sessions.rotate.mockResolvedValue(null);
+
+      await expect(code(service.refresh(token))).resolves.toBe('SESSION_EXPIRED');
+    });
+
+    it.each([
+      ['suspended', { status: AccountStatus.SUSPENDED }],
+      ['token version bumped', { tokenVersion: 1 }],
+    ])('revokes the session when the account is %s', async (_l, change) => {
+      sessions.rotate.mockResolvedValue(rotated);
+      usersService.findForAuth.mockResolvedValue({ ...activeUser, ...change });
+
+      await expect(code(service.refresh('old-refresh'))).resolves.toBe('SESSION_EXPIRED');
+      expect(sessions.revokeById).toHaveBeenCalledWith('sid-1', expect.any(Date));
+      expect(jwtService.signAsync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('logout', () => {
+    it('revokes by refresh token and by the access token session id', async () => {
+      jwtService.verify.mockReturnValue({ sid: 'sid-1' });
+
+      await service.logout('refresh-raw', 'access-jwt');
+
+      expect(sessions.revokeByRefreshToken).toHaveBeenCalledWith('refresh-raw', expect.any(Date));
+      expect(jwtService.verify).toHaveBeenCalledWith('access-jwt', { ignoreExpiration: true });
+      expect(sessions.revokeById).toHaveBeenCalledWith('sid-1', expect.any(Date));
+    });
+
+    it('succeeds without cookies or with a forged access token', async () => {
+      jwtService.verify.mockImplementation(() => {
+        throw new Error('invalid signature');
+      });
+
+      await expect(service.logout(undefined, undefined)).resolves.toBeUndefined();
+      await expect(service.logout(undefined, 'forged')).resolves.toBeUndefined();
+      expect(sessions.revokeById).not.toHaveBeenCalled();
+      expect(sessions.revokeByRefreshToken).not.toHaveBeenCalled();
     });
   });
 });

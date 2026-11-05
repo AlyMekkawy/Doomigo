@@ -38,6 +38,9 @@ export const PASSWORD_HASH_ROUNDS = 10;
 export const MAX_FAILED_LOGINS = 5;
 export const LOCKOUT_MINUTES = 15;
 
-// ACC-05: session lifetime of the JWT and of its cookie.
-export const JWT_TTL_MINUTES = 60; // TODO(VERIFY-7)
-export const AUTH_COOKIE_NAME = 'access_token';
+// Sessions: a short-lived access JWT plus a rotating refresh token stored (hashed) in auth_sessions.
+// A session expires after SESSION_IDLE_MINUTES without an authenticated request (VERIFY-7 resolved).
+export const ACCESS_TOKEN_TTL_MINUTES = 15;
+export const SESSION_IDLE_MINUTES = 30;
+export const ACCESS_COOKIE_NAME = 'access_token';
+export const REFRESH_COOKIE_NAME = 'refresh_token';

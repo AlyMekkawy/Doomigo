@@ -5,6 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
+import { findSetCookie } from './utils/cookies';
 import { TEST_JWT_SECRET, TestApp, createTestApp, insertUser } from './utils/test-app';
 
 jest.setTimeout(120_000);
@@ -21,14 +22,8 @@ describe('POST /api/auth/login (e2e)', () => {
   const login = (body: Record<string, unknown>) =>
     request(testApp.app.getHttpServer()).post(URL).send(body);
 
-  const setCookies = (res: request.Response): string[] => {
-    const header = res.headers['set-cookie'] as string | string[] | undefined;
-    if (!header) return [];
-    return Array.isArray(header) ? header : [header];
-  };
-
   const authCookie = (res: request.Response) =>
-    setCookies(res).find((c) => c.startsWith('access_token='));
+    findSetCookie(res, 'access_token') ?? findSetCookie(res, 'refresh_token');
 
   const expectGeneric401 = (res: request.Response) => {
     expect(res.status).toBe(401);
@@ -117,7 +112,7 @@ describe('POST /api/auth/login (e2e)', () => {
       expect(body).not.toMatch(/token/i);
     });
 
-    it('sets the session only in a secure httpOnly cookie carrying { sub, role, tv }', async () => {
+    it('sets the session only in secure httpOnly cookies, the access JWT carrying { sub, role, tv, sid }', async () => {
       const id = await insertUser(connection, {
         email: 'user@example.com',
         password: PASSWORD,
@@ -127,18 +122,24 @@ describe('POST /api/auth/login (e2e)', () => {
       const res = await login({ email: 'user@example.com', password: PASSWORD });
 
       expect(res.status).toBe(200);
-      const cookie = authCookie(res);
+      const cookie = findSetCookie(res, 'access_token');
       expect(cookie).toBeDefined();
+      expect(findSetCookie(res, 'refresh_token')).toMatch(/;\s*HttpOnly/i);
       expect(cookie).toMatch(/;\s*HttpOnly/i);
       expect(cookie).toMatch(/;\s*Secure/i);
       expect(cookie).toMatch(/;\s*SameSite=Lax/i);
       expect(cookie).toMatch(/;\s*Path=\//i);
-      expect(cookie).toMatch(/;\s*Max-Age=3600/i);
+      expect(cookie).toMatch(/;\s*Max-Age=900/i);
 
       const token = cookie!.split(';')[0].slice('access_token='.length);
       const claims = new JwtService({ secret: TEST_JWT_SECRET }).verify(token);
       expect(claims).toEqual(
-        expect.objectContaining({ sub: id.toString(), role: 'TRAVELER', tv: 3 }),
+        expect.objectContaining({
+          sub: id.toString(),
+          role: 'TRAVELER',
+          tv: 3,
+          sid: expect.any(String),
+        }),
       );
     });
 

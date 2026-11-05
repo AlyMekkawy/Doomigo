@@ -1,24 +1,33 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
+import { MongooseModule } from '@nestjs/mongoose';
 
-import { JWT_TTL_MINUTES } from '../../config/business.constants';
+import { ACCESS_TOKEN_TTL_MINUTES } from '../../config/business.constants';
 import { UsersModule } from '../users/users.module';
+import { AuthSessionsService } from './auth-sessions.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
 
 @Module({
   imports: [
     UsersModule,
+    MongooseModule.forFeature([
+      { name: AuthSession.name, schema: AuthSessionSchema },
+    ]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.getOrThrow<string>('JWT_SECRET'),
-        signOptions: { expiresIn: JWT_TTL_MINUTES * 60 },
+        signOptions: { expiresIn: ACCESS_TOKEN_TTL_MINUTES * 60 },
       }),
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService],
+  providers: [AuthService, AuthSessionsService, JwtAuthGuard],
+  // Other modules import AuthModule to protect routes with JwtAuthGuard.
+  exports: [JwtAuthGuard, AuthSessionsService, JwtModule, UsersModule],
 })
 export class AuthModule {}

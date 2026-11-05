@@ -14,7 +14,9 @@ import {
   PASSWORD_HASH_ROUNDS,
 } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
-import { UsersService } from '../users/users.service';
+import { AuthUser, UsersService } from '../users/users.service';
+import { AuthSessionsService } from './auth-sessions.service';
+import { sessionExpired } from './auth.errors';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 
@@ -38,6 +40,12 @@ export interface JwtClaims {
   sub: string;
   role: Role;
   tv: number;
+  sid: string;
+}
+
+export interface SessionTokens {
+  accessToken: string;
+  refreshToken: string;
 }
 
 const INVALID_CREDENTIALS = 'Invalid email or password';
@@ -75,6 +83,7 @@ export class AuthService {
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
+    private readonly sessions: AuthSessionsService,
   ) {}
 
   // ACC-01. RegisterDto guarantees acceptedTerms === true; the acceptance time is stored per user.
@@ -98,7 +107,9 @@ export class AuthService {
   }
 
   // ACC-05 login, ACC-06 lockout. Shared by travelers, admins and moderators.
-  async login(dto: LoginDto): Promise<{ user: LoggedInUser; token: string }> {
+  async login(
+    dto: LoginDto,
+  ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
     const now = new Date();
     const user = await this.usersService.findByEmailForLogin(dto.email);
 
@@ -124,20 +135,97 @@ export class AuthService {
 
     await this.usersService.recordSuccessfulLogin(user._id, now);
 
+    const { sessionId, refreshToken } = await this.sessions.create(
+      user._id,
+      user.tokenVersion,
+      now,
+    );
+
+    return {
+      user: toLoggedInUser(user),
+      tokens: {
+        accessToken: await this.signAccessToken(user, sessionId),
+        refreshToken,
+      },
+    };
+  }
+
+  // Exchanges a live refresh token for a new access token and a rotated refresh token.
+  // Also counts as activity, sliding the session's idle deadline.
+  async refresh(
+    refreshToken: string | undefined,
+  ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
+    const now = new Date();
+    const session = refreshToken
+      ? await this.sessions.rotate(refreshToken, now)
+      : null;
+    if (!session) throw sessionExpired();
+
+    const user = await this.usersService.findForAuth(session.userId);
+    if (
+      !user ||
+      user.status !== AccountStatus.ACTIVE ||
+      user.tokenVersion !== session.tokenVersion
+    ) {
+      await this.sessions.revokeById(session.sessionId, now);
+      throw sessionExpired();
+    }
+
+    return {
+      user: toLoggedInUser(user),
+      tokens: {
+        accessToken: await this.signAccessToken(user, session.sessionId),
+        refreshToken: session.refreshToken,
+      },
+    };
+  }
+
+  // Revokes the current device's session only. Never fails: logging out of an
+  // already expired or unknown session is still a successful logout.
+  async logout(
+    refreshToken: string | undefined,
+    accessToken: string | undefined,
+  ): Promise<void> {
+    const now = new Date();
+    if (refreshToken) {
+      await this.sessions.revokeByRefreshToken(refreshToken, now);
+    }
+    const sid = accessToken ? this.sessionIdFrom(accessToken) : null;
+    if (sid) {
+      await this.sessions.revokeById(sid, now);
+    }
+  }
+
+  private sessionIdFrom(accessToken: string): string | null {
+    try {
+      const claims = this.jwtService.verify<JwtClaims>(accessToken, {
+        ignoreExpiration: true,
+      });
+      return typeof claims.sid === 'string' ? claims.sid : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private signAccessToken(
+    user: Pick<AuthUser, '_id' | 'role' | 'tokenVersion'>,
+    sessionId: string,
+  ): Promise<string> {
     const claims: JwtClaims = {
       sub: user._id.toString(),
       role: user.role,
       tv: user.tokenVersion,
+      sid: sessionId,
     };
-
-    return {
-      user: {
-        id: user._id.toString(),
-        name: user.name,
-        email: user.email,
-        role: user.role,
-      },
-      token: await this.jwtService.signAsync(claims),
-    };
+    return this.jwtService.signAsync(claims);
   }
 }
+
+const toLoggedInUser = (
+  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role'>,
+): LoggedInUser => ({
+  id: user._id.toString(),
+  name: user.name,
+  email: user.email,
+  role: user.role,
+});
