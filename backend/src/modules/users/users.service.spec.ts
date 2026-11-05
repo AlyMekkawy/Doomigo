@@ -1,18 +1,411 @@
+import { ConflictException } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
+
+import { Role } from '../../common/enums/shared.enums';
+import { AccountStatus } from './users.enums';
 import { Test, TestingModule } from '@nestjs/testing';
+
+import { User } from './schemas/user.schema';
 import { UsersService } from './users.service';
 
 describe('UsersService', () => {
   let service: UsersService;
+  const userModel = {
+    create: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+    findById: jest.fn(),
+    updateOne: jest.fn(),
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+  };
+  // Mimics a Mongoose query chain ending in exec().
+  const query = (value: unknown) => {
+    const chain = {
+      select: () => chain,
+      lean: () => chain,
+      exec: () => Promise.resolve(value),
+    };
+    return chain;
+  };
+  const input = {
+    name: 'Jane',
+    email: 'jane@example.com',
+    passwordHash: 'hash',
+    termsAcceptedAt: new Date('2026-11-04T10:00:00Z'),
+  };
 
   beforeEach(async () => {
+    jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [UsersService],
+      providers: [
+        UsersService,
+        { provide: getModelToken(User.name), useValue: userModel },
+      ],
     }).compile();
 
     service = module.get<UsersService>(UsersService);
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  it('creates a traveler with an active (unrevoked) terms consent and no role', async () => {
+    userModel.create.mockResolvedValue({ _id: 'x' });
+
+    await service.createTraveler(input);
+
+    expect(userModel.create).toHaveBeenCalledWith({
+      name: input.name,
+      email: input.email,
+      passwordHash: input.passwordHash,
+      termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+    });
+  });
+
+  it('maps a duplicate-key error to 409 EMAIL_TAKEN', async () => {
+    userModel.create.mockRejectedValue(
+      Object.assign(new Error('E11000'), { code: 11000 }),
+    );
+
+    const error = await service.createTraveler(input).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(error.getResponse()).toEqual(
+      expect.objectContaining({
+        code: 'EMAIL_TAKEN',
+        details: { email: [expect.any(String)] },
+      }),
+    );
+  });
+
+  it('rethrows unrelated errors', async () => {
+    const boom = new Error('boom');
+    userModel.create.mockRejectedValue(boom);
+
+    await expect(service.createTraveler(input)).rejects.toBe(boom);
+  });
+
+  describe('recordFailedLogin', () => {
+    const id = new Types.ObjectId();
+    const now = new Date('2026-11-05T10:00:00Z');
+
+    it('reports not locked while below the threshold', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query({ lockedUntil: null }));
+
+      await expect(service.recordFailedLogin(id, now)).resolves.toEqual({
+        locked: false,
+        lockedUntil: null,
+      });
+    });
+
+    it('reports the lock this failure set', async () => {
+      const lockedUntil = new Date(now.getTime() + 15 * 60_000);
+      userModel.findOneAndUpdate.mockReturnValue(query({ lockedUntil }));
+
+      await expect(service.recordFailedLogin(id, now)).resolves.toEqual({
+        locked: true,
+        lockedUntil,
+      });
+    });
+
+    it('reports locked when a concurrent request already locked the account', async () => {
+      const lockedUntil = new Date(now.getTime() + 60_000);
+      userModel.findOneAndUpdate.mockReturnValue(query(null));
+      userModel.findById.mockReturnValue(query({ lockedUntil }));
+
+      await expect(service.recordFailedLogin(id, now)).resolves.toEqual({
+        locked: true,
+        lockedUntil,
+      });
+    });
+
+    it('only counts attempts when no active lock exists, in one atomic update', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query({ lockedUntil: null }));
+
+      await service.recordFailedLogin(id, now);
+
+      const [filter, update, options] = userModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({
+        _id: id,
+        $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+      });
+      expect(Array.isArray(update)).toBe(true);
+      expect(options).toEqual(expect.objectContaining({ updatePipeline: true }));
+    });
+  });
+
+  describe('adminResetPassword (ACC-07a)', () => {
+    const id = new Types.ObjectId();
+
+    it('resets a traveler or moderator atomically', async () => {
+      userModel.findById.mockReturnValue(query({ _id: id, role: Role.AIRLINE_MODERATOR, status: AccountStatus.ACTIVE }));
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.adminResetPassword(id.toString(), 'new-hash')).resolves.toEqual({
+        outcome: 'RESET',
+        userId: id,
+        role: Role.AIRLINE_MODERATOR,
+      });
+
+      const [filter, update] = userModel.updateOne.mock.calls[0];
+      expect(filter).toEqual({
+        _id: id,
+        role: { $in: [Role.TRAVELER, Role.AIRLINE_MODERATOR, Role.HOTEL_MODERATOR] },
+        status: { $ne: AccountStatus.DEACTIVATED },
+      });
+      expect(update).toEqual({
+        $set: {
+          passwordHash: 'new-hash',
+          mustChangePassword: true,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+        $inc: { tokenVersion: 1 },
+      });
+    });
+
+    it('never resets an admin', async () => {
+      userModel.findById.mockReturnValue(query({ _id: id, role: Role.ADMIN, status: AccountStatus.ACTIVE }));
+
+      await expect(service.adminResetPassword(id.toString(), 'h')).resolves.toEqual({
+        outcome: 'FORBIDDEN_TARGET',
+      });
+      expect(userModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['malformed', 'nope', undefined],
+      ['unknown', new Types.ObjectId().toString(), null],
+      ['deactivated', new Types.ObjectId().toString(), { role: Role.TRAVELER, status: AccountStatus.DEACTIVATED }],
+    ])('reports NOT_FOUND for a %s id', async (_l, targetId, found) => {
+      if (found !== undefined) userModel.findById.mockReturnValue(query(found));
+
+      await expect(service.adminResetPassword(targetId, 'h')).resolves.toEqual({ outcome: 'NOT_FOUND' });
+      expect(userModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completePasswordChange (ACC-07a)', () => {
+    it('only matches the pending reset for the token version, and bumps it', async () => {
+      const id = new Types.ObjectId().toString();
+      const now = new Date();
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.completePasswordChange(id, 3, 'new-hash', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, tokenVersion: 3, mustChangePassword: true, status: AccountStatus.ACTIVE },
+        {
+          $set: { passwordHash: 'new-hash', mustChangePassword: false, passwordChangedAt: now },
+          $inc: { tokenVersion: 1 },
+        },
+      );
+    });
+
+    it('reports false when the token was already used or superseded', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+      await expect(
+        service.completePasswordChange(new Types.ObjectId().toString(), 3, 'h', new Date()),
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('changePassword (ACC-08)', () => {
+    it('is conditional on the token version and resets the failure counter', async () => {
+      const id = new Types.ObjectId().toString();
+      const now = new Date();
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.changePassword(id, 2, 'new-hash', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, tokenVersion: 2, status: AccountStatus.ACTIVE },
+        {
+          $set: { passwordHash: 'new-hash', passwordChangedAt: now, failedLoginAttempts: 0 },
+          $inc: { tokenVersion: 1 },
+        },
+      );
+    });
+
+    it('reports false when the account moved on concurrently', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+      await expect(
+        service.changePassword(new Types.ObjectId().toString(), 2, 'h', new Date()),
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('updateProfile (ACC-09)', () => {
+    const id = new Types.ObjectId().toString();
+    const updated = {
+      _id: new Types.ObjectId(id),
+      name: 'Jane Traveler',
+      email: 'jane@example.com',
+      role: Role.TRAVELER,
+      profile: { phone: '+201001234567' },
+      preferences: { displayCurrency: 'EGP' },
+    };
+
+    it('atomically updates only supplied fields and maps the resulting profile', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(updated));
+
+      await expect(
+        service.updateProfile(id, {
+          name: 'Jane Traveler',
+          displayCurrency: 'EGP',
+        }),
+      ).resolves.toEqual({
+        id,
+        name: updated.name,
+        email: updated.email,
+        role: updated.role,
+        phone: updated.profile.phone,
+        displayCurrency: updated.preferences.displayCurrency,
+      });
+
+      expect(userModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: id, status: AccountStatus.ACTIVE },
+        {
+          $set: {
+            name: 'Jane Traveler',
+            'preferences.displayCurrency': 'EGP',
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      );
+    });
+
+    it('maps unset optional profile values to null', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(
+        query({ ...updated, profile: {}, preferences: {} }),
+      );
+
+      await expect(service.updateProfile(id, { name: 'Jane' })).resolves.toEqual(
+        expect.objectContaining({ phone: null, displayCurrency: null }),
+      );
+    });
+
+    it('returns null when no active user matches', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(
+        service.updateProfile(id, { phone: '+201001234567' }),
+      ).resolves.toBeNull();
+    });
+  });
+
+  describe('listAccounts (ACC-14)', () => {
+    // Records the chained calls of a find() query.
+    const findQuery = (rows: unknown[]) => {
+      const calls: Record<string, unknown> = {};
+      const chain = {
+        sort: (v: unknown) => ((calls.sort = v), chain),
+        skip: (v: unknown) => ((calls.skip = v), chain),
+        limit: (v: unknown) => ((calls.limit = v), chain),
+        select: (v: unknown) => ((calls.select = v), chain),
+        lean: () => chain,
+        exec: () => Promise.resolve(rows),
+      };
+      return { chain, calls };
+    };
+    const arrange = (rows: unknown[] = [], total = rows.length) => {
+      const { chain, calls } = findQuery(rows);
+      userModel.find.mockReturnValue(chain);
+      userModel.countDocuments.mockReturnValue(query(total));
+      return calls;
+    };
+
+    it('lists every account newest first with no filter and maps the row fields', async () => {
+      const id = new Types.ObjectId();
+      const createdAt = new Date('2026-11-01T09:00:00Z');
+      const calls = arrange(
+        [
+          {
+            _id: id,
+            name: 'Jane',
+            email: 'jane@example.com',
+            role: Role.TRAVELER,
+            status: AccountStatus.SUSPENDED,
+            createdAt,
+          },
+        ],
+        41,
+      );
+
+      const result = await service.listAccounts({ page: 3, limit: 20 });
+
+      expect(userModel.find).toHaveBeenCalledWith({});
+      expect(userModel.countDocuments).toHaveBeenCalledWith({});
+      expect(calls).toEqual({
+        sort: { createdAt: -1, _id: -1 },
+        skip: 40,
+        limit: 20,
+        select: { name: 1, email: 1, role: 1, status: 1, createdAt: 1 },
+      });
+      expect(result).toEqual({
+        items: [
+          {
+            id: id.toString(),
+            name: 'Jane',
+            email: 'jane@example.com',
+            role: Role.TRAVELER,
+            status: AccountStatus.SUSPENDED,
+            registeredAt: createdAt,
+          },
+        ],
+        page: 3,
+        limit: 20,
+        total: 41,
+      });
+    });
+
+    it('combines role, status and a case-insensitive name-or-email search', async () => {
+      arrange();
+
+      await service.listAccounts({
+        page: 1,
+        limit: 10,
+        search: 'Jane',
+        role: Role.HOTEL_MODERATOR,
+        status: AccountStatus.ACTIVE,
+      });
+
+      const filter = userModel.find.mock.calls[0][0];
+      expect(filter).toEqual({
+        role: Role.HOTEL_MODERATOR,
+        status: AccountStatus.ACTIVE,
+        $or: [{ name: /Jane/i }, { email: /Jane/i }],
+      });
+      expect(userModel.countDocuments).toHaveBeenCalledWith(filter);
+    });
+
+    it('treats regex metacharacters in the search literally', async () => {
+      arrange();
+
+      await service.listAccounts({ page: 1, limit: 20, search: 'a.b+(c)*' });
+
+      const pattern = userModel.find.mock.calls[0][0].$or[0].name as RegExp;
+      expect(pattern.test('xa.b+(c)*y')).toBe(true);
+      expect(pattern.test('aXbbc')).toBe(false);
+    });
+  });
+
+  describe('findSummariesByIds (ACC-17)', () => {
+    it('looks up each valid id once, any status, and maps id to name and email', async () => {
+      const id = new Types.ObjectId();
+      userModel.find.mockReturnValue(
+        query([{ _id: id, name: 'Gone User', email: 'gone@example.com' }]),
+      );
+
+      const users = await service.findSummariesByIds([id.toString(), id.toString(), 'bad']);
+
+      expect(userModel.find).toHaveBeenCalledWith({ _id: { $in: [id.toString()] } });
+      expect(users).toEqual(
+        new Map([[id.toString(), { name: 'Gone User', email: 'gone@example.com' }]]),
+      );
+    });
+
+    it('skips the query when there is no valid id', async () => {
+      await expect(service.findSummariesByIds([])).resolves.toEqual(new Map());
+      expect(userModel.find).not.toHaveBeenCalled();
+    });
   });
 });

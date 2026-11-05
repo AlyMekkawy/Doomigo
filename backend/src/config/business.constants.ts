@@ -28,6 +28,32 @@ export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
 export const MAX_COMMENT_BODY_LENGTH = 2000;
 
-// Min 8 characters with an uppercase letter, a lowercase letter, a digit and a symbol.
-export const PASSWORD_RULE =
-  /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/; // TODO(VERIFY-8)
+// Min 8 characters with at least one letter and one digit (ACC-01).
+export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
+
+// bcryptjs cost used by the seed script and the auth module.
+export const PASSWORD_HASH_ROUNDS = 10;
+
+// ACC-06: consecutive failed logins before the account is locked, and the lock duration.
+export const MAX_FAILED_LOGINS = 5;
+export const LOCKOUT_MINUTES = 15;
+
+// Sessions: a short-lived access JWT plus a rotating refresh token stored (hashed) in auth_sessions.
+// A session expires after SESSION_IDLE_MINUTES without an authenticated request (VERIFY-7 resolved).
+export const ACCESS_TOKEN_TTL_MINUTES = 15;
+export const SESSION_IDLE_MINUTES = 30;
+export const ACCESS_COOKIE_NAME = 'access_token';
+export const REFRESH_COOKIE_NAME = 'refresh_token';
+
+// ACC-07a: admin password reset. The temporary password is single-purpose: logging in
+// with it yields only a short-lived change token for POST /api/auth/reset-password.
+export const TEMP_PASSWORD_LENGTH = 16;
+export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
+export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
+
+// Pagination for every list endpoint (SCHEMA.md §10.4).
+export const DEFAULT_PAGE_LIMIT = 20;
+export const MAX_PAGE_LIMIT = 100;
+
+// ACC-14: longest accepted search term for the admin account list.
+export const MAX_ACCOUNT_SEARCH_LENGTH = 100;

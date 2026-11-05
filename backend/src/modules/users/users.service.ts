@@ -1,4 +1,422 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+
+import type { Paginated } from '../../common/dto/pagination-query.dto';
+
+import { Role } from '../../common/enums/shared.enums';
+import {
+  LOCKOUT_MINUTES,
+  MAX_FAILED_LOGINS,
+} from '../../config/business.constants';
+import { User, UserDocument } from './schemas/user.schema';
+import { AccountStatus } from './users.enums';
+
+const MONGO_DUPLICATE_KEY = 11000;
+
+export interface AuthUser {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  tokenVersion: number;
+}
+
+export interface PasswordChangeUser extends AuthUser {
+  mustChangePassword: boolean;
+  passwordHash: string;
+  lockedUntil: Date | null;
+}
+
+// ACC-07a: roles whose passwords an admin may reset. Admin accounts are excluded.
+export const RESETTABLE_ROLES: Role[] = [
+  Role.TRAVELER,
+  Role.AIRLINE_MODERATOR,
+  Role.HOTEL_MODERATOR,
+];
+
+export type AdminResetResult =
+  | { outcome: 'RESET'; userId: Types.ObjectId; role: Role }
+  | { outcome: 'NOT_FOUND' }
+  | { outcome: 'FORBIDDEN_TARGET' };
+
+export type FailedLoginResult =
+  | { locked: true; lockedUntil: Date }
+  | { locked: false; lockedUntil: null };
+
+export interface CreateTravelerInput {
+  name: string;
+  email: string;
+  passwordHash: string;
+  termsAcceptedAt: Date;
+}
+
+export interface UpdateUserProfileInput {
+  name?: string;
+  phone?: string;
+  displayCurrency?: string;
+}
+
+export interface UserProfileView {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  phone: string | null;
+  displayCurrency: string | null;
+}
+
+export interface ListAccountsInput {
+  page: number;
+  limit: number;
+  search?: string;
+  role?: Role;
+  status?: AccountStatus;
+}
+
+// ACC-14: one row of the admin account list.
+export interface AccountListItem {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  registeredAt: Date;
+}
+
+interface StoredAccountListItem {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  createdAt: Date;
+}
+
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+interface StoredUserProfile {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  profile?: { phone?: string };
+  preferences?: { displayCurrency?: string };
+}
 
 @Injectable()
-export class UsersService {}
+export class UsersService {
+  constructor(@InjectModel(User.name) private readonly userModel: Model<User>) {}
+
+  // Role is never accepted from callers; the schema default (TRAVELER) applies.
+  // The unique email index is the race-safe uniqueness guarantee.
+  async createTraveler(input: CreateTravelerInput): Promise<UserDocument> {
+    try {
+      return await this.userModel.create({
+        name: input.name,
+        email: input.email,
+        passwordHash: input.passwordHash,
+        termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+      });
+    } catch (error) {
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        const message = 'Email is already registered';
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'EMAIL_TAKEN',
+          message,
+          details: { email: [message] },
+        });
+      }
+      throw error;
+    }
+  }
+
+  // ACC-09: all supplied profile fields are persisted together in one update.
+  async updateProfile(
+    id: string,
+    input: UpdateUserProfileInput,
+  ): Promise<UserProfileView | null> {
+    if (!isValidObjectId(id)) return null;
+
+    const fields: Record<string, string> = {};
+    if (input.name !== undefined) fields.name = input.name;
+    if (input.phone !== undefined) fields['profile.phone'] = input.phone;
+    if (input.displayCurrency !== undefined) {
+      fields['preferences.displayCurrency'] = input.displayCurrency;
+    }
+
+    const user = await this.userModel
+      .findOneAndUpdate(
+        { _id: id, status: AccountStatus.ACTIVE },
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .select({
+        name: 1,
+        email: 1,
+        role: 1,
+        'profile.phone': 1,
+        'preferences.displayCurrency': 1,
+      })
+      .lean<StoredUserProfile>()
+      .exec();
+
+    if (!user) return null;
+    return {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.profile?.phone ?? null,
+      displayCurrency: user.preferences?.displayCurrency ?? null,
+    };
+  }
+
+  // ACC-05: loads passwordHash (select: false elsewhere) to verify a login.
+  findByEmailForLogin(email: string): Promise<UserDocument | null> {
+    return this.userModel
+      .findOne({ email: email.trim().toLowerCase() })
+      .select('+passwordHash')
+      .exec();
+  }
+
+  // Used by the auth guard and token refresh on every authenticated request.
+  findForAuth(id: string | Types.ObjectId): Promise<AuthUser | null> {
+    if (!isValidObjectId(id)) return Promise.resolve(null);
+    return this.userModel
+      .findById(id)
+      .select({ name: 1, email: 1, role: 1, status: 1, tokenVersion: 1 })
+      .lean<AuthUser>()
+      .exec();
+  }
+
+  // ACC-07a / ACC-08: loads the hash, reset and lockout state for a password change.
+  findForPasswordChange(id: string): Promise<PasswordChangeUser | null> {
+    if (!isValidObjectId(id)) return Promise.resolve(null);
+    return this.userModel
+      .findById(id)
+      .select(
+        'name email role status tokenVersion mustChangePassword lockedUntil +passwordHash',
+      )
+      .lean<PasswordChangeUser>()
+      .exec();
+  }
+
+  // ACC-07a: an admin replaces a traveler's or moderator's password with a temporary one.
+  // In one conditional update: new hash, forced change at next login, lockout lifted,
+  // tokenVersion bumped (invalidates every access token and session).
+  async adminResetPassword(
+    id: string,
+    passwordHash: string,
+  ): Promise<AdminResetResult> {
+    if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
+    const target = await this.userModel
+      .findById(id)
+      .select({ role: 1, status: 1 })
+      .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
+      .exec();
+    if (!target || target.status === AccountStatus.DEACTIVATED) {
+      return { outcome: 'NOT_FOUND' };
+    }
+    if (!RESETTABLE_ROLES.includes(target.role)) {
+      return { outcome: 'FORBIDDEN_TARGET' };
+    }
+
+    const result = await this.userModel
+      .updateOne(
+        {
+          _id: target._id,
+          role: { $in: RESETTABLE_ROLES },
+          status: { $ne: AccountStatus.DEACTIVATED },
+        },
+        {
+          $set: {
+            passwordHash,
+            mustChangePassword: true,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1
+      ? { outcome: 'RESET', userId: target._id, role: target.role }
+      : { outcome: 'NOT_FOUND' };
+  }
+
+  // ACC-07a: the user replaces the temporary password. Conditional on the tokenVersion the
+  // change token was issued for, so each token works once even under concurrency.
+  async completePasswordChange(
+    id: string,
+    tokenVersion: number,
+    passwordHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.userModel
+      .updateOne(
+        {
+          _id: id,
+          tokenVersion,
+          mustChangePassword: true,
+          status: AccountStatus.ACTIVE,
+        },
+        {
+          $set: {
+            passwordHash,
+            mustChangePassword: false,
+            passwordChangedAt: now,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1;
+  }
+
+  // ACC-06: one atomic update, so parallel failures cannot skip or double-apply the lock.
+  // Attempts made while a lock is active do not match the filter and are not counted.
+  // On the MAX_FAILED_LOGINS-th failure the lock is set and the counter resets (SCHEMA.md §2.1).
+  async recordFailedLogin(id: Types.ObjectId, now: Date): Promise<FailedLoginResult> {
+    const lockUntil = new Date(now.getTime() + LOCKOUT_MINUTES * 60_000);
+    const reachedMax = {
+      $gte: [{ $add: ['$failedLoginAttempts', 1] }, MAX_FAILED_LOGINS],
+    };
+
+    const updated = await this.userModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+        },
+        [
+          {
+            $set: {
+              lockedUntil: { $cond: [reachedMax, lockUntil, null] },
+              failedLoginAttempts: {
+                $cond: [reachedMax, 0, { $add: ['$failedLoginAttempts', 1] }],
+              },
+            },
+          },
+        ],
+        { returnDocument: 'after', updatePipeline: true },
+      )
+      .select({ lockedUntil: 1 })
+      .lean<{ lockedUntil: Date | null }>()
+      .exec();
+
+    if (!updated) {
+      // A concurrent request already locked the account.
+      const current = await this.userModel
+        .findById(id)
+        .select({ lockedUntil: 1 })
+        .lean<{ lockedUntil: Date | null }>()
+        .exec();
+      return { locked: true, lockedUntil: current?.lockedUntil ?? lockUntil };
+    }
+
+    return updated.lockedUntil
+      ? { locked: true, lockedUntil: updated.lockedUntil }
+      : { locked: false, lockedUntil: null };
+  }
+
+  // ACC-06: a successful login resets the failure counter and any expired lock.
+  async recordSuccessfulLogin(id: Types.ObjectId, now: Date): Promise<void> {
+    await this.userModel
+      .updateOne(
+        { _id: id },
+        {
+          $set: { failedLoginAttempts: 0, lockedUntil: null, lastLoginAt: now },
+        },
+      )
+      .exec();
+  }
+
+  // ACC-08: a logged-in user replaces their password after re-authenticating.
+  // Conditional on the tokenVersion read before the check, so a concurrent change or
+  // admin reset wins; resets the failed-login counter (correct password was given).
+  async changePassword(
+    id: string,
+    tokenVersion: number,
+    passwordHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.userModel
+      .updateOne(
+        { _id: id, tokenVersion, status: AccountStatus.ACTIVE },
+        {
+          $set: {
+            passwordHash,
+            passwordChangedAt: now,
+            failedLoginAttempts: 0,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+      )
+      .exec();
+    return result.matchedCount === 1;
+  }
+
+  // ACC-17: name and email by id for admin listings; users of any status are included.
+  async findSummariesByIds(
+    ids: string[],
+  ): Promise<Map<string, { name: string; email: string }>> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0) return new Map();
+
+    const users = await this.userModel
+      .find({ _id: { $in: validIds } })
+      .select({ name: 1, email: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; email: string }[]>()
+      .exec();
+    return new Map(
+      users.map((user) => [
+        user._id.toString(),
+        { name: user.name, email: user.email },
+      ]),
+    );
+  }
+
+  // ACC-14: every account (any role or status), newest registration first.
+  // `search` is a literal, case-insensitive substring of the name or email.
+  async listAccounts(input: ListAccountsInput): Promise<Paginated<AccountListItem>> {
+    const filter: QueryFilter<User> = {};
+    if (input.role) filter.role = input.role;
+    if (input.status) filter.status = input.status;
+    if (input.search) {
+      const pattern = new RegExp(escapeRegex(input.search), 'i');
+      filter.$or = [{ name: pattern }, { email: pattern }];
+    }
+
+    const [rows, total] = await Promise.all([
+      this.userModel
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((input.page - 1) * input.limit)
+        .limit(input.limit)
+        .select({ name: 1, email: 1, role: 1, status: 1, createdAt: 1 })
+        .lean<StoredAccountListItem[]>()
+        .exec(),
+      this.userModel.countDocuments(filter).exec(),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        id: row._id.toString(),
+        name: row.name,
+        email: row.email,
+        role: row.role,
+        status: row.status,
+        registeredAt: row.createdAt,
+      })),
+      page: input.page,
+      limit: input.limit,
+      total,
+    };
+  }
+}

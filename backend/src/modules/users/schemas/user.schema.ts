@@ -5,6 +5,7 @@ import { Role } from '../../../common/enums/shared.enums';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import {
   CURRENCY_REGEX,
+  E164_PHONE_REGEX,
   integerValidator,
 } from '../../../common/schemas/schema.validators';
 import { MAX_USER_NAME_LENGTH } from '../../../config/business.constants';
@@ -32,7 +33,7 @@ export const ModeratorAssignmentSchema =
 
 @Schema({ _id: false })
 export class UserProfile {
-  @Prop({ type: String })
+  @Prop({ type: String, match: E164_PHONE_REGEX })
   phone?: string;
 
   @Prop({ type: String, ref: 'Country' })
@@ -52,6 +53,20 @@ export class UserPreferences {
 
 export const UserPreferencesSchema =
   SchemaFactory.createForClass(UserPreferences);
+
+// ACC-01: terms-and-privacy consent captured at registration.
+// SERVICE-RULE: revoking consent sets revokedAt and soft-deletes the account
+// (status DEACTIVATED, deactivatedAt set, tokenVersion incremented).
+@Schema({ _id: false })
+export class TermsConsent {
+  @Prop({ type: Date, required: true })
+  acceptedAt: Date;
+
+  @Prop({ type: Date, default: null })
+  revokedAt: Date | null;
+}
+
+export const TermsConsentSchema = SchemaFactory.createForClass(TermsConsent);
 
 // SERVICE-RULE: ADMIN accounts come only from the seed script; registration DTOs never accept role.
 // SERVICE-RULE: deactivation sets deactivatedAt, increments tokenVersion and keeps the email reserved.
@@ -103,6 +118,10 @@ export class User {
 
   @Prop({ type: UserPreferencesSchema, default: () => ({}) })
   preferences: UserPreferences;
+
+  // null only for seeded accounts that never went through registration.
+  @Prop({ type: TermsConsentSchema, default: null })
+  termsConsent: TermsConsent | null;
 
   @Prop({
     type: Number,

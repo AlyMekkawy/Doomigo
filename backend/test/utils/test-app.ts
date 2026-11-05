@@ -1,0 +1,90 @@
+import { INestApplication } from '@nestjs/common';
+import { getConnectionToken } from '@nestjs/mongoose';
+import { Test } from '@nestjs/testing';
+import { hash } from 'bcryptjs';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Connection, Types } from 'mongoose';
+import { App } from 'supertest/types';
+
+import { configureApp } from '../../src/app.setup';
+
+// Test-only secret; never used outside the in-memory test app.
+export const TEST_JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef';
+
+export interface TestApp {
+  app: INestApplication<App>;
+  connection: Connection;
+  close: () => Promise<void>;
+}
+
+// Boots the real AppModule against a throwaway in-memory MongoDB
+// (never the shared Atlas database) with the production HTTP configuration.
+export const createTestApp = async (): Promise<TestApp> => {
+  const mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri('doomigo-test');
+  process.env.JWT_SECRET = TEST_JWT_SECRET;
+
+  try {
+    // Imported only now: ConfigModule.forRoot validates the env when AppModule loads.
+    const { AppModule } = jest.requireActual<
+      typeof import('../../src/app.module')
+    >('../../src/app.module');
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    const app = moduleRef.createNestApplication<INestApplication<App>>();
+    configureApp(app);
+    await app.init();
+
+    const connection = app.get<Connection>(getConnectionToken());
+    await Promise.all(
+      Object.values(connection.models).map((model) => model.syncIndexes()),
+    );
+
+    return {
+      app,
+      connection,
+      close: async () => {
+        await app.close();
+        await mongo.stop();
+      },
+    };
+  } catch (error) {
+    await mongo.stop();
+    throw error;
+  }
+};
+
+// Fixture for accounts the public API cannot create (admins, moderators, suspended users).
+export const insertUser = async (
+  connection: Connection,
+  fields: { email: string; password: string } & Record<string, unknown>,
+): Promise<Types.ObjectId> => {
+  const { password, ...rest } = fields;
+  const _id = new Types.ObjectId();
+  const now = new Date();
+  await connection.collection('users').insertOne({
+    _id,
+    name: 'Fixture User',
+    role: 'TRAVELER',
+    status: 'ACTIVE',
+    moderatorAssignment: null,
+    profile: {},
+    preferences: {},
+    termsConsent: null,
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    tokenVersion: 0,
+    passwordChangedAt: null,
+    mustChangePassword: false,
+    lastLoginAt: null,
+    deactivatedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...rest,
+    passwordHash: await hash(password, 4),
+  });
+  return _id;
+};

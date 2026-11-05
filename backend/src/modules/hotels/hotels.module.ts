@@ -18,6 +18,7 @@ import { Room, RoomSchema } from './schemas/room.schema';
     ]),
   ],
   controllers: [HotelsController],
-  providers: [HotelsService]
+  providers: [HotelsService],
+  exports: [HotelsService],
 })
 export class HotelsModule {}

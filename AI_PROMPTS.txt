@@ -1,0 +1,91 @@
+================================================
+Format that should be followed:
+Date: 2026-10-10
+Student: Student Name
+Tool: ChatGPT
+Related Requirement: FLT-22
+
+Prompt: How can concurrent flight bookings be handled?
+
+How the output was used: Used the explanation to design the inventory-hold implementation. (Brief one sentence description)
+================================================
+
+Date: 2026-11-04
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-01
+
+Prompt: Implement the user sign-up flow only as a single /api/auth/register endpoint: name, unique email, password (min 8 chars with a letter and a digit) and terms-and-privacy consent; reject invalid email, already-registered email, bad password or missing consent with inline errors. Write black-box tests for the endpoint first and make the implementation pass them; read AGENTS.md before implementing.
+
+How the output was used: Generated the e2e black-box tests (in-memory MongoDB), the RegisterDto, UsersService.createTraveler, AuthService.register, the register route and the field-keyed validation error envelope; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-05, ACC-06
+
+Prompt: Implement the login endpoint /api/auth/login used by registered users, admins and moderators: email and password in, role returned for the home page; generic "Invalid email or password" on failure, "account suspended" only for suspended accounts with correct credentials; lock the account for 15 minutes after 5 consecutive failed attempts with a lockout message; successful logins reset the counter; secure httpOnly cookies only.
+
+How the output was used: Generated the black-box login e2e tests and shared test helper, LoginDto, AuthService.login, the atomic failed-login lockout in UsersService, JWT cookie issuing and the related unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-06, ACC-19
+
+Prompt: Implement the logout functionality. When a user logs out, clear the authentication cookie and revoke the refresh token stored in the server. A session expires if no authenticated request happens in 30 minutes, at which point a new login is required.
+
+How the output was used: Generated the auth_sessions schema with hashed rotating refresh tokens, the JWT auth guard enforcing the 30-minute idle timeout, the logout/refresh/me endpoints, cookie helpers, black-box session e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-07a
+
+Prompt: Implement the endpoint /api/admin/users/:id/reset-password [POST]. An admin can reset a user or moderator password to a temporary password that meets the password rules. At the next login they must set a new password that meets the password rules; if credentials match using the temp password, they are not issued a session until they set a new password. TDD as always. (Follow-up in the same task: replace the /api/auth/refresh endpoint with silent refresh inside the auth guard, without refresh-token rotation.)
+
+How the output was used: Generated the admin reset endpoint with roles guard and audit logging, the temporary-password generator, the password-change token and POST /api/auth/reset-password, the silent-refresh auth guard, black-box e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-08
+
+Prompt: Implement endpoint PATCH /api/auth/change-password. Requirements: user is logged in; user enters their current password (re-auth); user enters a new one that meets the password criteria.
+
+How the output was used: Generated the change-password endpoint (re-authentication sharing the ACC-06 lockout counter, keep-current/end-other sessions), black-box e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: ACC-09
+
+Prompt: Create TDD tests and implement PATCH /api/users/me so any logged-in user can atomically update any non-empty subset of name, E.164 phone number and preferred display currency, saving only when every supplied field passes validation.
+
+How the output was used: Generated the profile-update DTO, guarded users endpoint, atomic UsersService update, schema validation, Swagger documentation, and unit/e2e test coverage; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-14
+
+Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a paginated list of all accounts (name, email, role, status, registration date) and to search by name or email and filter by role and status.
+
+How the output was used: Generated GET /api/admin/accounts, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-17
+
+Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-only list of any and all flight and hotel bookings (reference, user, provider, dates, amount, status); allow filtering by type, status and date range; write black-box tests before implementing; read agents.md before implementing.
+
+How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
+================================================
