@@ -1,6 +1,7 @@
-// Black-box tests for ACC-14: GET /api/admin/users
+// Black-box tests for ACC-14: GET /api/admin/accounts
 // (paginated account list with search by name/email and filters by role and status).
 // The database is touched only to arrange fixtures.
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
@@ -31,14 +32,14 @@ const FIXTURES = [
   { email: 'a.b+c@example.com', name: 'Regex (Tester)', createdAt: at(7) },
 ];
 
-describe('GET /api/admin/users (ACC-14, e2e)', () => {
+describe('GET /api/admin/accounts (ACC-14, e2e)', () => {
   let testApp: TestApp;
   let connection: Connection;
   let adminCookie: string;
 
   const http = () => request(testApp.app.getHttpServer());
   const list = (query: Record<string, string | number> = {}, cookie = adminCookie) =>
-    http().get('/api/admin/users').query(query).set('Cookie', cookie);
+    http().get('/api/admin/accounts').query(query).set('Cookie', cookie);
   const emails = (res: request.Response) =>
     (res.body.items as { email: string }[]).map((i) => i.email);
   const loggedIn = async (email: string) => {
@@ -133,10 +134,29 @@ describe('GET /api/admin/users (ACC-14, e2e)', () => {
   });
 
   it('requires a session', async () => {
-    const res = await http().get('/api/admin/users');
+    const res = await http().get('/api/admin/accounts');
 
     expect(res.status).toBe(401);
     expect(res.body.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('does not expose the replaced GET /api/admin/users route', async () => {
+    const res = await http().get('/api/admin/users').set('Cookie', adminCookie);
+
+    expect(res.status).toBe(404);
+  });
+
+  it('publishes only the renamed account-list path in Swagger', () => {
+    const document = SwaggerModule.createDocument(
+      testApp.app,
+      new DocumentBuilder().build(),
+    );
+
+    expect(document.paths['/api/admin/accounts']?.get).toBeDefined();
+    expect(document.paths['/api/admin/users']?.get).toBeUndefined();
+    expect(
+      document.paths['/api/admin/users/{id}/reset-password']?.post,
+    ).toBeDefined();
   });
 
   it.each(['jane.doe@example.com', 'sky@airline.test', 'front.desk@hotel.test'])(

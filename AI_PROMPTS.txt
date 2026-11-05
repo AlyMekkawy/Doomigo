@@ -77,5 +77,5 @@ Related Requirement: ACC-14
 
 Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a paginated list of all accounts (name, email, role, status, registration date) and to search by name or email and filter by role and status.
 
-How the output was used: Generated GET /api/admin/users, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
+How the output was used: Generated GET /api/admin/accounts, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
 ================================================

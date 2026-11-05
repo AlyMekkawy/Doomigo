@@ -47,7 +47,7 @@ export interface TemporaryPasswordResponse {
 // (auth / users); this controller only orchestrates and records the audit trail.
 @ApiTags('admin')
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
-@Controller('admin/users')
+@Controller('admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class AdminAccountsController {
@@ -57,7 +57,7 @@ export class AdminAccountsController {
     private readonly usersService: UsersService,
   ) {}
 
-  @Get()
+  @Get('accounts')
   @ApiOperation({
     summary:
       'List all accounts with search by name or email and filters by role and status (ACC-14)',
@@ -78,7 +78,7 @@ export class AdminAccountsController {
     return this.usersService.listAccounts(query);
   }
 
-  @Post(':id/reset-password')
+  @Post('users/:id/reset-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Reset a traveler or moderator password to a temporary one (ACC-07a)',
