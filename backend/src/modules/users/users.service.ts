@@ -362,6 +362,26 @@ export class UsersService {
     return result.matchedCount === 1;
   }
 
+  // ACC-17: name and email by id for admin listings; users of any status are included.
+  async findSummariesByIds(
+    ids: string[],
+  ): Promise<Map<string, { name: string; email: string }>> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0) return new Map();
+
+    const users = await this.userModel
+      .find({ _id: { $in: validIds } })
+      .select({ name: 1, email: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; email: string }[]>()
+      .exec();
+    return new Map(
+      users.map((user) => [
+        user._id.toString(),
+        { name: user.name, email: user.email },
+      ]),
+    );
+  }
+
   // ACC-14: every account (any role or status), newest registration first.
   // `search` is a literal, case-insensitive substring of the name or email.
   async listAccounts(input: ListAccountsInput): Promise<Paginated<AccountListItem>> {

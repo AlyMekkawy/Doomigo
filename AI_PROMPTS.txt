@@ -79,3 +79,13 @@ Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a
 
 How the output was used: Generated GET /api/admin/accounts, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-17
+
+Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-only list of any and all flight and hotel bookings (reference, user, provider, dates, amount, status); allow filtering by type, status and date range; write black-box tests before implementing; read agents.md before implementing.
+
+How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
+================================================
