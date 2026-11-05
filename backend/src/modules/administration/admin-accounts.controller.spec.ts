@@ -6,6 +6,7 @@ import { Role } from '../../common/enums/shared.enums';
 import { AuthService } from '../auth/auth.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { UsersService } from '../users/users.service';
 import { AdminAccountsController } from './admin-accounts.controller';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
@@ -14,6 +15,7 @@ describe('AdminAccountsController', () => {
   let controller: AdminAccountsController;
   const authService = { adminResetPassword: jest.fn() };
   const auditService = { record: jest.fn() };
+  const usersService = { listAccounts: jest.fn() };
   const admin = { id: new Types.ObjectId().toString(), role: Role.ADMIN, sessionId: 's' };
 
   beforeEach(async () => {
@@ -23,6 +25,7 @@ describe('AdminAccountsController', () => {
       providers: [
         { provide: AuthService, useValue: authService },
         { provide: AuditService, useValue: auditService },
+        { provide: UsersService, useValue: usersService },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -74,6 +77,16 @@ describe('AdminAccountsController', () => {
     await expect(
       controller.resetPassword('x', admin, { ip: '10.0.0.1' } as never, { setHeader: jest.fn() } as never),
     ).rejects.toBeInstanceOf(NotFoundException);
+    expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('lists accounts through UsersService and returns the page as is (ACC-14)', async () => {
+    const page = { items: [], page: 2, limit: 5, total: 7 };
+    usersService.listAccounts.mockResolvedValue(page);
+    const query = { page: 2, limit: 5, search: 'jane', role: Role.TRAVELER };
+
+    await expect(controller.listAccounts(query)).resolves.toBe(page);
+    expect(usersService.listAccounts).toHaveBeenCalledWith(query);
     expect(auditService.record).not.toHaveBeenCalled();
   });
 });

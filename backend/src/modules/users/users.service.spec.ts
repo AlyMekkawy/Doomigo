@@ -16,6 +16,8 @@ describe('UsersService', () => {
     findOneAndUpdate: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
+    find: jest.fn(),
+    countDocuments: jest.fn(),
   };
   // Mimics a Mongoose query chain ending in exec().
   const query = (value: unknown) => {
@@ -287,6 +289,102 @@ describe('UsersService', () => {
       await expect(
         service.updateProfile(id, { phone: '+201001234567' }),
       ).resolves.toBeNull();
+    });
+  });
+
+  describe('listAccounts (ACC-14)', () => {
+    // Records the chained calls of a find() query.
+    const findQuery = (rows: unknown[]) => {
+      const calls: Record<string, unknown> = {};
+      const chain = {
+        sort: (v: unknown) => ((calls.sort = v), chain),
+        skip: (v: unknown) => ((calls.skip = v), chain),
+        limit: (v: unknown) => ((calls.limit = v), chain),
+        select: (v: unknown) => ((calls.select = v), chain),
+        lean: () => chain,
+        exec: () => Promise.resolve(rows),
+      };
+      return { chain, calls };
+    };
+    const arrange = (rows: unknown[] = [], total = rows.length) => {
+      const { chain, calls } = findQuery(rows);
+      userModel.find.mockReturnValue(chain);
+      userModel.countDocuments.mockReturnValue(query(total));
+      return calls;
+    };
+
+    it('lists every account newest first with no filter and maps the row fields', async () => {
+      const id = new Types.ObjectId();
+      const createdAt = new Date('2026-11-01T09:00:00Z');
+      const calls = arrange(
+        [
+          {
+            _id: id,
+            name: 'Jane',
+            email: 'jane@example.com',
+            role: Role.TRAVELER,
+            status: AccountStatus.SUSPENDED,
+            createdAt,
+          },
+        ],
+        41,
+      );
+
+      const result = await service.listAccounts({ page: 3, limit: 20 });
+
+      expect(userModel.find).toHaveBeenCalledWith({});
+      expect(userModel.countDocuments).toHaveBeenCalledWith({});
+      expect(calls).toEqual({
+        sort: { createdAt: -1, _id: -1 },
+        skip: 40,
+        limit: 20,
+        select: { name: 1, email: 1, role: 1, status: 1, createdAt: 1 },
+      });
+      expect(result).toEqual({
+        items: [
+          {
+            id: id.toString(),
+            name: 'Jane',
+            email: 'jane@example.com',
+            role: Role.TRAVELER,
+            status: AccountStatus.SUSPENDED,
+            registeredAt: createdAt,
+          },
+        ],
+        page: 3,
+        limit: 20,
+        total: 41,
+      });
+    });
+
+    it('combines role, status and a case-insensitive name-or-email search', async () => {
+      arrange();
+
+      await service.listAccounts({
+        page: 1,
+        limit: 10,
+        search: 'Jane',
+        role: Role.HOTEL_MODERATOR,
+        status: AccountStatus.ACTIVE,
+      });
+
+      const filter = userModel.find.mock.calls[0][0];
+      expect(filter).toEqual({
+        role: Role.HOTEL_MODERATOR,
+        status: AccountStatus.ACTIVE,
+        $or: [{ name: /Jane/i }, { email: /Jane/i }],
+      });
+      expect(userModel.countDocuments).toHaveBeenCalledWith(filter);
+    });
+
+    it('treats regex metacharacters in the search literally', async () => {
+      arrange();
+
+      await service.listAccounts({ page: 1, limit: 20, search: 'a.b+(c)*' });
+
+      const pattern = userModel.find.mock.calls[0][0].$or[0].name as RegExp;
+      expect(pattern.test('xa.b+(c)*y')).toBe(true);
+      expect(pattern.test('aXbbc')).toBe(false);
     });
   });
 });

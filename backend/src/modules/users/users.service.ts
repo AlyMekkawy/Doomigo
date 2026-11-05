@@ -1,6 +1,8 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 
 import { Role } from '../../common/enums/shared.enums';
 import {
@@ -64,6 +66,36 @@ export interface UserProfileView {
   phone: string | null;
   displayCurrency: string | null;
 }
+
+export interface ListAccountsInput {
+  page: number;
+  limit: number;
+  search?: string;
+  role?: Role;
+  status?: AccountStatus;
+}
+
+// ACC-14: one row of the admin account list.
+export interface AccountListItem {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  registeredAt: Date;
+}
+
+interface StoredAccountListItem {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  createdAt: Date;
+}
+
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 interface StoredUserProfile {
   _id: Types.ObjectId;
@@ -328,5 +360,43 @@ export class UsersService {
       )
       .exec();
     return result.matchedCount === 1;
+  }
+
+  // ACC-14: every account (any role or status), newest registration first.
+  // `search` is a literal, case-insensitive substring of the name or email.
+  async listAccounts(input: ListAccountsInput): Promise<Paginated<AccountListItem>> {
+    const filter: QueryFilter<User> = {};
+    if (input.role) filter.role = input.role;
+    if (input.status) filter.status = input.status;
+    if (input.search) {
+      const pattern = new RegExp(escapeRegex(input.search), 'i');
+      filter.$or = [{ name: pattern }, { email: pattern }];
+    }
+
+    const [rows, total] = await Promise.all([
+      this.userModel
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((input.page - 1) * input.limit)
+        .limit(input.limit)
+        .select({ name: 1, email: 1, role: 1, status: 1, createdAt: 1 })
+        .lean<StoredAccountListItem[]>()
+        .exec(),
+      this.userModel.countDocuments(filter).exec(),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        id: row._id.toString(),
+        name: row.name,
+        email: row.email,
+        role: row.role,
+        status: row.status,
+        registeredAt: row.createdAt,
+      })),
+      page: input.page,
+      limit: input.limit,
+      total,
+    };
   }
 }
