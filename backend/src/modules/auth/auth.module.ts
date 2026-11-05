@@ -5,6 +5,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 
 import { ACCESS_TOKEN_TTL_MINUTES } from '../../config/business.constants';
 import { UsersModule } from '../users/users.module';
+import { UsersController } from '../users/users.controller';
 import { AuthSessionsService } from './auth-sessions.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -26,7 +27,9 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
       }),
     }),
   ],
-  controllers: [AuthController],
+  // UsersController is registered here because its authenticated routes use
+  // this module's session guard; user persistence remains owned by UsersModule.
+  controllers: [AuthController, UsersController],
   providers: [AuthService, AuthSessionsService, JwtAuthGuard, RolesGuard],
   // Other modules import AuthModule to protect routes (JwtAuthGuard + RolesGuard)
   // and to delegate credential flows such as admin password resets (AuthService).

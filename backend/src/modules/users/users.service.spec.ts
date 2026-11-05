@@ -230,4 +230,63 @@ describe('UsersService', () => {
       ).resolves.toBe(false);
     });
   });
+
+  describe('updateProfile (ACC-09)', () => {
+    const id = new Types.ObjectId().toString();
+    const updated = {
+      _id: new Types.ObjectId(id),
+      name: 'Jane Traveler',
+      email: 'jane@example.com',
+      role: Role.TRAVELER,
+      profile: { phone: '+201001234567' },
+      preferences: { displayCurrency: 'EGP' },
+    };
+
+    it('atomically updates only supplied fields and maps the resulting profile', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(updated));
+
+      await expect(
+        service.updateProfile(id, {
+          name: 'Jane Traveler',
+          displayCurrency: 'EGP',
+        }),
+      ).resolves.toEqual({
+        id,
+        name: updated.name,
+        email: updated.email,
+        role: updated.role,
+        phone: updated.profile.phone,
+        displayCurrency: updated.preferences.displayCurrency,
+      });
+
+      expect(userModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: id, status: AccountStatus.ACTIVE },
+        {
+          $set: {
+            name: 'Jane Traveler',
+            'preferences.displayCurrency': 'EGP',
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      );
+    });
+
+    it('maps unset optional profile values to null', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(
+        query({ ...updated, profile: {}, preferences: {} }),
+      );
+
+      await expect(service.updateProfile(id, { name: 'Jane' })).resolves.toEqual(
+        expect.objectContaining({ phone: null, displayCurrency: null }),
+      );
+    });
+
+    it('returns null when no active user matches', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(
+        service.updateProfile(id, { phone: '+201001234567' }),
+      ).resolves.toBeNull();
+    });
+  });
 });

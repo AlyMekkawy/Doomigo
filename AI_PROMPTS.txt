@@ -59,3 +59,13 @@ Prompt: Implement endpoint PATCH /api/auth/change-password. Requirements: user i
 
 How the output was used: Generated the change-password endpoint (re-authentication sharing the ACC-06 lockout counter, keep-current/end-other sessions), black-box e2e tests and unit tests; reviewed and kept.
 ================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: ACC-09
+
+Prompt: Create TDD tests and implement PATCH /api/users/me so any logged-in user can atomically update any non-empty subset of name, E.164 phone number and preferred display currency, saving only when every supplied field passes validation.
+
+How the output was used: Generated the profile-update DTO, guarded users endpoint, atomic UsersService update, schema validation, Swagger documentation, and unit/e2e test coverage; reviewed and kept.
+================================================

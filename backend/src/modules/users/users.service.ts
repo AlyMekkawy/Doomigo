@@ -50,6 +50,30 @@ export interface CreateTravelerInput {
   termsAcceptedAt: Date;
 }
 
+export interface UpdateUserProfileInput {
+  name?: string;
+  phone?: string;
+  displayCurrency?: string;
+}
+
+export interface UserProfileView {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  phone: string | null;
+  displayCurrency: string | null;
+}
+
+interface StoredUserProfile {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  role: Role;
+  profile?: { phone?: string };
+  preferences?: { displayCurrency?: string };
+}
+
 @Injectable()
 export class UsersService {
   constructor(@InjectModel(User.name) private readonly userModel: Model<User>) {}
@@ -76,6 +100,47 @@ export class UsersService {
       }
       throw error;
     }
+  }
+
+  // ACC-09: all supplied profile fields are persisted together in one update.
+  async updateProfile(
+    id: string,
+    input: UpdateUserProfileInput,
+  ): Promise<UserProfileView | null> {
+    if (!isValidObjectId(id)) return null;
+
+    const fields: Record<string, string> = {};
+    if (input.name !== undefined) fields.name = input.name;
+    if (input.phone !== undefined) fields['profile.phone'] = input.phone;
+    if (input.displayCurrency !== undefined) {
+      fields['preferences.displayCurrency'] = input.displayCurrency;
+    }
+
+    const user = await this.userModel
+      .findOneAndUpdate(
+        { _id: id, status: AccountStatus.ACTIVE },
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .select({
+        name: 1,
+        email: 1,
+        role: 1,
+        'profile.phone': 1,
+        'preferences.displayCurrency': 1,
+      })
+      .lean<StoredUserProfile>()
+      .exec();
+
+    if (!user) return null;
+    return {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.profile?.phone ?? null,
+      displayCurrency: user.preferences?.displayCurrency ?? null,
+    };
   }
 
   // ACC-05: loads passwordHash (select: false elsewhere) to verify a login.

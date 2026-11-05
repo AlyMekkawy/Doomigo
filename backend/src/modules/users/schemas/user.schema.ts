@@ -5,6 +5,7 @@ import { Role } from '../../../common/enums/shared.enums';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import {
   CURRENCY_REGEX,
+  E164_PHONE_REGEX,
   integerValidator,
 } from '../../../common/schemas/schema.validators';
 import { MAX_USER_NAME_LENGTH } from '../../../config/business.constants';
@@ -32,7 +33,7 @@ export const ModeratorAssignmentSchema =
 
 @Schema({ _id: false })
 export class UserProfile {
-  @Prop({ type: String })
+  @Prop({ type: String, match: E164_PHONE_REGEX })
   phone?: string;
 
   @Prop({ type: String, ref: 'Country' })
