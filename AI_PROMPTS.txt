@@ -89,3 +89,13 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create backend/src/common/media/detect-image-type.ts exporting detectImageType(buffer: Buffer): ImageMimeType | null, which detects PNG (89 50 4E 47 0D 0A 1A 0A) and JPEG (FF D8 FF) from their magic bytes using module-level signature constants and a private startsWith helper that returns false for buffers shorter than the signature, with no external libraries (file-type is ESM-only). Add a spec covering PNG, JPEG, plain text, an empty buffer, a buffer shorter than the PNG signature and a PNG signature with one wrong byte.
+
+How the output was used: Generated the magic-byte detector and its six unit tests; reviewed the code line by line before keeping it. It lets uploads be validated by their real content instead of the client-supplied Content-Type.
+================================================
