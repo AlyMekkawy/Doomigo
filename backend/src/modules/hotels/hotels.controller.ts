@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Param,
   Post,
   UploadedFiles,
   UseGuards,
@@ -10,10 +11,12 @@ import { FilesInterceptor } from '@nestjs/platform-express';
 import {
   ApiBadRequestResponse,
   ApiBody,
+  ApiConflictResponse,
   ApiConsumes,
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiNotFoundResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
@@ -26,12 +29,19 @@ import {
   MAX_IMAGES_PER_ENTITY,
   MAX_IMAGE_BYTES,
 } from '../../config/business.constants';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
 import { HotelsService } from './hotels.service';
-import type { HotelPhotoFile, HotelResponse } from './hotels.service';
+import type {
+  CreatedRoomResponse,
+  HotelPhotoFile,
+  HotelResponse,
+} from './hotels.service';
 
 const PHOTOS_FIELD = 'photos';
 const PHOTOS_ACCEPTED_BY_PARSER = MAX_IMAGES_PER_ENTITY + 1;
@@ -69,5 +79,37 @@ export class HotelsController {
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
     return this.hotelsService.create(dto, photos ?? []);
+  }
+
+  @Post(':id/rooms')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({ summary: 'Add a room to the moderator-assigned hotel' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the room: { id, hotelId, roomNumber, roomType, bedCount, maxOccupancy, basePriceMinor, currency, status, createdAt, updatedAt }. The currency is always the booking currency.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: missing or invalid field; bedCount and maxOccupancy must be integers of at least 1, basePriceMinor an integer greater than 0.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's assigned hotel is inactive.",
+  })
+  @ApiConflictResponse({
+    description: 'ROOM_NUMBER_TAKEN: the room number is already used in this hotel.',
+  })
+  createRoom(
+    @Param('id') id: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: CreateRoomDto,
+  ): Promise<CreatedRoomResponse> {
+    return this.hotelsService.createRoom(id, moderator.id, dto);
   }
 }

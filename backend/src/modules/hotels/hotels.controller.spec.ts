@@ -1,14 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { Role } from '../../common/enums/shared.enums';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
 import { HotelsController } from './hotels.controller';
 import { HotelsService } from './hotels.service';
 
 describe('HotelsController', () => {
   let controller: HotelsController;
-  const hotelsService = { create: jest.fn() };
+  const hotelsService = { create: jest.fn(), createRoom: jest.fn() };
   const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
   beforeEach(async () => {
@@ -41,5 +43,15 @@ describe('HotelsController', () => {
     await controller.create(dto);
 
     expect(hotelsService.create).toHaveBeenCalledWith(dto, []);
+  });
+
+  it('adds a room as the signed-in moderator', async () => {
+    const room = { id: 'room-id' };
+    const roomDto = { roomNumber: '101' } as CreateRoomDto;
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.createRoom.mockResolvedValue(room);
+
+    await expect(controller.createRoom('hotel-id', moderator, roomDto)).resolves.toBe(room);
+    expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', roomDto);
   });
 });

@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,9 +13,15 @@ import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import { sniffImageMimeType } from '../../common/storage/image-mime';
 import { StorageService } from '../../common/storage/storage.service';
 import type { StoredFile } from '../../common/storage/storage.service';
-import { MAX_IMAGES_PER_ENTITY } from '../../config/business.constants';
+import {
+  MAX_IMAGES_PER_ENTITY,
+  getBookingCurrency,
+} from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import { ProviderType } from '../users/users.enums';
+import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
 import { RoomAvailability } from './schemas/room-availability.schema';
@@ -56,11 +64,26 @@ export interface HotelStay {
   checkOutDate: string;
 }
 
+export interface CreatedRoomResponse {
+  id: string;
+  hotelId: string;
+  roomNumber: string;
+  roomType: string;
+  bedCount?: number;
+  maxOccupancy: number;
+  basePriceMinor: number;
+  currency: string;
+  status: RoomStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface AvailableRoomResponse {
   id: string;
   roomNumber: string;
   roomType: string;
   maxOccupancy: number;
+  bedCount?: number;
   bedConfiguration?: string;
   amenities: string[];
   images: HotelImageResponse[];
@@ -85,6 +108,7 @@ interface StoredNight {
 type StoredRoom = Room & { _id: Types.ObjectId };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MONGO_DUPLICATE_KEY = 11000;
 
 const validationFailed = (field: string, message: string) =>
   new BadRequestException({
@@ -143,7 +167,72 @@ export class HotelsService {
     private readonly availabilityModel: Model<RoomAvailability>,
     private readonly referenceDataService: ReferenceDataService,
     private readonly storageService: StorageService,
+    private readonly usersService: UsersService,
   ) {}
+
+  async createRoom(
+    hotelId: string,
+    moderatorUserId: string,
+    dto: CreateRoomDto,
+  ): Promise<CreatedRoomResponse> {
+    const assignedHotelId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.HOTEL,
+    );
+    if (assignedHotelId !== hotelId) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FORBIDDEN',
+        message: 'You can only manage the hotel assigned to you',
+      });
+    }
+
+    const hotel = await this.hotelModel
+      .exists({ _id: hotelId, isActive: true })
+      .exec();
+    if (!hotel) throw hotelNotFound();
+
+    try {
+      const room = await this.roomModel.create({
+        hotelId,
+        roomNumber: dto.roomNumber,
+        roomType: dto.roomType,
+        bedCount: dto.bedCount,
+        maxOccupancy: dto.maxOccupancy,
+        basePriceMinor: dto.basePriceMinor,
+        currency: getBookingCurrency(),
+      });
+      const { createdAt, updatedAt } = room as typeof room & {
+        createdAt: Date;
+        updatedAt: Date;
+      };
+
+      return {
+        id: room._id.toString(),
+        hotelId: room.hotelId.toString(),
+        roomNumber: room.roomNumber,
+        roomType: room.roomType,
+        bedCount: room.bedCount,
+        maxOccupancy: room.maxOccupancy,
+        basePriceMinor: room.basePriceMinor,
+        currency: room.currency,
+        status: room.status,
+        createdAt,
+        updatedAt,
+      };
+    } catch (error) {
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        const message = 'Room number is already used in this hotel';
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'ROOM_NUMBER_TAKEN',
+          message,
+          details: { roomNumber: [message] },
+        });
+      }
+      throw error;
+    }
+  }
 
   async create(
     dto: CreateHotelDto,
@@ -271,6 +360,7 @@ export class HotelsService {
         roomNumber: room.roomNumber,
         roomType: room.roomType,
         maxOccupancy: room.maxOccupancy,
+        bedCount: room.bedCount,
         bedConfiguration: room.bedConfiguration,
         amenities: room.amenities,
         images: room.images.map(toImageResponse),

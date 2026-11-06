@@ -109,3 +109,13 @@ Prompt: Implement GET /api/hotels/:id. Requirements: the system shall provide a 
 
 How the output was used: Generated black-box e2e tests first, then GET /api/hotels/:id (HotelDetailsController, GetHotelDetailsQueryDto, HotelBookingsService.getHotelDetails, HotelsService.getDetails) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: Add a hotel room (ID to be confirmed against the workbook)
+
+Prompt: Implement POST /api/hotels/:id/rooms. Requirements: the system shall allow a hotel moderator to add a room (an individually bookable unit) with a room number/name unique within the hotel, type, number of beds, maximum occupancy (>=1) and price per night (>0); write black-box tests before implementing; read agents.md before implementing; do not commit anything; make it on a new branch.
+
+How the output was used: Generated black-box e2e tests first, then POST /api/hotels/:id/rooms (HotelsController.createRoom, CreateRoomDto, HotelsService.createRoom, UsersService.findAssignedProviderId), the Room.bedCount field and unit tests; reviewed before submission.
+================================================

@@ -6,7 +6,10 @@ import { ImageMimeType } from '../../common/schemas/image.schema';
 import { StorageService } from '../../common/storage/storage.service';
 import { MAX_IMAGES_PER_ENTITY } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import { ProviderType } from '../users/users.enums';
+import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
 import { HotelsService } from './hotels.service';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel } from './schemas/hotel.schema';
@@ -24,8 +27,14 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
 
 describe('HotelsService', () => {
   let service: HotelsService;
-  const model = { find: jest.fn(), create: jest.fn(), findOne: jest.fn() };
-  const roomModel = { find: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    create: jest.fn(),
+    findOne: jest.fn(),
+    exists: jest.fn(),
+  };
+  const roomModel = { find: jest.fn(), create: jest.fn() };
+  const usersService = { findAssignedProviderId: jest.fn() };
   const availabilityModel = { find: jest.fn() };
   const referenceDataService = { findCityById: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
@@ -40,6 +49,7 @@ describe('HotelsService', () => {
         { provide: getModelToken(RoomAvailability.name), useValue: availabilityModel },
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: StorageService, useValue: storageService },
+        { provide: UsersService, useValue: usersService },
       ],
     }).compile();
 
@@ -202,6 +212,93 @@ describe('HotelsService', () => {
       storageService.delete.mockRejectedValue(new Error('cleanup failed'));
 
       await expect(service.create(dto, [{ buffer: PNG }])).rejects.toBe(failure);
+    });
+  });
+
+  describe('createRoom', () => {
+    const hotelId = new Types.ObjectId().toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const dto: CreateRoomDto = {
+      roomNumber: '101',
+      roomType: 'DOUBLE',
+      bedCount: 2,
+      maxOccupancy: 2,
+      basePriceMinor: 9000,
+    };
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.exists.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ _id: hotelId }),
+      });
+      roomModel.create.mockImplementation((fields: Record<string, unknown>) =>
+        Promise.resolve({
+          ...fields,
+          _id: new Types.ObjectId(),
+          hotelId: new Types.ObjectId(hotelId),
+          status: RoomStatus.ACTIVE,
+        }),
+      );
+    });
+
+    it('checks ownership by hotel provider type and sets the booking currency', async () => {
+      const result = await service.createRoom(hotelId, moderatorId, dto);
+
+      expect(usersService.findAssignedProviderId).toHaveBeenCalledWith(
+        moderatorId,
+        ProviderType.HOTEL,
+      );
+      expect(roomModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ hotelId, roomNumber: '101', currency: 'USD' }),
+      );
+      expect(result.hotelId).toBe(hotelId);
+      expect(result.bedCount).toBe(2);
+    });
+
+    it('forbids a moderator assigned to another hotel without touching hotels', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
+
+      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+        status: 403,
+      });
+
+      expect(model.exists).not.toHaveBeenCalled();
+      expect(roomModel.create).not.toHaveBeenCalled();
+    });
+
+    it('forbids a user with no hotel assignment', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(null);
+
+      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+        status: 403,
+      });
+    });
+
+    it('returns 404 when the assigned hotel is inactive', async () => {
+      model.exists.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
+
+      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+        status: 404,
+      });
+
+      expect(model.exists).toHaveBeenCalledWith({ _id: hotelId, isActive: true });
+      expect(roomModel.create).not.toHaveBeenCalled();
+    });
+
+    it('turns a duplicate key error into ROOM_NUMBER_TAKEN', async () => {
+      roomModel.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 11000 }));
+
+      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'ROOM_NUMBER_TAKEN' }),
+      });
+    });
+
+    it('rethrows any other persistence error', async () => {
+      const failure = new Error('db down');
+      roomModel.create.mockRejectedValue(failure);
+
+      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toBe(failure);
     });
   });
 
