@@ -10,4 +10,6 @@ export const envValidationSchema = Joi.object({
   MONGODB_URI: Joi.string().required(),
 
   JWT_SECRET: Joi.string().min(32).required(),
+
+  UPLOAD_DIR: Joi.string().default('uploads'),
 });

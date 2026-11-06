@@ -89,3 +89,13 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-01 (assumed ID, to be confirmed against the workbook)
+
+Prompt: Implement POST /api/hotels. Requirements: the system shall allow an admin to create a hotel profile and a hotel moderator to edit their hotel's profile (name, address, city and country, description, photos, star class, amenities); write black-box tests before implementing; read agents.md before implementing; create a new branch from develop; do not comment anything.
+
+How the output was used: Generated black-box e2e tests first, then POST /api/hotels (HotelsController, CreateHotelDto, HotelsService.create), the shared StorageService and image byte sniffing, ReferenceDataService.findCityById and unit tests; the moderator edit endpoint was not part of this work; reviewed before submission.
+================================================

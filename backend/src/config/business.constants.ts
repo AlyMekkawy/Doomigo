@@ -4,6 +4,12 @@ export const DEFAULT_BOOKING_CURRENCY = 'USD'; // TODO(VERIFY-1)
 export const getBookingCurrency = (): string =>
   process.env.BOOKING_CURRENCY ?? DEFAULT_BOOKING_CURRENCY;
 
+export const DEFAULT_UPLOAD_DIR = 'uploads';
+export const UPLOADS_ROUTE = '/api/uploads';
+
+export const getUploadDir = (): string =>
+  process.env.UPLOAD_DIR ?? DEFAULT_UPLOAD_DIR;
+
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 10; // TODO(VERIFY-2)
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
