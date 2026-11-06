@@ -24,6 +24,7 @@ import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto } from './dto/update-hotel.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
@@ -61,6 +62,13 @@ export interface HotelResponse {
   reviewCount: number;
   isActive: boolean;
   createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface HotelPoliciesResponse {
+  hotelId: string;
+  checkInTime: string;
+  checkOutTime: string;
   updatedAt: Date;
 }
 
@@ -284,6 +292,32 @@ export class HotelsService {
     private readonly storageService: StorageService,
     private readonly usersService: UsersService,
   ) {}
+
+  // HTL-09: existing bookings keep the times they were snapshotted with.
+  async updateHotelPolicies(
+    hotelId: string,
+    moderatorUserId: string,
+    dto: UpdateHotelPoliciesDto,
+  ): Promise<HotelPoliciesResponse> {
+    await this.findManagedHotel(hotelId, moderatorUserId);
+
+    const hotel = await this.hotelModel
+      .findOneAndUpdate(
+        { _id: hotelId, isActive: true },
+        { $set: { checkInTime: dto.checkInTime, checkOutTime: dto.checkOutTime } },
+        { new: true },
+      )
+      .lean<{ _id: Types.ObjectId; checkInTime: string; checkOutTime: string; updatedAt: Date }>()
+      .exec();
+    if (!hotel) throw hotelNotFound();
+
+    return {
+      hotelId: hotel._id.toString(),
+      checkInTime: hotel.checkInTime,
+      checkOutTime: hotel.checkOutTime,
+      updatedAt: hotel.updatedAt,
+    };
+  }
 
   async createRoom(
     hotelId: string,

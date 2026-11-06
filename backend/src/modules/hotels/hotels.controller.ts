@@ -4,6 +4,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -39,6 +40,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto, UpdateHotelRequestBody } from './dto/update-hotel.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
@@ -46,6 +48,7 @@ import { HotelsService } from './hotels.service';
 import type {
   CreatedRoomResponse,
   HotelPhotoFile,
+  HotelPoliciesResponse,
   HotelResponse,
   RoomAvailabilityRangeResponse,
   RoomAvailabilityUpdateResponse,
@@ -132,6 +135,37 @@ export class HotelsController {
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
     return this.hotelsService.updateHotel(id, moderator.id, dto, photos ?? []);
+  }
+
+  @Put(':id/policies')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary: "Set the hotel's standard check-in and check-out times (HTL-09)",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { hotelId, checkInTime, checkOutTime, updatedAt }. The times show on the hotel page and in the booking summary; existing bookings keep the times they were made with.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: checkInTime or checkOutTime missing or not in HH:mm 24-hour format; nothing is changed.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's assigned hotel is inactive.",
+  })
+  updatePolicies(
+    @Param('id') id: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateHotelPoliciesDto,
+  ): Promise<HotelPoliciesResponse> {
+    return this.hotelsService.updateHotelPolicies(id, moderator.id, dto);
   }
 
   @Post(':id/rooms')
