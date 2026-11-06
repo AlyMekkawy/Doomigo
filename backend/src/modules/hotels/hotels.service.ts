@@ -1,15 +1,23 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
-import { ImageMimeType } from '../../common/schemas/image.schema';
+import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
+import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import { sniffImageMimeType } from '../../common/storage/image-mime';
 import { StorageService } from '../../common/storage/storage.service';
 import type { StoredFile } from '../../common/storage/storage.service';
 import { MAX_IMAGES_PER_ENTITY } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
+import { RoomAvailability } from './schemas/room-availability.schema';
+import { Room } from './schemas/room.schema';
 
 export interface HotelPhotoFile {
   buffer: Buffer;
@@ -28,7 +36,7 @@ export interface HotelResponse {
   name: string;
   address: string;
   cityId: string;
-  countryCode: string;
+  countryCode: string | null;
   description?: string;
   starRating?: number;
   amenities: string[];
@@ -43,6 +51,41 @@ export interface HotelResponse {
   updatedAt: Date;
 }
 
+export interface HotelStay {
+  checkInDate: string;
+  checkOutDate: string;
+}
+
+export interface AvailableRoomResponse {
+  id: string;
+  roomNumber: string;
+  roomType: string;
+  maxOccupancy: number;
+  bedConfiguration?: string;
+  amenities: string[];
+  images: HotelImageResponse[];
+  currency: string;
+  nightCount: number;
+  totalMinor: number;
+  nights: { localDate: string; priceMinor: number }[];
+}
+
+export interface HotelDetails extends HotelResponse {
+  houseRules?: string;
+  cancellationPolicy: CancellationPolicy | null;
+  availableRooms: AvailableRoomResponse[] | null;
+}
+
+interface StoredNight {
+  roomId: Types.ObjectId;
+  localDate: string;
+  priceMinor: number;
+}
+
+type StoredRoom = Room & { _id: Types.ObjectId };
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 const validationFailed = (field: string, message: string) =>
   new BadRequestException({
     statusCode: 400,
@@ -51,10 +94,53 @@ const validationFailed = (field: string, message: string) =>
     details: { [field]: [message] },
   });
 
+const hotelNotFound = () =>
+  new NotFoundException({
+    statusCode: 404,
+    code: 'NOT_FOUND',
+    message: 'Hotel not found',
+  });
+
+const todayInZone = (timeZone: string): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
+  (Date.parse(checkOutDate) - Date.parse(checkInDate)) / MS_PER_DAY;
+
+const toImageResponse = (image: Image): HotelImageResponse => ({
+  id: image._id.toString(),
+  url: image.url,
+  mimeType: image.mimeType,
+  sizeBytes: image.sizeBytes,
+  uploadedAt: image.uploadedAt,
+});
+
+const toCancellationPolicyResponse = (
+  policy: CancellationPolicy,
+): CancellationPolicy => ({
+  version: policy.version,
+  updatedAt: policy.updatedAt,
+  refundable: policy.refundable,
+  tiers: policy.tiers.map((tier) => ({
+    minHoursBefore: tier.minHoursBefore,
+    refundPercent: tier.refundPercent,
+    flatFeeMinor: tier.flatFeeMinor,
+  })),
+  description: policy.description,
+});
+
 @Injectable()
 export class HotelsService {
   constructor(
     @InjectModel(Hotel.name) private readonly hotelModel: Model<Hotel>,
+    @InjectModel(Room.name) private readonly roomModel: Model<Room>,
+    @InjectModel(RoomAvailability.name)
+    private readonly availabilityModel: Model<RoomAvailability>,
     private readonly referenceDataService: ReferenceDataService,
     private readonly storageService: StorageService,
   ) {}
@@ -115,6 +201,90 @@ export class HotelsService {
     }
   }
 
+  async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
+    if (!isValidObjectId(id)) throw hotelNotFound();
+
+    const hotel = await this.hotelModel.findOne({ _id: id, isActive: true }).exec();
+    if (!hotel) throw hotelNotFound();
+
+    if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed('checkInDate', 'Check-in date cannot be in the past');
+    }
+
+    const [city, availableRooms] = await Promise.all([
+      this.referenceDataService.findCityById(hotel.cityId),
+      stay ? this.findAvailableRooms(hotel._id, stay) : null,
+    ]);
+
+    return {
+      ...this.toResponse(hotel, city?.countryCode ?? null),
+      houseRules: hotel.houseRules,
+      cancellationPolicy: hotel.cancellationPolicy
+        ? toCancellationPolicyResponse(hotel.cancellationPolicy)
+        : null,
+      availableRooms,
+    };
+  }
+
+  private async findAvailableRooms(
+    hotelId: Types.ObjectId,
+    stay: HotelStay,
+  ): Promise<AvailableRoomResponse[]> {
+    const nights = await this.availabilityModel
+      .find({
+        hotelId,
+        localDate: { $gte: stay.checkInDate, $lt: stay.checkOutDate },
+        status: AvailabilityStatus.AVAILABLE,
+      })
+      .sort({ localDate: 1 })
+      .select({ roomId: 1, localDate: 1, priceMinor: 1 })
+      .lean<StoredNight[]>()
+      .exec();
+
+    const nightsByRoom = new Map<string, StoredNight[]>();
+    for (const night of nights) {
+      const key = night.roomId.toString();
+      nightsByRoom.set(key, [...(nightsByRoom.get(key) ?? []), night]);
+    }
+
+    const nightCount = countNights(stay);
+    const fullyAvailableRoomIds = [...nightsByRoom.entries()]
+      .filter(([, roomNights]) => roomNights.length === nightCount)
+      .map(([roomId]) => roomId);
+    if (fullyAvailableRoomIds.length === 0) return [];
+
+    const rooms = await this.roomModel
+      .find({
+        _id: { $in: fullyAvailableRoomIds },
+        hotelId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      })
+      .sort({ roomNumber: 1 })
+      .lean<StoredRoom[]>()
+      .exec();
+
+    return rooms.map((room) => {
+      const roomNights = nightsByRoom.get(room._id.toString()) ?? [];
+      return {
+        id: room._id.toString(),
+        roomNumber: room.roomNumber,
+        roomType: room.roomType,
+        maxOccupancy: room.maxOccupancy,
+        bedConfiguration: room.bedConfiguration,
+        amenities: room.amenities,
+        images: room.images.map(toImageResponse),
+        currency: room.currency,
+        nightCount,
+        totalMinor: roomNights.reduce((sum, night) => sum + night.priceMinor, 0),
+        nights: roomNights.map(({ localDate, priceMinor }) => ({
+          localDate,
+          priceMinor,
+        })),
+      };
+    });
+  }
+
   private sniffPhotos(photos: HotelPhotoFile[]) {
     if (photos.length > MAX_IMAGES_PER_ENTITY) {
       throw validationFailed(
@@ -132,7 +302,10 @@ export class HotelsService {
     });
   }
 
-  private toResponse(hotel: HotelDocument, countryCode: string): HotelResponse {
+  private toResponse(
+    hotel: HotelDocument,
+    countryCode: string | null,
+  ): HotelResponse {
     const { createdAt, updatedAt } = hotel as HotelDocument & {
       createdAt: Date;
       updatedAt: Date;
@@ -147,13 +320,7 @@ export class HotelsService {
       description: hotel.description,
       starRating: hotel.starRating,
       amenities: hotel.amenities,
-      images: hotel.images.map((image) => ({
-        id: image._id.toString(),
-        url: image.url,
-        mimeType: image.mimeType,
-        sizeBytes: image.sizeBytes,
-        uploadedAt: image.uploadedAt,
-      })),
+      images: hotel.images.map(toImageResponse),
       timeZone: hotel.timeZone,
       checkInTime: hotel.checkInTime,
       checkOutTime: hotel.checkOutTime,

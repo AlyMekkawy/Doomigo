@@ -8,13 +8,25 @@ import { MAX_IMAGES_PER_ENTITY } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
 import { HotelsService } from './hotels.service';
+import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel } from './schemas/hotel.schema';
+import { RoomAvailability } from './schemas/room-availability.schema';
+import { Room } from './schemas/room.schema';
+
+const queryChain = (result: unknown) => ({
+  sort: jest.fn().mockReturnThis(),
+  select: jest.fn().mockReturnThis(),
+  lean: jest.fn().mockReturnThis(),
+  exec: jest.fn().mockResolvedValue(result),
+});
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
 
 describe('HotelsService', () => {
   let service: HotelsService;
-  const model = { find: jest.fn(), create: jest.fn() };
+  const model = { find: jest.fn(), create: jest.fn(), findOne: jest.fn() };
+  const roomModel = { find: jest.fn() };
+  const availabilityModel = { find: jest.fn() };
   const referenceDataService = { findCityById: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
 
@@ -24,6 +36,8 @@ describe('HotelsService', () => {
       providers: [
         HotelsService,
         { provide: getModelToken(Hotel.name), useValue: model },
+        { provide: getModelToken(Room.name), useValue: roomModel },
+        { provide: getModelToken(RoomAvailability.name), useValue: availabilityModel },
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: StorageService, useValue: storageService },
       ],
@@ -188,6 +202,138 @@ describe('HotelsService', () => {
       storageService.delete.mockRejectedValue(new Error('cleanup failed'));
 
       await expect(service.create(dto, [{ buffer: PNG }])).rejects.toBe(failure);
+    });
+  });
+
+  describe('getDetails', () => {
+    const hotelId = new Types.ObjectId();
+    const stay = { checkInDate: '2099-01-01', checkOutDate: '2099-01-03' };
+    const hotel = {
+      _id: hotelId,
+      name: 'Nile Palace',
+      cityId: 'cairo',
+      address: '1 Corniche El Nil',
+      amenities: [],
+      images: [],
+      timeZone: 'Africa/Cairo',
+      checkInTime: '14:00',
+      checkOutTime: '12:00',
+      cancellationPolicy: null,
+      avgRating: 0,
+      reviewCount: 0,
+      isActive: true,
+    };
+
+    beforeEach(() => {
+      model.findOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(hotel) });
+      referenceDataService.findCityById.mockResolvedValue({
+        id: 'cairo',
+        countryCode: 'EG',
+        timeZone: 'Africa/Cairo',
+      });
+    });
+
+    it('rejects a malformed id without querying', async () => {
+      await expect(service.getDetails('bad')).rejects.toMatchObject({ status: 404 });
+
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it('looks up active hotels only and reports a miss as 404', async () => {
+      model.findOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
+
+      await expect(service.getDetails(hotelId.toString())).rejects.toMatchObject({ status: 404 });
+
+      expect(model.findOne).toHaveBeenCalledWith({
+        _id: hotelId.toString(),
+        isActive: true,
+      });
+    });
+
+    it('skips availability queries when there is no stay', async () => {
+      const result = await service.getDetails(hotelId.toString());
+
+      expect(result.availableRooms).toBeNull();
+      expect(result.countryCode).toBe('EG');
+      expect(availabilityModel.find).not.toHaveBeenCalled();
+    });
+
+    it('reports a null country when the city is missing', async () => {
+      referenceDataService.findCityById.mockResolvedValue(null);
+
+      const result = await service.getDetails(hotelId.toString());
+
+      expect(result.countryCode).toBeNull();
+    });
+
+    it('rejects a past check-in before reading availability', async () => {
+      await expect(
+        service.getDetails(hotelId.toString(), {
+          checkInDate: '2000-01-01',
+          checkOutDate: '2000-01-02',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(availabilityModel.find).not.toHaveBeenCalled();
+    });
+
+    it('queries the half-open stay range for available nights only', async () => {
+      availabilityModel.find.mockReturnValue(queryChain([]));
+
+      const result = await service.getDetails(hotelId.toString(), stay);
+
+      expect(availabilityModel.find).toHaveBeenCalledWith({
+        hotelId,
+        localDate: { $gte: '2099-01-01', $lt: '2099-01-03' },
+        status: AvailabilityStatus.AVAILABLE,
+      });
+      expect(roomModel.find).not.toHaveBeenCalled();
+      expect(result.availableRooms).toEqual([]);
+    });
+
+    it('asks only for active rooms covering every night and totals their prices', async () => {
+      const fullRoom = new Types.ObjectId();
+      const partialRoom = new Types.ObjectId();
+      availabilityModel.find.mockReturnValue(
+        queryChain([
+          { roomId: fullRoom, localDate: '2099-01-01', priceMinor: 9000 },
+          { roomId: partialRoom, localDate: '2099-01-01', priceMinor: 5000 },
+          { roomId: fullRoom, localDate: '2099-01-02', priceMinor: 11000 },
+        ]),
+      );
+      roomModel.find.mockReturnValue(
+        queryChain([
+          {
+            _id: fullRoom,
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            maxOccupancy: 2,
+            amenities: [],
+            images: [],
+            currency: 'USD',
+          },
+        ]),
+      );
+
+      const result = await service.getDetails(hotelId.toString(), stay);
+
+      expect(roomModel.find).toHaveBeenCalledWith({
+        _id: { $in: [fullRoom.toString()] },
+        hotelId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      });
+      expect(result.availableRooms?.[0]).toEqual(
+        expect.objectContaining({
+          id: fullRoom.toString(),
+          nightCount: 2,
+          totalMinor: 20000,
+          nights: [
+            { localDate: '2099-01-01', priceMinor: 9000 },
+            { localDate: '2099-01-02', priceMinor: 11000 },
+          ],
+        }),
+      );
     });
   });
 });

@@ -99,3 +99,13 @@ Prompt: Implement POST /api/hotels. Requirements: the system shall allow an admi
 
 How the output was used: Generated black-box e2e tests first, then POST /api/hotels (HotelsController, CreateHotelDto, HotelsService.create), the shared StorageService and image byte sniffing, ReferenceDataService.findCityById and unit tests; the moderator edit endpoint was not part of this work; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: Hotel details page (ID to be confirmed against the workbook)
+
+Prompt: Implement GET /api/hotels/:id. Requirements: the system shall provide a hotel details page showing the hotel profile, photos, amenities, check-in and check-out times, cancellation policy, average rating and reviews, and the available rooms when dates are provided; write black-box tests before implementing; read agents.md before implementing; do not commit anything; make it on a new branch for this feature.
+
+How the output was used: Generated black-box e2e tests first, then GET /api/hotels/:id (HotelDetailsController, GetHotelDetailsQueryDto, HotelBookingsService.getHotelDetails, HotelsService.getDetails) and unit tests; reviewed before submission.
+================================================
