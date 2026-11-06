@@ -8,6 +8,8 @@ import {
 } from '../../config/business.constants';
 
 // Shared `page` / `limit` query parameters for list endpoints (SCHEMA.md §10.4).
+// GEN-05: every endpoint that returns a list must extend this DTO (default page size 10)
+// and return Paginated<T>, never a bare array.
 export class PaginationQueryDto {
   @ApiPropertyOptional({ minimum: 1, default: 1 })
   @IsOptional()

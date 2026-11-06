@@ -51,8 +51,8 @@ export const TEMP_PASSWORD_LENGTH = 16;
 export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
 export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 
-// Pagination for every list endpoint (SCHEMA.md §10.4).
-export const DEFAULT_PAGE_LIMIT = 20;
+// Pagination for every list endpoint (SCHEMA.md §10.4). GEN-05: page size 10.
+export const DEFAULT_PAGE_LIMIT = 10;
 export const MAX_PAGE_LIMIT = 100;
 
 // ACC-14: longest accepted search term for the admin account list.
