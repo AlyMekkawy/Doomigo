@@ -39,6 +39,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateHotelDto, UpdateHotelRequestBody } from './dto/update-hotel.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { HotelsService } from './hotels.service';
@@ -87,6 +88,50 @@ export class HotelsController {
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
     return this.hotelsService.create(dto, photos ?? []);
+  }
+
+  @Patch(':id')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @UseInterceptors(
+    FilesInterceptor(PHOTOS_FIELD, PHOTOS_ACCEPTED_BY_PARSER, {
+      limits: { fileSize: MAX_IMAGE_BYTES },
+    }),
+  )
+  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiBody({ type: UpdateHotelRequestBody })
+  @ApiOperation({
+    summary: "Edit the moderator-assigned hotel's profile (HTL-01)",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns the hotel, as for creation. Only the fields sent change. New photos are added after the existing ones; removed photos and their files are deleted.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: no change sent, invalid field, unknown cityId, no resolvable time zone, timeZone without cityId, a photo id not on this hotel, unsupported photo content or too many photos in total.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's assigned hotel is inactive.",
+  })
+  @ApiConflictResponse({
+    description:
+      "HOTEL_PHOTOS_CHANGED: the hotel's photos changed during this request; nothing was applied and it can be retried.",
+  })
+  @ApiPayloadTooLargeResponse({ description: 'A photo exceeds the size limit.' })
+  update(
+    @Param('id') id: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateHotelDto,
+    @UploadedFiles() photos?: HotelPhotoFile[],
+  ): Promise<HotelResponse> {
+    return this.hotelsService.updateHotel(id, moderator.id, dto, photos ?? []);
   }
 
   @Post(':id/rooms')

@@ -532,6 +532,9 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `isActive` | boolean | ✓ | true | |
 
 A hotel with no `cancellationPolicy` is not bookable.
+
+`PATCH /hotels/:id` (HTL-01), by the assigned hotel moderator only: edits `name`, `address`, `cityId`, `description`, `starRating` and `amenities`, adds `photos` and removes `removePhotoIds`. A new city also sets `timeZone` from the city, or from an optional `timeZone` sent with it. Removed photos have their stored files deleted after the update. If the hotel's photos changed during the request, return 409 `HOTEL_PHOTOS_CHANGED` and apply nothing.
+
 Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
 
 ### 6.2 `rooms` — `Room` (individually bookable)
@@ -860,7 +863,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_HAS_BEEN_RESERVED, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_HAS_BEEN_RESERVED, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, HOTEL_PHOTOS_CHANGED, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).

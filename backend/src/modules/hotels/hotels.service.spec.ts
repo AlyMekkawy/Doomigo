@@ -31,6 +31,7 @@ describe('HotelsService', () => {
     find: jest.fn(),
     create: jest.fn(),
     findOne: jest.fn(),
+    findOneAndUpdate: jest.fn(),
   };
   const roomModel = {
     find: jest.fn(),
@@ -611,6 +612,228 @@ describe('HotelsService', () => {
 
       expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
       expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateHotel (HTL-01)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const firstImage = {
+      _id: new Types.ObjectId(),
+      url: '/api/uploads/first.png',
+      storageKey: 'first.png',
+      mimeType: ImageMimeType.PNG,
+      sizeBytes: 10,
+      uploadedAt: new Date(),
+    };
+    const secondImage = { ...firstImage, _id: new Types.ObjectId(), storageKey: 'second.png' };
+    const updatedHotel = {
+      _id: hotelObjectId,
+      cityId: 'cairo',
+      amenities: [],
+      images: [],
+    };
+    const execResolving = (value: unknown) => ({
+      exec: jest.fn().mockResolvedValue(value),
+    });
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(
+        queryChain({
+          _id: hotelObjectId,
+          timeZone: 'Africa/Cairo',
+          images: [firstImage, secondImage],
+        }),
+      );
+      model.findOneAndUpdate.mockReturnValue(execResolving(updatedHotel));
+      referenceDataService.findCityById.mockResolvedValue({
+        id: 'cairo',
+        countryCode: 'EG',
+        timeZone: 'Africa/Cairo',
+      });
+      storageService.save.mockResolvedValue({ url: '/api/uploads/new.png', storageKey: 'new.png' });
+      storageService.delete.mockResolvedValue(undefined);
+    });
+
+    const updateArguments = () =>
+      model.findOneAndUpdate.mock.calls[0] as [
+        Record<string, unknown>,
+        { $set: Record<string, unknown> },
+      ];
+
+    it('rejects an empty update before any lookup', async () => {
+      await expect(
+        service.updateHotel(hotelId, moderatorId, { name: undefined }, []),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+    });
+
+    it('sets only the fields sent, with no photo guard when photos stay the same', async () => {
+      await service.updateHotel(hotelId, moderatorId, { name: 'Nile Grand' }, []);
+
+      const [filter, update] = updateArguments();
+      expect(filter).toEqual({ _id: hotelObjectId, isActive: true });
+      expect(update).toEqual({ $set: { name: 'Nile Grand' } });
+    });
+
+    it('uses the time zone of a new city, and a supplied one over it', async () => {
+      referenceDataService.findCityById.mockResolvedValue({
+        id: 'paris',
+        countryCode: 'FR',
+        timeZone: 'Europe/Paris',
+      });
+
+      const result = await service.updateHotel(hotelId, moderatorId, { cityId: 'paris' }, []);
+      expect(updateArguments()[1].$set).toEqual({ cityId: 'paris', timeZone: 'Europe/Paris' });
+      expect(result.countryCode).toBe('FR');
+
+      model.findOneAndUpdate.mockClear();
+      await service.updateHotel(
+        hotelId,
+        moderatorId,
+        { cityId: 'paris', timeZone: 'Asia/Tokyo' },
+        [],
+      );
+      expect(updateArguments()[1].$set).toEqual({ cityId: 'paris', timeZone: 'Asia/Tokyo' });
+    });
+
+    it('rejects a time zone without a city before any write', async () => {
+      await expect(
+        service.updateHotel(hotelId, moderatorId, { timeZone: 'Asia/Tokyo' }, []),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('guards a photo change against concurrent changes', async () => {
+      await service.updateHotel(
+        hotelId,
+        moderatorId,
+        { removePhotoIds: [firstImage._id.toString()] },
+        [],
+      );
+
+      const [filter, update] = updateArguments();
+      expect(filter).toEqual({
+        _id: hotelObjectId,
+        isActive: true,
+        images: { $size: 2 },
+        'images._id': { $all: [firstImage._id, secondImage._id] },
+      });
+      expect(update.$set.images).toEqual([secondImage]);
+    });
+
+    it('deletes the file of a removed photo only after the update', async () => {
+      await service.updateHotel(
+        hotelId,
+        moderatorId,
+        { removePhotoIds: [firstImage._id.toString()] },
+        [],
+      );
+
+      expect(storageService.delete).toHaveBeenCalledTimes(1);
+      expect(storageService.delete).toHaveBeenCalledWith('first.png');
+      const [updateOrder] = model.findOneAndUpdate.mock.invocationCallOrder;
+      const [deleteOrder] = storageService.delete.mock.invocationCallOrder;
+      expect(updateOrder).toBeLessThan(deleteOrder);
+    });
+
+    it('still succeeds when deleting a removed file fails', async () => {
+      storageService.delete.mockRejectedValue(new Error('disk error'));
+
+      await expect(
+        service.updateHotel(
+          hotelId,
+          moderatorId,
+          { removePhotoIds: [firstImage._id.toString()] },
+          [],
+        ),
+      ).resolves.toEqual(expect.objectContaining({ id: hotelId }));
+    });
+
+    it('reports a concurrent photo change, removing only the new files', async () => {
+      model.findOneAndUpdate.mockReturnValue(execResolving(null));
+
+      await expect(
+        service.updateHotel(
+          hotelId,
+          moderatorId,
+          { removePhotoIds: [firstImage._id.toString()] },
+          [{ buffer: PNG }],
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'HOTEL_PHOTOS_CHANGED' }),
+      });
+
+      expect(storageService.delete).toHaveBeenCalledTimes(1);
+      expect(storageService.delete).toHaveBeenCalledWith('new.png');
+    });
+
+    it('reports a hotel that went inactive when photos are not changing', async () => {
+      model.findOneAndUpdate.mockReturnValue(execResolving(null));
+
+      await expect(
+        service.updateHotel(hotelId, moderatorId, { name: 'Nile Grand' }, []),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('deletes new files and rethrows when the update fails', async () => {
+      const failure = new Error('db down');
+      model.findOneAndUpdate.mockReturnValue({
+        exec: jest.fn().mockRejectedValue(failure),
+      });
+
+      await expect(
+        service.updateHotel(hotelId, moderatorId, {}, [{ buffer: PNG }]),
+      ).rejects.toBe(failure);
+
+      expect(storageService.delete).toHaveBeenCalledWith('new.png');
+    });
+
+    it('checks the photo limit against what remains, before storing', async () => {
+      const photos = Array.from({ length: MAX_IMAGES_PER_ENTITY - 1 }, () => ({ buffer: PNG }));
+
+      await expect(
+        service.updateHotel(hotelId, moderatorId, {}, photos),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(storageService.save).not.toHaveBeenCalled();
+
+      await expect(
+        service.updateHotel(
+          hotelId,
+          moderatorId,
+          { removePhotoIds: [firstImage._id.toString()] },
+          photos,
+        ),
+      ).resolves.toBeDefined();
+    });
+
+    it('rejects a photo id not on this hotel before storing', async () => {
+      await expect(
+        service.updateHotel(
+          hotelId,
+          moderatorId,
+          { removePhotoIds: [new Types.ObjectId().toString()] },
+          [{ buffer: PNG }],
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(storageService.save).not.toHaveBeenCalled();
+    });
+
+    it('checks ownership before anything else', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(null);
+
+      await expect(
+        service.updateHotel(hotelId, moderatorId, { cityId: 'paris' }, []),
+      ).rejects.toMatchObject({ status: 403 });
+
+      expect(referenceDataService.findCityById).not.toHaveBeenCalled();
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
     });
   });
 

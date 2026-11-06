@@ -18,16 +18,16 @@ import {
 } from '../../../common/schemas/schema.validators';
 import { MAX_IMAGES_PER_ENTITY } from '../../../config/business.constants';
 
-const MIN_STAR_RATING = 1;
-const MAX_STAR_RATING = 5;
+export const MIN_STAR_RATING = 1;
+export const MAX_STAR_RATING = 5;
 
-const trim = ({ value }: { value: unknown }) =>
+export const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
-const toNumber = ({ value }: { value: unknown }) =>
+export const toNumber = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
 
-const normalizeAmenities = ({ value }: { value: unknown }) => {
+export const normalizeAmenities = ({ value }: { value: unknown }) => {
   const list = typeof value === 'string' ? [value] : value;
   if (!Array.isArray(list)) return list;
 
@@ -37,7 +37,8 @@ const normalizeAmenities = ({ value }: { value: unknown }) => {
   return [...new Set(normalized)];
 };
 
-const isProvided = (_object: object, value: unknown) => value !== undefined;
+export const isProvided = (_object: object, value: unknown) =>
+  value !== undefined;
 
 export class CreateHotelDto {
   @ApiProperty({ example: 'Nile Palace' })

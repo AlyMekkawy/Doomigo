@@ -149,3 +149,13 @@ Prompt: Implement DELETE /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id
 
 How the output was used: Generated black-box e2e tests first, then PATCH .../availability (HotelsController.updateRoomAvailability, UpdateRoomAvailabilityDto), deactivation through PATCH /api/hotels/:id/rooms/:roomId, DELETE (HotelRoomDeletionController, HotelBookingsService.deleteRoom, HotelsService.findRoomForDeletion and softDeleteRoom) and unit tests; updated SCHEMA.md; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-01
+
+Prompt: Make a new branch called updated HTL-01 which implements PATCH /api/hotels/:id. Requirements: the system shall allow an admin to create a hotel profile and a hotel moderator to edit their hotel's profile (name, address, city and country, description, photos, star class, amenities); implement black-box tests before implementing; read agents.md; do not commit.
+
+How the output was used: Generated black-box e2e tests first, then PATCH /api/hotels/:id (HotelsController.update, UpdateHotelDto, HotelsService.updateHotel) and unit tests; updated SCHEMA.md; reviewed before submission.
+================================================

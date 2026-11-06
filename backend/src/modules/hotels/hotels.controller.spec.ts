@@ -13,6 +13,7 @@ describe('HotelsController', () => {
   let controller: HotelsController;
   const hotelsService = {
     create: jest.fn(),
+    updateHotel: jest.fn(),
     createRoom: jest.fn(),
     createRoomAvailability: jest.fn(),
     updateRoom: jest.fn(),
@@ -50,6 +51,20 @@ describe('HotelsController', () => {
     await controller.create(dto);
 
     expect(hotelsService.create).toHaveBeenCalledWith(dto, []);
+  });
+
+  it('edits the hotel as the signed-in moderator (HTL-01)', async () => {
+    const hotel = { id: 'hotel-id' };
+    const body = { name: 'Nile Grand' };
+    const photos = [{ buffer: Buffer.from('photo') }];
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateHotel.mockResolvedValue(hotel);
+
+    await expect(controller.update('hotel-id', moderator, body, photos)).resolves.toBe(hotel);
+    expect(hotelsService.updateHotel).toHaveBeenCalledWith('hotel-id', 'user-id', body, photos);
+
+    await controller.update('hotel-id', moderator, body);
+    expect(hotelsService.updateHotel).toHaveBeenLastCalledWith('hotel-id', 'user-id', body, []);
   });
 
   it('adds a room as the signed-in moderator', async () => {
