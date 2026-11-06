@@ -6,6 +6,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto } from './dto/create-hotel.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { HotelsController } from './hotels.controller';
+import { AvailabilityStatus } from './hotels.enums';
 import { HotelsService } from './hotels.service';
 
 describe('HotelsController', () => {
@@ -15,6 +16,7 @@ describe('HotelsController', () => {
     createRoom: jest.fn(),
     createRoomAvailability: jest.fn(),
     updateRoom: jest.fn(),
+    updateRoomAvailability: jest.fn(),
   };
   const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
@@ -68,6 +70,27 @@ describe('HotelsController', () => {
 
     await expect(controller.updateRoom('hotel-id', 'room-id', moderator, body)).resolves.toBe(room);
     expect(hotelsService.updateRoom).toHaveBeenCalledWith(
+      'hotel-id',
+      'room-id',
+      'user-id',
+      body,
+    );
+  });
+
+  it('blocks room availability as the signed-in moderator (HTL-06)', async () => {
+    const result = { updatedNights: 2 };
+    const body = {
+      startDate: '2099-01-01',
+      endDate: '2099-01-03',
+      status: AvailabilityStatus.BLOCKED as const,
+    };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateRoomAvailability.mockResolvedValue(result);
+
+    await expect(
+      controller.updateRoomAvailability('hotel-id', 'room-id', moderator, body),
+    ).resolves.toBe(result);
+    expect(hotelsService.updateRoomAvailability).toHaveBeenCalledWith(
       'hotel-id',
       'room-id',
       'user-id',

@@ -21,9 +21,13 @@ const chain = (result: unknown) => ({
 
 describe('HotelBookingsService', () => {
   let service: HotelBookingsService;
-  const model = { find: jest.fn(), countDocuments: jest.fn() };
+  const model = { find: jest.fn(), countDocuments: jest.fn(), exists: jest.fn() };
   const reviewModel = { find: jest.fn(), countDocuments: jest.fn() };
-  const hotelsService = { getDetails: jest.fn() };
+  const hotelsService = {
+    getDetails: jest.fn(),
+    findRoomForDeletion: jest.fn(),
+    softDeleteRoom: jest.fn(),
+  };
   const usersService = { findSummariesByIds: jest.fn() };
 
   beforeEach(async () => {
@@ -94,6 +98,53 @@ describe('HotelBookingsService', () => {
         ],
         total: 7,
       });
+    });
+  });
+
+  describe('deleteRoom (HTL-06)', () => {
+    const room = { roomId: new Types.ObjectId(), timeZone: 'Africa/Cairo' };
+    const bookingLookup = (result: unknown) => ({
+      exec: jest.fn().mockResolvedValue(result),
+    });
+
+    beforeEach(() => {
+      hotelsService.findRoomForDeletion.mockResolvedValue(room);
+      hotelsService.softDeleteRoom.mockResolvedValue(undefined);
+      model.exists.mockReturnValue(bookingLookup(null));
+    });
+
+    it('checks bookings in any status for the room, then deletes it', async () => {
+      await service.deleteRoom('hotel-id', 'room-id', 'user-id');
+
+      expect(hotelsService.findRoomForDeletion).toHaveBeenCalledWith(
+        'hotel-id',
+        'room-id',
+        'user-id',
+      );
+      expect(model.exists).toHaveBeenCalledWith({ 'rooms.roomId': room.roomId });
+      expect(hotelsService.softDeleteRoom).toHaveBeenCalledWith('hotel-id', room);
+    });
+
+    it('refuses a room with any booking without deleting it', async () => {
+      model.exists.mockReturnValue(bookingLookup({ _id: 'booking' }));
+
+      await expect(
+        service.deleteRoom('hotel-id', 'room-id', 'user-id'),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'ROOM_HAS_BEEN_RESERVED' }),
+      });
+
+      expect(hotelsService.softDeleteRoom).not.toHaveBeenCalled();
+    });
+
+    it('does not read bookings when the moderator cannot manage the room', async () => {
+      const failure = new Error('forbidden');
+      hotelsService.findRoomForDeletion.mockRejectedValue(failure);
+
+      await expect(service.deleteRoom('hotel-id', 'room-id', 'user-id')).rejects.toBe(failure);
+
+      expect(model.exists).not.toHaveBeenCalled();
     });
   });
 

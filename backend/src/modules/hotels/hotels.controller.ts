@@ -39,6 +39,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { HotelsService } from './hotels.service';
 import type {
@@ -46,6 +47,7 @@ import type {
   HotelPhotoFile,
   HotelResponse,
   RoomAvailabilityRangeResponse,
+  RoomAvailabilityUpdateResponse,
   UpdatedRoomResponse,
 } from './hotels.service';
 
@@ -124,11 +126,12 @@ export class HotelsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.HOTEL_MODERATOR)
   @ApiOperation({
-    summary: "Edit a room's beds, occupancy, price and availability (HTL-05)",
+    summary:
+      "Edit a room's beds, occupancy, price and availability (HTL-05), or deactivate it (HTL-06)",
   })
   @ApiOkResponse({
     description:
-      'Returns the room with repricedNights and removedNights. A price change applies to nights from today onward that are not held or booked; existing reservations keep their price.',
+      'Returns the room with repricedNights and removedNights. A price change applies to nights from today onward that are not held or booked; existing reservations keep their price. A deactivated room is excluded from availability results and can no longer be edited.',
   })
   @ApiBadRequestResponse({
     description:
@@ -145,7 +148,7 @@ export class HotelsController {
   })
   @ApiConflictResponse({
     description:
-      'ROOM_HAS_FUTURE_BOOKINGS: the range to remove contains held or booked nights; nothing in the request is applied.',
+      'ROOM_HAS_FUTURE_BOOKINGS: the range to remove contains held or booked nights, or a room being deactivated has them from today onward; nothing in the request is applied.',
   })
   updateRoom(
     @Param('id') id: string,
@@ -154,6 +157,41 @@ export class HotelsController {
     @Body() dto: UpdateRoomDto,
   ): Promise<UpdatedRoomResponse> {
     return this.hotelsService.updateRoom(id, roomId, moderator.id, dto);
+  }
+
+  @Patch(':id/rooms/:roomId/availability')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({ summary: 'Block or unblock a date range for a room (HTL-06)' })
+  @ApiOkResponse({
+    description:
+      'Returns { hotelId, roomId, startDate, endDate, status, updatedNights }. Dates with no availability are ignored.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: invalid dates or status, startDate in the past, or a reason sent when unblocking.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'ROOM_HAS_FUTURE_BOOKINGS: the range to block contains held or booked nights; nothing is changed.',
+  })
+  updateRoomAvailability(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityUpdateResponse> {
+    return this.hotelsService.updateRoomAvailability(id, roomId, moderator.id, dto);
   }
 
   @Post(':id/rooms/:roomId/availability')

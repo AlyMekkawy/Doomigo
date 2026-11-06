@@ -684,7 +684,7 @@ describe('PATCH /api/hotels/:id/rooms/:roomId (e2e)', () => {
       ['roomNumber', '999'],
       ['roomType', 'SUITE'],
       ['currency', 'EUR'],
-      ['status', 'INACTIVE'],
+      ['status', 'ACTIVE'],
       ['hotelId', new Types.ObjectId().toString()],
       ['deletedAt', null],
     ])('rejects the field %s and changes nothing', async (field, value) => {

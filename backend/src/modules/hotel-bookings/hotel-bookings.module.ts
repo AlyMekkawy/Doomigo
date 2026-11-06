@@ -1,10 +1,12 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { AuthModule } from '../auth/auth.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { UsersModule } from '../users/users.module';
 import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelDetailsController } from './hotel-details.controller';
+import { HotelRoomDeletionController } from './hotel-room-deletion.controller';
 import {
   HotelBooking,
   HotelBookingSchema,
@@ -13,6 +15,7 @@ import { Review, ReviewSchema } from './schemas/review.schema';
 
 @Module({
   imports: [
+    AuthModule,
     HotelsModule,
     UsersModule,
     MongooseModule.forFeature([
@@ -20,7 +23,11 @@ import { Review, ReviewSchema } from './schemas/review.schema';
       { name: Review.name, schema: ReviewSchema },
     ]),
   ],
-  controllers: [HotelBookingsController, HotelDetailsController],
+  controllers: [
+    HotelBookingsController,
+    HotelDetailsController,
+    HotelRoomDeletionController,
+  ],
   providers: [HotelBookingsService],
   exports: [HotelBookingsService],
 })

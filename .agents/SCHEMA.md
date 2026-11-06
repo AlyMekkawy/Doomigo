@@ -551,8 +551,10 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `deletedAt` | Date \| null | | null | |
 
 `DELETE /hotels/:id/rooms/:roomId` (HTL-06):
-- If the room has future `HELD`/`BOOKED` nights, return 409 `ROOM_HAS_FUTURE_BOOKINGS`.
+- Allowed only for rooms that have never been reserved. If a `hotel_bookings` document in any status references the room, or a night is `HELD`/`BOOKED` or has a `bookingId`, return 409 `ROOM_HAS_BEEN_RESERVED`. The route lives in `hotel-bookings`, which owns that history.
 - Otherwise soft delete: set `status = INACTIVE` and `deletedAt`, and delete its future `AVAILABLE`/`BLOCKED` rows.
+
+`PATCH /hotels/:id/rooms/:roomId` with `status: INACTIVE` deactivates a room (HTL-06). If it has `HELD`/`BOOKED` nights from today onward, return 409 `ROOM_HAS_FUTURE_BOOKINGS`. Its rows are kept, and it is excluded from availability results.
 
 Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 
@@ -574,7 +576,7 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
 - `POST …/availability` (HTL-04) bulk-inserts a date range (`startDate` to `endDate`, both included), at most `MAX_AVAILABILITY_RANGE_DAYS`, priced at the room's `basePriceMinor`. Ranges must not overlap: if any date already has a row, in any status, return 409 `AVAILABILITY_OVERLAP` and write nothing.
 - `PATCH /hotels/:id/rooms/:roomId` (HTL-05): edit `bedCount`, `maxOccupancy` and `basePriceMinor`, and remove a date range with `removeAvailability`. A price change also updates the room's `AVAILABLE`/`BLOCKED` rows from today onward. Removal deletes `AVAILABLE`/`BLOCKED` rows; if any night in the range is `HELD`/`BOOKED`, return 409 `ROOM_HAS_FUTURE_BOOKINGS` and apply nothing.
-- `PATCH …/availability` (HTL-06): block/unblock. Like HTL-05, it must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
+- `PATCH …/availability` (HTL-06): block or unblock a date range (`status: BLOCKED | AVAILABLE`). Like HTL-05, it must never modify `HELD`/`BOOKED` rows. Blocking a range containing any such night returns 409 `ROOM_HAS_FUTURE_BOOKINGS` and changes nothing.
 
 **Indexes**
 - `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking
@@ -858,7 +860,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_HAS_BEEN_RESERVED, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).

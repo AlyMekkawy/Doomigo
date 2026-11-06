@@ -12,7 +12,7 @@ import { MAX_IMAGES_PER_ENTITY } from '../../../config/business.constants';
 import { RoomStatus } from '../hotels.enums';
 
 // SERVICE-RULE: currency must equal BOOKING_CURRENCY; the service rejects any other inventory price.
-// SERVICE-RULE: delete is a soft delete and returns 409 ROOM_HAS_FUTURE_BOOKINGS if future nights are HELD or BOOKED (SCHEMA.md §6.2).
+// SERVICE-RULE: delete is a soft delete, allowed only for rooms never reserved; otherwise 409 ROOM_HAS_BEEN_RESERVED (SCHEMA.md §6.2).
 @Schema({ timestamps: true, collection: 'rooms', toJSON: baseToJSON })
 export class Room {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Hotel', required: true })

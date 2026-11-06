@@ -4,7 +4,7 @@ import { Model, QueryFilter, Types } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
-import { HotelsService } from '../hotels/hotels.service';
+import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
 import { UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
@@ -87,6 +87,25 @@ export class HotelBookingsService {
     const reviews = await this.listVisibleReviews(id, page, limit);
 
     return { ...hotel, reviews };
+  }
+
+  async deleteRoom(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+  ): Promise<void> {
+    const room = await this.hotelsService.findRoomForDeletion(
+      hotelId,
+      roomId,
+      moderatorUserId,
+    );
+
+    const booked = await this.hotelBookingModel
+      .exists({ 'rooms.roomId': room.roomId })
+      .exec();
+    if (booked) throw roomHasBeenReserved();
+
+    await this.hotelsService.softDeleteRoom(hotelId, room);
   }
 
   private async listVisibleReviews(

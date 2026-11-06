@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsObject,
   Min,
@@ -8,6 +9,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { RoomStatus } from '../hotels.enums';
 import { CreateRoomAvailabilityDto } from './create-room-availability.dto';
 
 const isProvided = (_object: object, value: unknown) => value !== undefined;
@@ -46,4 +48,13 @@ export class UpdateRoomDto {
   @ValidateNested()
   @Type(() => CreateRoomAvailabilityDto)
   removeAvailability?: CreateRoomAvailabilityDto;
+
+  @ApiPropertyOptional({
+    enum: [RoomStatus.INACTIVE],
+    description:
+      'Deactivates the room. Refused if it has held or booked nights from today onward.',
+  })
+  @ValidateIf(isProvided)
+  @IsIn([RoomStatus.INACTIVE], { message: 'Status can only be set to INACTIVE' })
+  status?: RoomStatus.INACTIVE;
 }

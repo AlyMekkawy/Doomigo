@@ -24,6 +24,7 @@ import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
@@ -84,6 +85,20 @@ export interface CreatedRoomResponse {
 export interface UpdatedRoomResponse extends CreatedRoomResponse {
   repricedNights: number;
   removedNights: number;
+}
+
+export interface RoomAvailabilityUpdateResponse {
+  hotelId: string;
+  roomId: string;
+  startDate: string;
+  endDate: string;
+  status: UpdateRoomAvailabilityDto['status'];
+  updatedNights: number;
+}
+
+export interface RoomForDeletion {
+  roomId: Types.ObjectId;
+  timeZone: string;
 }
 
 export interface RoomAvailabilityRangeResponse {
@@ -158,6 +173,13 @@ const RESERVED_NIGHT_STATUSES = [
   AvailabilityStatus.HELD,
   AvailabilityStatus.BOOKED,
 ];
+
+export const roomHasBeenReserved = () =>
+  new ConflictException({
+    statusCode: 409,
+    code: 'ROOM_HAS_BEEN_RESERVED',
+    message: 'A room that has been reserved cannot be deleted',
+  });
 
 const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
   const { createdAt, updatedAt } = room as RoomDocument & {
@@ -346,12 +368,14 @@ export class HotelsService {
     moderatorUserId: string,
     dto: UpdateRoomDto,
   ): Promise<UpdatedRoomResponse> {
-    const { bedCount, maxOccupancy, basePriceMinor, removeAvailability } = dto;
+    const { bedCount, maxOccupancy, basePriceMinor, removeAvailability, status } =
+      dto;
     if (
       bedCount === undefined &&
       maxOccupancy === undefined &&
       basePriceMinor === undefined &&
-      removeAvailability === undefined
+      removeAvailability === undefined &&
+      status === undefined
     ) {
       throw validationFailed('body', 'At least one field to change is required');
     }
@@ -371,24 +395,10 @@ export class HotelsService {
       );
     }
     if (removalDates) {
-      const reserved = await this.availabilityModel
-        .find({
-          roomId: storedRoomId,
-          localDate: removalDates,
-          status: { $in: RESERVED_NIGHT_STATUSES },
-        })
-        .sort({ localDate: 1 })
-        .select({ localDate: 1 })
-        .lean<{ localDate: string }[]>()
-        .exec();
-      if (reserved.length > 0) {
-        const dates = reserved.map((night) => night.localDate).join(', ');
-        throw new ConflictException({
-          statusCode: 409,
-          code: 'ROOM_HAS_FUTURE_BOOKINGS',
-          message: `Availability cannot be removed for dates with reservations: ${dates}`,
-        });
-      }
+      await this.assertNoReservations(storedRoomId, removalDates);
+    }
+    if (status) {
+      await this.assertNoReservations(storedRoomId, { $gte: today });
     }
 
     const room = await this.roomModel
@@ -404,6 +414,7 @@ export class HotelsService {
             ...(bedCount !== undefined && { bedCount }),
             ...(maxOccupancy !== undefined && { maxOccupancy }),
             ...(basePriceMinor !== undefined && { basePriceMinor }),
+            ...(status !== undefined && { status }),
           },
         },
         { returnDocument: 'after', runValidators: true },
@@ -440,6 +451,130 @@ export class HotelsService {
       repricedNights: repriced?.modifiedCount ?? 0,
       removedNights: removed?.deletedCount ?? 0,
     };
+  }
+
+  async updateRoomAvailability(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: UpdateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityUpdateResponse> {
+    const { startDate, endDate, status, blockedReason } = dto;
+    if (status === AvailabilityStatus.AVAILABLE && blockedReason !== undefined) {
+      throw validationFailed(
+        'blockedReason',
+        'A reason is only allowed when blocking',
+      );
+    }
+
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const room = await this.findManagedRoom(hotelId, roomId);
+
+    if (startDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed('startDate', 'Start date cannot be in the past');
+    }
+
+    const nights = {
+      roomId: room._id,
+      localDate: { $gte: startDate, $lte: endDate },
+    };
+    const blocking = status === AvailabilityStatus.BLOCKED;
+    if (blocking) await this.assertNoReservations(room._id, nights.localDate);
+
+    const result = await this.availabilityModel
+      .updateMany(
+        {
+          ...nights,
+          status: blocking
+            ? AvailabilityStatus.AVAILABLE
+            : AvailabilityStatus.BLOCKED,
+        },
+        { $set: { status, blockedReason: blockedReason ?? null } },
+      )
+      .exec();
+
+    return {
+      hotelId: hotel._id.toString(),
+      roomId: room._id.toString(),
+      startDate,
+      endDate,
+      status,
+      updatedNights: result.modifiedCount,
+    };
+  }
+
+  async findRoomForDeletion(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+  ): Promise<RoomForDeletion> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+    const room = await this.roomModel
+      .findOne({ _id: roomId, hotelId, deletedAt: null })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }>()
+      .exec();
+    if (!room) throw roomNotFound();
+
+    return { roomId: room._id, timeZone: hotel.timeZone };
+  }
+
+  async softDeleteRoom(
+    hotelId: string,
+    { roomId, timeZone }: RoomForDeletion,
+  ): Promise<void> {
+    const reserved = await this.availabilityModel
+      .exists({
+        roomId,
+        $or: [
+          { status: { $in: RESERVED_NIGHT_STATUSES } },
+          { bookingId: { $ne: null } },
+        ],
+      })
+      .exec();
+    if (reserved) throw roomHasBeenReserved();
+
+    const room = await this.roomModel
+      .findOneAndUpdate(
+        { _id: roomId, hotelId, deletedAt: null },
+        { $set: { status: RoomStatus.INACTIVE, deletedAt: new Date() } },
+      )
+      .exec();
+    if (!room) throw roomNotFound();
+
+    await this.availabilityModel
+      .deleteMany({
+        roomId,
+        localDate: { $gte: todayInZone(timeZone) },
+        status: { $in: EDITABLE_NIGHT_STATUSES },
+      })
+      .exec();
+  }
+
+  private async assertNoReservations(
+    roomId: Types.ObjectId,
+    localDate: { $gte: string; $lte?: string },
+  ): Promise<void> {
+    const reserved = await this.availabilityModel
+      .find({
+        roomId,
+        localDate,
+        status: { $in: RESERVED_NIGHT_STATUSES },
+      })
+      .sort({ localDate: 1 })
+      .select({ localDate: 1 })
+      .lean<{ localDate: string }[]>()
+      .exec();
+    if (reserved.length === 0) return;
+
+    const dates = reserved.map((night) => night.localDate).join(', ');
+    throw new ConflictException({
+      statusCode: 409,
+      code: 'ROOM_HAS_FUTURE_BOOKINGS',
+      message: `This change overlaps reservations on: ${dates}`,
+    });
   }
 
   private async findManagedRoom(hotelId: string, roomId: string) {
