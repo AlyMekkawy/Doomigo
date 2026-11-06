@@ -99,3 +99,13 @@ Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page 
 
 How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
 ================================================
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-01
+
+Prompt: GEN-01: "The system shall show in-app notifications (unread count, notification list, mark as read) for booking confirmation, cancellation and refund, flight schedule change, and account or provider suspension." Report the notification schema, the notifications module, existing notification creators, the current-user pattern and enum coverage, then propose a minimal plan. Approved: implement a NotificationsService for other modules (notify, notifyMany) and the user endpoints (list with PaginationQueryDto, unread count, mark one / all as read) with ownership checks, add the missing provider notification types, document the event-to-ticket wiring (confirmed FLT-23/HTL-17, cancelled by airline FLT-06, schedule change FLT-05, refund PAY-03, moderator suspension + provider deactivation ACC-15, user suspension ACC-16, user cancellation FLT-26/HTL-21 even at 0% refund), with unit and e2e tests.
+
+How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
+================================================
