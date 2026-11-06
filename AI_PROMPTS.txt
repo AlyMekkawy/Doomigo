@@ -109,3 +109,17 @@ Prompt: Create an @Injectable StorageService and a MediaModule that provides and
 
 How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
 ================================================
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: GEN-08 step 5: serve uploaded images and add a reusable upload helper for teammates' routes, without adding feature routes. Extract the UPLOAD_DIR resolution into one shared helper; serve the upload folder at /uploads with useStaticAssets (index: false, dotfiles: 'deny', X-Content-Type-Options: nosniff; check for helmet first); export Multer options (memory storage, 5 MB, 1 file); add an ImageUploadService.processUpload(file, currentCount, max) that rejects a missing file (400), a full entity (400), oversized files (413) and non-JPG/PNG bytes (400) in the project's error format, stores the file and returns the Image fields with the detected MIME type; add an ApiImageUpload() Swagger decorator; unit-test the service and e2e-test the static serving; document the wiring in media.module.ts.
+
+How the output was used: Generated media.config.ts (PUBLIC_UPLOAD_PATH, resolveUploadDir, imageUploadOptions), media.errors.ts, ImageUploadService, ApiImageUpload, the static serving in app.setup.ts (with the NestExpressApplication type change in main.ts and test-app.ts), multer as a direct dependency, 8 unit tests and a 5-case e2e test (serving with nosniff, dotfile, ../ and encoded ../, no folder listing); reviewed the explanation of each line before keeping it.
+
+Follow-up prompt (step 6): Make Multer errors use the project error format: wrap the file upload so LIMIT_FILE_SIZE becomes 413 FILE_TOO_LARGE and LIMIT_FILE_COUNT / LIMIT_UNEXPECTED_FILE become 400 VALIDATION_FAILED, optionally combined with ApiImageUpload() into one decorator; update the media.module.ts usage comment; add an e2e test with a test-only controller.
+
+How the output was used: Generated ImageFileInterceptor (calls multer directly and maps its stable error codes, because Nest's FileInterceptor drops them), the @ImageUpload() decorator (interceptor + Swagger), IMAGE_FIELD_NAME, the updated usage comment and a 5-case e2e test (valid upload served by URL, over 5 MB, wrong field, two files, no file); reviewed the explanation of each line before keeping it.
+================================================

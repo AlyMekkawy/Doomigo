@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { ImageMimeType } from '../schemas/image.schema';
+import { PUBLIC_UPLOAD_PATH, resolveUploadDir } from './media.config';
 
 const EXTENSIONS: Record<ImageMimeType, string> = {
   [ImageMimeType.PNG]: '.png',
@@ -16,18 +17,13 @@ const EXTENSIONS: Record<ImageMimeType, string> = {
 const STORAGE_KEY_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|jpg)$/;
 
-export const PUBLIC_UPLOAD_PATH = '/uploads';
-
 // GEN-08: stores uploaded images on the server's disk. Callers must check type and size first.
 @Injectable()
 export class StorageService {
   private readonly uploadDir: string;
 
   constructor(config: ConfigService) {
-    this.uploadDir = resolve(
-      process.cwd(),
-      config.get<string>('UPLOAD_DIR') || 'uploads',
-    );
+    this.uploadDir = resolveUploadDir(config);
   }
 
   async save(

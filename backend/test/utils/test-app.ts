@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { hash } from 'bcryptjs';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -34,7 +35,7 @@ export const createTestApp = async (): Promise<TestApp> => {
       imports: [AppModule],
     }).compile();
 
-    const app = moduleRef.createNestApplication<INestApplication<App>>();
+    const app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApp(app);
     await app.init();
 
