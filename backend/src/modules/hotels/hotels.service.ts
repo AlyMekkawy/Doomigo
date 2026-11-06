@@ -69,6 +69,8 @@ export interface HotelPoliciesResponse {
   hotelId: string;
   checkInTime: string;
   checkOutTime: string;
+  cancellationTiers: { daysBeforeCheckIn: number; refundPercent: number }[] | null;
+  cancellationPolicyVersion: number | null;
   updatedAt: Date;
 }
 
@@ -163,6 +165,7 @@ interface StoredNight {
 
 type StoredRoom = Room & { _id: Types.ObjectId };
 
+const HOURS_PER_DAY = 24;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const MONGO_DUPLICATE_KEY = 11000;
 
@@ -293,28 +296,70 @@ export class HotelsService {
     private readonly usersService: UsersService,
   ) {}
 
-  // HTL-09: existing bookings keep the times they were snapshotted with.
+  // HTL-09, HTL-10: existing bookings keep the policy they were snapshotted with.
   async updateHotelPolicies(
     hotelId: string,
     moderatorUserId: string,
     dto: UpdateHotelPoliciesDto,
   ): Promise<HotelPoliciesResponse> {
+    const { checkInTime, checkOutTime, cancellationTiers } = dto;
+    if (
+      checkInTime === undefined &&
+      checkOutTime === undefined &&
+      cancellationTiers === undefined
+    ) {
+      throw validationFailed('body', 'At least one field to change is required');
+    }
     await this.findManagedHotel(hotelId, moderatorUserId);
 
+    const set: Record<string, unknown> = {};
+    if (checkInTime !== undefined) set.checkInTime = checkInTime;
+    if (checkOutTime !== undefined) set.checkOutTime = checkOutTime;
+    if (cancellationTiers !== undefined) {
+      // The stored policy follows the shared refund rule (hours); the API speaks days.
+      set.cancellationPolicy = {
+        version: {
+          $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1],
+        },
+        updatedAt: '$$NOW',
+        refundable: cancellationTiers.length > 0,
+        tiers: [...cancellationTiers]
+          .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn)
+          .map((tier) => ({
+            minHoursBefore: tier.daysBeforeCheckIn * HOURS_PER_DAY,
+            refundPercent: tier.refundPercent,
+            flatFeeMinor: 0,
+          })),
+      };
+    }
+
     const hotel = await this.hotelModel
-      .findOneAndUpdate(
-        { _id: hotelId, isActive: true },
-        { $set: { checkInTime: dto.checkInTime, checkOutTime: dto.checkOutTime } },
-        { new: true },
-      )
-      .lean<{ _id: Types.ObjectId; checkInTime: string; checkOutTime: string; updatedAt: Date }>()
+      .findOneAndUpdate({ _id: hotelId, isActive: true }, [{ $set: set }], {
+        new: true,
+        updatePipeline: true,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        checkInTime: string;
+        checkOutTime: string;
+        cancellationPolicy?: CancellationPolicy | null;
+        updatedAt: Date;
+      }>()
       .exec();
     if (!hotel) throw hotelNotFound();
 
+    const policy = hotel.cancellationPolicy ?? null;
     return {
       hotelId: hotel._id.toString(),
       checkInTime: hotel.checkInTime,
       checkOutTime: hotel.checkOutTime,
+      cancellationTiers: policy
+        ? policy.tiers.map((tier) => ({
+            daysBeforeCheckIn: tier.minHoursBefore / HOURS_PER_DAY,
+            refundPercent: tier.refundPercent,
+          }))
+        : null,
+      cancellationPolicyVersion: policy?.version ?? null,
       updatedAt: hotel.updatedAt,
     };
   }

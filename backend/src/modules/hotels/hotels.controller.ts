@@ -142,15 +142,16 @@ export class HotelsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.HOTEL_MODERATOR)
   @ApiOperation({
-    summary: "Set the hotel's standard check-in and check-out times (HTL-09)",
+    summary:
+      "Set the hotel's check-in and check-out times (HTL-09) and cancellation tiers (HTL-10)",
   })
   @ApiOkResponse({
     description:
-      'Returns { hotelId, checkInTime, checkOutTime, updatedAt }. The times show on the hotel page and in the booking summary; existing bookings keep the times they were made with.',
+      'Returns { hotelId, checkInTime, checkOutTime, cancellationTiers: [{ daysBeforeCheckIn, refundPercent }] | null, cancellationPolicyVersion, updatedAt }. Send the two times together, cancellationTiers, or both; only what is sent changes. Tiers replace the whole policy and bump its version; the tier with the largest daysBeforeCheckIn not above the days remaining applies, none means no refund. Existing bookings keep the policy they were made with.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: checkInTime or checkOutTime missing or not in HH:mm 24-hour format; nothing is changed.',
+      'VALIDATION_FAILED: nothing to change, only one of checkInTime and checkOutTime, a time not in HH:mm, or tiers with a duplicate or negative or fractional daysBeforeCheckIn or a refundPercent outside 0-100; nothing is changed.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
