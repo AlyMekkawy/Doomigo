@@ -89,3 +89,13 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02
+
+Prompt: Implement GET /api/posts. Requirements: a guest or registered user can browse a paginated list of published posts filterable by tag.
+
+How the output was used: Generated GET /api/posts (BlogController.list, ListPostsQueryDto, BlogService.listPublished, UsersService.findPublicAuthorsByIds) and the unit and black-box e2e tests; reviewed before submission.
+================================================
