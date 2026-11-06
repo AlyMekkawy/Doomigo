@@ -112,6 +112,20 @@ export interface RoomAvailabilityRangeResponse {
   currency: string;
 }
 
+export interface ManagedRoomNight {
+  localDate: string;
+  status: AvailabilityStatus;
+  bookingId: Types.ObjectId | null;
+  blockedReason: string | null;
+}
+
+export interface ManagedRoomAvailability {
+  roomId: string;
+  roomNumber: string;
+  roomType: string;
+  nights: ManagedRoomNight[];
+}
+
 export interface AvailableRoomResponse {
   id: string;
   roomNumber: string;
@@ -509,6 +523,50 @@ export class HotelsService {
       status,
       updatedNights: result.modifiedCount,
     };
+  }
+
+  // HTL-08: every active room of the moderator's hotel with its stored nights in the range.
+  async listRoomNights(
+    hotelId: string,
+    moderatorUserId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<ManagedRoomAvailability[]> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+
+    const rooms = await this.roomModel
+      .find({ hotelId: hotel._id, status: RoomStatus.ACTIVE, deletedAt: null })
+      .select({ roomNumber: 1, roomType: 1 })
+      .lean<{ _id: Types.ObjectId; roomNumber: string; roomType: string }[]>()
+      .exec();
+    const nights = await this.availabilityModel
+      .find({
+        hotelId: hotel._id,
+        roomId: { $in: rooms.map((room) => room._id) },
+        localDate: { $gte: startDate, $lte: endDate },
+      })
+      .sort({ localDate: 1 })
+      .select({ roomId: 1, localDate: 1, status: 1, bookingId: 1, blockedReason: 1 })
+      .lean<(ManagedRoomNight & { roomId: Types.ObjectId })[]>()
+      .exec();
+
+    return rooms
+      .sort((a, b) =>
+        a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }),
+      )
+      .map((room) => ({
+        roomId: room._id.toString(),
+        roomNumber: room.roomNumber,
+        roomType: room.roomType,
+        nights: nights
+          .filter((night) => night.roomId.equals(room._id))
+          .map(({ localDate, status, bookingId, blockedReason }) => ({
+            localDate,
+            status,
+            bookingId: bookingId ?? null,
+            blockedReason: blockedReason ?? null,
+          })),
+      }));
   }
 
   async findRoomForDeletion(

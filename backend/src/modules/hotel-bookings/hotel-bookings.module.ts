@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { UsersModule } from '../users/users.module';
+import { HotelAvailabilityController } from './hotel-availability.controller';
 import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelDetailsController } from './hotel-details.controller';
@@ -25,6 +26,7 @@ import { Review, ReviewSchema } from './schemas/review.schema';
   ],
   controllers: [
     HotelBookingsController,
+    HotelAvailabilityController,
     HotelDetailsController,
     HotelRoomDeletionController,
   ],
