@@ -32,13 +32,19 @@ describe('HotelsService', () => {
     create: jest.fn(),
     findOne: jest.fn(),
   };
-  const roomModel = { find: jest.fn(), create: jest.fn(), findOne: jest.fn() };
+  const roomModel = {
+    find: jest.fn(),
+    create: jest.fn(),
+    findOne: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+  };
   const usersService = { findAssignedProviderId: jest.fn() };
   const availabilityModel = {
     find: jest.fn(),
     exists: jest.fn(),
     insertMany: jest.fn(),
     deleteMany: jest.fn(),
+    updateMany: jest.fn(),
   };
   const referenceDataService = { findCityById: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
@@ -434,6 +440,177 @@ describe('HotelsService', () => {
       ).rejects.toBe(failure);
 
       expect(availabilityModel.deleteMany).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('updateRoom (HTL-05)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const roomObjectId = new Types.ObjectId();
+    const roomId = roomObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const removeAvailability = { startDate: '2099-01-01', endDate: '2099-01-03' };
+    const removalDates = { $gte: '2099-01-01', $lte: '2099-01-03' };
+    const editableStatuses = {
+      $in: [AvailabilityStatus.AVAILABLE, AvailabilityStatus.BLOCKED],
+    };
+    const execResolving = (value: unknown) => ({
+      exec: jest.fn().mockResolvedValue(value),
+    });
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(
+        queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }),
+      );
+      roomModel.findOne.mockReturnValue(
+        queryChain({ _id: roomObjectId, basePriceMinor: 9000, currency: 'USD' }),
+      );
+      roomModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: roomObjectId,
+          hotelId: hotelObjectId,
+          bedCount: 2,
+          basePriceMinor: 15000,
+          currency: 'USD',
+          status: RoomStatus.ACTIVE,
+        }),
+      );
+      availabilityModel.find.mockReturnValue(queryChain([]));
+      availabilityModel.deleteMany.mockReturnValue(execResolving({ deletedCount: 3 }));
+      availabilityModel.updateMany.mockReturnValue(execResolving({ modifiedCount: 5 }));
+    });
+
+    const expectNoWrites = () => {
+      expect(roomModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
+      expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+    };
+
+    it('rejects an empty update before any lookup', async () => {
+      await expect(
+        service.updateRoom(hotelId, roomId, moderatorId, {}),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+      expectNoWrites();
+    });
+
+    it('sets only the fields that were sent', async () => {
+      await service.updateRoom(hotelId, roomId, moderatorId, { bedCount: 2 });
+
+      expect(roomModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: roomObjectId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
+        { $set: { bedCount: 2 } },
+        { returnDocument: 'after', runValidators: true },
+      );
+      expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+      expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('reprices only unreserved nights from today onward', async () => {
+      const result = await service.updateRoom(hotelId, roomId, moderatorId, {
+        basePriceMinor: 15000,
+      });
+
+      expect(availabilityModel.updateMany).toHaveBeenCalledWith(
+        {
+          roomId: roomObjectId,
+          localDate: { $gte: expect.any(String) },
+          status: editableStatuses,
+        },
+        { $set: { priceMinor: 15000 } },
+      );
+      expect(result.repricedNights).toBe(5);
+      expect(result.removedNights).toBe(0);
+    });
+
+    it('deletes only unreserved nights in the range', async () => {
+      const result = await service.updateRoom(hotelId, roomId, moderatorId, {
+        removeAvailability,
+      });
+
+      expect(availabilityModel.find).toHaveBeenCalledWith({
+        roomId: roomObjectId,
+        localDate: removalDates,
+        status: { $in: [AvailabilityStatus.HELD, AvailabilityStatus.BOOKED] },
+      });
+      expect(availabilityModel.deleteMany).toHaveBeenCalledWith({
+        roomId: roomObjectId,
+        localDate: removalDates,
+        status: editableStatuses,
+      });
+      expect(result.removedNights).toBe(3);
+    });
+
+    it('removes nights before repricing, so removed nights are not counted', async () => {
+      await service.updateRoom(hotelId, roomId, moderatorId, {
+        basePriceMinor: 15000,
+        removeAvailability,
+      });
+
+      const [removalOrder] = availabilityModel.deleteMany.mock.invocationCallOrder;
+      const [repriceOrder] = availabilityModel.updateMany.mock.invocationCallOrder;
+      expect(removalOrder).toBeLessThan(repriceOrder);
+    });
+
+    it('refuses a range with reservations before any write', async () => {
+      availabilityModel.find.mockReturnValue(
+        queryChain([{ localDate: '2099-01-02' }]),
+      );
+
+      await expect(
+        service.updateRoom(hotelId, roomId, moderatorId, {
+          bedCount: 2,
+          basePriceMinor: 15000,
+          removeAvailability,
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          code: 'ROOM_HAS_FUTURE_BOOKINGS',
+          message: expect.stringContaining('2099-01-02'),
+        }),
+      });
+
+      expectNoWrites();
+    });
+
+    it('rejects a range starting in the past before any write', async () => {
+      await expect(
+        service.updateRoom(hotelId, roomId, moderatorId, {
+          bedCount: 2,
+          removeAvailability: { startDate: '2000-01-01', endDate: '2099-01-01' },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(availabilityModel.find).not.toHaveBeenCalled();
+      expectNoWrites();
+    });
+
+    it('checks ownership before loading the room', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(null);
+
+      await expect(
+        service.updateRoom(hotelId, roomId, moderatorId, { bedCount: 2 }),
+      ).rejects.toMatchObject({ status: 403 });
+
+      expect(roomModel.findOne).not.toHaveBeenCalled();
+      expectNoWrites();
+    });
+
+    it('returns 404 and touches no nights if the room disappears mid-update', async () => {
+      roomModel.findOneAndUpdate.mockReturnValue(execResolving(null));
+
+      await expect(
+        service.updateRoom(hotelId, roomId, moderatorId, {
+          basePriceMinor: 15000,
+          removeAvailability,
+        }),
+      ).rejects.toMatchObject({ status: 404 });
+
+      expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
+      expect(availabilityModel.updateMany).not.toHaveBeenCalled();
     });
   });
 

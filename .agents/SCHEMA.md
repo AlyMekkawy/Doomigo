@@ -573,7 +573,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 - A night is bookable **only if** a row exists with status `AVAILABLE`.
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
 - `POST …/availability` (HTL-04) bulk-inserts a date range (`startDate` to `endDate`, both included), at most `MAX_AVAILABILITY_RANGE_DAYS`, priced at the room's `basePriceMinor`. Ranges must not overlap: if any date already has a row, in any status, return 409 `AVAILABILITY_OVERLAP` and write nothing.
-- `PATCH …/availability` (HTL-05, HTL-06): change price or block/unblock. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
+- `PATCH /hotels/:id/rooms/:roomId` (HTL-05): edit `bedCount`, `maxOccupancy` and `basePriceMinor`, and remove a date range with `removeAvailability`. A price change also updates the room's `AVAILABLE`/`BLOCKED` rows from today onward. Removal deletes `AVAILABLE`/`BLOCKED` rows; if any night in the range is `HELD`/`BOOKED`, return 409 `ROOM_HAS_FUTURE_BOOKINGS` and apply nothing.
+- `PATCH …/availability` (HTL-06): block/unblock. Like HTL-05, it must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
 
 **Indexes**
 - `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking

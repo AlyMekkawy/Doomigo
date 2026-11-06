@@ -14,6 +14,7 @@ describe('HotelsController', () => {
     create: jest.fn(),
     createRoom: jest.fn(),
     createRoomAvailability: jest.fn(),
+    updateRoom: jest.fn(),
   };
   const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
@@ -57,6 +58,21 @@ describe('HotelsController', () => {
 
     await expect(controller.createRoom('hotel-id', moderator, roomDto)).resolves.toBe(room);
     expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', roomDto);
+  });
+
+  it('edits a room as the signed-in moderator (HTL-05)', async () => {
+    const room = { id: 'room-id' };
+    const body = { bedCount: 2 };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateRoom.mockResolvedValue(room);
+
+    await expect(controller.updateRoom('hotel-id', 'room-id', moderator, body)).resolves.toBe(room);
+    expect(hotelsService.updateRoom).toHaveBeenCalledWith(
+      'hotel-id',
+      'room-id',
+      'user-id',
+      body,
+    );
   });
 
   it('defines room availability as the signed-in moderator (HTL-04)', async () => {

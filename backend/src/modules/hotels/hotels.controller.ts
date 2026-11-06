@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Param,
+  Patch,
   Post,
   UploadedFiles,
   UseGuards,
@@ -17,6 +18,7 @@ import {
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
+  ApiOkResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
@@ -37,12 +39,14 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomDto } from './dto/update-room.dto';
 import { HotelsService } from './hotels.service';
 import type {
   CreatedRoomResponse,
   HotelPhotoFile,
   HotelResponse,
   RoomAvailabilityRangeResponse,
+  UpdatedRoomResponse,
 } from './hotels.service';
 
 const PHOTOS_FIELD = 'photos';
@@ -113,6 +117,43 @@ export class HotelsController {
     @Body() dto: CreateRoomDto,
   ): Promise<CreatedRoomResponse> {
     return this.hotelsService.createRoom(id, moderator.id, dto);
+  }
+
+  @Patch(':id/rooms/:roomId')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary: "Edit a room's beds, occupancy, price and availability (HTL-05)",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns the room with repricedNights and removedNights. A price change applies to nights from today onward that are not held or booked; existing reservations keep their price.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: no field sent, invalid value, or an availability range that is invalid or starts in the past.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'ROOM_HAS_FUTURE_BOOKINGS: the range to remove contains held or booked nights; nothing in the request is applied.',
+  })
+  updateRoom(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateRoomDto,
+  ): Promise<UpdatedRoomResponse> {
+    return this.hotelsService.updateRoom(id, roomId, moderator.id, dto);
   }
 
   @Post(':id/rooms/:roomId/availability')

@@ -24,10 +24,11 @@ import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomDto } from './dto/update-room.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
 import { RoomAvailability } from './schemas/room-availability.schema';
-import { Room } from './schemas/room.schema';
+import { Room, RoomDocument } from './schemas/room.schema';
 
 export interface HotelPhotoFile {
   buffer: Buffer;
@@ -78,6 +79,11 @@ export interface CreatedRoomResponse {
   status: RoomStatus;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface UpdatedRoomResponse extends CreatedRoomResponse {
+  repricedNights: number;
+  removedNights: number;
 }
 
 export interface RoomAvailabilityRangeResponse {
@@ -143,6 +149,36 @@ const roomNotFound = () =>
     code: 'NOT_FOUND',
     message: 'Room not found',
   });
+
+const EDITABLE_NIGHT_STATUSES = [
+  AvailabilityStatus.AVAILABLE,
+  AvailabilityStatus.BLOCKED,
+];
+const RESERVED_NIGHT_STATUSES = [
+  AvailabilityStatus.HELD,
+  AvailabilityStatus.BOOKED,
+];
+
+const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
+  const { createdAt, updatedAt } = room as RoomDocument & {
+    createdAt: Date;
+    updatedAt: Date;
+  };
+
+  return {
+    id: room._id.toString(),
+    hotelId: room.hotelId.toString(),
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    bedCount: room.bedCount,
+    maxOccupancy: room.maxOccupancy,
+    basePriceMinor: room.basePriceMinor,
+    currency: room.currency,
+    status: room.status,
+    createdAt,
+    updatedAt,
+  };
+};
 
 const availabilityOverlap = () => {
   const message = 'The date range overlaps availability already defined for this room';
@@ -222,24 +258,8 @@ export class HotelsService {
         basePriceMinor: dto.basePriceMinor,
         currency: getBookingCurrency(),
       });
-      const { createdAt, updatedAt } = room as typeof room & {
-        createdAt: Date;
-        updatedAt: Date;
-      };
 
-      return {
-        id: room._id.toString(),
-        hotelId: room.hotelId.toString(),
-        roomNumber: room.roomNumber,
-        roomType: room.roomType,
-        bedCount: room.bedCount,
-        maxOccupancy: room.maxOccupancy,
-        basePriceMinor: room.basePriceMinor,
-        currency: room.currency,
-        status: room.status,
-        createdAt,
-        updatedAt,
-      };
+      return toRoomResponse(room);
     } catch (error) {
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
         const message = 'Room number is already used in this hotel';
@@ -261,19 +281,7 @@ export class HotelsService {
     dto: CreateRoomAvailabilityDto,
   ): Promise<RoomAvailabilityRangeResponse> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
-
-    if (!isValidObjectId(roomId)) throw roomNotFound();
-    const room = await this.roomModel
-      .findOne({
-        _id: roomId,
-        hotelId,
-        status: RoomStatus.ACTIVE,
-        deletedAt: null,
-      })
-      .select({ basePriceMinor: 1, currency: 1 })
-      .lean<{ _id: Types.ObjectId; basePriceMinor: number; currency: string }>()
-      .exec();
-    if (!room) throw roomNotFound();
+    const room = await this.findManagedRoom(hotelId, roomId);
 
     const { startDate, endDate } = dto;
     if (startDate < todayInZone(hotel.timeZone)) {
@@ -330,6 +338,125 @@ export class HotelsService {
       priceMinor: room.basePriceMinor,
       currency: room.currency,
     };
+  }
+
+  async updateRoom(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: UpdateRoomDto,
+  ): Promise<UpdatedRoomResponse> {
+    const { bedCount, maxOccupancy, basePriceMinor, removeAvailability } = dto;
+    if (
+      bedCount === undefined &&
+      maxOccupancy === undefined &&
+      basePriceMinor === undefined &&
+      removeAvailability === undefined
+    ) {
+      throw validationFailed('body', 'At least one field to change is required');
+    }
+
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const { _id: storedRoomId } = await this.findManagedRoom(hotelId, roomId);
+    const today = todayInZone(hotel.timeZone);
+
+    const removalDates = removeAvailability && {
+      $gte: removeAvailability.startDate,
+      $lte: removeAvailability.endDate,
+    };
+    if (removeAvailability && removeAvailability.startDate < today) {
+      throw validationFailed(
+        'removeAvailability.startDate',
+        'Start date cannot be in the past',
+      );
+    }
+    if (removalDates) {
+      const reserved = await this.availabilityModel
+        .find({
+          roomId: storedRoomId,
+          localDate: removalDates,
+          status: { $in: RESERVED_NIGHT_STATUSES },
+        })
+        .sort({ localDate: 1 })
+        .select({ localDate: 1 })
+        .lean<{ localDate: string }[]>()
+        .exec();
+      if (reserved.length > 0) {
+        const dates = reserved.map((night) => night.localDate).join(', ');
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'ROOM_HAS_FUTURE_BOOKINGS',
+          message: `Availability cannot be removed for dates with reservations: ${dates}`,
+        });
+      }
+    }
+
+    const room = await this.roomModel
+      .findOneAndUpdate(
+        {
+          _id: storedRoomId,
+          hotelId,
+          status: RoomStatus.ACTIVE,
+          deletedAt: null,
+        },
+        {
+          $set: {
+            ...(bedCount !== undefined && { bedCount }),
+            ...(maxOccupancy !== undefined && { maxOccupancy }),
+            ...(basePriceMinor !== undefined && { basePriceMinor }),
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .exec();
+    if (!room) throw roomNotFound();
+
+    const removed = removalDates
+      ? await this.availabilityModel
+          .deleteMany({
+            roomId: storedRoomId,
+            localDate: removalDates,
+            status: { $in: EDITABLE_NIGHT_STATUSES },
+          })
+          .exec()
+      : null;
+
+    const repriced =
+      basePriceMinor !== undefined
+        ? await this.availabilityModel
+            .updateMany(
+              {
+                roomId: storedRoomId,
+                localDate: { $gte: today },
+                status: { $in: EDITABLE_NIGHT_STATUSES },
+              },
+              { $set: { priceMinor: basePriceMinor } },
+            )
+            .exec()
+        : null;
+
+    return {
+      ...toRoomResponse(room),
+      repricedNights: repriced?.modifiedCount ?? 0,
+      removedNights: removed?.deletedCount ?? 0,
+    };
+  }
+
+  private async findManagedRoom(hotelId: string, roomId: string) {
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+
+    const room = await this.roomModel
+      .findOne({
+        _id: roomId,
+        hotelId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      })
+      .select({ basePriceMinor: 1, currency: 1 })
+      .lean<{ _id: Types.ObjectId; basePriceMinor: number; currency: string }>()
+      .exec();
+    if (!room) throw roomNotFound();
+    return room;
   }
 
   private async findManagedHotel(
