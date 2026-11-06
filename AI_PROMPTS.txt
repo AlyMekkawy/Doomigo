@@ -99,3 +99,13 @@ Prompt: Create backend/src/common/media/detect-image-type.ts exporting detectIma
 
 How the output was used: Generated the magic-byte detector and its six unit tests; reviewed the code line by line before keeping it. It lets uploads be validated by their real content instead of the client-supplied Content-Type.
 ================================================
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create an @Injectable StorageService and a MediaModule that provides and exports it. save(buffer, mimeType) stores the file under a random UUID storage key with an extension derived from the MIME type (never the client's filename), in UPLOAD_DIR (default "uploads", resolved from process.cwd(), created if missing), and returns { url: "/uploads/<key>", storageKey }. delete(storageKey) validates the key against a strict UUID + .png/.jpg pattern so "../" paths are rejected, and ignores ENOENT so deleting twice is safe. Add a spec using a temporary directory and document UPLOAD_DIR in .env.example. No routes or static serving yet.
+
+How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
+================================================
