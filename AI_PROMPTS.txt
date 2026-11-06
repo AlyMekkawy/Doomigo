@@ -119,3 +119,13 @@ Prompt: Implement POST /api/hotels/:id/rooms. Requirements: the system shall all
 
 How the output was used: Generated black-box e2e tests first, then POST /api/hotels/:id/rooms (HotelsController.createRoom, CreateRoomDto, HotelsService.createRoom, UsersService.findAssignedProviderId), the Room.bedCount field and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-04
+
+Prompt: Implement POST /api/hotels/:id/rooms/:roomId/availability. Requirements: the system shall allow a hotel moderator to define non-overlapping date ranges when a room is bookable; read agents.md; write black-box tests before implementing; make it on a new branch; do not commit anything.
+
+How the output was used: Generated black-box e2e tests first, then POST /api/hotels/:id/rooms/:roomId/availability (HotelsController.createRoomAvailability, CreateRoomAvailabilityDto, HotelsService.createRoomAvailability) and unit tests; updated SCHEMA.md to reject overlaps instead of skipping existing dates; reviewed before submission.
+================================================

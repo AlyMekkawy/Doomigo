@@ -35,12 +35,14 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
+import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { HotelsService } from './hotels.service';
 import type {
   CreatedRoomResponse,
   HotelPhotoFile,
   HotelResponse,
+  RoomAvailabilityRangeResponse,
 } from './hotels.service';
 
 const PHOTOS_FIELD = 'photos';
@@ -111,5 +113,42 @@ export class HotelsController {
     @Body() dto: CreateRoomDto,
   ): Promise<CreatedRoomResponse> {
     return this.hotelsService.createRoom(id, moderator.id, dto);
+  }
+
+  @Post(':id/rooms/:roomId/availability')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary: 'Define a non-overlapping date range when a room is bookable (HTL-04)',
+  })
+  @ApiCreatedResponse({
+    description:
+      "Returns { hotelId, roomId, startDate, endDate, nightCount, priceMinor, currency }. Every night, endDate included, becomes bookable at the room's base price.",
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: invalid dates, endDate before startDate, startDate in the past, or too many nights.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'AVAILABILITY_OVERLAP: a night in the range is already defined for this room; nothing is changed.',
+  })
+  createRoomAvailability(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: CreateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityRangeResponse> {
+    return this.hotelsService.createRoomAvailability(id, roomId, moderator.id, dto);
   }
 }

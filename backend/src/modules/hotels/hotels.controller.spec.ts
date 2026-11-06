@@ -10,7 +10,11 @@ import { HotelsService } from './hotels.service';
 
 describe('HotelsController', () => {
   let controller: HotelsController;
-  const hotelsService = { create: jest.fn(), createRoom: jest.fn() };
+  const hotelsService = {
+    create: jest.fn(),
+    createRoom: jest.fn(),
+    createRoomAvailability: jest.fn(),
+  };
   const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
   beforeEach(async () => {
@@ -53,5 +57,22 @@ describe('HotelsController', () => {
 
     await expect(controller.createRoom('hotel-id', moderator, roomDto)).resolves.toBe(room);
     expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', roomDto);
+  });
+
+  it('defines room availability as the signed-in moderator (HTL-04)', async () => {
+    const range = { nightCount: 3 };
+    const body = { startDate: '2099-01-01', endDate: '2099-01-03' };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.createRoomAvailability.mockResolvedValue(range);
+
+    await expect(
+      controller.createRoomAvailability('hotel-id', 'room-id', moderator, body),
+    ).resolves.toBe(range);
+    expect(hotelsService.createRoomAvailability).toHaveBeenCalledWith(
+      'hotel-id',
+      'room-id',
+      'user-id',
+      body,
+    );
   });
 });

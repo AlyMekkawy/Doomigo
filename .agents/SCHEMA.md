@@ -572,7 +572,7 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 **Semantics**
 - A night is bookable **only if** a row exists with status `AVAILABLE`.
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
-- `POST …/availability` (HTL-04) bulk-inserts a date range, at most `MAX_AVAILABILITY_RANGE_DAYS`. Dates that already have a row are skipped.
+- `POST …/availability` (HTL-04) bulk-inserts a date range (`startDate` to `endDate`, both included), at most `MAX_AVAILABILITY_RANGE_DAYS`, priced at the room's `basePriceMinor`. Ranges must not overlap: if any date already has a row, in any status, return 409 `AVAILABILITY_OVERLAP` and write nothing.
 - `PATCH …/availability` (HTL-05, HTL-06): change price or block/unblock. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
 
 **Indexes**
@@ -857,7 +857,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).

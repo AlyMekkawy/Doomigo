@@ -14,6 +14,7 @@ import { sniffImageMimeType } from '../../common/storage/image-mime';
 import { StorageService } from '../../common/storage/storage.service';
 import type { StoredFile } from '../../common/storage/storage.service';
 import {
+  MAX_AVAILABILITY_RANGE_DAYS,
   MAX_IMAGES_PER_ENTITY,
   getBookingCurrency,
 } from '../../config/business.constants';
@@ -21,6 +22,7 @@ import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
@@ -78,6 +80,16 @@ export interface CreatedRoomResponse {
   updatedAt: Date;
 }
 
+export interface RoomAvailabilityRangeResponse {
+  hotelId: string;
+  roomId: string;
+  startDate: string;
+  endDate: string;
+  nightCount: number;
+  priceMinor: number;
+  currency: string;
+}
+
 export interface AvailableRoomResponse {
   id: string;
   roomNumber: string;
@@ -124,6 +136,29 @@ const hotelNotFound = () =>
     code: 'NOT_FOUND',
     message: 'Hotel not found',
   });
+
+const roomNotFound = () =>
+  new NotFoundException({
+    statusCode: 404,
+    code: 'NOT_FOUND',
+    message: 'Room not found',
+  });
+
+const availabilityOverlap = () => {
+  const message = 'The date range overlaps availability already defined for this room';
+  return new ConflictException({
+    statusCode: 409,
+    code: 'AVAILABILITY_OVERLAP',
+    message,
+    details: { startDate: [message] },
+  });
+};
+
+const addDays = (date: string, days: number): string => {
+  const shifted = new Date(`${date}T00:00:00.000Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+};
 
 const todayInZone = (timeZone: string): string =>
   new Intl.DateTimeFormat('en-CA', {
@@ -175,22 +210,7 @@ export class HotelsService {
     moderatorUserId: string,
     dto: CreateRoomDto,
   ): Promise<CreatedRoomResponse> {
-    const assignedHotelId = await this.usersService.findAssignedProviderId(
-      moderatorUserId,
-      ProviderType.HOTEL,
-    );
-    if (assignedHotelId !== hotelId) {
-      throw new ForbiddenException({
-        statusCode: 403,
-        code: 'FORBIDDEN',
-        message: 'You can only manage the hotel assigned to you',
-      });
-    }
-
-    const hotel = await this.hotelModel
-      .exists({ _id: hotelId, isActive: true })
-      .exec();
-    if (!hotel) throw hotelNotFound();
+    await this.findManagedHotel(hotelId, moderatorUserId);
 
     try {
       const room = await this.roomModel.create({
@@ -232,6 +252,109 @@ export class HotelsService {
       }
       throw error;
     }
+  }
+
+  async createRoomAvailability(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: CreateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityRangeResponse> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+    const room = await this.roomModel
+      .findOne({
+        _id: roomId,
+        hotelId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      })
+      .select({ basePriceMinor: 1, currency: 1 })
+      .lean<{ _id: Types.ObjectId; basePriceMinor: number; currency: string }>()
+      .exec();
+    if (!room) throw roomNotFound();
+
+    const { startDate, endDate } = dto;
+    if (startDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed('startDate', 'Start date cannot be in the past');
+    }
+
+    const nightCount =
+      countNights({ checkInDate: startDate, checkOutDate: endDate }) + 1;
+    if (nightCount > MAX_AVAILABILITY_RANGE_DAYS) {
+      throw validationFailed(
+        'endDate',
+        `A date range can cover at most ${MAX_AVAILABILITY_RANGE_DAYS} nights`,
+      );
+    }
+
+    const overlapping = await this.availabilityModel
+      .exists({
+        roomId: room._id,
+        localDate: { $gte: startDate, $lte: endDate },
+      })
+      .exec();
+    if (overlapping) throw availabilityOverlap();
+
+    const nights = Array.from({ length: nightCount }, (_unused, index) => ({
+      _id: new Types.ObjectId(),
+      roomId: room._id,
+      hotelId: hotel._id,
+      localDate: addDays(startDate, index),
+      priceMinor: room.basePriceMinor,
+      currency: room.currency,
+    }));
+
+    try {
+      await this.availabilityModel.insertMany(nights);
+    } catch (error) {
+      await this.availabilityModel
+        .deleteMany({
+          _id: { $in: nights.map((night) => night._id) },
+          status: AvailabilityStatus.AVAILABLE,
+        })
+        .exec();
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        throw availabilityOverlap();
+      }
+      throw error;
+    }
+
+    return {
+      hotelId: hotel._id.toString(),
+      roomId: room._id.toString(),
+      startDate,
+      endDate,
+      nightCount,
+      priceMinor: room.basePriceMinor,
+      currency: room.currency,
+    };
+  }
+
+  private async findManagedHotel(
+    hotelId: string,
+    moderatorUserId: string,
+  ): Promise<{ _id: Types.ObjectId; timeZone: string }> {
+    const assignedHotelId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.HOTEL,
+    );
+    if (assignedHotelId !== hotelId) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FORBIDDEN',
+        message: 'You can only manage the hotel assigned to you',
+      });
+    }
+
+    const hotel = await this.hotelModel
+      .findOne({ _id: hotelId, isActive: true })
+      .select({ timeZone: 1 })
+      .lean<{ _id: Types.ObjectId; timeZone: string }>()
+      .exec();
+    if (!hotel) throw hotelNotFound();
+    return hotel;
   }
 
   async create(
