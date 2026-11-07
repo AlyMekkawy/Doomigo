@@ -65,7 +65,7 @@ describe('GET /api/admin/accounts (ACC-14, e2e)', () => {
     const res = await list();
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ page: 1, limit: 20, total: FIXTURES.length });
+    expect(res.body).toMatchObject({ page: 1, limit: 10, total: FIXTURES.length });
     expect(emails(res)).toEqual([...FIXTURES].reverse().map((f) => f.email));
     expect(res.body.items[1]).toEqual({
       id: expect.any(String),

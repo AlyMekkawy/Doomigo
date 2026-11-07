@@ -16,10 +16,10 @@ const parse = async (query: Record<string, string>) => {
 };
 
 describe('ListAccountsQueryDto (ACC-14)', () => {
-  it('defaults to page 1 and limit 20', async () => {
+  it('defaults to page 1 and limit 10', async () => {
     const { dto, fields } = await parse({});
     expect(fields).toEqual([]);
-    expect(dto).toMatchObject({ page: 1, limit: 20 });
+    expect(dto).toMatchObject({ page: 1, limit: 10 });
   });
 
   it('accepts every filter together and converts numbers', async () => {
