@@ -11,6 +11,7 @@ import {
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -39,6 +40,7 @@ export class AdminBookingsController {
       'Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt }], page, limit, total }, newest booking first.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: invalid page, limit (1-100), type, status, from/to (YYYY-MM-DD), or to before from.',
   })

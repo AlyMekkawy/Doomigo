@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -12,6 +11,7 @@ import { compare, hash } from 'bcryptjs';
 import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
+import { fieldValidationError } from '../../common/validation/validation-errors';
 import {
   LOCKOUT_MINUTES,
   PASSWORD_HASH_ROUNDS,
@@ -107,14 +107,8 @@ const adminTargetForbidden = () =>
     message: 'Administrator passwords cannot be reset here',
   });
 
-// Same shape as DTO validation errors, so the frontend shows it inline on the field.
-const fieldError = (field: string, message: string) =>
-  new BadRequestException({
-    statusCode: HttpStatus.BAD_REQUEST,
-    code: 'VALIDATION_FAILED',
-    message: 'Validation failed',
-    details: { [field]: [message] },
-  });
+// Same shape as DTO validation errors, so the frontend shows it inline on the field (GEN-02).
+const fieldError = fieldValidationError;
 
 const sameAsTemporaryPassword = () =>
   fieldError(

@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -17,6 +16,7 @@ import {
   unsupportedImageType,
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
+import { fieldValidationError } from '../../common/validation/validation-errors';
 import {
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_ENTITY,
@@ -107,13 +107,8 @@ type StoredRoom = Room & { _id: Types.ObjectId };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-const validationFailed = (field: string, message: string) =>
-  new BadRequestException({
-    statusCode: 400,
-    code: 'VALIDATION_FAILED',
-    message: 'Validation failed',
-    details: { [field]: [message] },
-  });
+// GEN-02: shown inline on the field.
+const validationFailed = fieldValidationError;
 
 const hotelNotFound = () =>
   new NotFoundException({

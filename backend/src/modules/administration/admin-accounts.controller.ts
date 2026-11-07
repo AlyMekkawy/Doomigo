@@ -24,6 +24,7 @@ import type { Request, Response } from 'express';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { AuthService } from '../auth/auth.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -67,6 +68,7 @@ export class AdminAccountsController {
       'Returns { items: [{ id, name, email, role, status, registeredAt }], page, limit, total }, newest registration first.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: invalid page, limit (1-100), role, status or search (max 100 chars).',
   })

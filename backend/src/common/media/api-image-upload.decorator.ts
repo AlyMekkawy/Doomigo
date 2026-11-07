@@ -6,6 +6,7 @@ import {
   ApiPayloadTooLargeResponse,
 } from '@nestjs/swagger';
 
+import { ValidationErrorResponse } from '../validation/validation-error.response';
 import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { IMAGE_FIELD_NAME } from './media.config';
 
@@ -29,6 +30,7 @@ export const ApiImageUpload = () =>
       },
     }),
     ApiBadRequestResponse({
+      type: ValidationErrorResponse,
       description:
         'VALIDATION_FAILED: file missing or not a JPG/PNG (details.file). IMAGE_LIMIT_REACHED: the entity already has the maximum number of images.',
     }),

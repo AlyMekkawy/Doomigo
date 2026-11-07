@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -16,6 +15,11 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
+import {
+  BODY_FIELD,
+  fieldValidationError,
+} from '../../common/validation/validation-errors';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { unauthenticated } from '../auth/auth.errors';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -40,6 +44,7 @@ export class UsersController {
       'Returns { id, name, email, role, phone, displayCurrency }. Unset optional values are null.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: provide at least one of name, phone or displayCurrency and ensure every supplied field is valid.',
   })
@@ -56,13 +61,10 @@ export class UsersController {
       dto.phone === undefined &&
       dto.displayCurrency === undefined
     ) {
-      const message = 'Provide at least one profile field to update';
-      throw new BadRequestException({
-        statusCode: HttpStatus.BAD_REQUEST,
-        code: 'VALIDATION_FAILED',
-        message: 'Validation failed',
-        details: { body: [message] },
-      });
+      throw fieldValidationError(
+        BODY_FIELD,
+        'Provide at least one profile field to update',
+      );
     }
 
     const updated = await this.usersService.updateProfile(current.id, dto);

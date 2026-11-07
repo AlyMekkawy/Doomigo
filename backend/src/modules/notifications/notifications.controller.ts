@@ -19,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -45,6 +46,7 @@ export class NotificationsController {
       'Returns { items: [{ id, type, title, message, payload, readAt, createdAt }], page, limit, total }.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description: 'VALIDATION_FAILED: invalid page, limit or unread.',
   })
   list(

@@ -25,6 +25,7 @@ import {
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import {
   ACCESS_COOKIE_NAME,
   PASSWORD_CHANGE_COOKIE_NAME,
@@ -66,6 +67,7 @@ export class AuthController {
     description: 'Account created. Returns { id, name, email, role, termsAcceptedAt, createdAt }.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: details maps each invalid field (name, email, password, acceptedTerms) to its messages.',
   })
@@ -84,7 +86,10 @@ export class AuthController {
   @ApiOkResponse({
     description: `Returns { id, name, email, role } and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
   })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: email or password missing.' })
+  @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
+    description: 'VALIDATION_FAILED: email or password missing.',
+  })
   @ApiUnauthorizedResponse({
     description: 'UNAUTHENTICATED: "Invalid email or password" for every credential failure.',
   })
@@ -121,6 +126,7 @@ export class AuthController {
       'Returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use).',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: details.newPassword when it breaks the password rules or equals the temporary password.',
   })
@@ -152,6 +158,7 @@ export class AuthController {
       'Password changed. A new access cookie is set; this session continues and every other session is logged out.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: details.currentPassword (incorrect or missing) or details.newPassword (breaks the rules, missing or equal to the current password).',
   })

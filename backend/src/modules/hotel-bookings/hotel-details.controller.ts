@@ -7,6 +7,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
 import type { HotelDetailsWithReviews } from './hotel-bookings.service';
@@ -26,6 +27,7 @@ export class HotelDetailsController {
       'Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total } newest first, and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: only one stay date, invalid dates, check-out not after check-in, check-in in the past, or invalid page or limit.',
   })

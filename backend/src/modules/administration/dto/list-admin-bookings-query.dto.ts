@@ -4,6 +4,7 @@ import { IsEnum, IsOptional, ValidateBy } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../../common/enums/shared.enums';
 import { isCalendarDate } from '../../../common/schemas/schema.validators';
+import { mustBeOneOf } from '../../../common/validation/validation-errors';
 import { AdminBookingType } from '../administration.enums';
 
 const IsCalendarDate = () =>
@@ -37,7 +38,7 @@ const IsNotBeforeFrom = () =>
 export class ListAdminBookingsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({ enum: AdminBookingType })
   @IsOptional()
-  @IsEnum(AdminBookingType)
+  @IsEnum(AdminBookingType, { message: mustBeOneOf('Type', AdminBookingType) })
   type?: AdminBookingType;
 
   @ApiPropertyOptional({
@@ -45,7 +46,7 @@ export class ListAdminBookingsQueryDto extends PaginationQueryDto {
     description: 'COMPLETED applies to hotel bookings only.',
   })
   @IsOptional()
-  @IsEnum(BookingStatus)
+  @IsEnum(BookingStatus, { message: mustBeOneOf('Status', BookingStatus) })
   status?: BookingStatus;
 
   @ApiPropertyOptional({

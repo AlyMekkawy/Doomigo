@@ -26,6 +26,7 @@ import {
 
 import { Role } from '../../common/enums/shared.enums';
 import { ImageFilesInterceptor } from '../../common/media/image-file.interceptor';
+import { ValidationErrorResponse } from '../../common/validation/validation-error.response';
 import {
   ACCESS_COOKIE_NAME,
   MAX_IMAGES_PER_ENTITY,
@@ -61,6 +62,7 @@ export class HotelsController {
       'Returns the hotel: { id, name, address, cityId, countryCode, description, starRating, amenities, images, timeZone, checkInTime, checkOutTime, avgRating, reviewCount, isActive, createdAt, updatedAt }.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: invalid field, unknown cityId, no resolvable time zone, unsupported photo content (JPG or PNG only) or more than 5 photos (details.photos).',
   })
@@ -89,6 +91,7 @@ export class HotelsController {
       'Returns the hotel, as for creation. Only the fields sent change. New photos are added after the existing ones; removed photos and their files are deleted.',
   })
   @ApiBadRequestResponse({
+    type: ValidationErrorResponse,
     description:
       'VALIDATION_FAILED: no change sent, invalid field, unknown cityId, no resolvable time zone, timeZone without cityId, a photo id not on this hotel, unsupported photo content (JPG or PNG only) or more than 5 photos in one request (details.photos). IMAGE_LIMIT_REACHED: the hotel would end up with more than 5 photos.',
   })

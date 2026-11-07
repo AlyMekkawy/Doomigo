@@ -143,3 +143,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-02
+
+Prompt: Implement GEN-02: "The system shall show field-level validation messages on all forms." Check all project files and descriptions first, then test it properly. Approved plan (full hardening): move the field-keyed VALIDATION_FAILED envelope into common/validation and reuse it in place of the four copies; de-duplicate messages per field and list them in DTO declaration order; key whole-request problems under details.body; replace the raw "property x should not exist" text; give malformed JSON (and other 400s raised before the ValidationPipe) the same envelope via a global filter without echoing parser output; add display-ready messages to the pagination and admin list query DTOs; document a ValidationErrorResponse schema on every 400 Swagger response; add unit and e2e tests.
+
+How the output was used: Generated common/validation (validationFailed, fieldValidationError, mustBeOneOf, toFieldErrors, createValidationPipe, ValidationErrorResponse), the ValidationEnvelopeFilter registered in configureApp, the shared-helper replacements in auth, users, hotels and media, the query DTO messages, the Swagger 400 types, 15 unit tests and an 11-case e2e test (register, unknown field, malformed JSON, array body, users/me, change-password, admin accounts/bookings query errors, Swagger schema). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
+================================================

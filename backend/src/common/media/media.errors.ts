@@ -5,16 +5,12 @@ import {
 } from '@nestjs/common';
 
 import { MAX_IMAGE_BYTES } from '../../config/business.constants';
+import { fieldValidationError } from '../validation/validation-errors';
 
 // Field-level problems use the same shape as the global ValidationPipe.
 // `field` is the form field the file came in ("file" for single uploads).
 export const invalidFile = (message: string, field = 'file') =>
-  new BadRequestException({
-    statusCode: HttpStatus.BAD_REQUEST,
-    code: 'VALIDATION_FAILED',
-    message: 'Validation failed',
-    details: { [field]: [message] },
-  });
+  fieldValidationError(field, message);
 
 export const fileMissing = () => invalidFile('An image file is required');
 
