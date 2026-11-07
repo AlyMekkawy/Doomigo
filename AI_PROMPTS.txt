@@ -143,3 +143,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-07
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-02
+
+Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
+
+How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
+================================================
