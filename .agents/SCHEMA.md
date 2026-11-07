@@ -859,7 +859,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 `VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
 
 ### 10.4 Pagination
-- Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).
+- Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
 - Responses use `{ items, page, limit, total }`.
 - Sorting is restricted to an allowlist per endpoint.
 
