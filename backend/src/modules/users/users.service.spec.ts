@@ -3,7 +3,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
-import { AccountStatus } from './users.enums';
+import { AccountStatus, ProviderType } from './users.enums';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { User } from './schemas/user.schema';
@@ -406,6 +406,49 @@ describe('UsersService', () => {
     it('skips the query when there is no valid id', async () => {
       await expect(service.findSummariesByIds([])).resolves.toEqual(new Map());
       expect(userModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findAssignedProviderId', () => {
+    const userId = new Types.ObjectId().toString();
+    const providerId = new Types.ObjectId();
+
+    it('returns the provider id when the assignment matches the type', async () => {
+      userModel.findById.mockReturnValue(
+        query({ moderatorAssignment: { providerType: ProviderType.HOTEL, providerId } }),
+      );
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBe(providerId.toString());
+    });
+
+    it('returns null when the assignment is for another provider type', async () => {
+      userModel.findById.mockReturnValue(
+        query({ moderatorAssignment: { providerType: ProviderType.AIRLINE, providerId } }),
+      );
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBeNull();
+    });
+
+    it.each([
+      ['no assignment', { moderatorAssignment: null }],
+      ['no user', null],
+    ])('returns null with %s', async (_label, user) => {
+      userModel.findById.mockReturnValue(query(user));
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBeNull();
+    });
+
+    it('returns null for a malformed user id without querying', async () => {
+      await expect(
+        service.findAssignedProviderId('bad', ProviderType.HOTEL),
+      ).resolves.toBeNull();
+      expect(userModel.findById).not.toHaveBeenCalled();
     });
   });
 });

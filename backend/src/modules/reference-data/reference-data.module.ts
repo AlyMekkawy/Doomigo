@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
+import { ReferenceDataService } from './reference-data.service';
 import { Airport, AirportSchema } from './schemas/airport.schema';
 import { Attraction, AttractionSchema } from './schemas/attraction.schema';
 import { City, CitySchema } from './schemas/city.schema';
@@ -15,5 +16,7 @@ import { Country, CountrySchema } from './schemas/country.schema';
       { name: Attraction.name, schema: AttractionSchema },
     ]),
   ],
+  providers: [ReferenceDataService],
+  exports: [ReferenceDataService],
 })
 export class ReferenceDataModule {}

@@ -7,18 +7,19 @@ import {
 import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 
 // Field-level problems use the same shape as the global ValidationPipe.
-export const invalidFile = (message: string) =>
+// `field` is the form field the file came in ("file" for single uploads).
+export const invalidFile = (message: string, field = 'file') =>
   new BadRequestException({
     statusCode: HttpStatus.BAD_REQUEST,
     code: 'VALIDATION_FAILED',
     message: 'Validation failed',
-    details: { file: [message] },
+    details: { [field]: [message] },
   });
 
 export const fileMissing = () => invalidFile('An image file is required');
 
-export const unsupportedImageType = () =>
-  invalidFile('Only JPG or PNG images are allowed');
+export const unsupportedImageType = (field = 'file') =>
+  invalidFile('Only JPG or PNG images are allowed', field);
 
 export const imageLimitReached = (max: number) =>
   new BadRequestException({
