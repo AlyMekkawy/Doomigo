@@ -22,6 +22,8 @@ describe('AuthService', () => {
     findForAuth: jest.fn(),
     findForPasswordChange: jest.fn(),
     adminResetPassword: jest.fn(),
+    suspendAccount: jest.fn(),
+    reactivateAccount: jest.fn(),
     completePasswordChange: jest.fn(),
     changePassword: jest.fn(),
   };
@@ -518,5 +520,101 @@ describe('AuthService', () => {
       expect(res.status).toBe(401);
       expect(sessions.rebindAfterPasswordChange).not.toHaveBeenCalled();
     });
+  });
+
+  describe('adminSuspend / adminReactivate (ACC-16, ACC-15)', () => {
+    const userId = new Types.ObjectId();
+    const changed = {
+      outcome: 'CHANGED',
+      userId,
+      role: Role.AIRLINE_MODERATOR,
+    };
+
+    it('suspends and logs the user out everywhere', async () => {
+      usersService.suspendAccount.mockResolvedValue(changed);
+
+      await expect(service.adminSuspend(userId.toString())).resolves.toEqual({
+        userId,
+        targetRole: Role.AIRLINE_MODERATOR,
+      });
+      expect(usersService.suspendAccount).toHaveBeenCalledWith(
+        userId.toString(),
+      );
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(
+        userId,
+        expect.any(Date),
+      );
+    });
+
+    it('reactivates without creating or revoking sessions', async () => {
+      usersService.reactivateAccount.mockResolvedValue(changed);
+
+      await expect(service.adminReactivate(userId.toString())).resolves.toEqual(
+        {
+          userId,
+          targetRole: Role.AIRLINE_MODERATOR,
+        },
+      );
+      expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+      expect(sessions.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'adminSuspend',
+        'suspendAccount',
+        'NOT_FOUND',
+        HttpStatus.NOT_FOUND,
+        'NOT_FOUND',
+      ],
+      [
+        'adminSuspend',
+        'suspendAccount',
+        'FORBIDDEN_TARGET',
+        HttpStatus.FORBIDDEN,
+        'FORBIDDEN',
+      ],
+      [
+        'adminSuspend',
+        'suspendAccount',
+        'INVALID_STATE',
+        HttpStatus.CONFLICT,
+        'INVALID_STATE_TRANSITION',
+      ],
+      [
+        'adminReactivate',
+        'reactivateAccount',
+        'NOT_FOUND',
+        HttpStatus.NOT_FOUND,
+        'NOT_FOUND',
+      ],
+      [
+        'adminReactivate',
+        'reactivateAccount',
+        'FORBIDDEN_TARGET',
+        HttpStatus.FORBIDDEN,
+        'FORBIDDEN',
+      ],
+      [
+        'adminReactivate',
+        'reactivateAccount',
+        'INVALID_STATE',
+        HttpStatus.CONFLICT,
+        'INVALID_STATE_TRANSITION',
+      ],
+    ] as const)(
+      '%s maps %s/%s to %s %s without touching sessions',
+      async (method, usersMethod, outcome, status, code) => {
+        usersService[usersMethod].mockResolvedValue({ outcome });
+
+        const error = await service[method]('x').catch((e) => e);
+
+        expect(error.getStatus()).toBe(status);
+        expect(error.getResponse()).toEqual(
+          expect.objectContaining({ statusCode: status, code }),
+        );
+        expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+      },
+    );
   });
 });

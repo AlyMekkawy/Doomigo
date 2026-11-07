@@ -1,9 +1,11 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -12,6 +14,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiCookieAuth,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
@@ -25,17 +28,22 @@ import type { Request, Response } from 'express';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
+import type { AccountStatusChange } from '../auth/auth.service';
 import { AuthService } from '../auth/auth.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '../notifications/notifications.enums';
 import { ListAccountsQueryDto } from '../users/dto/list-accounts-query.dto';
+import { AccountStatus } from '../users/users.enums';
 import type { AccountListItem } from '../users/users.service';
 import { UsersService } from '../users/users.service';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
+import { AccountStatusChangeDto } from './dto/account-status-change.dto';
 
 export interface TemporaryPasswordResponse {
   userId: string;
@@ -43,8 +51,14 @@ export interface TemporaryPasswordResponse {
   mustChangePassword: true;
 }
 
+export interface AccountStatusResponse {
+  id: string;
+  status: AccountStatus;
+}
+
 // Admin-only account operations. Business rules live in the owning modules
-// (auth / users); this controller only orchestrates and records the audit trail.
+// (auth / users); this controller only orchestrates, records the audit trail and
+// sends the user notifications.
 @ApiTags('admin')
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
 @Controller('admin')
@@ -55,6 +69,7 @@ export class AdminAccountsController {
     private readonly authService: AuthService,
     private readonly auditService: AuditService,
     private readonly usersService: UsersService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   @Get('accounts')
@@ -117,5 +132,133 @@ export class AdminAccountsController {
       temporaryPassword: reset.temporaryPassword,
       mustChangePassword: true,
     };
+  }
+
+  @Patch('accounts/:id/suspend')
+  @ApiOperation({
+    summary:
+      'Suspend a traveler or moderator account; they are logged out everywhere and cannot log in (ACC-16, ACC-15)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, status: "SUSPENDED" }. Existing bookings stay valid and content stays visible.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not an admin, or the target is an admin.',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown or deactivated user.',
+  })
+  @ApiConflictResponse({
+    description: 'INVALID_STATE_TRANSITION: the account is already suspended.',
+  })
+  async suspend(
+    @Param('id') id: string,
+    @Body() body: AccountStatusChangeDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Req() req: Request,
+  ): Promise<AccountStatusResponse> {
+    // Throws on 404 / 403 / 409, so nothing below runs unless the status changed.
+    const change = await this.authService.adminSuspend(id);
+    return this.recordStatusChange(
+      change,
+      AccountStatus.SUSPENDED,
+      body,
+      admin,
+      req,
+    );
+  }
+
+  @Patch('accounts/:id/reactivate')
+  @ApiOperation({
+    summary:
+      'Reactivate a suspended traveler or moderator account (ACC-16, ACC-15)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, status: "ACTIVE" }. The user can log in again; sessions from before the suspension stay invalid.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not an admin, or the target is an admin.',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown or deactivated user.',
+  })
+  @ApiConflictResponse({
+    description: 'INVALID_STATE_TRANSITION: the account is not suspended.',
+  })
+  async reactivate(
+    @Param('id') id: string,
+    @Body() body: AccountStatusChangeDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Req() req: Request,
+  ): Promise<AccountStatusResponse> {
+    const change = await this.authService.adminReactivate(id);
+    return this.recordStatusChange(
+      change,
+      AccountStatus.ACTIVE,
+      body,
+      admin,
+      req,
+    );
+  }
+
+  // GEN-07 audit entry, then GEN-01 notification; only called after a successful change.
+  // The reason goes to the audit log only, never to the user.
+  private async recordStatusChange(
+    change: AccountStatusChange,
+    after: AccountStatus.SUSPENDED | AccountStatus.ACTIVE,
+    body: AccountStatusChangeDto,
+    admin: AuthenticatedUser,
+    req: Request,
+  ): Promise<AccountStatusResponse> {
+    const suspended = after === AccountStatus.SUSPENDED;
+
+    await this.auditService.record({
+      actorUserId: admin.id,
+      actorRole: AuditActorRole.ADMIN,
+      action: suspended
+        ? AuditAction.ACCOUNT_SUSPENDED
+        : AuditAction.ACCOUNT_REACTIVATED,
+      targetType: 'USER',
+      targetId: change.userId,
+      metadata: {
+        targetRole: change.targetRole,
+        before: suspended ? AccountStatus.ACTIVE : AccountStatus.SUSPENDED,
+        after,
+        ...(body.reason && { reason: body.reason }),
+      },
+      ip: req.ip ?? null,
+    });
+
+    await this.notificationsService.notify(
+      change.userId,
+      suspended
+        ? {
+            type: NotificationType.ACCOUNT_SUSPENDED,
+            title: 'Account suspended',
+            message:
+              'Your account has been suspended by an administrator. Your existing bookings remain valid.',
+          }
+        : {
+            type: NotificationType.ACCOUNT_REACTIVATED,
+            title: 'Account reactivated',
+            message: 'Your account has been reactivated. You can log in again.',
+          },
+    );
+
+    return { id: change.userId.toString(), status: after };
   }
 }
