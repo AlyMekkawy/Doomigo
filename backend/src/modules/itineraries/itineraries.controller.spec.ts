@@ -11,6 +11,8 @@ describe('ItinerariesController', () => {
     create: jest.fn(),
     update: jest.fn(),
     remove: jest.fn(),
+    listMine: jest.fn(),
+    getById: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -59,5 +61,21 @@ describe('ItinerariesController', () => {
     await controller.remove('itinerary-id', user);
 
     expect(itinerariesService.remove).toHaveBeenCalledWith('user-id', 'itinerary-id');
+  });
+
+  it("lists the signed-in user's itineraries (ITN-03)", async () => {
+    const page = { items: [], page: 2, limit: 5, total: 0 };
+    itinerariesService.listMine.mockResolvedValue(page);
+
+    await expect(controller.list({ page: 2, limit: 5 }, user)).resolves.toBe(page);
+    expect(itinerariesService.listMine).toHaveBeenCalledWith('user-id', { page: 2, limit: 5 });
+  });
+
+  it('opens one itinerary for the signed-in user (ITN-03)', async () => {
+    const detail = { id: 'itinerary-id' };
+    itinerariesService.getById.mockResolvedValue(detail);
+
+    await expect(controller.getById('itinerary-id', user)).resolves.toBe(detail);
+    expect(itinerariesService.getById).toHaveBeenCalledWith('user-id', 'itinerary-id');
   });
 });

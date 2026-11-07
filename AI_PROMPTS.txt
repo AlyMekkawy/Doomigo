@@ -153,3 +153,13 @@ Prompt: ITN-01: a registered user creates an itinerary with a required title (ma
 
 How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-03
+
+Prompt: ITN-03: a user lists their itineraries (title, countries, start date, days and visibility), most recently updated first, and opens any itinerary to view its full details. Plan first (days in the list as a day count; the detail route is owner-only, public viewing is ITN-21), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.listMine (paginated aggregate with a $size day count, newest updated first) and getById (owner-scoped, 404 otherwise, with computed day numbers, dates and city groups, storageKey hidden), and the GET /api/itineraries and GET /api/itineraries/:id routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

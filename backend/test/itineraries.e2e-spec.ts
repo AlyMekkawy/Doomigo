@@ -243,4 +243,162 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(clone?.clonedFrom?.itineraryId.toString()).toBe(id);
     });
   });
+
+  // Days are written straight to Mongo here: the add-day endpoint is ITN-05.
+  const setDays = (id: string, cityIds: string[]) =>
+    itineraries().updateOne(
+      { _id: new Types.ObjectId(id) },
+      {
+        $set: {
+          days: cityIds.map((cityId) => ({
+            _id: new Types.ObjectId(),
+            cityId,
+            activities: [],
+            budgetEntries: [],
+          })),
+        },
+      },
+    );
+  const setUpdatedAt = (id: string, iso: string) =>
+    itineraries().updateOne(
+      { _id: new Types.ObjectId(id) },
+      { $set: { updatedAt: new Date(iso) } },
+    );
+
+  describe('GET /api/itineraries', () => {
+    const list = (cookie: string, query = '') =>
+      http().get(`/api/itineraries${query}`).set('Cookie', cookie);
+
+    it('requires a session', async () => {
+      expect((await http().get('/api/itineraries')).status).toBe(401);
+    });
+
+    it('returns an empty first page when the user has none', async () => {
+      const res = await list(owner);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ items: [], page: 1, limit: 10, total: 0 });
+    });
+
+    it('lists only the caller\'s itineraries with title, countries, start date, days and visibility', async () => {
+      const id = (await create(VALID, owner)).body.id;
+      await setDays(id, ['cairo', 'cairo', 'dubai']);
+      const other = await signIn('other@example.com');
+      await create({ ...VALID, title: 'Not mine' }, other);
+
+      const res = await list(owner);
+
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(1);
+      expect(res.body.items).toEqual([
+        {
+          id,
+          title: 'Cairo and Dubai',
+          countryIds: ['EG', 'AE'],
+          startDate: '2026-12-01',
+          dayCount: 3,
+          visibility: 'PRIVATE',
+          updatedAt: expect.any(String),
+        },
+      ]);
+    });
+
+    it('orders by most recently updated, and an edit moves an itinerary to the top', async () => {
+      const older = (await create({ ...VALID, title: 'Older' }, owner)).body.id;
+      const newer = (await create({ ...VALID, title: 'Newer' }, owner)).body.id;
+      await setUpdatedAt(older, '2026-01-01T00:00:00.000Z');
+      await setUpdatedAt(newer, '2026-01-02T00:00:00.000Z');
+
+      expect((await list(owner)).body.items.map((i: { title: string }) => i.title)).toEqual([
+        'Newer',
+        'Older',
+      ]);
+
+      await patch(older, { title: 'Older, edited' }, owner);
+
+      expect((await list(owner)).body.items.map((i: { title: string }) => i.title)).toEqual([
+        'Older, edited',
+        'Newer',
+      ]);
+    });
+
+    it('paginates with page and limit', async () => {
+      for (const [index, title] of ['A', 'B', 'C'].entries()) {
+        const id = (await create({ ...VALID, title }, owner)).body.id;
+        await setUpdatedAt(id, `2026-01-0${index + 1}T00:00:00.000Z`);
+      }
+
+      const res = await list(owner, '?page=2&limit=2');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ page: 2, limit: 2, total: 3 });
+      expect(res.body.items.map((i: { title: string }) => i.title)).toEqual(['A']);
+    });
+
+    it('rejects out-of-range paging', async () => {
+      expectFieldError(await list(owner, '?limit=101'), 'limit');
+      expectFieldError(await list(owner, '?page=0'), 'page');
+    });
+  });
+
+  describe('GET /api/itineraries/:id', () => {
+    const getOne = (id: string, cookie: string) =>
+      http().get(`/api/itineraries/${id}`).set('Cookie', cookie);
+
+    it('returns the full itinerary with numbered, dated days and city groups', async () => {
+      const id = (await create({ ...VALID, startDate: '2026-12-31' }, owner)).body.id;
+      await setDays(id, ['cairo', 'cairo', 'dubai']);
+
+      const res = await getOne(id, owner);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id,
+        title: 'Cairo and Dubai',
+        description: null,
+        countryIds: ['EG', 'AE'],
+        startDate: '2026-12-31',
+        visibility: 'PRIVATE',
+        publishedAt: null,
+        displayCurrency: 'USD',
+        days: [
+          { id: expect.any(String), dayNumber: 1, date: '2026-12-31', cityId: 'cairo', notes: null, activities: [], budgetEntries: [] },
+          { id: expect.any(String), dayNumber: 2, date: '2027-01-01', cityId: 'cairo', notes: null, activities: [], budgetEntries: [] },
+          { id: expect.any(String), dayNumber: 3, date: '2027-01-02', cityId: 'dubai', notes: null, activities: [], budgetEntries: [] },
+        ],
+        cityGroups: [
+          { cityId: 'cairo', fromDay: 1, toDay: 2 },
+          { cityId: 'dubai', fromDay: 3, toDay: 3 },
+        ],
+        transportCosts: [],
+        clonedFrom: null,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      });
+    });
+
+    it("returns 404 for another user's itinerary, even a public one", async () => {
+      const other = await signIn('other@example.com');
+      const id = (await create(VALID, other)).body.id;
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        { $set: { visibility: 'PUBLIC', publishedAt: new Date() } },
+      );
+
+      const res = await getOne(id, owner);
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('NOT_FOUND');
+    });
+
+    it('returns 404 for an unknown or malformed id', async () => {
+      expect((await getOne(new Types.ObjectId().toString(), owner)).status).toBe(404);
+      expect((await getOne('not-an-id', owner)).status).toBe(404);
+    });
+
+    it('requires a session', async () => {
+      const id = (await create(VALID, owner)).body.id;
+      expect((await http().get(`/api/itineraries/${id}`)).status).toBe(401);
+    });
+  });
 });

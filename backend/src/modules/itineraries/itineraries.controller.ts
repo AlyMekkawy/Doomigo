@@ -3,11 +3,13 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -22,6 +24,8 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -29,7 +33,11 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
-import type { ItineraryResponse } from './itineraries.service';
+import type {
+  ItineraryDetail,
+  ItineraryResponse,
+  ItinerarySummary,
+} from './itineraries.service';
 
 const ITINERARY_SHAPE =
   '{ id, title, countryIds, startDate, visibility, createdAt, updatedAt }';
@@ -59,6 +67,38 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryResponse> {
     return this.itinerariesService.create(current.id, dto);
+  }
+
+  @Get()
+  @ApiOperation({ summary: 'List your itineraries, most recently updated first (ITN-03)' })
+  @ApiOkResponse({
+    description:
+      'Returns { items, page, limit, total }. Each item is { id, title, countryIds, startDate, dayCount, visibility, updatedAt }.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: page must be at least 1; limit between 1 and 100.',
+  })
+  list(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<Paginated<ItinerarySummary>> {
+    return this.itinerariesService.listMine(current.id, query);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Open one of your itineraries (ITN-03)' })
+  @ApiOkResponse({
+    description:
+      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay }.',
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Other users' public itineraries are opened through the public routes.`,
+  })
+  getById(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.getById(current.id, id);
   }
 
   @Patch(':id')
