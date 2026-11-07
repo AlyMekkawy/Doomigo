@@ -1,11 +1,22 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
 
-import { referenceToJSON } from '../../../common/schemas/schema.transforms';
 import { timeZoneValidator } from '../../../common/schemas/schema.validators';
 
+export const airportToJSON = {
+  transform: (_doc: unknown, ret: Record<string, any>) => {
+    ret.id = ret._id;
+    ret.iataCode = ret._id;
+    if (ret.cityId) ret.city = ret.cityId;
+    if (ret.countryCode) ret.country = ret.countryCode;
+    delete ret._id;
+    delete ret.__v;
+    return ret;
+  },
+};
+
 // SERVICE-RULE: the seed checks cityId exists and that countryCode equals the city's countryCode.
-@Schema({ timestamps: true, collection: 'airports', toJSON: referenceToJSON })
+@Schema({ timestamps: true, collection: 'airports', toJSON: airportToJSON })
 export class Airport {
   @Prop({ type: String, required: true, match: /^[A-Z]{3}$/ })
   _id: string;
