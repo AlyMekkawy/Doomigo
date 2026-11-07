@@ -7,8 +7,13 @@ import type { AdminHotelBookingRow } from '../hotel-bookings/hotel-bookings.serv
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
 import { UsersService } from '../users/users.service';
-import { AdminBookingType } from './administration.enums';
+import {
+  AdminBookingType,
+  AuditAction,
+  AuditActorRole,
+} from './administration.enums';
 import { AdministrationService } from './administration.service';
+import { AuditService } from './audit.service';
 
 const amount = { totalMinor: 100, currency: 'USD' };
 
@@ -42,6 +47,7 @@ describe('AdministrationService', () => {
   const hotelBookingsService = { listForAdmin: jest.fn() };
   const hotelsService = { findNamesByIds: jest.fn() };
   const usersService = { findSummariesByIds: jest.fn() };
+  const auditService = { list: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -60,6 +66,7 @@ describe('AdministrationService', () => {
         { provide: HotelBookingsService, useValue: hotelBookingsService },
         { provide: HotelsService, useValue: hotelsService },
         { provide: UsersService, useValue: usersService },
+        { provide: AuditService, useValue: auditService },
       ],
     }).compile();
 
@@ -185,6 +192,110 @@ describe('AdministrationService', () => {
       const result = await service.listBookings({ page: 1, limit: 20, type: AdminBookingType.FLIGHT });
 
       expect(result.items[0].user).toBeNull();
+    });
+  });
+
+  describe('listAuditLogs (GEN-07)', () => {
+    const createdAt = new Date('2026-11-07T10:00:00Z');
+    const record = (
+      id: string,
+      actorUserId: string | null,
+      actorRole: AuditActorRole,
+    ) => ({
+      id,
+      actorUserId,
+      actorRole,
+      action: AuditAction.ADMIN_PASSWORD_RESET,
+      targetType: 'USER',
+      targetId: 't1',
+      metadata: { targetRole: 'TRAVELER' },
+      ip: '127.0.0.1',
+      createdAt,
+    });
+
+    it('adds actor names, keeps the stored role and passes the page through', async () => {
+      auditService.list.mockResolvedValue({
+        items: [
+          record('e1', 'u1', AuditActorRole.ADMIN),
+          record('e2', null, AuditActorRole.SYSTEM),
+          record('e3', 'gone', AuditActorRole.ADMIN),
+        ],
+        page: 2,
+        limit: 10,
+        total: 13,
+      });
+      const input = {
+        page: 2,
+        limit: 10,
+        action: AuditAction.ADMIN_PASSWORD_RESET,
+      };
+
+      const result = await service.listAuditLogs(input);
+
+      expect(auditService.list).toHaveBeenCalledWith(input);
+      expect(usersService.findSummariesByIds).toHaveBeenCalledWith([
+        'u1',
+        'gone',
+      ]);
+      expect(result).toEqual({
+        items: [
+          {
+            id: 'e1',
+            actor: {
+              id: 'u1',
+              role: AuditActorRole.ADMIN,
+              name: 'Jane',
+              email: 'jane@example.com',
+            },
+            action: AuditAction.ADMIN_PASSWORD_RESET,
+            targetType: 'USER',
+            targetId: 't1',
+            metadata: { targetRole: 'TRAVELER' },
+            ip: '127.0.0.1',
+            createdAt,
+          },
+          expect.objectContaining({
+            id: 'e2',
+            actor: {
+              id: null,
+              role: AuditActorRole.SYSTEM,
+              name: null,
+              email: null,
+            },
+          }),
+          expect.objectContaining({
+            id: 'e3',
+            actor: {
+              id: 'gone',
+              role: AuditActorRole.ADMIN,
+              name: null,
+              email: null,
+            },
+          }),
+        ],
+        page: 2,
+        limit: 10,
+        total: 13,
+      });
+    });
+
+    it('skips the user lookup when no entry has an actor', async () => {
+      auditService.list.mockResolvedValue({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
+
+      await expect(
+        service.listAuditLogs({ page: 1, limit: 10 }),
+      ).resolves.toEqual({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
+      expect(usersService.findSummariesByIds).not.toHaveBeenCalled();
     });
   });
 });

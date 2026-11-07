@@ -5,6 +5,7 @@ import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module'
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { AdminAccountsController } from './admin-accounts.controller';
+import { AdminAuditLogsController } from './admin-audit-logs.controller';
 import { AdminBookingsController } from './admin-bookings.controller';
 import { AdministrationController } from './administration.controller';
 import { AdministrationService } from './administration.service';
@@ -30,6 +31,7 @@ import {
     AdministrationController,
     AdminAccountsController,
     AdminBookingsController,
+    AdminAuditLogsController,
   ],
   providers: [AdministrationService, AuditService],
   exports: [AuditService],

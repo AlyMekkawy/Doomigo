@@ -12,7 +12,12 @@ import {
 } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
 import { UsersService } from '../users/users.service';
-import { AdminBookingType } from './administration.enums';
+import {
+  AdminBookingType,
+  AuditAction,
+  AuditActorRole,
+} from './administration.enums';
+import { AuditService, ListAuditLogsInput } from './audit.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -39,6 +44,25 @@ export interface AdminBookingListItem {
   bookedAt: Date;
 }
 
+// GEN-07: one row of the admin audit log. `actor.role` is the role saved when the entry
+// was written; id, name and email are null for SYSTEM actions (and name / email when
+// the user no longer exists).
+export interface AdminAuditLogItem {
+  id: string;
+  actor: {
+    id: string | null;
+    role: AuditActorRole;
+    name: string | null;
+    email: string | null;
+  };
+  action: AuditAction;
+  targetType: string;
+  targetId: string | null;
+  metadata: Record<string, unknown> | null;
+  ip: string | null;
+  createdAt: Date;
+}
+
 type MergedRow =
   | { type: AdminBookingType.FLIGHT; row: AdminFlightBookingRow }
   | { type: AdminBookingType.HOTEL; row: AdminHotelBookingRow };
@@ -55,6 +79,7 @@ export class AdministrationService {
     private readonly hotelBookingsService: HotelBookingsService,
     private readonly hotelsService: HotelsService,
     private readonly usersService: UsersService,
+    private readonly auditService: AuditService,
   ) {}
 
   // ACC-17: read-only list of every flight and hotel booking, newest first.
@@ -139,6 +164,42 @@ export class AdministrationService {
       page: input.page,
       limit: input.limit,
       total: flights.total + hotels.total,
+    };
+  }
+
+  // GEN-07: read-only audit log page, with actor names looked up through UsersService
+  // (kept here so AuditService, which every module may import, does not depend on users).
+  async listAuditLogs(
+    input: ListAuditLogsInput,
+  ): Promise<Paginated<AdminAuditLogItem>> {
+    const page = await this.auditService.list(input);
+    const actorIds = page.items.flatMap((item) =>
+      item.actorUserId ? [item.actorUserId] : [],
+    );
+    const users = actorIds.length
+      ? await this.usersService.findSummariesByIds(actorIds)
+      : new Map<string, { name: string; email: string }>();
+
+    return {
+      ...page,
+      items: page.items.map(({ actorUserId, actorRole, ...entry }) => {
+        const user = actorUserId ? users.get(actorUserId) : undefined;
+        return {
+          id: entry.id,
+          actor: {
+            id: actorUserId,
+            role: actorRole,
+            name: user?.name ?? null,
+            email: user?.email ?? null,
+          },
+          action: entry.action,
+          targetType: entry.targetType,
+          targetId: entry.targetId,
+          metadata: entry.metadata,
+          ip: entry.ip,
+          createdAt: entry.createdAt,
+        };
+      }),
     };
   }
 }

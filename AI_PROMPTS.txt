@@ -132,3 +132,13 @@ Prompt: GEN-01: "The system shall show in-app notifications (unread count, notif
 
 How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
 ================================================
+
+Date: 2026-11-07
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-07
+
+Prompt: GEN-07: "The system shall keep an audit log of admin actions (suspensions, deletions)", with spec §8.2 GET /api/admin/audit-logs and §6.6 "Important moderation actions must be auditable". Report the audit schema and service, every place that writes audit entries, whether the endpoint exists, which admin actions are missing audits, and whether entries can be edited or deleted; then propose a minimal plan. Approved: add the admin-only, paginated, filterable GET /api/admin/audit-logs; enforce append-only with Mongoose hooks on every update, replace and delete path (including findOneAndReplace, bulkWrite and the document-level updateOne/deleteOne), reporting any path that cannot be hooked; add a wiring comment for ACC-15/ACC-16, ACC-13, GEN-10 and ACC-07a; unit and e2e tests.
+
+How the output was used: Generated AuditService.list (filters by action, actor, target type, target id and inclusive UTC date range, newest first), AdministrationService.listAuditLogs (actor name and email via UsersService), AdminAuditLogsController, ListAuditLogsQueryDto, the shared date-range validators (moved out of the ACC-17 DTO), the append-only schema hooks and the wiring comment, plus unit tests (including 16 hook tests against an in-memory MongoDB) and a black-box e2e suite (401/403, no write routes, 10 per page, newest first, every filter, validation errors, the real ADMIN_PASSWORD_RESET entry without the temporary password, model writes rejected); reviewed before keeping.
+================================================

@@ -4,7 +4,8 @@ import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import { AuditAction, AuditActorRole } from '../administration.enums';
 
-// SERVICE-RULE: audit_logs is append-only; AuditService never updates or deletes entries.
+// SERVICE-RULE: audit_logs is append-only (GEN-07). The hooks at the bottom of this file
+// reject every update, replace and delete made through the model.
 // SERVICE-RULE: keep metadata bounded to a before/after summary or a deleted-content excerpt.
 @Schema({
   timestamps: { createdAt: true, updatedAt: false },
@@ -49,3 +50,43 @@ AuditLogSchema.index({ createdAt: -1 });
 AuditLogSchema.index({ actorUserId: 1, createdAt: -1 });
 AuditLogSchema.index({ targetType: 1, targetId: 1, createdAt: -1 });
 AuditLogSchema.index({ action: 1, createdAt: -1 });
+
+// GEN-07: entries can only be created. Raw driver calls (Model.collection.*) skip
+// Mongoose middleware, so they are not covered by these hooks.
+const appendOnly = (operation: string): Error =>
+  new Error(`audit_logs is append-only: ${operation} is not allowed`);
+
+// Query middleware: Model.updateOne(), findByIdAndUpdate(), deleteMany(), ...
+const blockedQueries = [
+  'updateOne',
+  'updateMany',
+  'findOneAndUpdate',
+  'replaceOne',
+  'findOneAndReplace',
+  'deleteOne',
+  'deleteMany',
+  'findOneAndDelete',
+] as const;
+for (const operation of blockedQueries) {
+  AuditLogSchema.pre(operation, { query: true, document: false }, function () {
+    throw appendOnly(operation);
+  });
+}
+
+// doc.updateOne() / doc.deleteOne() are document middleware, separate from the query hooks.
+AuditLogSchema.pre(
+  ['updateOne', 'deleteOne'],
+  { document: true, query: false },
+  function (this: AuditLogDocument) {
+    throw appendOnly('document update or delete');
+  },
+);
+
+// Saving an existing document is an update; only the first save (the insert) is allowed.
+AuditLogSchema.pre('save', function () {
+  if (!this.isNew) throw appendOnly('save on an existing entry');
+});
+
+AuditLogSchema.pre('bulkWrite', function () {
+  throw appendOnly('bulkWrite');
+});

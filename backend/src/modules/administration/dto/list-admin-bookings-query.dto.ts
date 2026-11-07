@@ -1,36 +1,10 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsOptional, ValidateBy } from 'class-validator';
+import { IsEnum, IsOptional } from 'class-validator';
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../../common/enums/shared.enums';
-import { isCalendarDate } from '../../../common/schemas/schema.validators';
 import { AdminBookingType } from '../administration.enums';
-
-const IsCalendarDate = () =>
-  ValidateBy({
-    name: 'isCalendarDate',
-    validator: {
-      validate: (value: unknown) =>
-        typeof value === 'string' && isCalendarDate(value),
-      defaultMessage: (args) =>
-        `${args?.property ?? 'value'} must be a real date in YYYY-MM-DD format`,
-    },
-  });
-
-// Applied to `to`: only checked once both bounds are valid dates.
-const IsNotBeforeFrom = () =>
-  ValidateBy({
-    name: 'isNotBeforeFrom',
-    validator: {
-      validate: (value: unknown, args) => {
-        const from = (args?.object as { from?: unknown } | undefined)?.from;
-        if (typeof value !== 'string' || typeof from !== 'string') return true;
-        if (!isCalendarDate(value) || !isCalendarDate(from)) return true;
-        return value >= from;
-      },
-      defaultMessage: () => 'to must be on or after from',
-    },
-  });
+import { IsCalendarDate, IsNotBeforeFrom } from './date-range.validators';
 
 // ACC-17: query for the admin booking list. `from` / `to` are inclusive UTC days
 // matched against the booking date (createdAt).
