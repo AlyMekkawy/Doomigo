@@ -143,3 +143,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-07
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-01
+
+Prompt: ITN-01: a registered user creates an itinerary with a required title (max 100 characters), one or more countries from the predefined list and a start date; edits its title, countries and start date; and deletes it after confirmation. It is private by default; deleting it removes it from public search while clones made by other users remain unaffected. Plan first, then implement test-first.
+
+How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

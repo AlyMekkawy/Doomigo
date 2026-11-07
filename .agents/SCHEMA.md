@@ -731,7 +731,7 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `ownerUserId` | ObjectId(User) | ✓ | | |
-| `title` | string | ✓ | | max 150 |
+| `title` | string | ✓ | | max 100 (ITN-01) |
 | `description` | string | | | max 5000 |
 | `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
 | `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
