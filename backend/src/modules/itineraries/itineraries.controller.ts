@@ -30,7 +30,9 @@ import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
+import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
 import type {
@@ -143,5 +145,54 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<void> {
     return this.itinerariesService.remove(current.id, id);
+  }
+
+  @Post(':id/days')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Add a day at the end of an itinerary (ITN-05)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary, as GET /api/itineraries/:id does, so the new day comes with its dayNumber and date.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: details.cityId (missing, unknown, or not in one of the itinerary's countries) or details.days (the itinerary already has 60 days).",
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  addDay(
+    @Param('id') id: string,
+    @Body() dto: AddItineraryDayDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addDay(current.id, id, dto);
+  }
+
+  @Patch(':id/days/:dayId')
+  @ApiOperation({ summary: "Edit a day's city or notes (ITN-05)" })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary. Only the fields sent change; empty notes clear them.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: no field sent (details.body), or details.cityId (blank, unknown, or not in one of the itinerary's countries).",
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned for an unknown or malformed day id.`,
+  })
+  updateDay(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body() dto: UpdateItineraryDayDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    if (dto.cityId === undefined && dto.notes === undefined) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: { body: ['Provide cityId or notes'] },
+      });
+    }
+    return this.itinerariesService.updateDay(current.id, id, dayId, dto);
   }
 }

@@ -13,6 +13,8 @@ describe('ItinerariesController', () => {
     remove: jest.fn(),
     listMine: jest.fn(),
     getById: jest.fn(),
+    addDay: jest.fn(),
+    updateDay: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -77,5 +79,37 @@ describe('ItinerariesController', () => {
 
     await expect(controller.getById('itinerary-id', user)).resolves.toBe(detail);
     expect(itinerariesService.getById).toHaveBeenCalledWith('user-id', 'itinerary-id');
+  });
+
+  it('adds a day for the signed-in user (ITN-05)', async () => {
+    const detail = { id: 'itinerary-id' };
+    itinerariesService.addDay.mockResolvedValue(detail);
+
+    await expect(controller.addDay('itinerary-id', { cityId: 'cairo' }, user)).resolves.toBe(detail);
+    expect(itinerariesService.addDay).toHaveBeenCalledWith('user-id', 'itinerary-id', { cityId: 'cairo' });
+  });
+
+  it("edits a day's city or notes for the signed-in user (ITN-05)", async () => {
+    const detail = { id: 'itinerary-id' };
+    itinerariesService.updateDay.mockResolvedValue(detail);
+
+    await expect(
+      controller.updateDay('itinerary-id', 'day-id', { notes: 'Museum' }, user),
+    ).resolves.toBe(detail);
+    expect(itinerariesService.updateDay).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+      'day-id',
+      { notes: 'Museum' },
+    );
+  });
+
+  it('rejects a day edit with no fields', () => {
+    expect(() => controller.updateDay('itinerary-id', 'day-id', {}, user)).toThrow(
+      expect.objectContaining({
+        response: expect.objectContaining({ code: 'VALIDATION_FAILED', details: { body: expect.any(Array) } }),
+      }),
+    );
+    expect(itinerariesService.updateDay).not.toHaveBeenCalled();
   });
 });

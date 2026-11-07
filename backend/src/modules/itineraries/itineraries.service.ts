@@ -9,8 +9,11 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
+import { MAX_ITINERARY_DAYS } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
 import {
@@ -58,15 +61,33 @@ const itineraryNotFound = () =>
     message: 'Itinerary not found',
   });
 
-const unknownCountries = (codes: string[]) => {
-  const message = `Unknown country code(s): ${codes.join(', ')}`;
-  return new BadRequestException({
+const dayNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Day not found',
+  });
+
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
     statusCode: HttpStatus.BAD_REQUEST,
     code: 'VALIDATION_FAILED',
     message: 'Validation failed',
-    details: { countryIds: [message] },
+    details: { [field]: [message] },
   });
-};
+
+const unknownCountries = (codes: string[]) =>
+  fieldError('countryIds', `Unknown country code(s): ${codes.join(', ')}`);
+
+const dayLimitReached = () =>
+  fieldError('days', `An itinerary can have at most ${MAX_ITINERARY_DAYS} days`);
+
+// What addDay/updateDay need to validate a change before writing it.
+interface StoredDayContext {
+  _id: Types.ObjectId;
+  countryIds: string[];
+  days: { _id: Types.ObjectId }[];
+}
 
 const toResponse = (itinerary: StoredItinerary): ItineraryResponse => ({
   id: itinerary._id.toString(),
@@ -396,10 +417,104 @@ export class ItinerariesService {
     if (result.deletedCount === 0) throw itineraryNotFound();
   }
 
+  // ITN-05: appends a day. The $expr filter re-checks the limit at write time, so two
+  // requests racing for the last slot cannot both succeed.
+  async addDay(
+    ownerUserId: string,
+    id: string,
+    dto: AddItineraryDayDto,
+  ): Promise<ItineraryDetail> {
+    const itinerary = await this.findDayContext(ownerUserId, id);
+    await this.assertCityAllowed(dto.cityId, itinerary.countryIds);
+    if (itinerary.days.length >= MAX_ITINERARY_DAYS) throw dayLimitReached();
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          $expr: { $lt: [{ $size: '$days' }, MAX_ITINERARY_DAYS] },
+        },
+        {
+          $push: {
+            days: {
+              _id: new Types.ObjectId(),
+              cityId: dto.cityId,
+              notes: dto.notes || null,
+              activities: [],
+              budgetEntries: [],
+            },
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw dayLimitReached();
+    return toDetail(updated);
+  }
+
+  // ITN-05: changes a day's city and/or notes; an empty notes string clears them.
+  async updateDay(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+    dto: UpdateItineraryDayDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    const itinerary = await this.findDayContext(ownerUserId, id);
+    if (!itinerary.days.some((day) => day._id.toString() === dayId)) {
+      throw dayNotFound();
+    }
+    if (dto.cityId !== undefined) {
+      await this.assertCityAllowed(dto.cityId, itinerary.countryIds);
+    }
+
+    const fields: Record<string, string | null> = {};
+    if (dto.cityId !== undefined) fields['days.$.cityId'] = dto.cityId;
+    if (dto.notes !== undefined) fields['days.$.notes'] = dto.notes || null;
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { _id: id, ownerUserId, 'days._id': dayId },
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    // The day or itinerary was removed between the check and the write.
+    if (!updated) throw dayNotFound();
+    return toDetail(updated);
+  }
+
+  private async findDayContext(
+    ownerUserId: string,
+    id: string,
+  ): Promise<StoredDayContext> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ countryIds: 1, 'days._id': 1 })
+      .lean<StoredDayContext>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    return itinerary;
+  }
+
   private async assertCountriesExist(countryIds: string[]): Promise<void> {
     const existing =
       await this.referenceDataService.findExistingCountryIds(countryIds);
     const unknown = countryIds.filter((code) => !existing.has(code));
     if (unknown.length > 0) throw unknownCountries(unknown);
+  }
+
+  // ITN-05: the city comes from the shared reference list and must be in one of the
+  // itinerary's countries (SCHEMA.md §8.1).
+  private async assertCityAllowed(cityId: string, countryIds: string[]): Promise<void> {
+    const city = await this.referenceDataService.findCityById(cityId);
+    if (!city) throw fieldError('cityId', 'City does not exist');
+    if (!countryIds.includes(city.countryCode)) {
+      throw fieldError('cityId', "The city is not in one of the itinerary's countries");
+    }
   }
 }

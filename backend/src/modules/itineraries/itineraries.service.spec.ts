@@ -37,7 +37,10 @@ describe('ItinerariesService', () => {
     countDocuments: jest.fn(),
     findOne: jest.fn(),
   };
-  const referenceDataService = { findExistingCountryIds: jest.fn() };
+  const referenceDataService = {
+    findExistingCountryIds: jest.fn(),
+    findCityById: jest.fn(),
+  };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -340,6 +343,212 @@ describe('ItinerariesService', () => {
         publishedAt: null,
         clonedFrom: null,
         displayCurrency: 'USD',
+      });
+    });
+  });
+
+  const city = (id: string, countryCode: string) => ({ id, countryCode, timeZone: null });
+  const storedDay = (cityId: string, extra: Record<string, unknown> = {}) => ({
+    _id: new Types.ObjectId(),
+    cityId,
+    activities: [],
+    budgetEntries: [],
+    ...extra,
+  });
+
+  describe('addDay (ITN-05)', () => {
+    it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+      model.findOne.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo' }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(model.findOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 for a malformed itinerary id without querying', async () => {
+      await expect(service.addDay(OWNER_ID, 'bad', { cityId: 'cairo' })).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown city without writing', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [] })));
+      referenceDataService.findCityById.mockResolvedValue(null);
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'atlantis' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { cityId: ['City does not exist'] } },
+      });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it("rejects a city outside the itinerary's countries without writing", async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ countryIds: ['EG'], days: [] })));
+      referenceDataService.findCityById.mockResolvedValue(city('dubai', 'AE'));
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'dubai' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { cityId: ["The city is not in one of the itinerary's countries"] } },
+      });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a 61st day without writing', async () => {
+      const days = Array.from({ length: 60 }, () => storedDay('cairo'));
+      model.findOne.mockReturnValue(queryChain(stored({ days })));
+      referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { days: ['An itinerary can have at most 60 days'] } },
+      });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('appends the day under an atomic 60-day cap and returns the numbered detail', async () => {
+      const existing = storedDay('cairo');
+      model.findOne.mockReturnValue(queryChain(stored({ days: [existing] })));
+      referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
+      model.findOneAndUpdate.mockImplementation((_filter, update) =>
+        queryChain(
+          stored({ days: [existing, update.$push.days], transportCosts: [] }),
+        ),
+      );
+
+      const detail = await service.addDay(OWNER_ID, ITINERARY_ID, {
+        cityId: 'cairo',
+        notes: 'Old Cairo',
+      });
+
+      const [filter, update, options] = model.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({
+        _id: ITINERARY_ID,
+        ownerUserId: OWNER_ID,
+        $expr: { $lt: [{ $size: '$days' }, 60] },
+      });
+      expect(update.$push.days).toEqual({
+        _id: expect.any(Types.ObjectId),
+        cityId: 'cairo',
+        notes: 'Old Cairo',
+        activities: [],
+        budgetEntries: [],
+      });
+      expect(options).toEqual({ returnDocument: 'after', runValidators: true });
+      expect(detail.days.map(({ dayNumber, date, notes }) => ({ dayNumber, date, notes }))).toEqual([
+        { dayNumber: 1, date: '2026-12-01', notes: null },
+        { dayNumber: 2, date: '2026-12-02', notes: 'Old Cairo' },
+      ]);
+    });
+
+    it('stores blank notes as null', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [] })));
+      referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
+      model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+      await service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo', notes: '' });
+
+      expect(model.findOneAndUpdate.mock.calls[0][1].$push.days.notes).toBeNull();
+    });
+
+    it('rejects when a concurrent request filled the last slot', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [] })));
+      referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo' }),
+      ).rejects.toMatchObject({ status: 400, response: { details: { days: expect.any(Array) } } });
+    });
+  });
+
+  describe('updateDay (ITN-05)', () => {
+    const dayId = new Types.ObjectId();
+
+    it('returns 404 for a malformed day id without querying', async () => {
+      await expect(
+        service.updateDay(OWNER_ID, ITINERARY_ID, 'bad', { notes: 'x' }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+      model.findOne.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), { notes: 'x' }),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+    });
+
+    it('returns 404 when the day is not in the itinerary', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+      await expect(
+        service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), { notes: 'x' }),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('sets only the supplied fields on that day', async () => {
+      const days = [storedDay('cairo', { _id: dayId })];
+      model.findOne.mockReturnValue(queryChain(stored({ days })));
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(stored({ days: [{ ...days[0], notes: 'Museum' }] })),
+      );
+
+      const detail = await service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), {
+        notes: 'Museum',
+      });
+
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: ITINERARY_ID, ownerUserId: OWNER_ID, 'days._id': dayId.toString() },
+        { $set: { 'days.$.notes': 'Museum' } },
+        { returnDocument: 'after', runValidators: true },
+      );
+      expect(referenceDataService.findCityById).not.toHaveBeenCalled();
+      expect(detail.days[0].notes).toBe('Museum');
+    });
+
+    it('clears blank notes to null', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo', { _id: dayId })] })));
+      model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+      await service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), { notes: '' });
+
+      expect(model.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { 'days.$.notes': null } });
+    });
+
+    it("validates a new city against the itinerary's countries", async () => {
+      model.findOne.mockReturnValue(
+        queryChain(stored({ countryIds: ['EG'], days: [storedDay('cairo', { _id: dayId })] })),
+      );
+      referenceDataService.findCityById.mockResolvedValue(city('dubai', 'AE'));
+
+      await expect(
+        service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), { cityId: 'dubai' }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('changes the city when it is allowed', async () => {
+      model.findOne.mockReturnValue(
+        queryChain(stored({ countryIds: ['EG'], days: [storedDay('cairo', { _id: dayId })] })),
+      );
+      referenceDataService.findCityById.mockResolvedValue(city('alexandria', 'EG'));
+      model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+      await service.updateDay(OWNER_ID, ITINERARY_ID, dayId.toString(), { cityId: 'alexandria' });
+
+      expect(model.findOneAndUpdate.mock.calls[0][1]).toEqual({
+        $set: { 'days.$.cityId': 'alexandria' },
       });
     });
   });

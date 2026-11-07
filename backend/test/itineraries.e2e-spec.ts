@@ -13,6 +13,13 @@ interface CountryFixture {
   currency: string;
 }
 
+interface CityFixture {
+  _id: string;
+  name: string;
+  countryCode: string;
+  timeZone: string | null;
+}
+
 const PASSWORD = 'secret123';
 const VALID = { title: 'Cairo and Dubai', countryIds: ['EG', 'AE'], startDate: '2026-12-01' };
 
@@ -58,6 +65,12 @@ describe('Itineraries ITN-01 (e2e)', () => {
     await connection.collection<CountryFixture>('countries').insertMany([
       { _id: 'EG', name: 'Egypt', currency: 'EGP' },
       { _id: 'AE', name: 'United Arab Emirates', currency: 'AED' },
+    ]);
+    await connection.collection<CityFixture>('cities').deleteMany({});
+    await connection.collection<CityFixture>('cities').insertMany([
+      { _id: 'cairo', name: 'Cairo', countryCode: 'EG', timeZone: 'Africa/Cairo' },
+      { _id: 'alexandria', name: 'Alexandria', countryCode: 'EG', timeZone: 'Africa/Cairo' },
+      { _id: 'dubai', name: 'Dubai', countryCode: 'AE', timeZone: 'Asia/Dubai' },
     ]);
     owner = await signIn('owner@example.com');
   });
@@ -399,6 +412,177 @@ describe('Itineraries ITN-01 (e2e)', () => {
     it('requires a session', async () => {
       const id = (await create(VALID, owner)).body.id;
       expect((await http().get(`/api/itineraries/${id}`)).status).toBe(401);
+    });
+  });
+
+  describe('POST /api/itineraries/:id/days', () => {
+    let id: string;
+    const addDay = (body: unknown, cookie = owner, itineraryId = id) =>
+      http().post(`/api/itineraries/${itineraryId}/days`).set('Cookie', cookie).send(body);
+    const dayView = (day: { dayNumber: number; date: string; cityId: string }) => ({
+      dayNumber: day.dayNumber,
+      date: day.date,
+      cityId: day.cityId,
+    });
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+    });
+
+    it('requires a session', async () => {
+      expect((await http().post(`/api/itineraries/${id}/days`).send({ cityId: 'cairo' })).status).toBe(401);
+    });
+
+    it('numbers days in order and dates them from the start date', async () => {
+      expect((await addDay({ cityId: 'cairo', notes: 'Pyramids' })).status).toBe(201);
+      expect((await addDay({ cityId: 'cairo' })).status).toBe(201);
+      const res = await addDay({ cityId: 'dubai' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.days.map(dayView)).toEqual([
+        { dayNumber: 1, date: '2026-12-01', cityId: 'cairo' },
+        { dayNumber: 2, date: '2026-12-02', cityId: 'cairo' },
+        { dayNumber: 3, date: '2026-12-03', cityId: 'dubai' },
+      ]);
+      expect(res.body.days[0].notes).toBe('Pyramids');
+      expect(res.body.days[1].notes).toBeNull();
+      expect(res.body.days[0].id).toEqual(expect.any(String));
+      expect(res.body.cityGroups).toEqual([
+        { cityId: 'cairo', fromDay: 1, toDay: 2 },
+        { cityId: 'dubai', fromDay: 3, toDay: 3 },
+      ]);
+    });
+
+    it('moves every date when the start date changes', async () => {
+      await addDay({ cityId: 'cairo' });
+      await addDay({ cityId: 'dubai' });
+
+      await patch(id, { startDate: '2027-02-27' }, owner);
+      const res = await http().get(`/api/itineraries/${id}`).set('Cookie', owner);
+
+      expect(res.body.days.map((day: { date: string }) => day.date)).toEqual([
+        '2027-02-27',
+        '2027-02-28',
+      ]);
+    });
+
+    it('rejects a missing, unknown or out-of-itinerary city', async () => {
+      expectFieldError(await addDay({}), 'cityId');
+      expectFieldError(await addDay({ cityId: '  ' }), 'cityId');
+      expectFieldError(await addDay({ cityId: 'atlantis' }), 'cityId');
+
+      await patch(id, { countryIds: ['EG'] }, owner);
+      expectFieldError(await addDay({ cityId: 'dubai' }), 'cityId');
+
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.days).toEqual([]);
+    });
+
+    it('allows at most 60 days', async () => {
+      await setDays(id, Array.from({ length: 59 }, () => 'cairo'));
+
+      const sixtieth = await addDay({ cityId: 'cairo' });
+      expect(sixtieth.status).toBe(201);
+      expect(sixtieth.body.days).toHaveLength(60);
+      expect(sixtieth.body.days[59]).toMatchObject({ dayNumber: 60, date: '2027-01-29' });
+
+      expectFieldError(await addDay({ cityId: 'cairo' }), 'days');
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.days).toHaveLength(60);
+    });
+
+    it("returns 404 for someone else's itinerary and adds nothing", async () => {
+      const other = await signIn('other@example.com');
+
+      const res = await addDay({ cityId: 'cairo' }, other);
+
+      expect(res.status).toBe(404);
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.days).toEqual([]);
+    });
+
+    it('returns 404 for an unknown or malformed itinerary id', async () => {
+      expect((await addDay({ cityId: 'cairo' }, owner, new Types.ObjectId().toString())).status).toBe(404);
+      expect((await addDay({ cityId: 'cairo' }, owner, 'not-an-id')).status).toBe(404);
+    });
+
+    it('moves the itinerary to the top of the list', async () => {
+      const other = (await create({ ...VALID, title: 'Other' }, owner)).body.id;
+      await setUpdatedAt(id, '2026-01-01T00:00:00.000Z');
+      await setUpdatedAt(other, '2026-01-02T00:00:00.000Z');
+
+      await addDay({ cityId: 'cairo' });
+      const res = await http().get('/api/itineraries').set('Cookie', owner);
+
+      expect(res.body.items[0].id).toBe(id);
+    });
+  });
+
+  describe('PATCH /api/itineraries/:id/days/:dayId', () => {
+    let id: string;
+    let dayId: string;
+    const editDay = (body: unknown, cookie = owner, targetDay = dayId) =>
+      http().patch(`/api/itineraries/${id}/days/${targetDay}`).set('Cookie', cookie).send(body);
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      await http()
+        .post(`/api/itineraries/${id}/days`)
+        .set('Cookie', owner)
+        .send({ cityId: 'cairo', notes: 'Pyramids' });
+      const res = await http()
+        .post(`/api/itineraries/${id}/days`)
+        .set('Cookie', owner)
+        .send({ cityId: 'cairo' });
+      dayId = res.body.days[1].id;
+    });
+
+    it("changes the day's city and keeps its notes and number", async () => {
+      const res = await editDay({ cityId: 'dubai' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.days[1]).toMatchObject({ id: dayId, dayNumber: 2, cityId: 'dubai', notes: null });
+      expect(res.body.days[0]).toMatchObject({ cityId: 'cairo', notes: 'Pyramids' });
+      expect(res.body.cityGroups).toEqual([
+        { cityId: 'cairo', fromDay: 1, toDay: 1 },
+        { cityId: 'dubai', fromDay: 2, toDay: 2 },
+      ]);
+    });
+
+    it('changes notes and keeps the city; empty notes clear them', async () => {
+      const set = await editDay({ notes: '  Khan el-Khalili  ' });
+      expect(set.status).toBe(200);
+      expect(set.body.days[1]).toMatchObject({ cityId: 'cairo', notes: 'Khan el-Khalili' });
+
+      const cleared = await editDay({ notes: '' });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body.days[1].notes).toBeNull();
+    });
+
+    it('validates the city like adding a day does', async () => {
+      expectFieldError(await editDay({ cityId: 'atlantis' }), 'cityId');
+      expectFieldError(await editDay({ cityId: '' }), 'cityId');
+
+      await patch(id, { countryIds: ['EG'] }, owner);
+      expectFieldError(await editDay({ cityId: 'dubai' }), 'cityId');
+    });
+
+    it('rejects an empty update', async () => {
+      expectFieldError(await editDay({}), 'body');
+    });
+
+    it('returns 404 for an unknown or malformed day id', async () => {
+      expect((await editDay({ notes: 'x' }, owner, new Types.ObjectId().toString())).status).toBe(404);
+      expect((await editDay({ notes: 'x' }, owner, 'not-an-id')).status).toBe(404);
+    });
+
+    it("returns 404 for someone else's itinerary and changes nothing", async () => {
+      const other = await signIn('other@example.com');
+
+      expect((await editDay({ notes: 'Hijacked' }, other)).status).toBe(404);
+
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.days[1].notes ?? null).toBeNull();
     });
   });
 });
