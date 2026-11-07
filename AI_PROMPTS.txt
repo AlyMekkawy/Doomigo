@@ -89,3 +89,13 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-07
+Student: Samir Sherif
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG (GET /api/posts/mine)
+
+Prompt: The system shall allow a user to list their own posts, including drafts, with title, status, date, like count and comment count. GET /api/posts/mine
+
+How the output was used: Generated GET /api/posts/mine (BlogController.mine, BlogService.listMine, AuthModule import in BlogModule) and the unit and e2e tests; reviewed before submission.
+================================================
