@@ -16,10 +16,10 @@ const parse = async (query: Record<string, string>) => {
 };
 
 describe('ListAdminBookingsQueryDto (ACC-17)', () => {
-  it('defaults to page 1 and limit 20 with no filters', async () => {
+  it('defaults to page 1 and limit 10 with no filters', async () => {
     const { dto, fields } = await parse({});
     expect(fields).toEqual([]);
-    expect(dto).toMatchObject({ page: 1, limit: 20 });
+    expect(dto).toMatchObject({ page: 1, limit: 10 });
   });
 
   it('accepts every filter together, including a one-day range', async () => {

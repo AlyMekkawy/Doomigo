@@ -89,3 +89,13 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-05
+
+Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page size 10)." Report where DEFAULT_PAGE_LIMIT and MAX_PAGE_LIMIT are used, every GET endpoint that returns a list and whether it uses the shared pagination DTO and returns total/page/limit, which tests assume a default page size of 20, and whether the paginated response shape is consistent; then propose the minimal change. Approved follow-up: set DEFAULT_PAGE_LIMIT = 10 (keep MAX_PAGE_LIMIT = 100), add a GEN-05 comment to PaginationQueryDto, check that Swagger shows the new default, update the affected tests.
+
+How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
+================================================
