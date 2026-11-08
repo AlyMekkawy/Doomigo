@@ -183,3 +183,13 @@ Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate regis
 
 How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
 ================================================
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-01
+
+Prompt: Implement POST /api/posts. Requirements: a registered user can create a post with a required title and body, optional tags and images, and save it as Draft or Publish; published posts appear in the author's blog and in search.
+
+How the output was used: Generated POST /api/posts (BlogController, CreatePostDto, BlogService.create with slug generation and collision retry), the BlogModule wiring and the unit and black-box e2e tests; images are accepted as JSON metadata only; reviewed before submission.
+================================================

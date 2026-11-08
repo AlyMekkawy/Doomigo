@@ -18,5 +18,6 @@ import { Like, LikeSchema } from './schemas/like.schema';
   ],
   controllers: [BlogController],
   providers: [BlogService],
+  exports: [BlogService],
 })
 export class BlogModule {}
