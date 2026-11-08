@@ -6,7 +6,6 @@ import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 export enum ImageMimeType {
   JPEG = 'image/jpeg',
   PNG = 'image/png',
-  WEBP = 'image/webp',
 }
 
 // Keeps _id: routes delete images by :imageId.

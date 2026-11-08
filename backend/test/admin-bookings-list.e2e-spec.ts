@@ -254,7 +254,7 @@ describe('GET /api/admin/bookings (ACC-17, e2e)', () => {
     const res = await list();
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ page: 1, limit: 20, total: 6 });
+    expect(res.body).toMatchObject({ page: 1, limit: 10, total: 6 });
     expect(keys(res)).toEqual([...NEWEST_FIRST]);
 
     const hotel = res.body.items[4];

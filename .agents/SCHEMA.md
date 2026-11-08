@@ -36,11 +36,11 @@
 | `_id` | ObjectId | ✓ | |
 | `url` | string | ✓ | public URL |
 | `storageKey` | string | ✓ | key used by `StorageService` to delete the file |
-| `mimeType` | enum `image/jpeg \| image/png \| image/webp` | ✓ | |
-| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (default 5 MB) **[VERIFY-2]** |
+| `mimeType` | enum `image/jpeg \| image/png` | ✓ | |
+| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08).
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -90,7 +90,7 @@ Refund rule:
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
 | `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
-| `MAX_IMAGES_PER_ENTITY` | 10 | [VERIFY-2] |
+| `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 10 | |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
@@ -532,6 +532,8 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `isActive` | boolean | ✓ | true | |
 
 A hotel with no `cancellationPolicy` is not bookable.
+
+`POST /hotels` (HTL-01), admin only, and `PATCH /hotels/:id` (HTL-01), by the assigned hotel moderator only. `PATCH` edits `name`, `address`, `cityId`, `description`, `starRating` and `amenities`, adds `photos` and removes `removePhotoIds`. A new city also sets `timeZone` from the city, or from an optional `timeZone` sent with it. Photos go through the shared GEN-08 pipeline (JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY` per hotel). Removed photos have their stored files deleted after the update. If the hotel's photos changed during the request, return 409 `HOTEL_PHOTOS_CHANGED` and apply nothing.
 Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
 
 ### 6.2 `rooms` — `Room` (individually bookable)
@@ -856,10 +858,10 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
-- Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).
+- Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
 - Responses use `{ items, page, limit, total }`.
 - Sorting is restricted to an allowlist per endpoint.
 
@@ -869,7 +871,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits                                                      |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |

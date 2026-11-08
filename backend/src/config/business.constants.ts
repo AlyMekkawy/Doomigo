@@ -5,7 +5,7 @@ export const getBookingCurrency = (): string =>
   process.env.BOOKING_CURRENCY ?? DEFAULT_BOOKING_CURRENCY;
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
-export const MAX_IMAGES_PER_ENTITY = 10; // TODO(VERIFY-2)
+export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
 export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
 export const MAX_ACTIVITIES_PER_DAY = 30;
@@ -51,8 +51,8 @@ export const TEMP_PASSWORD_LENGTH = 16;
 export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
 export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 
-// Pagination for every list endpoint (SCHEMA.md §10.4).
-export const DEFAULT_PAGE_LIMIT = 20;
+// Pagination for every list endpoint (SCHEMA.md §10.4). GEN-05: page size 10.
+export const DEFAULT_PAGE_LIMIT = 10;
 export const MAX_PAGE_LIMIT = 100;
 
 // ACC-14: longest accepted search term for the admin account list.

@@ -98,4 +98,53 @@ Related Requirement: BLG (GET /api/posts/mine)
 Prompt: The system shall allow a user to list their own posts, including drafts, with title, status, date, like count and comment count. GET /api/posts/mine
 
 How the output was used: Generated GET /api/posts/mine (BlogController.mine, BlogService.listMine, AuthModule import in BlogModule) and the unit and e2e tests; reviewed before submission.
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create backend/src/common/media/detect-image-type.ts exporting detectImageType(buffer: Buffer): ImageMimeType | null, which detects PNG (89 50 4E 47 0D 0A 1A 0A) and JPEG (FF D8 FF) from their magic bytes using module-level signature constants and a private startsWith helper that returns false for buffers shorter than the signature, with no external libraries (file-type is ESM-only). Add a spec covering PNG, JPEG, plain text, an empty buffer, a buffer shorter than the PNG signature and a PNG signature with one wrong byte.
+
+How the output was used: Generated the magic-byte detector and its six unit tests; reviewed the code line by line before keeping it. It lets uploads be validated by their real content instead of the client-supplied Content-Type.
+Related Requirement: GEN-05
+
+Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page size 10)." Report where DEFAULT_PAGE_LIMIT and MAX_PAGE_LIMIT are used, every GET endpoint that returns a list and whether it uses the shared pagination DTO and returns total/page/limit, which tests assume a default page size of 20, and whether the paginated response shape is consistent; then propose the minimal change. Approved follow-up: set DEFAULT_PAGE_LIMIT = 10 (keep MAX_PAGE_LIMIT = 100), add a GEN-05 comment to PaginationQueryDto, check that Swagger shows the new default, update the affected tests.
+
+How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create an @Injectable StorageService and a MediaModule that provides and exports it. save(buffer, mimeType) stores the file under a random UUID storage key with an extension derived from the MIME type (never the client's filename), in UPLOAD_DIR (default "uploads", resolved from process.cwd(), created if missing), and returns { url: "/uploads/<key>", storageKey }. delete(storageKey) validates the key against a strict UUID + .png/.jpg pattern so "../" paths are rejected, and ignores ENOENT so deleting twice is safe. Add a spec using a temporary directory and document UPLOAD_DIR in .env.example. No routes or static serving yet.
+
+How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: GEN-08 step 5: serve uploaded images and add a reusable upload helper for teammates' routes, without adding feature routes. Extract the UPLOAD_DIR resolution into one shared helper; serve the upload folder at /uploads with useStaticAssets (index: false, dotfiles: 'deny', X-Content-Type-Options: nosniff; check for helmet first); export Multer options (memory storage, 5 MB, 1 file); add an ImageUploadService.processUpload(file, currentCount, max) that rejects a missing file (400), a full entity (400), oversized files (413) and non-JPG/PNG bytes (400) in the project's error format, stores the file and returns the Image fields with the detected MIME type; add an ApiImageUpload() Swagger decorator; unit-test the service and e2e-test the static serving; document the wiring in media.module.ts.
+
+How the output was used: Generated media.config.ts (PUBLIC_UPLOAD_PATH, resolveUploadDir, imageUploadOptions), media.errors.ts, ImageUploadService, ApiImageUpload, the static serving in app.setup.ts (with the NestExpressApplication type change in main.ts and test-app.ts), multer as a direct dependency, 8 unit tests and a 5-case e2e test (serving with nosniff, dotfile, ../ and encoded ../, no folder listing); reviewed the explanation of each line before keeping it.
+
+Follow-up prompt (step 6): Make Multer errors use the project error format: wrap the file upload so LIMIT_FILE_SIZE becomes 413 FILE_TOO_LARGE and LIMIT_FILE_COUNT / LIMIT_UNEXPECTED_FILE become 400 VALIDATION_FAILED, optionally combined with ApiImageUpload() into one decorator; update the media.module.ts usage comment; add an e2e test with a test-only controller.
+
+How the output was used: Generated ImageFileInterceptor (calls multer directly and maps its stable error codes, because Nest's FileInterceptor drops them), the @ImageUpload() decorator (interceptor + Swagger), IMAGE_FIELD_NAME, the updated usage comment and a 5-case e2e test (valid upload served by URL, over 5 MB, wrong field, two files, no file); reviewed the explanation of each line before keeping it.
+Related Requirement: GEN-01
+
+Prompt: GEN-01: "The system shall show in-app notifications (unread count, notification list, mark as read) for booking confirmation, cancellation and refund, flight schedule change, and account or provider suspension." Report the notification schema, the notifications module, existing notification creators, the current-user pattern and enum coverage, then propose a minimal plan. Approved: implement a NotificationsService for other modules (notify, notifyMany) and the user endpoints (list with PaginationQueryDto, unread count, mark one / all as read) with ownership checks, add the missing provider notification types, document the event-to-ticket wiring (confirmed FLT-23/HTL-17, cancelled by airline FLT-06, schedule change FLT-05, refund PAY-03, moderator suspension + provider deactivation ACC-15, user suspension ACC-16, user cancellation FLT-26/HTL-21 even at 0% refund), with unit and e2e tests.
+
+How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
+
+Date: 2026-11-07
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-01, HTL-02 (with GEN-08)
+
+Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so it works with the merged GEN-08 upload pipeline (#130), keeping the original implementation rather than rewriting it: take the HTL-01/HTL-02 files from #128, strip the HTL-03..06 room code, delete the duplicate common/storage layer and point photo handling at common/media (byte-sniffed JPG/PNG only, 5 MB, 5 photos per hotel, served at /uploads with nosniff, GEN-08 error codes), and update the tests to the GEN-08 rules and the GEN-05 page size.
+
+How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================

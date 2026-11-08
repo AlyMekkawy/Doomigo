@@ -10,7 +10,7 @@ import {
   MAX_FAILED_LOGINS,
 } from '../../config/business.constants';
 import { User, UserDocument } from './schemas/user.schema';
-import { AccountStatus } from './users.enums';
+import { AccountStatus, ProviderType } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
@@ -181,6 +181,29 @@ export class UsersService {
       .findOne({ email: email.trim().toLowerCase() })
       .select('+passwordHash')
       .exec();
+  }
+
+  async findAssignedProviderId(
+    userId: string,
+    providerType: ProviderType,
+  ): Promise<string | null> {
+    if (!isValidObjectId(userId)) return null;
+
+    const user = await this.userModel
+      .findById(userId)
+      .select({ moderatorAssignment: 1 })
+      .lean<{
+        moderatorAssignment?: {
+          providerType: ProviderType;
+          providerId: Types.ObjectId;
+        } | null;
+      }>()
+      .exec();
+
+    const assignment = user?.moderatorAssignment;
+    return assignment?.providerType === providerType
+      ? assignment.providerId.toString()
+      : null;
   }
 
   // Used by the auth guard and token refresh on every authenticated request.
