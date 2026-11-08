@@ -380,8 +380,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
           { id: expect.any(String), dayNumber: 3, date: '2027-01-02', cityId: 'dubai', notes: null, activities: [], budgetEntries: [] },
         ],
         cityGroups: [
-          { cityId: 'cairo', fromDay: 1, toDay: 2 },
-          { cityId: 'dubai', fromDay: 3, toDay: 3 },
+          { cityId: 'cairo', fromDay: 1, toDay: 2, dayCount: 2, budgetSubtotals: [] },
+          { cityId: 'dubai', fromDay: 3, toDay: 3, dayCount: 1, budgetSubtotals: [] },
         ],
         transportCosts: [],
         clonedFrom: null,
@@ -448,8 +448,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(res.body.days[1].notes).toBeNull();
       expect(res.body.days[0].id).toEqual(expect.any(String));
       expect(res.body.cityGroups).toEqual([
-        { cityId: 'cairo', fromDay: 1, toDay: 2 },
-        { cityId: 'dubai', fromDay: 3, toDay: 3 },
+        { cityId: 'cairo', fromDay: 1, toDay: 2, dayCount: 2, budgetSubtotals: [] },
+        { cityId: 'dubai', fromDay: 3, toDay: 3, dayCount: 1, budgetSubtotals: [] },
       ]);
     });
 
@@ -544,8 +544,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(res.body.days[1]).toMatchObject({ id: dayId, dayNumber: 2, cityId: 'dubai', notes: null });
       expect(res.body.days[0]).toMatchObject({ cityId: 'cairo', notes: 'Pyramids' });
       expect(res.body.cityGroups).toEqual([
-        { cityId: 'cairo', fromDay: 1, toDay: 1 },
-        { cityId: 'dubai', fromDay: 2, toDay: 2 },
+        { cityId: 'cairo', fromDay: 1, toDay: 1, dayCount: 1, budgetSubtotals: [] },
+        { cityId: 'dubai', fromDay: 2, toDay: 2, dayCount: 1, budgetSubtotals: [] },
       ]);
     });
 
@@ -621,8 +621,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
         { id: dayIds[2], dayNumber: 2, date: '2026-12-02', cityId: 'dubai' },
       ]);
       expect(res.body.cityGroups).toEqual([
-        { cityId: 'cairo', fromDay: 1, toDay: 1 },
-        { cityId: 'dubai', fromDay: 2, toDay: 2 },
+        { cityId: 'cairo', fromDay: 1, toDay: 1, dayCount: 1, budgetSubtotals: [] },
+        { cityId: 'dubai', fromDay: 2, toDay: 2, dayCount: 1, budgetSubtotals: [] },
       ]);
       expect((await stored())?.days).toHaveLength(2);
     });
@@ -756,9 +756,9 @@ describe('Itineraries ITN-01 (e2e)', () => {
         { id: alexandria, dayNumber: 3, date: '2026-12-03', cityId: 'alexandria' },
       ]);
       expect(res.body.cityGroups).toEqual([
-        { cityId: 'dubai', fromDay: 1, toDay: 1 },
-        { cityId: 'cairo', fromDay: 2, toDay: 2 },
-        { cityId: 'alexandria', fromDay: 3, toDay: 3 },
+        { cityId: 'dubai', fromDay: 1, toDay: 1, dayCount: 1, budgetSubtotals: [] },
+        { cityId: 'cairo', fromDay: 2, toDay: 2, dayCount: 1, budgetSubtotals: [] },
+        { cityId: 'alexandria', fromDay: 3, toDay: 3, dayCount: 1, budgetSubtotals: [] },
       ]);
       const ids = (await stored())?.days.map((day: { _id: Types.ObjectId }) => day._id.toString());
       expect(ids).toEqual([dubai, cairo, alexandria]);
@@ -847,6 +847,126 @@ describe('Itineraries ITN-01 (e2e)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.days[1]).toMatchObject({ id: alexandria, notes: 'Library' });
+    });
+  });
+
+  describe('City groups (ITN-09)', () => {
+    let id: string;
+    const getOne = () => http().get(`/api/itineraries/${id}`).set('Cookie', owner);
+    const entry = (category: string, amountMinor: number, currency: string) => ({
+      _id: new Types.ObjectId(),
+      category,
+      amountMinor,
+      currency,
+    });
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      // Budget entries and transport costs are written directly: ITN-14/16 are not built yet.
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        {
+          $set: {
+            days: [
+              { _id: new Types.ObjectId(), cityId: 'cairo', activities: [], budgetEntries: [entry('FOOD', 30000, 'EGP')] },
+              {
+                _id: new Types.ObjectId(),
+                cityId: 'cairo',
+                activities: [],
+                budgetEntries: [entry('LOCAL_TRANSPORT', 50000, 'EGP'), entry('ACTIVITY', 2000, 'USD')],
+              },
+              { _id: new Types.ObjectId(), cityId: 'dubai', activities: [], budgetEntries: [entry('ACTIVITY', 18000, 'AED')] },
+            ],
+            transportCosts: [
+              { _id: new Types.ObjectId(), fromCityId: 'cairo', toCityId: 'dubai', mode: 'FLIGHT', amountMinor: 18000, currency: 'USD' },
+            ],
+          },
+        },
+      );
+    });
+
+    it('shows each group with its day count and per-currency budget subtotal', async () => {
+      const res = await getOne();
+
+      expect(res.status).toBe(200);
+      expect(res.body.cityGroups).toEqual([
+        {
+          cityId: 'cairo',
+          fromDay: 1,
+          toDay: 2,
+          dayCount: 2,
+          budgetSubtotals: [
+            { currency: 'EGP', amountMinor: 80000 },
+            { currency: 'USD', amountMinor: 2000 },
+          ],
+        },
+        {
+          cityId: 'dubai',
+          fromDay: 3,
+          toDay: 3,
+          dayCount: 1,
+          budgetSubtotals: [{ currency: 'AED', amountMinor: 18000 }],
+        },
+      ]);
+    });
+
+    it('splits and recalculates groups when days are reordered', async () => {
+      const dayIds = (await getOne()).body.days.map((day: { id: string }) => day.id);
+
+      const res = await http()
+        .patch(`/api/itineraries/${id}/days/reorder`)
+        .set('Cookie', owner)
+        .send({ dayIds: [dayIds[0], dayIds[2], dayIds[1]] });
+
+      expect(res.status).toBe(200);
+      expect(res.body.cityGroups).toEqual([
+        { cityId: 'cairo', fromDay: 1, toDay: 1, dayCount: 1, budgetSubtotals: [{ currency: 'EGP', amountMinor: 30000 }] },
+        { cityId: 'dubai', fromDay: 2, toDay: 2, dayCount: 1, budgetSubtotals: [{ currency: 'AED', amountMinor: 18000 }] },
+        {
+          cityId: 'cairo',
+          fromDay: 3,
+          toDay: 3,
+          dayCount: 1,
+          budgetSubtotals: [
+            { currency: 'EGP', amountMinor: 50000 },
+            { currency: 'USD', amountMinor: 2000 },
+          ],
+        },
+      ]);
+    });
+
+    it('recalculates a group when one of its days is deleted', async () => {
+      const dayIds = (await getOne()).body.days.map((day: { id: string }) => day.id);
+
+      const res = await http()
+        .delete(`/api/itineraries/${id}/days/${dayIds[0]}`)
+        .set('Cookie', owner);
+
+      expect(res.body.cityGroups[0]).toEqual({
+        cityId: 'cairo',
+        fromDay: 1,
+        toDay: 1,
+        dayCount: 1,
+        budgetSubtotals: [
+          { currency: 'EGP', amountMinor: 50000 },
+          { currency: 'USD', amountMinor: 2000 },
+        ],
+      });
+    });
+
+    it('requires every day to have a city', async () => {
+      const add = (body: unknown) =>
+        http().post(`/api/itineraries/${id}/days`).set('Cookie', owner).send(body);
+      expectFieldError(await add({ notes: 'No city' }), 'cityId');
+      expectFieldError(await add({ cityId: null }), 'cityId');
+
+      const dayId = (await getOne()).body.days[0].id;
+      const edit = await http()
+        .patch(`/api/itineraries/${id}/days/${dayId}`)
+        .set('Cookie', owner)
+        .send({ cityId: '' });
+      expectFieldError(edit, 'cityId');
+      expect((await getOne()).body.days).toHaveLength(3);
     });
   });
 });

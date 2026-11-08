@@ -243,9 +243,9 @@ describe('ItinerariesService', () => {
       ]);
       expect(detail.days[0].id).toBe(days[0]._id.toString());
       expect(detail.cityGroups).toEqual([
-        { cityId: 'cairo', fromDay: 1, toDay: 2 },
-        { cityId: 'dubai', fromDay: 3, toDay: 3 },
-        { cityId: 'cairo', fromDay: 4, toDay: 4 },
+        { cityId: 'cairo', fromDay: 1, toDay: 2, dayCount: 2, budgetSubtotals: [] },
+        { cityId: 'dubai', fromDay: 3, toDay: 3, dayCount: 1, budgetSubtotals: [] },
+        { cityId: 'cairo', fromDay: 4, toDay: 4, dayCount: 1, budgetSubtotals: [] },
       ]);
     });
 
@@ -722,6 +722,72 @@ describe('ItinerariesService', () => {
       await expect(
         service.reorderDays(OWNER_ID, ITINERARY_ID, { dayIds: newOrder }),
       ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+    });
+  });
+
+  describe('city groups (ITN-09)', () => {
+    const entry = (amountMinor: number, currency: string) => ({
+      _id: new Types.ObjectId(),
+      category: 'FOOD',
+      amountMinor,
+      currency,
+    });
+
+    it('gives each group its day count and a budget subtotal per currency', async () => {
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          stored({
+            days: [
+              storedDay('cairo', { budgetEntries: [entry(30000, 'EGP'), entry(1000, 'USD')] }),
+              storedDay('cairo', { budgetEntries: [entry(50000, 'EGP')] }),
+              storedDay('dubai', { budgetEntries: [entry(18000, 'AED')] }),
+              storedDay('cairo'),
+            ],
+            transportCosts: [
+              {
+                _id: new Types.ObjectId(),
+                fromCityId: 'cairo',
+                toCityId: 'dubai',
+                amountMinor: 18000,
+                currency: 'USD',
+              },
+            ],
+          }),
+        ),
+      });
+
+      const detail = await service.getById(OWNER_ID, ITINERARY_ID);
+
+      expect(detail.cityGroups).toEqual([
+        {
+          cityId: 'cairo',
+          fromDay: 1,
+          toDay: 2,
+          dayCount: 2,
+          budgetSubtotals: [
+            { currency: 'EGP', amountMinor: 80000 },
+            { currency: 'USD', amountMinor: 1000 },
+          ],
+        },
+        {
+          cityId: 'dubai',
+          fromDay: 3,
+          toDay: 3,
+          dayCount: 1,
+          budgetSubtotals: [{ currency: 'AED', amountMinor: 18000 }],
+        },
+        { cityId: 'cairo', fromDay: 4, toDay: 4, dayCount: 1, budgetSubtotals: [] },
+      ]);
+    });
+
+    it('returns no groups for an itinerary without days', async () => {
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(stored({ days: [] })),
+      });
+
+      expect((await service.getById(OWNER_ID, ITINERARY_ID)).cityGroups).toEqual([]);
     });
   });
 });

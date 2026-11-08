@@ -233,3 +233,13 @@ Prompt: ITN-08: a user moves a day to a new position, with days renumbered and d
 
 How the output was used: Generated the comparison, unit and black-box e2e tests, ReorderItineraryDaysDto, ItinerariesService.reorderDays (one pipeline update that reorders the stored days and only applies if the list is exactly the current set of days; 400 otherwise, 404 for other users) and the PATCH /api/itineraries/:id/days/reorder route, declared before the day edit route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-09
+
+Prompt: ITN-09: each itinerary day must have a city, and consecutive days in the same city are shown as a group with the group's day count and budget subtotal. Budget entries can be in different currencies and FX conversion (ITN-14/18) is not built yet, so the subtotal is one amount per currency; a converted total can be added once the team agrees on the FX integration. Implement test-first.
+
+How the output was used: Generated the plan and tests, and extended the computed cityGroups in ItinerariesService with dayCount and budgetSubtotals (summed per currency from the group's days' budget entries, transport costs excluded); updated the existing group assertions and added unit and black-box e2e tests, including reorder and delete recalculating groups and days requiring a city. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

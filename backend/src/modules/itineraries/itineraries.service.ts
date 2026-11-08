@@ -156,11 +156,20 @@ export interface ItineraryDayView {
   budgetEntries: BudgetEntryView[];
 }
 
-// A run of consecutive days spent in the same city (SCHEMA.md §8.1).
+export interface CurrencyAmount {
+  currency: string;
+  amountMinor: number;
+}
+
+// ITN-09: a run of consecutive days spent in the same city (SCHEMA.md §8.1).
+// Budget entries may use different currencies and are not converted here, so the
+// subtotal is one amount per currency.
 export interface CityGroup {
   cityId: string;
   fromDay: number;
   toDay: number;
+  dayCount: number;
+  budgetSubtotals: CurrencyAmount[];
 }
 
 export interface TransportCostView {
@@ -252,17 +261,35 @@ const toDayView = (
   budgetEntries: (day.budgetEntries ?? []).map(toBudgetEntryView),
 });
 
+// Transport costs sit between cities, so only the days' own budget entries count.
+// Currencies are listed alphabetically so the order is stable.
+const sumByCurrency = (days: ItineraryDayView[]): CurrencyAmount[] => {
+  const totals = new Map<string, number>();
+  for (const entry of days.flatMap((day) => day.budgetEntries)) {
+    totals.set(entry.currency, (totals.get(entry.currency) ?? 0) + entry.amountMinor);
+  }
+  return [...totals.keys()]
+    .sort()
+    .map((currency) => ({ currency, amountMinor: totals.get(currency)! }));
+};
+
 const toCityGroups = (days: ItineraryDayView[]): CityGroup[] => {
-  const groups: CityGroup[] = [];
+  const runs: ItineraryDayView[][] = [];
   for (const day of days) {
-    const last = groups[groups.length - 1];
-    if (last?.cityId === day.cityId) {
-      last.toDay = day.dayNumber;
+    const last = runs[runs.length - 1];
+    if (last && last[0].cityId === day.cityId) {
+      last.push(day);
     } else {
-      groups.push({ cityId: day.cityId, fromDay: day.dayNumber, toDay: day.dayNumber });
+      runs.push([day]);
     }
   }
-  return groups;
+  return runs.map((run) => ({
+    cityId: run[0].cityId,
+    fromDay: run[0].dayNumber,
+    toDay: run[run.length - 1].dayNumber,
+    dayCount: run.length,
+    budgetSubtotals: sumByCurrency(run),
+  }));
 };
 
 const toTransportCostView = (cost: TransportCost): TransportCostView => ({

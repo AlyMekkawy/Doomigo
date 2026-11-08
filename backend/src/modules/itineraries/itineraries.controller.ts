@@ -92,7 +92,7 @@ export class ItinerariesController {
   @ApiOperation({ summary: 'Open one of your itineraries (ITN-03)' })
   @ApiOkResponse({
     description:
-      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay }.',
+      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency used by those days\' budget entries.',
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Other users' public itineraries are opened through the public routes.`,
