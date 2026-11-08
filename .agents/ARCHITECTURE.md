@@ -109,6 +109,8 @@ Keep constants/enums near the feature that owns them. Add a shared utility to `c
 - Validate pagination, filtering, sorting, dates, IDs, and ownership on the server. Never accept a client-supplied price or privilege change without independently checking it.
 - Document endpoints, request DTOs, response shape, authorization, and important errors with Swagger decorators.
 - Use a deliberate, consistent response convention across modules; do not introduce competing response wrappers.
+- **GEN-14 API organization:** every route belongs to exactly one Swagger group (`@ApiTags`) listed, in order and with a description, in `API_TAGS` (`src/swagger.setup.ts`), and has an `@ApiOperation` summary naming its requirement ID. A module adding its first route registers its group there; `test/api-structure.e2e-spec.ts` enforces this.
+- **GEN-14 cancel / go back:** an edit changes only the fields it sends and leaves everything else as it was; a rejected request changes nothing; multi-step flows (e.g. booking holds) must not discard data the user did not choose to cancel.
 
 ## 7. Authentication, authorization, and moderation
 
