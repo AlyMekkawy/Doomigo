@@ -4,6 +4,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -24,6 +25,10 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import {
+  ConfirmationQueryDto,
+  assertConfirmed,
+} from '../../common/confirmation/confirmation-query.dto';
 import { Role } from '../../common/enums/shared.enums';
 import { ImageFilesInterceptor } from '../../common/media/image-file.interceptor';
 import {
@@ -90,7 +95,7 @@ export class HotelsController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no change sent, invalid field, unknown cityId, no resolvable time zone, timeZone without cityId, a photo id not on this hotel, unsupported photo content (JPG or PNG only) or more than 5 photos in one request (details.photos). IMAGE_LIMIT_REACHED: the hotel would end up with more than 5 photos.',
+      'VALIDATION_FAILED: no change sent, invalid field, unknown cityId, no resolvable time zone, timeZone without cityId, a photo id not on this hotel, unsupported photo content (JPG or PNG only) or more than 5 photos in one request (details.photos). IMAGE_LIMIT_REACHED: the hotel would end up with more than 5 photos. CONFIRMATION_REQUIRED (GEN-03): removePhotoIds sent without confirm=true; nothing was changed.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
@@ -109,8 +114,12 @@ export class HotelsController {
     @Param('id') id: string,
     @CurrentUser() moderator: AuthenticatedUser,
     @Body() dto: UpdateHotelDto,
+    @Query() confirmation: ConfirmationQueryDto,
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
+    // GEN-03: removing photos deletes their files, so it must be confirmed. Checked
+    // before the service runs, so an unconfirmed request changes nothing.
+    if (dto.removePhotoIds?.length) assertConfirmed(confirmation);
     return this.hotelsService.updateHotel(id, moderator.id, dto, photos ?? []);
   }
 }

@@ -54,11 +54,43 @@ describe('HotelsController', () => {
     const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
     hotelsService.updateHotel.mockResolvedValue(hotel);
 
-    await expect(controller.update('hotel-id', moderator, body, photos)).resolves.toBe(hotel);
+    await expect(controller.update('hotel-id', moderator, body, {}, photos)).resolves.toBe(hotel);
     expect(hotelsService.updateHotel).toHaveBeenCalledWith('hotel-id', 'user-id', body, photos);
 
-    await controller.update('hotel-id', moderator, body);
+    await controller.update('hotel-id', moderator, body, {});
     expect(hotelsService.updateHotel).toHaveBeenLastCalledWith('hotel-id', 'user-id', body, []);
   });
 
+  describe('photo removal confirmation (GEN-03)', () => {
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    const body = { removePhotoIds: ['665f1c2b9d3e4a0012345678'] };
+
+    it.each([{}, { confirm: false }])(
+      'refuses to remove photos without confirm=true (%j) and never calls the service',
+      (confirmation) => {
+        expect(() => controller.update('hotel-id', moderator, body, confirmation)).toThrow(
+          expect.objectContaining({
+            response: expect.objectContaining({ code: 'CONFIRMATION_REQUIRED' }),
+          }),
+        );
+        expect(hotelsService.updateHotel).not.toHaveBeenCalled();
+      },
+    );
+
+    it('removes photos when confirmed', async () => {
+      hotelsService.updateHotel.mockResolvedValue({ id: 'hotel-id' });
+
+      await controller.update('hotel-id', moderator, body, { confirm: true });
+
+      expect(hotelsService.updateHotel).toHaveBeenCalledWith('hotel-id', 'user-id', body, []);
+    });
+
+    it('does not ask for confirmation when nothing is removed', async () => {
+      hotelsService.updateHotel.mockResolvedValue({ id: 'hotel-id' });
+
+      await controller.update('hotel-id', moderator, { removePhotoIds: [] }, {});
+
+      expect(hotelsService.updateHotel).toHaveBeenCalled();
+    });
+  });
 });

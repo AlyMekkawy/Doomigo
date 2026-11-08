@@ -57,6 +57,9 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
     http().patch(`/api/hotels/${String(id)}`).set('Cookie', cookie);
   const update = (body: object, id: unknown = hotelId, cookie = moderatorCookie) =>
     patch(id, cookie).send(body);
+  // GEN-03: removing photos must be confirmed with ?confirm=true.
+  const confirmedPatch = () => patch().query({ confirm: 'true' });
+  const confirmedUpdate = (body: object) => confirmedPatch().send(body);
 
   const loggedIn = async (email: string) => {
     const res = await http().post('/api/auth/login').send({ email, password: PASSWORD });
@@ -345,7 +348,7 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
       const [removed, kept] = originalImages;
       expect((await http().get(removed.url)).status).toBe(200);
 
-      const res = await update({ removePhotoIds: [removed.id] });
+      const res = await confirmedUpdate({ removePhotoIds: [removed.id] });
 
       expect(res.status).toBe(200);
       expect(res.body.images).toEqual([kept]);
@@ -356,14 +359,14 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
     });
 
     it('accepts one photo id sent as a single multipart value', async () => {
-      const res = await patch().field('removePhotoIds', originalImages[0].id);
+      const res = await confirmedPatch().field('removePhotoIds', originalImages[0].id);
 
       expect(res.status).toBe(200);
       expect(res.body.images).toEqual([originalImages[1]]);
     });
 
     it('adds and removes photos in one request', async () => {
-      const res = await patch()
+      const res = await confirmedPatch()
         .field('removePhotoIds', originalImages[0].id)
         .attach('photos', PNG, pngFile);
 
@@ -400,7 +403,7 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
     });
 
     it('counts removals towards the limit', async () => {
-      let req = patch().field('removePhotoIds', originalImages[0].id);
+      let req = confirmedPatch().field('removePhotoIds', originalImages[0].id);
       for (let i = 0; i <= MAX_IMAGES_PER_ENTITY - originalImages.length; i++) {
         req = req.attach('photos', PNG, pngFile);
       }
@@ -415,7 +418,7 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
       ['a photo id not on this hotel', () => new Types.ObjectId().toString()],
       ['a malformed photo id', () => 'not-an-id'],
     ])('rejects %s and changes nothing', async (_label, id) => {
-      const res = await update({ name: 'Nile Grand', removePhotoIds: [id()] });
+      const res = await confirmedUpdate({ name: 'Nile Grand', removePhotoIds: [id()] });
 
       expect(res.status).toBe(400);
       expect(res.body.code).toBe('VALIDATION_FAILED');
@@ -428,11 +431,70 @@ describe('PATCH /api/hotels/:id (e2e)', () => {
     it("rejects removing another hotel's photo", async () => {
       const other = await createHotel('Other');
 
-      const res = await update({ removePhotoIds: [other.images[0].id] });
+      const res = await confirmedUpdate({ removePhotoIds: [other.images[0].id] });
 
       expect(res.status).toBe(400);
       expect(res.body.code).toBe('VALIDATION_FAILED');
       expect((await http().get(other.images[0].url)).status).toBe(200);
+    });
+
+    describe('removal confirmation (GEN-03)', () => {
+      const expectUnchanged = async () => {
+        const stored = await storedHotel();
+        expect(stored?.name).toBe('Nile Palace');
+        expect(stored?.images).toHaveLength(originalImages.length);
+        expect(await storedFiles()).toHaveLength(originalImages.length);
+        for (const image of originalImages) {
+          expect((await http().get(image.url)).status).toBe(200);
+        }
+      };
+
+      it.each([
+        ['without confirm', {}],
+        ['with confirm=false', { confirm: 'false' }],
+      ])('refuses to remove a photo %s and changes nothing', async (_label, query) => {
+        const res = await patch()
+          .query(query)
+          .send({ removePhotoIds: [originalImages[0].id] });
+
+        expect(res.status).toBe(400);
+        expect(res.body).toEqual({
+          statusCode: 400,
+          code: 'CONFIRMATION_REQUIRED',
+          message: expect.stringContaining('confirm=true'),
+        });
+        await expectUnchanged();
+      });
+
+      it('applies no other change or upload from an unconfirmed removal', async () => {
+        const res = await patch()
+          .field('name', 'Nile Grand')
+          .field('removePhotoIds', originalImages[0].id)
+          .attach('photos', PNG, pngFile);
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('CONFIRMATION_REQUIRED');
+        await expectUnchanged();
+      });
+
+      it('rejects a confirm value that is not true or false', async () => {
+        const res = await patch()
+          .query({ confirm: 'yes' })
+          .send({ removePhotoIds: [originalImages[0].id] });
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('VALIDATION_FAILED');
+        expect(res.body.details.confirm.length).toBeGreaterThan(0);
+        await expectUnchanged();
+      });
+
+      it('does not ask for confirmation when nothing is removed', async () => {
+        const res = await patch().field('name', 'Nile Grand').attach('photos', PNG, pngFile);
+
+        expect(res.status).toBe(200);
+        expect(res.body.name).toBe('Nile Grand');
+        expect(res.body.images).toHaveLength(originalImages.length + 1);
+      });
     });
 
     it('rejects a file whose bytes are not an image and changes nothing', async () => {

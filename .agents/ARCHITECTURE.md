@@ -109,6 +109,7 @@ Keep constants/enums near the feature that owns them. Add a shared utility to `c
 - Validate pagination, filtering, sorting, dates, IDs, and ownership on the server. Never accept a client-supplied price or privilege change without independently checking it.
 - Document endpoints, request DTOs, response shape, authorization, and important errors with Swagger decorators.
 - Use a deliberate, consistent response convention across modules; do not introduce competing response wrappers.
+- **GEN-03 destructive actions:** every delete/cancel request must carry `?confirm=true`, sent by the frontend only after the user confirmed in a dialog; otherwise the API answers `400 CONFIRMATION_REQUIRED` and changes nothing. Use `@RequireConfirmation()` (`common/confirmation/`) on always-destructive routes, or `ConfirmationQueryDto` + `assertConfirmed()` when only some requests are destructive (e.g. `removePhotoIds` on `PATCH /api/hotels/:id`).
 
 ## 7. Authentication, authorization, and moderation
 
