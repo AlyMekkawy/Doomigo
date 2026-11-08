@@ -1,4 +1,9 @@
-import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
 import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
@@ -7,14 +12,17 @@ import type {
   Paginated,
   PaginationQueryDto,
 } from '../../common/dto/pagination-query.dto';
+import { StorageService } from '../../common/media/storage.service';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import type { UpdatePostDto } from './dto/update-post.dto';
 import { BlogPost, BlogPostDocument } from './schemas/blog-post.schema';
 import { Comment, CommentDocument } from './schemas/comment.schema';
+import { Like, LikeDocument } from './schemas/like.schema';
 
 const MAX_SLUG_ATTEMPTS = 5;
 
@@ -138,6 +146,21 @@ const postNotFound = () =>
     message: 'Post not found',
   });
 
+// BLG-04: the post exists, but belongs to someone else.
+const postForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'You can only change your own posts',
+  });
+
+interface OwnedPost {
+  _id: Types.ObjectId;
+  authorUserId: Types.ObjectId;
+  publishedAt: Date | null;
+  images: { storageKey: string }[];
+}
+
 interface StoredMyPost {
   _id: Types.ObjectId;
   slug: string;
@@ -156,7 +179,10 @@ export class BlogService {
     private readonly postModel: Model<BlogPostDocument>,
     @InjectModel(Comment.name)
     private readonly commentModel: Model<CommentDocument>,
+    @InjectModel(Like.name)
+    private readonly likeModel: Model<LikeDocument>,
     private readonly usersService: UsersService,
+    private readonly storageService: StorageService,
   ) {}
 
   // BLG-01: the author always comes from the authenticated user.
@@ -390,6 +416,83 @@ export class BlogService {
         total: commentTotal,
       },
     };
+  }
+
+  // BLG-04: only the fields sent change. The slug is kept so existing links still work.
+  // publishedAt follows SCHEMA §9.1: set on the first publish, never changed afterwards
+  // (unpublishing to DRAFT and republishing keep it). A hidden post stays hidden.
+  async update(
+    authorId: string,
+    id: string,
+    dto: UpdatePostDto,
+  ): Promise<BlogPostView> {
+    const existing = await this.findOwned(authorId, id);
+
+    const fields: Partial<
+      Pick<BlogPost, 'title' | 'body' | 'tags' | 'status' | 'publishedAt'>
+    > = {};
+    if (dto.title !== undefined) fields.title = dto.title;
+    if (dto.body !== undefined) fields.body = dto.body;
+    if (dto.tags !== undefined) fields.tags = dto.tags;
+    if (dto.status !== undefined) {
+      fields.status = dto.status;
+      fields.publishedAt = resolvePublishedAt(
+        existing.publishedAt ?? null,
+        dto.status,
+        new Date(),
+      );
+    }
+
+    const updated = await this.postModel
+      .findOneAndUpdate(
+        { _id: existing._id, authorUserId: existing.authorUserId },
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .exec();
+    // Deleted between the ownership check and the write.
+    if (!updated) throw postNotFound();
+    return this.toView(updated);
+  }
+
+  // BLG-04: hard delete (SCHEMA §10.2) cascading to the post's comments and likes, and
+  // to its stored image files. The owner-guarded post delete runs first, so a failure in
+  // the cascade can only leave unreachable rows behind, never a half-deleted visible post.
+  async remove(authorId: string, id: string): Promise<void> {
+    const existing = await this.findOwned(authorId, id);
+
+    const result = await this.postModel
+      .deleteOne({ _id: existing._id, authorUserId: existing.authorUserId })
+      .exec();
+    if (result.deletedCount === 0) throw postNotFound();
+
+    await Promise.all([
+      this.commentModel.deleteMany({ postId: existing._id }).exec(),
+      this.likeModel.deleteMany({ postId: existing._id }).exec(),
+    ]);
+    // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
+    // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
+    // created yet.
+
+    // Best effort: a storage failure must not undo or fail an already-committed delete.
+    await Promise.allSettled(
+      (existing.images ?? []).map((image) =>
+        this.storageService.delete(image.storageKey),
+      ),
+    );
+  }
+
+  // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.
+  private async findOwned(authorId: string, id: string): Promise<OwnedPost> {
+    if (!isValidObjectId(id)) throw postNotFound();
+    const post = await this.postModel
+      .findById(id)
+      .select({ authorUserId: 1, publishedAt: 1, 'images.storageKey': 1 })
+      .lean<OwnedPost>()
+      .exec();
+    if (!post) throw postNotFound();
+    if (post.authorUserId.toString() !== authorId) throw postForbidden();
+    return post;
   }
 
   private toView(post: BlogPostDocument): BlogPostView {
