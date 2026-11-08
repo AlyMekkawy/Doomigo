@@ -167,4 +167,14 @@ Related Requirement: FLT-02
 Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
+================================================
 
+Date: 2026-11-08
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-01
+
+Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
+
+How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+================================================
