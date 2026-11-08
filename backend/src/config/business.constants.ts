@@ -6,6 +6,7 @@ export const getBookingCurrency = (): string =>
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
+export const MAX_AVAILABILITY_RANGE_DAYS = 366;
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
 export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
 export const MAX_ACTIVITIES_PER_DAY = 30;
