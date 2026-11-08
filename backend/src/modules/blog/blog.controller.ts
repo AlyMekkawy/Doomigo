@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   Query,
   UseGuards,
@@ -12,6 +13,7 @@ import {
   ApiBadRequestResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -30,9 +32,15 @@ import {
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
-import type { BlogPostView, MyPostListItem } from './blog.service';
+import type {
+  BlogPostView,
+  MyPostListItem,
+  PostDetail,
+  PostListItem,
+} from './blog.service';
 import { BlogService } from './blog.service';
 import { CreatePostDto } from './dto/create-post.dto';
+import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 
 @ApiTags('posts')
 @Controller('posts')
@@ -43,7 +51,9 @@ export class BlogController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.CREATED)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
-  @ApiOperation({ summary: 'Create a blog post as draft or published (BLG-01)' })
+  @ApiOperation({
+    summary: 'Create a blog post as draft or published (BLG-01)',
+  })
   @ApiCreatedResponse({
     description:
       'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
@@ -84,5 +94,46 @@ export class BlogController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<Paginated<MyPostListItem>> {
     return this.blogService.listMine(user.id, query);
+  }
+
+  // Public (BLG-02): guests and registered users can browse published posts.
+  @Get()
+  @ApiOperation({
+    summary:
+      'List published posts, newest first, optionally filtered by tag (BLG-02)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount }], page, limit, total }. Drafts, hidden posts and posts by deactivated authors are left out.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid page, limit (1-100) or tag.',
+  })
+  list(@Query() query: ListPostsQueryDto): Promise<Paginated<PostListItem>> {
+    return this.blogService.listPublished(query);
+  }
+
+  // Public (BLG-02): the post page. Must stay below `mine` so that path is not read as an id.
+  @Get(':id')
+  @ApiOperation({
+    summary:
+      'Open a published post with its body, images, like count and comments (BLG-02)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12).',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  getOne(
+    @Param('id') id: string,
+    @Query() query: PaginationQueryDto,
+  ): Promise<PostDetail> {
+    return this.blogService.getPublished(id, query);
   }
 }
