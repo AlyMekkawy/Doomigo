@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Role } from '../../common/enums/shared.enums';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ItinerariesController } from './itineraries.controller';
+import { Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
 
 describe('ItinerariesController', () => {
@@ -55,6 +56,26 @@ describe('ItinerariesController', () => {
       }),
     );
     expect(itinerariesService.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts an edit that only changes the visibility (ITN-20)', async () => {
+    const itinerary = { id: 'itinerary-id' };
+    itinerariesService.update.mockResolvedValue(itinerary);
+
+    await expect(
+      controller.update(
+        'itinerary-id',
+        { visibility: Visibility.PUBLIC },
+        user,
+      ),
+    ).resolves.toBe(itinerary);
+    expect(itinerariesService.update).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+      {
+        visibility: Visibility.PUBLIC,
+      },
+    );
   });
 
   it('deletes for the signed-in user (ITN-01)', async () => {

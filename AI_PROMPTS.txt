@@ -213,3 +213,13 @@ Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by
 
 How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
+
+Date: 2026-11-08
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-20
+
+Prompt: ITN-20 (issue #71): "allow a user to set an itinerary's visibility to Public or Private. Public itineraries appear in shared search and are read-only to other users. Setting Private removes them immediately." Spec 8.8: PATCH /api/itineraries/:id (ITN-01, ITN-20), GET /api/itineraries/public/search (ITN-20, ITN-21). Review my plan against the code (what is wrong or missing, what the public search should return without private fields such as the owner email, whether the visibility field already exists), keeping changes minimal because a teammate is working on ITN-07..12 in the same service file. Approved: public search works for guests through a separate controller with no login guard (use an existing @Public() pattern if there is one); keep the empty-body check; set publishedAt only on the first publish (verify the Mongoose 9 pipeline update, otherwise use a second write); exclude deactivated authors; no email, owner id or budgets in search results; public detail view left to ITN-21.
+
+How the output was used: Generated the optional visibility field on UpdateItineraryDto, the empty-body check update in ItinerariesController, the visibility write in ItinerariesService.update with a set-once publishedAt second write (a scratch test showed the Mongoose 9 pipeline update needs updatePipeline: true, skips schema validators and reads "$..." strings as field paths), a new PublicItinerariesService and an unguarded PublicItinerariesController for GET /api/itineraries/public/search (PUBLIC only, deactivated owners excluded, newest published first, paginated, author id and name only), the module wiring, unit tests and a black-box e2e suite (itineraries-visibility.e2e-spec.ts: owner toggles, publishedAt kept, invalid values 400, non-owner 404, guest access, private never listed, removed immediately on PRIVATE, ordering and paging, deactivated authors left out); reviewed before keeping.
+================================================

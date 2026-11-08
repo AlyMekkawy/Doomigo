@@ -3,6 +3,7 @@ import { Transform } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsEnum,
   IsNotEmpty,
   IsString,
   MaxLength,
@@ -10,6 +11,7 @@ import {
 } from 'class-validator';
 
 import { MAX_ITINERARY_TITLE_LENGTH } from '../../../config/business.constants';
+import { Visibility } from '../itineraries.enums';
 import {
   IsCalendarDate,
   isProvided,
@@ -17,7 +19,7 @@ import {
   trim,
 } from './create-itinerary.dto';
 
-// ITN-01: edits the title, countries or start date. Only the fields sent change.
+// ITN-01: edits the title, countries or start date; ITN-20: the visibility. Only the fields sent change.
 export class UpdateItineraryDto {
   @ApiPropertyOptional({ example: 'Cairo and Dubai', maxLength: MAX_ITINERARY_TITLE_LENGTH })
   @Transform(trim)
@@ -47,4 +49,14 @@ export class UpdateItineraryDto {
   @IsString({ message: 'Start date must be a string' })
   @IsCalendarDate()
   startDate?: string;
+
+  // ITN-20: null and other spellings (e.g. "public") are rejected, not ignored.
+  @ApiPropertyOptional({
+    enum: Visibility,
+    description:
+      'PUBLIC lists it in the public search; PRIVATE removes it immediately.',
+  })
+  @ValidateIf(isProvided)
+  @IsEnum(Visibility, { message: 'Visibility must be PUBLIC or PRIVATE' })
+  visibility?: Visibility;
 }

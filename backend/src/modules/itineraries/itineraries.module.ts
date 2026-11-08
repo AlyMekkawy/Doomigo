@@ -4,8 +4,11 @@ import { AuthModule } from '../auth/auth.module';
 import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
+import { PublicItinerariesController } from './public-itineraries.controller';
+import { PublicItinerariesService } from './public-itineraries.service';
 import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
 
+// UsersService (public author names, ITN-20) comes through AuthModule's re-export of UsersModule.
 @Module({
   imports: [
     AuthModule,
@@ -14,7 +17,9 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),
   ],
-  controllers: [ItinerariesController],
-  providers: [ItinerariesService],
+  // The public controller is listed first so its /itineraries/public/* routes are
+  // registered before the owner-only /itineraries/:id routes.
+  controllers: [PublicItinerariesController, ItinerariesController],
+  providers: [ItinerariesService, PublicItinerariesService],
 })
 export class ItinerariesModule {}

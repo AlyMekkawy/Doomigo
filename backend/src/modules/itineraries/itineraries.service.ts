@@ -333,10 +333,13 @@ export class ItinerariesService {
       await this.assertCountriesExist(dto.countryIds);
     }
 
-    const fields: Partial<Pick<Itinerary, 'title' | 'countryIds' | 'startDate'>> = {};
+    const fields: Partial<
+      Pick<Itinerary, 'title' | 'countryIds' | 'startDate' | 'visibility'>
+    > = {};
     if (dto.title !== undefined) fields.title = dto.title;
     if (dto.countryIds !== undefined) fields.countryIds = dto.countryIds;
     if (dto.startDate !== undefined) fields.startDate = dto.startDate;
+    if (dto.visibility !== undefined) fields.visibility = dto.visibility;
 
     const updated = await this.itineraryModel
       .findOneAndUpdate(
@@ -344,10 +347,24 @@ export class ItinerariesService {
         { $set: fields },
         { returnDocument: 'after', runValidators: true },
       )
-      .select(RESPONSE_FIELDS)
-      .lean<StoredItinerary>()
+      .select({ ...RESPONSE_FIELDS, publishedAt: 1 })
+      .lean<StoredItinerary & { publishedAt: Date | null }>()
       .exec();
     if (!updated) throw itineraryNotFound();
+
+    // ITN-20: publishedAt is set the first time the itinerary becomes PUBLIC and kept after.
+    // A separate write, because a pipeline update ($ifNull) skips the schema validators and
+    // reads "$..." strings as field paths. The publishedAt: null filter makes it set-once,
+    // and timestamps: false keeps the updatedAt already returned.
+    if (updated.visibility === Visibility.PUBLIC && !updated.publishedAt) {
+      await this.itineraryModel
+        .updateOne(
+          { _id: id, ownerUserId, publishedAt: null },
+          { $set: { publishedAt: new Date() } },
+          { timestamps: false },
+        )
+        .exec();
+    }
     return toResponse(updated);
   }
 
