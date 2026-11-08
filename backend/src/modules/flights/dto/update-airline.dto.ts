@@ -46,3 +46,14 @@ export class UpdateAirlineDto {
   @MaxLength(1000, { message: 'Description must not exceed 1000 characters' })
   description?: string;
 }
+
+export class UpdateAirlineRequestBody extends UpdateAirlineDto {
+  @ApiPropertyOptional({
+    type: 'string',
+    format: 'binary',
+    description:
+      'New logo image (JPG or PNG, max 5 MB; multipart/form-data; replaces existing logo)',
+  })
+  logo?: unknown;
+}
+

@@ -46,3 +46,13 @@ export class CreateAirlineDto {
   @MaxLength(1000, { message: 'Description must not exceed 1000 characters' })
   description?: string;
 }
+
+export class CreateAirlineRequestBody extends CreateAirlineDto {
+  @ApiPropertyOptional({
+    type: 'string',
+    format: 'binary',
+    description: 'Logo image (JPG or PNG, max 5 MB; multipart/form-data)',
+  })
+  logo?: unknown;
+}
+
