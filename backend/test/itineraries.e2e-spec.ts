@@ -714,4 +714,139 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(res.body.items[0].id).toBe(id);
     });
   });
+
+  describe('PATCH /api/itineraries/:id/days/reorder', () => {
+    let id: string;
+    let cairo: string;
+    let alexandria: string;
+    let dubai: string;
+    const reorder = (body: unknown, cookie = owner, itineraryId = id) =>
+      http().patch(`/api/itineraries/${itineraryId}/days/reorder`).set('Cookie', cookie).send(body);
+    const stored = () => itineraries().findOne({ _id: new Types.ObjectId(id) });
+    const order = (res: request.Response) =>
+      res.body.days.map((day: { id: string; dayNumber: number; date: string; cityId: string }) => ({
+        id: day.id,
+        dayNumber: day.dayNumber,
+        date: day.date,
+        cityId: day.cityId,
+      }));
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      await setDays(id, ['cairo', 'alexandria', 'dubai']);
+      [cairo, alexandria, dubai] = ((await stored())?.days ?? []).map(
+        (day: { _id: Types.ObjectId }) => day._id.toString(),
+      );
+    });
+
+    it('requires a session', async () => {
+      const res = await http()
+        .patch(`/api/itineraries/${id}/days/reorder`)
+        .send({ dayIds: [dubai, cairo, alexandria] });
+      expect(res.status).toBe(401);
+    });
+
+    it('moves a day to a new position and renumbers, re-dates and regroups', async () => {
+      const res = await reorder({ dayIds: [dubai, cairo, alexandria] });
+
+      expect(res.status).toBe(200);
+      expect(order(res)).toEqual([
+        { id: dubai, dayNumber: 1, date: '2026-12-01', cityId: 'dubai' },
+        { id: cairo, dayNumber: 2, date: '2026-12-02', cityId: 'cairo' },
+        { id: alexandria, dayNumber: 3, date: '2026-12-03', cityId: 'alexandria' },
+      ]);
+      expect(res.body.cityGroups).toEqual([
+        { cityId: 'dubai', fromDay: 1, toDay: 1 },
+        { cityId: 'cairo', fromDay: 2, toDay: 2 },
+        { cityId: 'alexandria', fromDay: 3, toDay: 3 },
+      ]);
+      const ids = (await stored())?.days.map((day: { _id: Types.ObjectId }) => day._id.toString());
+      expect(ids).toEqual([dubai, cairo, alexandria]);
+    });
+
+    it('can move it back to restore the original order', async () => {
+      await reorder({ dayIds: [dubai, cairo, alexandria] });
+
+      const res = await reorder({ dayIds: [cairo, alexandria, dubai] });
+
+      expect(order(res).map((day: { id: string }) => day.id)).toEqual([cairo, alexandria, dubai]);
+    });
+
+    it('keeps each day\'s notes, activities and budget entries with it', async () => {
+      const budgetId = new Types.ObjectId();
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        {
+          $set: {
+            'days.2.notes': 'Skyline evening',
+            'days.2.budgetEntries': [
+              { _id: budgetId, category: 'ACTIVITY', amountMinor: 18000, currency: 'AED' },
+            ],
+          },
+        },
+      );
+
+      const res = await reorder({ dayIds: [dubai, cairo, alexandria] });
+
+      expect(res.body.days[0]).toMatchObject({ id: dubai, notes: 'Skyline evening' });
+      expect(res.body.days[0].budgetEntries).toEqual([
+        expect.objectContaining({ id: budgetId.toString(), amountMinor: 18000 }),
+      ]);
+    });
+
+    it("rejects a list that isn't exactly the itinerary's days", async () => {
+      const unknown = new Types.ObjectId().toString();
+
+      expectFieldError(await reorder({ dayIds: [dubai, cairo] }), 'dayIds');
+      expectFieldError(await reorder({ dayIds: [dubai, cairo, alexandria, unknown] }), 'dayIds');
+      expectFieldError(await reorder({ dayIds: [dubai, cairo, unknown] }), 'dayIds');
+      expectFieldError(await reorder({ dayIds: [dubai, dubai, cairo] }), 'dayIds');
+
+      const ids = (await stored())?.days.map((day: { _id: Types.ObjectId }) => day._id.toString());
+      expect(ids).toEqual([cairo, alexandria, dubai]);
+    });
+
+    it('rejects a missing, empty or malformed list', async () => {
+      expectFieldError(await reorder({}), 'dayIds');
+      expectFieldError(await reorder({ dayIds: [] }), 'dayIds');
+      expectFieldError(await reorder({ dayIds: 'not-a-list' }), 'dayIds');
+      expectFieldError(await reorder({ dayIds: [dubai, 'not-an-id', alexandria] }), 'dayIds');
+    });
+
+    it("returns 404 for someone else's itinerary and changes nothing", async () => {
+      const other = await signIn('other@example.com');
+
+      expect((await reorder({ dayIds: [dubai, cairo, alexandria] }, other)).status).toBe(404);
+
+      const ids = (await stored())?.days.map((day: { _id: Types.ObjectId }) => day._id.toString());
+      expect(ids).toEqual([cairo, alexandria, dubai]);
+    });
+
+    it('returns 404 for an unknown or malformed itinerary id', async () => {
+      const body = { dayIds: [dubai, cairo, alexandria] };
+      expect((await reorder(body, owner, new Types.ObjectId().toString())).status).toBe(404);
+      expect((await reorder(body, owner, 'not-an-id')).status).toBe(404);
+    });
+
+    it('moves the itinerary to the top of the list', async () => {
+      const newer = (await create({ ...VALID, title: 'Newer' }, owner)).body.id;
+      await setUpdatedAt(id, '2026-01-01T00:00:00.000Z');
+      await setUpdatedAt(newer, '2026-01-02T00:00:00.000Z');
+
+      await reorder({ dayIds: [dubai, cairo, alexandria] });
+      const res = await http().get('/api/itineraries').set('Cookie', owner);
+
+      expect(res.body.items[0].id).toBe(id);
+    });
+
+    it('still lets a single day be edited (the reorder route does not shadow it)', async () => {
+      const res = await http()
+        .patch(`/api/itineraries/${id}/days/${alexandria}`)
+        .set('Cookie', owner)
+        .send({ notes: 'Library' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.days[1]).toMatchObject({ id: alexandria, notes: 'Library' });
+    });
+  });
 });

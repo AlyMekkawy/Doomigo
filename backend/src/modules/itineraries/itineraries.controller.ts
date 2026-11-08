@@ -32,6 +32,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
@@ -165,6 +166,29 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addDay(current.id, id, dto);
+  }
+
+  // Declared before ':id/days/:dayId' so that "reorder" is not taken as a day id.
+  @Patch(':id/days/reorder')
+  @ApiOperation({
+    summary: 'Move days to new positions (ITN-08)',
+    description:
+      'Send every day id once, in the new order; to move one day, send the list with that day in its new place. Days are renumbered, re-dated and regrouped.',
+  })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary, as GET /api/itineraries/:id does, in the new order.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: details.dayIds when the list is missing, empty, contains a malformed or repeated id, or is not exactly the itinerary's current days (for example a day was added or deleted in the meantime).",
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  reorderDays(
+    @Param('id') id: string,
+    @Body() dto: ReorderItineraryDaysDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.reorderDays(current.id, id, dto);
   }
 
   @Patch(':id/days/:dayId')

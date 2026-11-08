@@ -223,3 +223,13 @@ Prompt: ITN-07: a user deletes a day after confirmation; the remaining days are 
 
 How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.removeDay (owner-scoped, 404 for unknown days, one $pull of the day and any orphaned transport costs, returning the renumbered itinerary) and the DELETE /api/itineraries/:id/days/:dayId route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-08
+
+Prompt: ITN-08: a user moves a day to a new position, with days renumbered and dates and groupings recalculated. Compare sending the full ordered list of day ids with sending one dayId and a position; chosen: the full list, as SCHEMA.md specifies. Implement test-first.
+
+How the output was used: Generated the comparison, unit and black-box e2e tests, ReorderItineraryDaysDto, ItinerariesService.reorderDays (one pipeline update that reorders the stored days and only applies if the list is exactly the current set of days; 400 otherwise, 404 for other users) and the PATCH /api/itineraries/:id/days/reorder route, declared before the day edit route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

@@ -16,6 +16,7 @@ describe('ItinerariesController', () => {
     addDay: jest.fn(),
     updateDay: jest.fn(),
     removeDay: jest.fn(),
+    reorderDays: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -120,5 +121,14 @@ describe('ItinerariesController', () => {
 
     await expect(controller.removeDay('itinerary-id', 'day-id', user)).resolves.toBe(detail);
     expect(itinerariesService.removeDay).toHaveBeenCalledWith('user-id', 'itinerary-id', 'day-id');
+  });
+
+  it('reorders days for the signed-in user (ITN-08)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const dto = { dayIds: ['b', 'a'] };
+    itinerariesService.reorderDays.mockResolvedValue(detail);
+
+    await expect(controller.reorderDays('itinerary-id', dto, user)).resolves.toBe(detail);
+    expect(itinerariesService.reorderDays).toHaveBeenCalledWith('user-id', 'itinerary-id', dto);
   });
 });

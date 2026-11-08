@@ -13,6 +13,7 @@ import { MAX_ITINERARY_DAYS } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
@@ -548,6 +549,65 @@ export class ItinerariesService {
     // Another request deleted the day (or the itinerary) in the meantime.
     if (!updated) throw dayNotFound();
     return toDetail(updated);
+  }
+
+  // ITN-08: rebuilds days in the given order inside one pipeline update. The filter only
+  // matches if dayIds is still exactly the stored set of days, so a day added or removed
+  // concurrently makes the request fail instead of being lost; and because the stored
+  // days themselves are reordered, a concurrent edit to a day is kept.
+  async reorderDays(
+    ownerUserId: string,
+    id: string,
+    dto: ReorderItineraryDaysDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const dayIds = dto.dayIds.map((dayId) => new Types.ObjectId(dayId));
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          $expr: {
+            $and: [
+              { $eq: [{ $size: '$days' }, dayIds.length] },
+              { $setEquals: ['$days._id', dayIds] },
+            ],
+          },
+        },
+        [
+          {
+            $set: {
+              days: {
+                $map: {
+                  input: dayIds,
+                  as: 'dayId',
+                  in: {
+                    $arrayElemAt: [
+                      {
+                        $filter: {
+                          input: '$days',
+                          as: 'day',
+                          cond: { $eq: ['$$day._id', '$$dayId'] },
+                        },
+                      },
+                      0,
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        { returnDocument: 'after', updatePipeline: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return toDetail(updated);
+
+    const owned = await this.itineraryModel.exists({ _id: id, ownerUserId }).exec();
+    if (!owned) throw itineraryNotFound();
+    throw fieldError('dayIds', 'dayIds must list every day of the itinerary exactly once');
   }
 
   private async findDayContext(

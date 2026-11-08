@@ -36,6 +36,7 @@ describe('ItinerariesService', () => {
     aggregate: jest.fn(),
     countDocuments: jest.fn(),
     findOne: jest.fn(),
+    exists: jest.fn(),
   };
   const referenceDataService = {
     findExistingCountryIds: jest.fn(),
@@ -655,6 +656,72 @@ describe('ItinerariesService', () => {
       await expect(
         service.removeDay(OWNER_ID, ITINERARY_ID, day._id.toString()),
       ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+    });
+  });
+
+  describe('reorderDays (ITN-08)', () => {
+    const [cairo, alexandria, dubai] = [storedDay('cairo'), storedDay('alexandria'), storedDay('dubai')];
+    const newOrder = [dubai._id.toString(), cairo._id.toString(), alexandria._id.toString()];
+
+    it('returns 404 for a malformed itinerary id without querying', async () => {
+      await expect(
+        service.reorderDays(OWNER_ID, 'bad', { dayIds: newOrder }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rebuilds the days in the new order in one update, only if the ids match exactly', async () => {
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(stored({ days: [dubai, cairo, alexandria], transportCosts: [] })),
+      );
+
+      const detail = await service.reorderDays(OWNER_ID, ITINERARY_ID, { dayIds: newOrder });
+
+      const [filter, pipeline, options] = model.findOneAndUpdate.mock.calls[0];
+      const ids = newOrder.map((id) => new Types.ObjectId(id));
+      expect(filter).toEqual({
+        _id: ITINERARY_ID,
+        ownerUserId: OWNER_ID,
+        $expr: {
+          $and: [
+            { $eq: [{ $size: '$days' }, 3] },
+            { $setEquals: ['$days._id', ids] },
+          ],
+        },
+      });
+      expect(Array.isArray(pipeline)).toBe(true);
+      expect(pipeline[0].$set.days.$map.input).toEqual(ids);
+      expect(options).toMatchObject({ returnDocument: 'after', updatePipeline: true });
+      expect(detail.days.map(({ cityId, dayNumber, date }) => ({ cityId, dayNumber, date }))).toEqual([
+        { cityId: 'dubai', dayNumber: 1, date: '2026-12-01' },
+        { cityId: 'cairo', dayNumber: 2, date: '2026-12-02' },
+        { cityId: 'alexandria', dayNumber: 3, date: '2026-12-03' },
+      ]);
+    });
+
+    it("rejects a list that is not exactly the itinerary's days", async () => {
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      model.exists.mockReturnValue({ exec: jest.fn().mockResolvedValue({ _id: ITINERARY_ID }) });
+
+      await expect(
+        service.reorderDays(OWNER_ID, ITINERARY_ID, { dayIds: newOrder.slice(0, 2) }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: {
+          code: 'VALIDATION_FAILED',
+          details: { dayIds: ['dayIds must list every day of the itinerary exactly once'] },
+        },
+      });
+      expect(model.exists).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+    });
+
+    it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      model.exists.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
+
+      await expect(
+        service.reorderDays(OWNER_ID, ITINERARY_ID, { dayIds: newOrder }),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
     });
   });
 });
