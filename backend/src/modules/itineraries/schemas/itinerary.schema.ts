@@ -106,6 +106,11 @@ export class TransportCost {
   @Prop({ type: String, ref: 'City', required: true })
   toCityId: string;
 
+  // The day the trip is taken on. Optional here for older documents; the service requires it.
+  // SERVICE-RULE: dayId must be the _id of one of the itinerary's days.
+  @Prop({ type: MongooseSchema.Types.ObjectId })
+  dayId?: Types.ObjectId;
+
   @Prop({ type: String, enum: Object.values(TransportMode) })
   mode?: TransportMode;
 

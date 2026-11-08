@@ -754,7 +754,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
 
-**`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
+**`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `dayId` (ObjectId of one of `days`; required by the ITN-16 routes, optional on older documents) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
 
 **Top-level subdocument routes** (`PATCH|DELETE /api/activities/:id`, `/api/budgets/:id`, `/api/transport-costs/:id`)
 - Locate the parent with `{ 'days.activities._id': id }` (and the equivalents).

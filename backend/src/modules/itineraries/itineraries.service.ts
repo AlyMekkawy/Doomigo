@@ -13,6 +13,8 @@ import { MAX_ITINERARY_DAYS } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { UpdateTransportCostDto } from './dto/update-transport-cost.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
@@ -68,6 +70,13 @@ const dayNotFound = () =>
     message: 'Day not found',
   });
 
+const transportCostNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Transport cost not found',
+  });
+
 const fieldError = (field: string, message: string) =>
   new BadRequestException({
     statusCode: HttpStatus.BAD_REQUEST,
@@ -87,6 +96,19 @@ interface StoredDayContext {
   _id: Types.ObjectId;
   countryIds: string[];
   days: { _id: Types.ObjectId }[];
+}
+
+// What the transport cost routes need to validate a change before writing it.
+interface StoredTransportContext {
+  _id: Types.ObjectId;
+  countryIds: string[];
+  days: { _id: Types.ObjectId; cityId: string }[];
+  transportCosts: {
+    _id: Types.ObjectId;
+    fromCityId: string;
+    toCityId: string;
+    dayId?: Types.ObjectId;
+  }[];
 }
 
 const toResponse = (itinerary: StoredItinerary): ItineraryResponse => ({
@@ -160,6 +182,7 @@ export interface TransportCostView {
   id: string;
   fromCityId: string;
   toCityId: string;
+  dayId: string | null;
   mode: TransportMode | null;
   description: string | null;
   amountMinor: number;
@@ -262,6 +285,7 @@ const toTransportCostView = (cost: TransportCost): TransportCostView => ({
   id: cost._id.toString(),
   fromCityId: cost.fromCityId,
   toCityId: cost.toCityId,
+  dayId: cost.dayId ? cost.dayId.toString() : null,
   mode: cost.mode ?? null,
   description: cost.description ?? null,
   amountMinor: cost.amountMinor,
@@ -487,6 +511,121 @@ export class ItinerariesService {
     return toDetail(updated);
   }
 
+  // ITN-16: adds a transport cost. $push skips the document-level validators, so the
+  // cross-field rules are checked here.
+  async addTransportCost(
+    ownerUserId: string,
+    id: string,
+    dto: CreateTransportCostDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.findTransportContext({ _id: id, ownerUserId });
+    if (!itinerary) throw itineraryNotFound();
+    await this.assertTransportCostValid(itinerary, dto);
+
+    const cost: Record<string, unknown> = {
+      _id: new Types.ObjectId(),
+      fromCityId: dto.fromCityId,
+      toCityId: dto.toCityId,
+      dayId: new Types.ObjectId(dto.dayId),
+      amountMinor: dto.amountMinor,
+      currency: dto.currency,
+    };
+    if (dto.mode !== undefined) cost.mode = dto.mode;
+    if (dto.description) cost.description = dto.description;
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { _id: id, ownerUserId },
+        { $push: { transportCosts: cost } },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw itineraryNotFound();
+    return toDetail(updated);
+  }
+
+  // ITN-16: edits a transport cost; the merged result is validated as a whole.
+  async updateTransportCost(
+    ownerUserId: string,
+    id: string,
+    dto: UpdateTransportCostDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(id)) throw transportCostNotFound();
+    const filter = { 'transportCosts._id': id, ownerUserId };
+    const itinerary = await this.findTransportContext(filter);
+    const current = itinerary?.transportCosts.find((c) => c._id.toString() === id);
+    if (!itinerary || !current) throw transportCostNotFound();
+
+    await this.assertTransportCostValid(itinerary, {
+      fromCityId: dto.fromCityId ?? current.fromCityId,
+      toCityId: dto.toCityId ?? current.toCityId,
+      dayId: dto.dayId ?? current.dayId?.toString(),
+    });
+
+    const fields: Record<string, unknown> = {};
+    const set = (field: string, value: unknown) => {
+      fields[`transportCosts.$.${field}`] = value;
+    };
+    if (dto.fromCityId !== undefined) set('fromCityId', dto.fromCityId);
+    if (dto.toCityId !== undefined) set('toCityId', dto.toCityId);
+    if (dto.dayId !== undefined) set('dayId', new Types.ObjectId(dto.dayId));
+    if (dto.mode !== undefined) set('mode', dto.mode);
+    if (dto.description !== undefined) set('description', dto.description || null);
+    if (dto.amountMinor !== undefined) set('amountMinor', dto.amountMinor);
+    if (dto.currency !== undefined) set('currency', dto.currency);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(filter, { $set: fields }, { returnDocument: 'after', runValidators: true })
+      .lean<StoredDetail>()
+      .exec();
+    // The cost or itinerary was removed between the check and the write.
+    if (!updated) throw transportCostNotFound();
+    return toDetail(updated);
+  }
+
+  // ITN-16
+  async removeTransportCost(ownerUserId: string, id: string): Promise<void> {
+    if (!isValidObjectId(id)) throw transportCostNotFound();
+    const result = await this.itineraryModel
+      .updateOne(
+        { 'transportCosts._id': id, ownerUserId },
+        { $pull: { transportCosts: { _id: new Types.ObjectId(id) } } },
+      )
+      .exec();
+    if (result.matchedCount === 0) throw transportCostNotFound();
+  }
+
+  private findTransportContext(
+    filter: Record<string, unknown>,
+  ): Promise<StoredTransportContext | null> {
+    return this.itineraryModel
+      .findOne(filter)
+      .select({ countryIds: 1, 'days._id': 1, 'days.cityId': 1, transportCosts: 1 })
+      .lean<StoredTransportContext>()
+      .exec();
+  }
+
+  private async assertTransportCostValid(
+    itinerary: StoredTransportContext,
+    cost: { fromCityId: string; toCityId: string; dayId?: string },
+  ): Promise<void> {
+    if (cost.fromCityId === cost.toCityId) {
+      throw fieldError('toCityId', 'To city must differ from from city');
+    }
+    if (!cost.dayId || !itinerary.days.some((d) => d._id.toString() === cost.dayId)) {
+      throw fieldError('dayId', 'Day does not exist in this itinerary');
+    }
+    const dayCityIds = new Set(itinerary.days.map((d) => d.cityId));
+    for (const field of ['fromCityId', 'toCityId'] as const) {
+      await this.assertCityAllowed(cost[field], itinerary.countryIds, field);
+      if (!dayCityIds.has(cost[field])) {
+        throw fieldError(field, 'The city must appear in the itinerary days');
+      }
+    }
+  }
+
   private async findDayContext(
     ownerUserId: string,
     id: string,
@@ -510,11 +649,15 @@ export class ItinerariesService {
 
   // ITN-05: the city comes from the shared reference list and must be in one of the
   // itinerary's countries (SCHEMA.md §8.1).
-  private async assertCityAllowed(cityId: string, countryIds: string[]): Promise<void> {
+  private async assertCityAllowed(
+    cityId: string,
+    countryIds: string[],
+    field = 'cityId',
+  ): Promise<void> {
     const city = await this.referenceDataService.findCityById(cityId);
-    if (!city) throw fieldError('cityId', 'City does not exist');
+    if (!city) throw fieldError(field, 'City does not exist');
     if (!countryIds.includes(city.countryCode)) {
-      throw fieldError('cityId', "The city is not in one of the itinerary's countries");
+      throw fieldError(field, "The city is not in one of the itinerary's countries");
     }
   }
 }

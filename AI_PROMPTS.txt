@@ -213,3 +213,13 @@ Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by
 
 How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: ITN-16
+
+Prompt: The system shall allow a user to add, edit and delete a transport cost entry (mode, from-city, to-city, amount, currency, day). POST /api/itineraries/:id/transport-costs, PATCH /api/transport-costs/:id, DELETE /api/transport-costs/:id.
+
+How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
+================================================
