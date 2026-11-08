@@ -7,6 +7,7 @@
 - **Milestone 1:** backend and Swagger API, **20 November 2026**. **Milestone 2:** frontend and integration, **11 December 2026**.
 - **Source of truth:** the official requirements workbook, including IDs, mandatory/bonus status, acceptance criteria, and dependencies. The project PDF provides architectural and API scope. Where `.agents/ARCHITECTURE.md` or this file conflicts with a requirement, **raise the conflict; do not silently change a requirement**.
 - **Traceability:** refer to requirement IDs (e.g., `ACC-04`, `FLT-22`) in issue/PR descriptions, API documentation, and relevant changes.
+- **Visual design (GEN-17):** all frontend pages follow [`.agents/DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) and use only the values in [`.agents/design-tokens.json`](design-tokens.json).
 - **AI use:** document materially contributing prompts in the root `AI_PROMPTS.txt`; never disclose secrets to agents.
 
 ## Instructions to coding agents

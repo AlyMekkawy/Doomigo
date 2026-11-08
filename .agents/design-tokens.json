@@ -1,0 +1,89 @@
+{
+  "$description": "Doomigo design tokens (GEN-17). Single source of truth for colors, typography, spacing and other visual values. Rules for using them: .agents/DESIGN_SYSTEM.md. Sizes are in px unless stated.",
+  "version": "1.0.0",
+  "color": {
+    "primary": {
+      "50": "#eef6ff",
+      "100": "#d9eaff",
+      "200": "#bcdbff",
+      "300": "#8ec4ff",
+      "400": "#59a3fb",
+      "500": "#3382f6",
+      "600": "#1d64eb",
+      "700": "#154fd8",
+      "800": "#1841af",
+      "900": "#1a3a8a"
+    },
+    "gray": {
+      "50": "#f8fafc",
+      "100": "#f1f5f9",
+      "200": "#e2e8f0",
+      "300": "#cbd5e1",
+      "400": "#94a3b8",
+      "500": "#64748b",
+      "600": "#475569",
+      "700": "#334155",
+      "800": "#1e293b",
+      "900": "#0f172a"
+    },
+    "success": { "bg": "#ecfdf3", "border": "#a6f4c5", "text": "#05603a", "solid": "#067647" },
+    "warning": { "bg": "#fffaeb", "border": "#fedf89", "text": "#93370d", "solid": "#b54708" },
+    "danger": { "bg": "#fef3f2", "border": "#fecdca", "text": "#912018", "solid": "#d92d20" },
+    "info": { "bg": "#eef6ff", "border": "#bcdbff", "text": "#1841af", "solid": "#1d64eb" },
+    "surface": {
+      "background": "#f8fafc",
+      "surface": "#ffffff",
+      "border": "#e2e8f0",
+      "borderStrong": "#cbd5e1",
+      "inputBorder": "#64748b",
+      "text": "#0f172a",
+      "textMuted": "#475569",
+      "textOnSolid": "#ffffff",
+      "focusRing": "#1d64eb",
+      "overlay": "rgba(15, 23, 42, 0.5)"
+    }
+  },
+  "font": {
+    "family": {
+      "sans": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
+      "mono": "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    },
+    "size": { "xs": 12, "sm": 14, "base": 16, "lg": 18, "xl": 20, "2xl": 24, "3xl": 30 },
+    "weight": { "regular": 400, "medium": 500, "semibold": 600, "bold": 700 },
+    "lineHeight": { "tight": 1.25, "normal": 1.5, "relaxed": 1.625 }
+  },
+  "space": {
+    "0": 0,
+    "1": 4,
+    "2": 8,
+    "3": 12,
+    "4": 16,
+    "5": 20,
+    "6": 24,
+    "8": 32,
+    "10": 40,
+    "12": 48,
+    "16": 64
+  },
+  "radius": { "sm": 4, "md": 8, "lg": 12, "full": 9999 },
+  "shadow": {
+    "sm": "0 1px 2px rgba(15, 23, 42, 0.06)",
+    "md": "0 4px 8px -2px rgba(15, 23, 42, 0.10), 0 2px 4px -2px rgba(15, 23, 42, 0.06)",
+    "lg": "0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 8px -4px rgba(15, 23, 42, 0.06)"
+  },
+  "breakpoint": { "sm": 640, "md": 768, "lg": 1024, "xl": 1280 },
+  "layout": {
+    "maxContentWidth": 1200,
+    "gridColumns": 12,
+    "gutter": { "base": 16, "md": 24 },
+    "pagePadding": { "base": 16, "md": 24, "lg": 32 },
+    "controlHeight": { "sm": 32, "md": 40, "lg": 48 },
+    "minTouchTarget": 44,
+    "tableRowHeight": 48
+  },
+  "zIndex": { "dropdown": 1000, "sticky": 1100, "dialog": 1300, "toast": 1400 },
+  "motion": {
+    "duration": { "fast": 120, "normal": 200, "slow": 300 },
+    "easing": "cubic-bezier(0.2, 0, 0, 1)"
+  }
+}
