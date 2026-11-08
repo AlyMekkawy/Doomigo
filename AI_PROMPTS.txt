@@ -90,6 +90,14 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
 
+Date: 2026-11-07
+Student: Samir Sherif
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG (GET /api/posts/mine)
+
+Prompt: The system shall allow a user to list their own posts, including drafts, with title, status, date, like count and comment count. GET /api/posts/mine
+
+How the output was used: Generated GET /api/posts/mine (BlogController.mine, BlogService.listMine, AuthModule import in BlogModule) and the unit and e2e tests; reviewed before submission.
 Date: 2026-11-06
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -103,7 +111,6 @@ Related Requirement: GEN-05
 Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page size 10)." Report where DEFAULT_PAGE_LIMIT and MAX_PAGE_LIMIT are used, every GET endpoint that returns a list and whether it uses the shared pagination DTO and returns total/page/limit, which tests assume a default page size of 20, and whether the paginated response shape is consistent; then propose the minimal change. Approved follow-up: set DEFAULT_PAGE_LIMIT = 10 (keep MAX_PAGE_LIMIT = 100), add a GEN-05 comment to PaginationQueryDto, check that Swagger shows the new default, update the affected tests.
 
 How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
-================================================
 
 Date: 2026-11-06
 Student: Youssef Soliman
@@ -113,7 +120,6 @@ Related Requirement: GEN-08
 Prompt: Create an @Injectable StorageService and a MediaModule that provides and exports it. save(buffer, mimeType) stores the file under a random UUID storage key with an extension derived from the MIME type (never the client's filename), in UPLOAD_DIR (default "uploads", resolved from process.cwd(), created if missing), and returns { url: "/uploads/<key>", storageKey }. delete(storageKey) validates the key against a strict UUID + .png/.jpg pattern so "../" paths are rejected, and ignores ENOENT so deleting twice is safe. Add a spec using a temporary directory and document UPLOAD_DIR in .env.example. No routes or static serving yet.
 
 How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
-================================================
 
 Date: 2026-11-06
 Student: Youssef Soliman
@@ -132,7 +138,6 @@ Related Requirement: GEN-01
 Prompt: GEN-01: "The system shall show in-app notifications (unread count, notification list, mark as read) for booking confirmation, cancellation and refund, flight schedule change, and account or provider suspension." Report the notification schema, the notifications module, existing notification creators, the current-user pattern and enum coverage, then propose a minimal plan. Approved: implement a NotificationsService for other modules (notify, notifyMany) and the user endpoints (list with PaginationQueryDto, unread count, mark one / all as read) with ownership checks, add the missing provider notification types, document the event-to-ticket wiring (confirmed FLT-23/HTL-17, cancelled by airline FLT-06, schedule change FLT-05, refund PAY-03, moderator suspension + provider deactivation ACC-15, user suspension ACC-16, user cancellation FLT-26/HTL-21 even at 0% refund), with unit and e2e tests.
 
 How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
-================================================
 
 Date: 2026-11-07
 Student: Aly Mekkawy
@@ -145,6 +150,16 @@ How the output was used: Kept the original HotelsService/HotelsController/DTO/de
 ================================================
 
 Date: 2026-11-07
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
+
+Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate registered users. Suspended users cannot log in, their existing bookings remain valid, and their content stays visible." Spec §8.2: PATCH /api/admin/accounts/:id/suspend and /reactivate (ACC-15, ACC-16). Report the existing account status code, whether suspension ends existing sessions, the ACC-14 admin controller structure and the edge cases (self, another admin, already suspended, deactivated), then propose a minimal plan with a GEN-01 notification and a GEN-07 audit entry written only after the status change succeeds. Approved: suspendable roles TRAVELER, AIRLINE_MODERATOR and HOTEL_MODERATOR (admins 403); repeat calls 409 INVALID_STATE_TRANSITION with no audit or notification; optional trimmed reason (max 500) stored in the audit metadata only; revoke all sessions and increment tokenVersion on suspend, with an e2e test proving old cookies stay dead after reactivation.
+
+How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
+================================================
+
+Date: 2026-11-07
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-02
@@ -152,4 +167,4 @@ Related Requirement: FLT-02
 Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
-================================================
+
