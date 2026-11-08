@@ -21,12 +21,15 @@ import { BlogPostStatus } from '../blog.enums';
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
-const trimEach = ({ value }: { value: unknown }) =>
-  Array.isArray(value)
-    ? value.map((item: unknown) =>
-        typeof item === 'string' ? item.trim() : item,
-      )
-    : value;
+// BLG-08: tags are stored trimmed, lowercased and de-duplicated (SCHEMA.md §9.1), so they
+// are normalised the same way before validation and the 5-tag limit counts distinct tags.
+const normalizeTags = ({ value }: { value: unknown }) => {
+  if (!Array.isArray(value)) return value;
+  const normalized = value.map((item: unknown) =>
+    typeof item === 'string' ? item.trim().toLowerCase() : item,
+  );
+  return [...new Set(normalized)];
+};
 
 // BLG-01: create a blog post as a draft or published.
 export class CreatePostDto {
@@ -48,12 +51,17 @@ export class CreatePostDto {
   })
   body: string;
 
-  @ApiPropertyOptional({ type: [String], maxItems: MAX_TAGS_PER_POST })
+  @ApiPropertyOptional({
+    type: [String],
+    maxItems: MAX_TAGS_PER_POST,
+    example: ['cairo', 'food'],
+    description: `Up to ${MAX_TAGS_PER_POST} distinct tags of at most ${MAX_TAG_LENGTH} characters; stored trimmed, lowercased and de-duplicated (BLG-08)`,
+  })
   @IsOptional()
-  @Transform(trimEach)
+  @Transform(normalizeTags)
   @IsArray({ message: 'Tags must be an array' })
   @ArrayMaxSize(MAX_TAGS_PER_POST, {
-    message: `A post can have at most ${MAX_TAGS_PER_POST} tags`,
+    message: `A post can have at most ${MAX_TAGS_PER_POST} distinct tags`,
   })
   @IsString({ each: true })
   @IsNotEmpty({ each: true, message: 'Tags must not be empty' })

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -17,7 +18,11 @@ import {
   PASSWORD_HASH_ROUNDS,
 } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
-import { AuthUser, UsersService } from '../users/users.service';
+import {
+  AccountStatusChangeResult,
+  AuthUser,
+  UsersService,
+} from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { passwordChangeExpired, sessionExpired } from './auth.errors';
 import {
@@ -66,6 +71,12 @@ export interface AdminPasswordReset {
   temporaryPassword: string;
 }
 
+// ACC-16 / ACC-15: result of an admin suspension or reactivation.
+export interface AccountStatusChange {
+  userId: Types.ObjectId;
+  targetRole: Role;
+}
+
 const INVALID_CREDENTIALS = 'Invalid email or password';
 
 const invalidCredentials = () =>
@@ -105,6 +116,20 @@ const adminTargetForbidden = () =>
     statusCode: HttpStatus.FORBIDDEN,
     code: 'FORBIDDEN',
     message: 'Administrator passwords cannot be reset here',
+  });
+
+const suspendTargetForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'Administrator accounts cannot be suspended or reactivated',
+  });
+
+const invalidStateTransition = (message: string) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message,
   });
 
 // Same shape as DTO validation errors, so the frontend shows it inline on the field.
@@ -301,6 +326,42 @@ export class AuthService {
       targetRole: result.role,
       temporaryPassword,
     };
+  }
+
+  // ACC-16 / ACC-15: suspends a traveler or moderator and logs them out everywhere.
+  // The caller (administration) records the audit entry and sends the notification.
+  async adminSuspend(targetId: string): Promise<AccountStatusChange> {
+    const change = this.statusChanged(
+      await this.usersService.suspendAccount(targetId),
+      'Account is already suspended',
+    );
+    await this.sessions.revokeAllForUser(change.userId, new Date());
+    return change;
+  }
+
+  // ACC-16 / ACC-15: lets a suspended traveler or moderator log in again. Sessions from
+  // before the suspension stay dead (revoked, and their tokenVersion no longer matches).
+  async adminReactivate(targetId: string): Promise<AccountStatusChange> {
+    return this.statusChanged(
+      await this.usersService.reactivateAccount(targetId),
+      'Account is not suspended',
+    );
+  }
+
+  private statusChanged(
+    result: AccountStatusChangeResult,
+    invalidStateMessage: string,
+  ): AccountStatusChange {
+    switch (result.outcome) {
+      case 'CHANGED':
+        return { userId: result.userId, targetRole: result.role };
+      case 'NOT_FOUND':
+        throw userNotFound();
+      case 'FORBIDDEN_TARGET':
+        throw suspendTargetForbidden();
+      case 'INVALID_STATE':
+        throw invalidStateTransition(invalidStateMessage);
+    }
   }
 
   // Revokes the current device's session only. Never fails: logging out of an

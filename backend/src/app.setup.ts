@@ -1,10 +1,16 @@
 import {
   BadRequestException,
-  INestApplication,
   ValidationError,
   ValidationPipe,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
+
+import {
+  PUBLIC_UPLOAD_PATH,
+  resolveUploadDir,
+} from './common/media/media.config';
 
 export type FieldErrors = Record<string, string[]>;
 
@@ -44,9 +50,20 @@ export const createValidationPipe = (): ValidationPipe =>
   });
 
 // Shared by main.ts and the e2e tests so both run the same HTTP configuration.
-export const configureApp = (app: INestApplication): void => {
+export const configureApp = (app: NestExpressApplication): void => {
   app.setGlobalPrefix('api');
   // Session tokens arrive only as httpOnly cookies.
   app.use(cookieParser());
   app.useGlobalPipes(createValidationPipe());
+
+  // GEN-08: uploaded images are public files served by URL (not under /api).
+  app.useStaticAssets(resolveUploadDir(app.get(ConfigService)), {
+    prefix: PUBLIC_UPLOAD_PATH,
+    index: false,
+    dotfiles: 'deny',
+    setHeaders: (res) => {
+      // Browsers must trust the stored type, never guess one from the bytes.
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  });
 };

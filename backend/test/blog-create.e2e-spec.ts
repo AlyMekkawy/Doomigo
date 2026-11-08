@@ -15,7 +15,7 @@ describe('POST /api/posts (e2e)', () => {
   let cookie: string;
 
   const http = () => request(testApp.app.getHttpServer());
-  const create = (body: unknown, withCookie: string | undefined = cookie) => {
+  const create = (body: object, withCookie: string | undefined = cookie) => {
     const req = http().post('/api/posts').send(body);
     return withCookie ? req.set('Cookie', withCookie) : req;
   };
@@ -88,7 +88,8 @@ describe('POST /api/posts (e2e)', () => {
     expect(res.body.slug).toMatch(/^my-trip-/);
   });
 
-  it('creates a published post that text search finds', async () => {
+  // Search itself is BLG-09; BLG-01 only has to store the published state and date.
+  it('creates a published post with publishedAt set', async () => {
     const res = await create({
       title: 'Pyramids guide',
       body: 'Visit early',
@@ -100,10 +101,35 @@ describe('POST /api/posts (e2e)', () => {
     expect(res.body.publishedAt).not.toBeNull();
     expect(res.body.images).toBeUndefined();
 
-    const found = await connection
-      .collection('blog_posts')
-      .find({ $text: { $search: 'pyramids' }, status: 'PUBLISHED' })
-      .toArray();
-    expect(found).toHaveLength(1);
+    const stored = await connection.collection('blog_posts').findOne({});
+    expect(stored).toMatchObject({ status: 'PUBLISHED' });
+    expect(stored?.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it('stores tags trimmed, lowercased and de-duplicated (BLG-08)', async () => {
+    const res = await create({
+      title: 'T',
+      body: 'B',
+      tags: [' Cairo ', 'cairo', 'CAIRO', 'Food'],
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.tags).toEqual(['cairo', 'food']);
+  });
+
+  it('counts distinct tags toward the 5-tag limit (BLG-08)', async () => {
+    const five = ['a', 'b', 'c', 'd', 'e'];
+
+    const withDuplicates = await create({
+      title: 'T',
+      body: 'B',
+      tags: [...five, 'A', ' b '],
+    });
+    expect(withDuplicates.status).toBe(201);
+    expect(withDuplicates.body.tags).toEqual(five);
+
+    const sixDistinct = await create({ title: 'T', body: 'B', tags: [...five, 'f'] });
+    expect(sixDistinct.status).toBe(400);
+    expect(sixDistinct.body.details.tags.length).toBeGreaterThan(0);
   });
 });
