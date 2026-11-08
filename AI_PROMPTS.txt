@@ -158,3 +158,13 @@ Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate regis
 
 How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-01
+
+Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
+
+How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+================================================
