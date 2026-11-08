@@ -195,4 +195,24 @@ export class ItinerariesController {
     }
     return this.itinerariesService.updateDay(current.id, id, dayId, dto);
   }
+
+  @Delete(':id/days/:dayId')
+  @ApiOperation({
+    summary: 'Delete a day (ITN-07)',
+    description:
+      'Permanent; the frontend asks the user to confirm first. The remaining days are renumbered and re-dated, and the day\'s budget entries go with it. Transport costs to or from a city that no longer has any day are removed too.',
+  })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary, as GET /api/itineraries/:id does, with the remaining days renumbered.',
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned for an unknown or malformed day id.`,
+  })
+  removeDay(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.removeDay(current.id, id, dayId);
+  }
 }

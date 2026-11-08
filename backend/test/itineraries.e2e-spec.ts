@@ -585,4 +585,133 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(stored?.days[1].notes ?? null).toBeNull();
     });
   });
+
+  describe('DELETE /api/itineraries/:id/days/:dayId', () => {
+    let id: string;
+    let dayIds: string[];
+    const deleteDay = (dayId: string, cookie = owner, itineraryId = id) =>
+      http().delete(`/api/itineraries/${itineraryId}/days/${dayId}`).set('Cookie', cookie);
+    const stored = () => itineraries().findOne({ _id: new Types.ObjectId(id) });
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      await setDays(id, ['cairo', 'alexandria', 'dubai']);
+      dayIds = ((await stored())?.days ?? []).map((day: { _id: Types.ObjectId }) =>
+        day._id.toString(),
+      );
+    });
+
+    it('requires a session', async () => {
+      expect((await http().delete(`/api/itineraries/${id}/days/${dayIds[0]}`)).status).toBe(401);
+    });
+
+    it('renumbers and re-dates the remaining days', async () => {
+      const res = await deleteDay(dayIds[1]);
+
+      expect(res.status).toBe(200);
+      expect(
+        res.body.days.map((day: { id: string; dayNumber: number; date: string; cityId: string }) => ({
+          id: day.id,
+          dayNumber: day.dayNumber,
+          date: day.date,
+          cityId: day.cityId,
+        })),
+      ).toEqual([
+        { id: dayIds[0], dayNumber: 1, date: '2026-12-01', cityId: 'cairo' },
+        { id: dayIds[2], dayNumber: 2, date: '2026-12-02', cityId: 'dubai' },
+      ]);
+      expect(res.body.cityGroups).toEqual([
+        { cityId: 'cairo', fromDay: 1, toDay: 1 },
+        { cityId: 'dubai', fromDay: 2, toDay: 2 },
+      ]);
+      expect((await stored())?.days).toHaveLength(2);
+    });
+
+    it('can delete every day', async () => {
+      for (const dayId of dayIds) {
+        expect((await deleteDay(dayId)).status).toBe(200);
+      }
+
+      expect((await stored())?.days).toEqual([]);
+    });
+
+    it("removes the day's budget entries with it", async () => {
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        {
+          $set: {
+            'days.1.budgetEntries': [
+              { _id: new Types.ObjectId(), category: 'FOOD', amountMinor: 5000, currency: 'EGP' },
+            ],
+          },
+        },
+      );
+
+      const res = await deleteDay(dayIds[1]);
+
+      expect(res.status).toBe(200);
+      expect(res.body.days.flatMap((day: { budgetEntries: unknown[] }) => day.budgetEntries)).toEqual([]);
+    });
+
+    it('removes transport costs to a city that no longer has a day', async () => {
+      const toDubai = new Types.ObjectId();
+      const toAlexandria = new Types.ObjectId();
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        {
+          $set: {
+            transportCosts: [
+              { _id: toDubai, fromCityId: 'cairo', toCityId: 'dubai', mode: 'FLIGHT', amountMinor: 18000, currency: 'USD' },
+              { _id: toAlexandria, fromCityId: 'cairo', toCityId: 'alexandria', mode: 'TRAIN', amountMinor: 900, currency: 'EGP' },
+            ],
+          },
+        },
+      );
+
+      const res = await deleteDay(dayIds[2]);
+
+      expect(res.status).toBe(200);
+      expect(res.body.transportCosts.map((cost: { id: string }) => cost.id)).toEqual([
+        toAlexandria.toString(),
+      ]);
+      expect((await stored())?.transportCosts).toHaveLength(1);
+    });
+
+    it('returns 404 when the day was already deleted', async () => {
+      expect((await deleteDay(dayIds[0])).status).toBe(200);
+
+      const again = await deleteDay(dayIds[0]);
+
+      expect(again.status).toBe(404);
+      expect(again.body.message).toBe('Day not found');
+    });
+
+    it('returns 404 for an unknown or malformed day id', async () => {
+      expect((await deleteDay(new Types.ObjectId().toString())).status).toBe(404);
+      expect((await deleteDay('not-an-id')).status).toBe(404);
+      expect((await stored())?.days).toHaveLength(3);
+    });
+
+    it('returns 404 for an unknown itinerary', async () => {
+      expect((await deleteDay(dayIds[0], owner, new Types.ObjectId().toString())).status).toBe(404);
+    });
+
+    it("returns 404 for someone else's itinerary and changes nothing", async () => {
+      const other = await signIn('other@example.com');
+
+      expect((await deleteDay(dayIds[0], other)).status).toBe(404);
+      expect((await stored())?.days).toHaveLength(3);
+    });
+
+    it('moves the itinerary to the top of the list', async () => {
+      const newer = (await create({ ...VALID, title: 'Newer' }, owner)).body.id;
+      await setUpdatedAt(id, '2026-01-01T00:00:00.000Z');
+      await setUpdatedAt(newer, '2026-01-02T00:00:00.000Z');
+
+      await deleteDay(dayIds[0]);
+      const res = await http().get('/api/itineraries').set('Cookie', owner);
+
+      expect(res.body.items[0].id).toBe(id);
+    });
+  });
 });

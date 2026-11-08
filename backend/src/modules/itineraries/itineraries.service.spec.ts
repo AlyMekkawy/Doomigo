@@ -552,4 +552,109 @@ describe('ItinerariesService', () => {
       });
     });
   });
+
+  describe('removeDay (ITN-07)', () => {
+    const cost = (fromCityId: string, toCityId: string) => ({
+      _id: new Types.ObjectId(),
+      fromCityId,
+      toCityId,
+      amountMinor: 1000,
+      currency: 'USD',
+    });
+
+    it('returns 404 for a malformed day id without querying', async () => {
+      await expect(service.removeDay(OWNER_ID, ITINERARY_ID, 'bad')).rejects.toMatchObject({
+        status: 404,
+        response: { message: 'Day not found' },
+      });
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+      model.findOne.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.removeDay(OWNER_ID, ITINERARY_ID, new Types.ObjectId().toString()),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+      expect(model.findOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+    });
+
+    it('returns 404 for a day that is not in the itinerary, without writing', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')], transportCosts: [] })));
+
+      await expect(
+        service.removeDay(OWNER_ID, ITINERARY_ID, new Types.ObjectId().toString()),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('pulls the day and returns the renumbered itinerary', async () => {
+      const [first, middle, last] = [storedDay('cairo'), storedDay('cairo'), storedDay('dubai')];
+      model.findOne.mockReturnValue(queryChain(stored({ days: [first, middle, last], transportCosts: [] })));
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(stored({ days: [first, last], transportCosts: [] })),
+      );
+
+      const detail = await service.removeDay(OWNER_ID, ITINERARY_ID, middle._id.toString());
+
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: ITINERARY_ID, ownerUserId: OWNER_ID, 'days._id': middle._id.toString() },
+        {
+          $pull: {
+            days: { _id: middle._id.toString() },
+            transportCosts: { _id: { $in: [] } },
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      expect(detail.days.map(({ id, dayNumber, date }) => ({ id, dayNumber, date }))).toEqual([
+        { id: first._id.toString(), dayNumber: 1, date: '2026-12-01' },
+        { id: last._id.toString(), dayNumber: 2, date: '2026-12-02' },
+      ]);
+    });
+
+    it('also pulls transport costs to a city left without days, keeping the rest', async () => {
+      const cairo = storedDay('cairo');
+      const alexandria = storedDay('alexandria');
+      const dubai = storedDay('dubai');
+      const toDubai = cost('cairo', 'dubai');
+      const toAlexandria = cost('cairo', 'alexandria');
+      model.findOne.mockReturnValue(
+        queryChain(stored({ days: [cairo, alexandria, dubai], transportCosts: [toDubai, toAlexandria] })),
+      );
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(stored({ days: [cairo, alexandria], transportCosts: [toAlexandria] })),
+      );
+
+      await service.removeDay(OWNER_ID, ITINERARY_ID, dubai._id.toString());
+
+      expect(model.findOneAndUpdate.mock.calls[0][1].$pull.transportCosts).toEqual({
+        _id: { $in: [toDubai._id] },
+      });
+    });
+
+    it('keeps costs when another day is still in the same city', async () => {
+      const [dubaiA, dubaiB, cairo] = [storedDay('dubai'), storedDay('dubai'), storedDay('cairo')];
+      model.findOne.mockReturnValue(
+        queryChain(stored({ days: [cairo, dubaiA, dubaiB], transportCosts: [cost('cairo', 'dubai')] })),
+      );
+      model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [cairo, dubaiB] })));
+
+      await service.removeDay(OWNER_ID, ITINERARY_ID, dubaiA._id.toString());
+
+      expect(model.findOneAndUpdate.mock.calls[0][1].$pull.transportCosts).toEqual({
+        _id: { $in: [] },
+      });
+    });
+
+    it('returns 404 when a concurrent request already removed the day', async () => {
+      const day = storedDay('cairo');
+      model.findOne.mockReturnValue(queryChain(stored({ days: [day], transportCosts: [] })));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.removeDay(OWNER_ID, ITINERARY_ID, day._id.toString()),
+      ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+    });
+  });
 });

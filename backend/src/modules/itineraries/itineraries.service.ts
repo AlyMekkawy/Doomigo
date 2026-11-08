@@ -89,6 +89,12 @@ interface StoredDayContext {
   days: { _id: Types.ObjectId }[];
 }
 
+// What removeDay needs to find the transport costs a deletion would orphan.
+interface StoredRemovalContext {
+  days: { _id: Types.ObjectId; cityId: string }[];
+  transportCosts?: { _id: Types.ObjectId; fromCityId: string; toCityId: string }[];
+}
+
 const toResponse = (itinerary: StoredItinerary): ItineraryResponse => ({
   id: itinerary._id.toString(),
   title: itinerary.title,
@@ -483,6 +489,63 @@ export class ItinerariesService {
       .lean<StoredDetail>()
       .exec();
     // The day or itinerary was removed between the check and the write.
+    if (!updated) throw dayNotFound();
+    return toDetail(updated);
+  }
+
+  // ITN-07: numbers, dates and budget totals are derived from the remaining days, so
+  // removing the day is enough. Transport costs to or from a city left without any day
+  // are removed in the same update (SCHEMA.md §8.1).
+  async removeDay(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({
+        'days._id': 1,
+        'days.cityId': 1,
+        'transportCosts._id': 1,
+        'transportCosts.fromCityId': 1,
+        'transportCosts.toCityId': 1,
+      })
+      .lean<StoredRemovalContext>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId)) {
+      throw dayNotFound();
+    }
+
+    const remainingCities = new Set(
+      itinerary.days
+        .filter((day) => day._id.toString() !== dayId)
+        .map((day) => day.cityId),
+    );
+    const orphanedCostIds = (itinerary.transportCosts ?? [])
+      .filter(
+        (cost) =>
+          !remainingCities.has(cost.fromCityId) || !remainingCities.has(cost.toCityId),
+      )
+      .map((cost) => cost._id);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { _id: id, ownerUserId, 'days._id': dayId },
+        {
+          $pull: {
+            days: { _id: dayId },
+            transportCosts: { _id: { $in: orphanedCostIds } },
+          },
+        },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    // Another request deleted the day (or the itinerary) in the meantime.
     if (!updated) throw dayNotFound();
     return toDetail(updated);
   }

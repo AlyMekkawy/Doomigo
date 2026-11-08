@@ -213,3 +213,13 @@ Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by
 
 How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-07
+
+Prompt: ITN-07: a user deletes a day after confirmation; the remaining days are renumbered and their dates and budget totals recalculated. Plan first (transport costs to or from a city left without any day are removed in the same update), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.removeDay (owner-scoped, 404 for unknown days, one $pull of the day and any orphaned transport costs, returning the renumbered itinerary) and the DELETE /api/itineraries/:id/days/:dayId route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
