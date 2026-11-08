@@ -36,7 +36,7 @@ export class AdminBookingsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt }], page, limit, total }, newest booking first.',
+      'Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt }], page, limit, total }, newest booking first. No results (nothing yet, filters or search that match nothing, or a page past the end): 200 with items [] and the real total (GEN-04).',
   })
   @ApiBadRequestResponse({
     description:

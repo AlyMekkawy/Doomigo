@@ -42,7 +42,7 @@ export class NotificationsController {
   @ApiOperation({ summary: 'List your notifications, newest first (GEN-01)' })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, type, title, message, payload, readAt, createdAt }], page, limit, total }.',
+      'Returns { items: [{ id, type, title, message, payload, readAt, createdAt }], page, limit, total }. No results (nothing yet, filters or search that match nothing, or a page past the end): 200 with items [] and the real total (GEN-04).',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page, limit or unread.',
@@ -60,7 +60,7 @@ export class NotificationsController {
 
   @Get('unread-count')
   @ApiOperation({ summary: 'Count your unread notifications (GEN-01)' })
-  @ApiOkResponse({ description: 'Returns { count }.' })
+  @ApiOkResponse({ description: 'Returns { count } (0 when nothing is unread).' })
   async unreadCount(
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<{ count: number }> {

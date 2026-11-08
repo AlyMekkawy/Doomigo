@@ -64,7 +64,7 @@ export class AdminAccountsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, name, email, role, status, registeredAt }], page, limit, total }, newest registration first.',
+      'Returns { items: [{ id, name, email, role, status, registeredAt }], page, limit, total }, newest registration first. No results (nothing yet, filters or search that match nothing, or a page past the end): 200 with items [] and the real total (GEN-04).',
   })
   @ApiBadRequestResponse({
     description:

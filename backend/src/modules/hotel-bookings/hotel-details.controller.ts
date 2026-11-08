@@ -23,7 +23,7 @@ export class HotelDetailsController {
   })
   @ApiOkResponse({
     description:
-      'Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total } newest first, and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }.',
+      'Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total } newest first, and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }. No results (GEN-04): reviews is { items: [], total: 0 } and availableRooms is [] when nothing is free for the dates (null only when no dates are sent).',
   })
   @ApiBadRequestResponse({
     description:

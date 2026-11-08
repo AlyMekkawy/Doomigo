@@ -143,3 +143,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-04
+
+Prompt: Implement GEN-04: "The system shall show friendly empty states when a list or search has no results." Approved plan: keep the response shape unchanged and make the empty-result contract explicit and tested: every list or search with no results returns 200 with items [] and the real total (search result arrays return [], null only when no search was made), never 404 or null; document the rule on Paginated<T>, in ARCHITECTURE.md and in the Swagger descriptions of the list endpoints; add a GEN-04 e2e suite covering every current list.
+
+How the output was used: Generated the GEN-04 comment on Paginated<T>, the ARCHITECTURE.md rule, the Swagger description updates (admin accounts, admin bookings, notifications, hotel details) and a 13-case e2e test (no notifications, unread filter, unread count 0, account search/filters that match nobody, page past the end, no bookings, booking filters that match nothing, hotel with no reviews, review page past the end, no free rooms -> [], no search -> null). No service changes were needed; all lists already met the contract. Ran lint, unit tests, e2e tests and build; reviewed before keeping.
+================================================

@@ -109,6 +109,7 @@ Keep constants/enums near the feature that owns them. Add a shared utility to `c
 - Validate pagination, filtering, sorting, dates, IDs, and ownership on the server. Never accept a client-supplied price or privilege change without independently checking it.
 - Document endpoints, request DTOs, response shape, authorization, and important errors with Swagger decorators.
 - Use a deliberate, consistent response convention across modules; do not introduce competing response wrappers.
+- **GEN-04 empty results:** a list or search with no results is a success, never an error: paginated lists return `200` with `items: []` and the real `total` (also for a page past the end), and search result arrays return `[]` (`null` only means no search was made). The frontend renders the friendly empty state; the API carries no UI text for it.
 
 ## 7. Authentication, authorization, and moderation
 
