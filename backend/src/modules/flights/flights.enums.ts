@@ -3,4 +3,5 @@ export enum FlightStatus {
   DELAYED = 'DELAYED',
   CANCELLED = 'CANCELLED',
   COMPLETED = 'COMPLETED',
+  DEPARTED = 'DEPARTED',
 }
