@@ -1,16 +1,25 @@
 import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { randomBytes } from 'crypto';
 import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
-import type { Paginated } from '../../common/dto/pagination-query.dto';
+import type {
+  Paginated,
+  PaginationQueryDto,
+} from '../../common/dto/pagination-query.dto';
+import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
+import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost, BlogPostDocument } from './schemas/blog-post.schema';
 import { Comment, CommentDocument } from './schemas/comment.schema';
 
-// Shown only if an author record is missing entirely (deactivated authors are filtered out).
-const UNKNOWN_AUTHOR_NAME = 'Unknown user';
+const MAX_SLUG_ATTEMPTS = 5;
+
+// ACC-12: comments by a deactivated (or missing) account are shown under this name, with no id.
+export const DELETED_USER_NAME = 'Deleted user';
 
 export interface PostListItem {
   id: string;
@@ -26,7 +35,8 @@ export interface PostListItem {
 
 export interface PostCommentItem {
   id: string;
-  author: { id: string; name: string };
+  // ACC-12: { id: null, name: 'Deleted user' } when the commenter is deactivated.
+  author: { id: string | null; name: string };
   body: string;
   createdAt: Date;
   editedAt: Date | null;
@@ -43,7 +53,58 @@ export interface PostDetail {
   images: { url: string }[];
   likeCount: number;
   commentCount: number;
-  comments: PostCommentItem[];
+  // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
+  comments: Paginated<PostCommentItem>;
+}
+
+export interface BlogPostView {
+  id: string;
+  authorUserId: string;
+  title: string;
+  slug: string;
+  body: string;
+  status: BlogPostStatus;
+  publishedAt: Date | null;
+  tags: string[];
+  likeCount: number;
+  commentCount: number;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export function buildSlug(title: string): string {
+  const base = title
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/g, '');
+  const suffix = randomBytes(4).toString('hex');
+  return base ? `${base}-${suffix}` : `post-${suffix}`;
+}
+
+// SCHEMA §9.1: publishedAt is set on the first publish and never changes afterwards
+// (also reused by future edit endpoints, e.g. a draft later published, or unpublished and republished).
+export function resolvePublishedAt(
+  currentPublishedAt: Date | null,
+  nextStatus: BlogPostStatus,
+  now: Date,
+): Date | null {
+  if (currentPublishedAt) return currentPublishedAt;
+  return nextStatus === BlogPostStatus.PUBLISHED ? now : null;
+}
+
+export interface MyPostListItem {
+  id: string;
+  slug: string;
+  title: string;
+  status: BlogPostStatus;
+  publishedAt: Date | null;
+  createdAt: Date;
+  likeCount: number;
+  commentCount: number;
 }
 
 interface StoredPost {
@@ -77,6 +138,17 @@ const postNotFound = () =>
     message: 'Post not found',
   });
 
+interface StoredMyPost {
+  _id: Types.ObjectId;
+  slug: string;
+  title: string;
+  status: BlogPostStatus;
+  publishedAt: Date | null;
+  createdAt: Date;
+  likeCount: number;
+  commentCount: number;
+}
+
 @Injectable()
 export class BlogService {
   constructor(
@@ -87,10 +159,94 @@ export class BlogService {
     private readonly usersService: UsersService,
   ) {}
 
-  // Public list: only PUBLISHED, not hidden posts by active authors, newest first, optional tag filter.
-  // ACC-12: posts by deactivated authors are left out of both the page and the total.
-  async listPublished(query: ListPostsQueryDto): Promise<Paginated<PostListItem>> {
-    const { page, limit } = query;
+  // BLG-01: the author always comes from the authenticated user.
+  async create(authorId: string, dto: CreatePostDto): Promise<BlogPostView> {
+    const status = dto.status ?? BlogPostStatus.DRAFT;
+    const now = new Date();
+
+    // Exhausting the retries is a server-side fault, not a client error, so the last
+    // duplicate-key error is rethrown (generic 500) instead of inventing a new error code.
+    let lastError: unknown;
+    for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
+      try {
+        const post = await this.postModel.create({
+          authorUserId: new Types.ObjectId(authorId),
+          title: dto.title,
+          slug: buildSlug(dto.title),
+          body: dto.body,
+          status,
+          publishedAt: resolvePublishedAt(null, status, now),
+          tags: dto.tags ?? [],
+        });
+        return this.toView(post);
+      } catch (error) {
+        const duplicate =
+          (error as { code?: number })?.code === 11000 &&
+          JSON.stringify(
+            (error as { keyPattern?: unknown }).keyPattern ?? {},
+          ).includes('slug');
+        if (!duplicate) throw error;
+        lastError = error;
+      }
+    }
+
+    throw lastError;
+  }
+
+  // Author's own posts: drafts and published, hidden ones included (owners may
+  // still see moderated posts), newest first. Counters are denormalized.
+  async listMine(
+    userId: string,
+    query: PaginationQueryDto,
+  ): Promise<Paginated<MyPostListItem>> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
+    const filter = { authorUserId: new Types.ObjectId(userId) };
+
+    const [posts, total] = await Promise.all([
+      this.postModel
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select({
+          slug: 1,
+          title: 1,
+          status: 1,
+          publishedAt: 1,
+          createdAt: 1,
+          likeCount: 1,
+          commentCount: 1,
+        })
+        .lean<StoredMyPost[]>()
+        .exec(),
+      this.postModel.countDocuments(filter).exec(),
+    ]);
+
+    return {
+      items: posts.map((post) => ({
+        id: post._id.toString(),
+        slug: post.slug,
+        title: post.title,
+        status: post.status,
+        publishedAt: post.publishedAt ?? null,
+        createdAt: post.createdAt,
+        likeCount: post.likeCount,
+        commentCount: post.commentCount,
+      })),
+      page,
+      limit,
+      total,
+    };
+  }
+
+  // BLG-02 public list: only PUBLISHED, not hidden posts by active authors, newest first,
+  // optional tag filter. ACC-12: posts by deactivated authors are left out of the page and the total.
+  async listPublished(
+    query: ListPostsQueryDto,
+  ): Promise<Paginated<PostListItem>> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
 
     const deactivatedIds = await this.usersService.findDeactivatedUserIds();
     const filter: QueryFilter<BlogPost> = {
@@ -133,7 +289,7 @@ export class BlogService {
         title: post.title,
         author: {
           id: authorId,
-          name: authors.get(authorId)?.name ?? UNKNOWN_AUTHOR_NAME,
+          name: authors.get(authorId)?.name ?? DELETED_USER_NAME,
         },
         publishedAt: post.publishedAt,
         tags: post.tags,
@@ -146,8 +302,13 @@ export class BlogService {
     return { items, page, limit, total };
   }
 
-  // Public post page: same visibility as the list; comments oldest first.
-  async getPublished(id: string): Promise<PostDetail> {
+  // BLG-02 public post page: same visibility as the list. Comments are paginated (GEN-05),
+  // oldest first (BLG-05); hidden comments are left out, and a deactivated commenter is shown
+  // as "Deleted user" with no id (ACC-12).
+  async getPublished(
+    id: string,
+    query: PaginationQueryDto,
+  ): Promise<PostDetail> {
     if (!isValidObjectId(id)) throw postNotFound();
 
     const post = await this.postModel
@@ -172,52 +333,79 @@ export class BlogService {
     if (!post) throw postNotFound();
 
     const authorId = post.authorUserId.toString();
-    const deactivatedIds = await this.usersService.findDeactivatedUserIds();
-    if (deactivatedIds.some((deactivated) => deactivated.toString() === authorId)) {
+    const postAuthor = (
+      await this.usersService.findPublicAuthorsByIds([authorId])
+    ).get(authorId);
+    // ACC-12: a deactivated author's posts are hidden.
+    if (!postAuthor || postAuthor.status === AccountStatus.DEACTIVATED) {
       throw postNotFound();
     }
 
-    const comments = await this.commentModel
-      .find({
-        postId: post._id,
-        'moderation.isHidden': false,
-        authorUserId: { $nin: deactivatedIds },
-      })
-      .sort({ createdAt: 1, _id: 1 })
-      .select({ authorUserId: 1, body: 1, createdAt: 1, editedAt: 1 })
-      .lean<StoredComment[]>()
-      .exec();
-
-    const authors = await this.usersService.findPublicAuthorsByIds([
-      authorId,
-      ...comments.map((comment) => comment.authorUserId.toString()),
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
+    const commentFilter = { postId: post._id, 'moderation.isHidden': false };
+    const [comments, commentTotal] = await Promise.all([
+      this.commentModel
+        .find(commentFilter)
+        .sort({ createdAt: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select({ authorUserId: 1, body: 1, createdAt: 1, editedAt: 1 })
+        .lean<StoredComment[]>()
+        .exec(),
+      this.commentModel.countDocuments(commentFilter).exec(),
     ]);
-    const nameOf = (userId: string) =>
-      authors.get(userId)?.name ?? UNKNOWN_AUTHOR_NAME;
+
+    const commenters = await this.usersService.findPublicAuthorsByIds(
+      comments.map((comment) => comment.authorUserId.toString()),
+    );
+    const commentAuthor = (userId: string): PostCommentItem['author'] => {
+      const user = commenters.get(userId);
+      return user && user.status !== AccountStatus.DEACTIVATED
+        ? { id: userId, name: user.name }
+        : { id: null, name: DELETED_USER_NAME };
+    };
 
     return {
       id: post._id.toString(),
       slug: post.slug,
       title: post.title,
       body: post.body,
-      author: { id: authorId, name: nameOf(authorId) },
+      author: { id: authorId, name: postAuthor.name },
       publishedAt: post.publishedAt,
       tags: post.tags,
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
-      comments: comments.map(
-        (comment): PostCommentItem => ({
+      comments: {
+        items: comments.map((comment): PostCommentItem => ({
           id: comment._id.toString(),
-          author: {
-            id: comment.authorUserId.toString(),
-            name: nameOf(comment.authorUserId.toString()),
-          },
+          author: commentAuthor(comment.authorUserId.toString()),
           body: comment.body,
           createdAt: comment.createdAt,
-          editedAt: comment.editedAt,
-        }),
-      ),
+          editedAt: comment.editedAt ?? null,
+        })),
+        page,
+        limit,
+        total: commentTotal,
+      },
+    };
+  }
+
+  private toView(post: BlogPostDocument): BlogPostView {
+    return {
+      id: post.id as string,
+      authorUserId: post.authorUserId.toString(),
+      title: post.title,
+      slug: post.slug,
+      body: post.body,
+      status: post.status,
+      publishedAt: post.publishedAt,
+      tags: post.tags,
+      likeCount: post.likeCount,
+      commentCount: post.commentCount,
+      createdAt: (post as unknown as { createdAt?: Date }).createdAt,
+      updatedAt: (post as unknown as { updatedAt?: Date }).updatedAt,
     };
   }
 }

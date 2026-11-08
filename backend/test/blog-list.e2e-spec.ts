@@ -139,7 +139,7 @@ describe('GET /api/posts (e2e)', () => {
   });
 
   it.each([
-    ['limit above 10', { limit: 11 }, 'limit'],
+    ['limit above 100', { limit: 101 }, 'limit'],
     ['page 0', { page: 0 }, 'page'],
     ['unknown param', { sort: 'x' }, 'sort'],
   ])('returns 400 for %s', async (_name, query, field) => {

@@ -23,7 +23,10 @@ describe('GET /api/posts/:id (e2e)', () => {
   let gone: Types.ObjectId;
 
   const http = () => request(testApp.app.getHttpServer());
-  const get = (id: string | Types.ObjectId) => http().get(`/api/posts/${id.toString()}`);
+  const get = (
+    id: string | Types.ObjectId,
+    query: Record<string, number> = {},
+  ) => http().get(`/api/posts/${id.toString()}`).query(query);
 
   const insertPost = async (fields: Record<string, unknown>) => {
     const _id = new Types.ObjectId();
@@ -47,7 +50,10 @@ describe('GET /api/posts/:id (e2e)', () => {
     return _id;
   };
 
-  const insertComment = (postId: Types.ObjectId, fields: Record<string, unknown>) =>
+  const insertComment = (
+    postId: Types.ObjectId,
+    fields: Record<string, unknown>,
+  ) =>
     connection.collection('comments').insertOne({
       postId,
       authorUserId: sam,
@@ -102,7 +108,11 @@ describe('GET /api/posts/:id (e2e)', () => {
       ],
     });
     await insertComment(id, { body: 'second', createdAt: at(4) });
-    await insertComment(id, { body: 'first', createdAt: at(3), editedAt: at(5) });
+    await insertComment(id, {
+      body: 'first',
+      createdAt: at(3),
+      editedAt: at(5),
+    });
 
     const res = await get(id);
 
@@ -118,45 +128,98 @@ describe('GET /api/posts/:id (e2e)', () => {
       images: [{ url: 'https://cdn/a.jpg' }],
       likeCount: 3,
       commentCount: 2,
-      comments: [
-        {
-          id: expect.any(String),
-          author: { id: sam.toString(), name: 'Sam Roe' },
-          body: 'first',
-          createdAt: at(3).toISOString(),
-          editedAt: at(5).toISOString(),
-        },
-        {
-          id: expect.any(String),
-          author: { id: sam.toString(), name: 'Sam Roe' },
-          body: 'second',
-          createdAt: at(4).toISOString(),
-          editedAt: null,
-        },
-      ],
+      comments: {
+        items: [
+          {
+            id: expect.any(String),
+            author: { id: sam.toString(), name: 'Sam Roe' },
+            body: 'first',
+            createdAt: at(3).toISOString(),
+            editedAt: at(5).toISOString(),
+          },
+          {
+            id: expect.any(String),
+            author: { id: sam.toString(), name: 'Sam Roe' },
+            body: 'second',
+            createdAt: at(4).toISOString(),
+            editedAt: null,
+          },
+        ],
+        page: 1,
+        limit: 10,
+        total: 2,
+      },
     });
     expect(JSON.stringify(res.body)).not.toContain('private-key');
     expect(JSON.stringify(res.body)).not.toContain('@example.com');
   });
 
-  it('leaves out hidden comments and comments by deactivated authors', async () => {
+  it('leaves out hidden comments and shows a deactivated commenter as "Deleted user" (ACC-12)', async () => {
     const id = await insertPost({});
-    await insertComment(id, { body: 'visible' });
-    await insertComment(id, { body: 'hidden one', moderation: moderation(true) });
-    await insertComment(id, { body: 'from gone', authorUserId: gone });
+    await insertComment(id, { body: 'visible', createdAt: at(2) });
+    await insertComment(id, {
+      body: 'hidden one',
+      createdAt: at(3),
+      moderation: moderation(true),
+    });
+    await insertComment(id, {
+      body: 'from gone',
+      authorUserId: gone,
+      createdAt: at(4),
+    });
 
     const res = await get(id);
 
     expect(res.status).toBe(200);
-    expect((res.body.comments as { body: string }[]).map((c) => c.body)).toEqual([
-      'visible',
-    ]);
+    const items = res.body.comments.items as {
+      body: string;
+      author: unknown;
+    }[];
+    expect(items.map((c) => c.body)).toEqual(['visible', 'from gone']);
+    expect(items[1].author).toEqual({ id: null, name: 'Deleted user' });
+    expect(res.body.comments.total).toBe(2);
+    expect(JSON.stringify(res.body)).not.toContain(gone.toString());
+    expect(JSON.stringify(res.body)).not.toContain('Gone User');
   });
 
-  it('returns an empty comments array for a post without comments', async () => {
+  it('returns an empty comments page for a post without comments', async () => {
     const res = await get(await insertPost({}));
 
-    expect(res.body.comments).toEqual([]);
+    expect(res.body.comments).toEqual({
+      items: [],
+      page: 1,
+      limit: 10,
+      total: 0,
+    });
+  });
+
+  it('paginates comments, 10 per page by default, oldest first (GEN-05)', async () => {
+    const id = await insertPost({});
+    for (let day = 1; day <= 12; day++) {
+      await insertComment(id, { body: `c${day}`, createdAt: at(day) });
+    }
+
+    const first = await get(id);
+    const second = await get(id, { page: 2 });
+
+    expect(first.body.comments).toMatchObject({
+      page: 1,
+      limit: 10,
+      total: 12,
+    });
+    expect(
+      (first.body.comments.items as { body: string }[]).map((c) => c.body),
+    ).toEqual(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10']);
+    expect(
+      (second.body.comments.items as { body: string }[]).map((c) => c.body),
+    ).toEqual(['c11', 'c12']);
+  });
+
+  it('rejects an invalid comment page size', async () => {
+    const res = await get(await insertPost({}), { limit: 101 });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('VALIDATION_FAILED');
   });
 
   it.each([

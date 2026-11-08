@@ -10,7 +10,7 @@ import {
   MAX_FAILED_LOGINS,
 } from '../../config/business.constants';
 import { User, UserDocument } from './schemas/user.schema';
-import { AccountStatus } from './users.enums';
+import { AccountStatus, ProviderType } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
@@ -40,6 +40,20 @@ export type AdminResetResult =
   | { outcome: 'RESET'; userId: Types.ObjectId; role: Role }
   | { outcome: 'NOT_FOUND' }
   | { outcome: 'FORBIDDEN_TARGET' };
+
+// ACC-16 (travelers) and ACC-15 (moderators): roles an admin may suspend and reactivate.
+// Admin accounts are excluded, which also stops an admin from suspending themselves.
+export const SUSPENDABLE_ROLES: Role[] = [
+  Role.TRAVELER,
+  Role.AIRLINE_MODERATOR,
+  Role.HOTEL_MODERATOR,
+];
+
+export type AccountStatusChangeResult =
+  | { outcome: 'CHANGED'; userId: Types.ObjectId; role: Role }
+  | { outcome: 'NOT_FOUND' }
+  | { outcome: 'FORBIDDEN_TARGET' }
+  | { outcome: 'INVALID_STATE' };
 
 export type FailedLoginResult =
   | { locked: true; lockedUntil: Date }
@@ -183,6 +197,29 @@ export class UsersService {
       .exec();
   }
 
+  async findAssignedProviderId(
+    userId: string,
+    providerType: ProviderType,
+  ): Promise<string | null> {
+    if (!isValidObjectId(userId)) return null;
+
+    const user = await this.userModel
+      .findById(userId)
+      .select({ moderatorAssignment: 1 })
+      .lean<{
+        moderatorAssignment?: {
+          providerType: ProviderType;
+          providerId: Types.ObjectId;
+        } | null;
+      }>()
+      .exec();
+
+    const assignment = user?.moderatorAssignment;
+    return assignment?.providerType === providerType
+      ? assignment.providerId.toString()
+      : null;
+  }
+
   // Used by the auth guard and token refresh on every authenticated request.
   findForAuth(id: string | Types.ObjectId): Promise<AuthUser | null> {
     if (!isValidObjectId(id)) return Promise.resolve(null);
@@ -246,6 +283,55 @@ export class UsersService {
     return result.matchedCount === 1
       ? { outcome: 'RESET', userId: target._id, role: target.role }
       : { outcome: 'NOT_FOUND' };
+  }
+
+  // ACC-16 / ACC-15: ACTIVE -> SUSPENDED. tokenVersion is incremented so every access
+  // token and session issued before the suspension stays invalid after a reactivation.
+  suspendAccount(id: string): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(id, AccountStatus.ACTIVE, {
+      $set: { status: AccountStatus.SUSPENDED },
+      $inc: { tokenVersion: 1 },
+    });
+  }
+
+  // ACC-16 / ACC-15: SUSPENDED -> ACTIVE. Never applies to DEACTIVATED (deleted) accounts.
+  reactivateAccount(id: string): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(id, AccountStatus.SUSPENDED, {
+      $set: { status: AccountStatus.ACTIVE },
+    });
+  }
+
+  // Reads the target first to tell the outcomes apart, then changes the status in one
+  // conditional update, so two admins acting at once produce a single change.
+  private async changeAccountStatus(
+    id: string,
+    from: AccountStatus,
+    update: { $set: { status: AccountStatus }; $inc?: { tokenVersion: 1 } },
+  ): Promise<AccountStatusChangeResult> {
+    if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
+    const target = await this.userModel
+      .findById(id)
+      .select({ role: 1, status: 1 })
+      .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
+      .exec();
+    if (!target || target.status === AccountStatus.DEACTIVATED) {
+      return { outcome: 'NOT_FOUND' };
+    }
+    if (!SUSPENDABLE_ROLES.includes(target.role)) {
+      return { outcome: 'FORBIDDEN_TARGET' };
+    }
+    if (target.status !== from) return { outcome: 'INVALID_STATE' };
+
+    const result = await this.userModel
+      .updateOne(
+        { _id: target._id, role: { $in: SUSPENDABLE_ROLES }, status: from },
+        update,
+      )
+      .exec();
+    // No match means another request changed the status in between.
+    return result.matchedCount === 1
+      ? { outcome: 'CHANGED', userId: target._id, role: target.role }
+      : { outcome: 'INVALID_STATE' };
   }
 
   // ACC-07a: the user replaces the temporary password. Conditional on the tokenVersion the

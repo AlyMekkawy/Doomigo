@@ -5,7 +5,8 @@ import { Types } from 'mongoose';
 
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
-import { BlogService } from './blog.service';
+import { BlogPostStatus } from './blog.enums';
+import { BlogService, buildSlug, resolvePublishedAt } from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost } from './schemas/blog-post.schema';
 import { Comment } from './schemas/comment.schema';
@@ -39,20 +40,57 @@ const chainOf = (result: unknown) => ({
   exec: jest.fn().mockResolvedValue(result),
 });
 
+const authorId = new Types.ObjectId().toHexString();
+
+const fakeDoc = (input: Record<string, unknown>) => ({
+  id: 'p1',
+  likeCount: 0,
+  commentCount: 0,
+  tags: [],
+  ...input,
+});
+
 describe('BlogService', () => {
   let service: BlogService;
-  let chain: ReturnType<typeof chainOf>;
-  const model = { find: jest.fn(), findOne: jest.fn(), countDocuments: jest.fn() };
-  const commentModel = { find: jest.fn() };
+  const userId = new Types.ObjectId().toString();
+  const chain = {
+    sort: jest.fn(),
+    skip: jest.fn(),
+    limit: jest.fn(),
+    select: jest.fn(),
+    lean: jest.fn(),
+    exec: jest.fn(),
+  };
+  const model = {
+    create: jest.fn(),
+    find: jest.fn(),
+    findOne: jest.fn(),
+    countDocuments: jest.fn(),
+  };
+  const commentModel = { find: jest.fn(), countDocuments: jest.fn() };
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
+  };
+
+  const arrange = (posts: unknown[], total: number) => {
+    for (const key of ['sort', 'skip', 'limit', 'select', 'lean'] as const) {
+      chain[key].mockReturnValue(chain);
+    }
+    chain.exec.mockResolvedValue(posts);
+    model.find.mockReturnValue(chain);
+    model.countDocuments.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(total),
+    });
   };
 
   beforeEach(async () => {
     jest.resetAllMocks();
     usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
     usersService.findDeactivatedUserIds.mockResolvedValue([]);
+    model.create.mockImplementation((input: Record<string, unknown>) =>
+      Promise.resolve(fakeDoc(input)),
+    );
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BlogService,
@@ -61,21 +99,165 @@ describe('BlogService', () => {
         { provide: UsersService, useValue: usersService },
       ],
     }).compile();
-
-    service = module.get<BlogService>(BlogService);
+    service = module.get(BlogService);
   });
 
-  describe('listPublished', () => {
-    const arrange = (posts: unknown[], total = posts.length) => {
-      chain = chainOf(posts);
-      model.find.mockReturnValue(chain);
+  describe('create (BLG-01)', () => {
+    it('defaults to a draft without publishedAt', async () => {
+      const view = await service.create(authorId, { title: 'Hi', body: 'B' });
+
+      expect(view.status).toBe(BlogPostStatus.DRAFT);
+      expect(view.publishedAt).toBeNull();
+      expect(view.authorUserId).toBe(authorId);
+    });
+
+    it('sets publishedAt when published', async () => {
+      const view = await service.create(authorId, {
+        title: 'Hi',
+        body: 'B',
+        status: BlogPostStatus.PUBLISHED,
+      });
+
+      expect(view.status).toBe(BlogPostStatus.PUBLISHED);
+      expect(view.publishedAt).toBeInstanceOf(Date);
+    });
+
+    it('retries on a slug collision', async () => {
+      model.create
+        .mockRejectedValueOnce({ code: 11000, keyPattern: { slug: 1 } })
+        .mockImplementation((input: Record<string, unknown>) =>
+          Promise.resolve(fakeDoc(input)),
+        );
+
+      await service.create(authorId, { title: 'Hi', body: 'B' });
+
+      expect(model.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after repeated slug collisions', async () => {
+      model.create.mockRejectedValue({ code: 11000, keyPattern: { slug: 1 } });
+
+      await expect(
+        service.create(authorId, { title: 'Hi', body: 'B' }),
+      ).rejects.toMatchObject({ code: 11000 });
+      expect(model.create).toHaveBeenCalledTimes(5);
+    });
+
+    it('rethrows other errors', async () => {
+      model.create.mockRejectedValue(new Error('boom'));
+
+      await expect(
+        service.create(authorId, { title: 'Hi', body: 'B' }),
+      ).rejects.toThrow('boom');
+    });
+
+    it('builds a url-safe slug', () => {
+      expect(buildSlug('Héllo, World!')).toMatch(/^hello-world-[0-9a-f]{8}$/);
+      expect(buildSlug('???')).toMatch(/^post-[0-9a-f]{8}$/);
+    });
+
+    it('keeps the first publish date and only sets it on publish', () => {
+      const first = new Date('2026-01-01');
+      const now = new Date('2026-02-01');
+
+      expect(resolvePublishedAt(null, BlogPostStatus.DRAFT, now)).toBeNull();
+      expect(resolvePublishedAt(null, BlogPostStatus.PUBLISHED, now)).toBe(now);
+      expect(resolvePublishedAt(first, BlogPostStatus.PUBLISHED, now)).toBe(
+        first,
+      );
+      expect(resolvePublishedAt(first, BlogPostStatus.DRAFT, now)).toBe(first);
+    });
+  });
+
+  describe('listMine (BLG-03)', () => {
+    it('filters by author only (drafts included), newest first, and paginates', async () => {
+      arrange([], 0);
+
+      await service.listMine(userId, { page: 3, limit: 5 });
+
+      const filter = model.find.mock.calls[0][0];
+      expect(filter.authorUserId.toString()).toBe(userId);
+      expect(filter.status).toBeUndefined();
+      expect(filter['moderation.isHidden']).toBeUndefined();
+      expect(chain.sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
+      expect(chain.skip).toHaveBeenCalledWith(10);
+      expect(chain.limit).toHaveBeenCalledWith(5);
+    });
+
+    it('maps drafts and published posts with counts', async () => {
+      const draftId = new Types.ObjectId();
+      const pubId = new Types.ObjectId();
+      const createdAt = new Date('2026-01-01');
+      const publishedAt = new Date('2026-01-02');
+      arrange(
+        [
+          {
+            _id: draftId,
+            slug: 'd',
+            title: 'Draft',
+            status: BlogPostStatus.DRAFT,
+            createdAt,
+            likeCount: 0,
+            commentCount: 0,
+          },
+          {
+            _id: pubId,
+            slug: 'p',
+            title: 'Pub',
+            status: BlogPostStatus.PUBLISHED,
+            publishedAt,
+            createdAt,
+            likeCount: 4,
+            commentCount: 2,
+          },
+        ],
+        2,
+      );
+
+      const result = await service.listMine(userId, { page: 1, limit: 20 });
+
+      expect(result).toEqual({
+        items: [
+          {
+            id: draftId.toString(),
+            slug: 'd',
+            title: 'Draft',
+            status: BlogPostStatus.DRAFT,
+            publishedAt: null,
+            createdAt,
+            likeCount: 0,
+            commentCount: 0,
+          },
+          {
+            id: pubId.toString(),
+            slug: 'p',
+            title: 'Pub',
+            status: BlogPostStatus.PUBLISHED,
+            publishedAt,
+            createdAt,
+            likeCount: 4,
+            commentCount: 2,
+          },
+        ],
+        page: 1,
+        limit: 20,
+        total: 2,
+      });
+    });
+  });
+
+  describe('listPublished (BLG-02)', () => {
+    let pubChain: ReturnType<typeof chainOf>;
+    const arrangePublished = (posts: unknown[], total = posts.length) => {
+      pubChain = chainOf(posts);
+      model.find.mockReturnValue(pubChain);
       model.countDocuments.mockReturnValue({
         exec: jest.fn().mockResolvedValue(total),
       });
     };
 
-    it('filters published, non-hidden posts newest first and uses the DTO limit', async () => {
-      arrange([]);
+    it('filters published, non-hidden posts newest first with the shared page size', async () => {
+      arrangePublished([]);
 
       const result = await service.listPublished(query());
 
@@ -84,14 +266,14 @@ describe('BlogService', () => {
         'moderation.isHidden': false,
         authorUserId: { $nin: [] },
       });
-      expect(chain.sort).toHaveBeenCalledWith({ publishedAt: -1, _id: -1 });
-      expect(chain.skip).toHaveBeenCalledWith(0);
-      expect(chain.limit).toHaveBeenCalledWith(10);
+      expect(pubChain.sort).toHaveBeenCalledWith({ publishedAt: -1, _id: -1 });
+      expect(pubChain.skip).toHaveBeenCalledWith(0);
+      expect(pubChain.limit).toHaveBeenCalledWith(10);
       expect(result).toEqual({ items: [], page: 1, limit: 10, total: 0 });
     });
 
-    it('leaves deactivated authors out of the query and the total', async () => {
-      arrange([]);
+    it('leaves deactivated authors out of the query and the total (ACC-12)', async () => {
+      arrangePublished([]);
       usersService.findDeactivatedUserIds.mockResolvedValue([authorGone]);
 
       await service.listPublished(query());
@@ -104,19 +286,19 @@ describe('BlogService', () => {
     });
 
     it('adds the tag filter and computes skip from page and limit', async () => {
-      arrange([], 0);
+      arrangePublished([], 0);
 
       await service.listPublished(query({ page: 3, limit: 5, tag: 'cairo' }));
 
       expect(model.find).toHaveBeenCalledWith(
         expect.objectContaining({ tags: 'cairo' }),
       );
-      expect(chain.skip).toHaveBeenCalledWith(10);
-      expect(chain.limit).toHaveBeenCalledWith(5);
+      expect(pubChain.skip).toHaveBeenCalledWith(10);
+      expect(pubChain.limit).toHaveBeenCalledWith(5);
     });
 
     it('maps author names and exposes no body', async () => {
-      arrange(
+      arrangePublished(
         [
           stored(authorA, { images: [{ url: 'https://x/a.jpg' }] }),
           stored(authorMissing),
@@ -124,12 +306,14 @@ describe('BlogService', () => {
         2,
       );
       usersService.findPublicAuthorsByIds.mockResolvedValue(
-        new Map([[authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }]]),
+        new Map([
+          [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
+        ]),
       );
 
       const { items } = await service.listPublished(query());
 
-      expect(items.map((i) => i.author.name)).toEqual(['Jane', 'Unknown user']);
+      expect(items.map((i) => i.author.name)).toEqual(['Jane', 'Deleted user']);
       expect(items[0].thumbnail).toBe('https://x/a.jpg');
       expect(items[1].thumbnail).toBeNull();
       expect(items[0]).not.toHaveProperty('body');
@@ -137,9 +321,14 @@ describe('BlogService', () => {
     });
   });
 
-  describe('getPublished', () => {
-    const post = () => stored(authorA, { body: 'the body', images: [{ url: 'https://x/a.jpg' }] });
+  describe('getPublished (BLG-02)', () => {
+    const post = () =>
+      stored(authorA, {
+        body: 'the body',
+        images: [{ url: 'https://x/a.jpg' }],
+      });
     const commenter = new Types.ObjectId();
+    const goneCommenter = new Types.ObjectId();
     const comment = (extra = {}) => ({
       _id: new Types.ObjectId(),
       authorUserId: commenter,
@@ -149,23 +338,39 @@ describe('BlogService', () => {
       ...extra,
     });
 
-    const arrange = (found: unknown, comments: unknown[] = []) => {
+    let commentChain: ReturnType<typeof chainOf>;
+    const arrangePage = (
+      found: unknown,
+      comments: unknown[] = [],
+      total = comments.length,
+    ) => {
       model.findOne.mockReturnValue(chainOf(found));
-      commentModel.find.mockReturnValue(chainOf(comments));
+      commentChain = chainOf(comments);
+      commentModel.find.mockReturnValue(commentChain);
+      commentModel.countDocuments.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(total),
+      });
       usersService.findPublicAuthorsByIds.mockResolvedValue(
         new Map([
           [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
           [commenter.toString(), { name: 'Sam', status: AccountStatus.ACTIVE }],
+          [
+            goneCommenter.toString(),
+            { name: 'Gone', status: AccountStatus.DEACTIVATED },
+          ],
         ]),
       );
     };
 
-    it('returns the post page with comments oldest first', async () => {
+    it('returns the post page with the first page of comments, oldest first', async () => {
       const found = post();
       const c = comment();
-      arrange(found, [c]);
+      arrangePage(found, [c]);
 
-      const result = await service.getPublished(found._id.toString());
+      const result = await service.getPublished(found._id.toString(), {
+        page: 1,
+        limit: 10,
+      });
 
       expect(model.findOne).toHaveBeenCalledWith({
         _id: found._id.toString(),
@@ -175,45 +380,99 @@ describe('BlogService', () => {
       expect(commentModel.find).toHaveBeenCalledWith({
         postId: found._id,
         'moderation.isHidden': false,
-        authorUserId: { $nin: [] },
       });
+      expect(commentChain.sort).toHaveBeenCalledWith({ createdAt: 1, _id: 1 });
       expect(result).toMatchObject({
         id: found._id.toString(),
         body: 'the body',
         author: { id: authorA.toString(), name: 'Jane' },
         images: [{ url: 'https://x/a.jpg' }],
-        comments: [
-          {
-            id: c._id.toString(),
-            author: { id: commenter.toString(), name: 'Sam' },
-            body: 'nice',
-            editedAt: null,
-          },
-        ],
+        comments: {
+          items: [
+            {
+              id: c._id.toString(),
+              author: { id: commenter.toString(), name: 'Sam' },
+              body: 'nice',
+              editedAt: null,
+            },
+          ],
+          page: 1,
+          limit: 10,
+          total: 1,
+        },
       });
     });
 
+    it('paginates comments (GEN-05)', async () => {
+      const found = post();
+      arrangePage(found, [comment()], 12);
+
+      const result = await service.getPublished(found._id.toString(), {
+        page: 2,
+        limit: 5,
+      });
+
+      expect(commentChain.skip).toHaveBeenCalledWith(5);
+      expect(commentChain.limit).toHaveBeenCalledWith(5);
+      expect(commentModel.countDocuments).toHaveBeenCalledWith({
+        postId: found._id,
+        'moderation.isHidden': false,
+      });
+      expect(result.comments).toMatchObject({ page: 2, limit: 5, total: 12 });
+    });
+
+    it('shows a deactivated or missing commenter as Deleted user with no id (ACC-12)', async () => {
+      const found = post();
+      arrangePage(found, [
+        comment({ authorUserId: goneCommenter }),
+        comment({ authorUserId: authorMissing }),
+      ]);
+
+      const result = await service.getPublished(found._id.toString(), {
+        page: 1,
+        limit: 10,
+      });
+
+      expect(result.comments.items.map((c) => c.author)).toEqual([
+        { id: null, name: 'Deleted user' },
+        { id: null, name: 'Deleted user' },
+      ]);
+    });
+
     it('throws NOT_FOUND for a malformed id without querying', async () => {
-      await expect(service.getPublished('nope')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        service.getPublished('nope', { page: 1, limit: 10 }),
+      ).rejects.toBeInstanceOf(NotFoundException);
       expect(model.findOne).not.toHaveBeenCalled();
     });
 
     it('throws NOT_FOUND for an unknown, draft or hidden post', async () => {
-      arrange(null);
+      arrangePage(null);
 
       await expect(
-        service.getPublished(new Types.ObjectId().toString()),
+        service.getPublished(new Types.ObjectId().toString(), {
+          page: 1,
+          limit: 10,
+        }),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('throws NOT_FOUND when the author is deactivated', async () => {
+    it('throws NOT_FOUND when the post author is deactivated (ACC-12)', async () => {
       const found = post();
-      arrange(found);
-      usersService.findDeactivatedUserIds.mockResolvedValue([authorA]);
+      arrangePage(found);
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [
+            authorA.toString(),
+            { name: 'Jane', status: AccountStatus.DEACTIVATED },
+          ],
+        ]),
+      );
 
       await expect(
-        service.getPublished(found._id.toString()),
+        service.getPublished(found._id.toString(), { page: 1, limit: 10 }),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.find).not.toHaveBeenCalled();
     });
   });
 });

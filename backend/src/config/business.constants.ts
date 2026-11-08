@@ -5,11 +5,11 @@ export const getBookingCurrency = (): string =>
   process.env.BOOKING_CURRENCY ?? DEFAULT_BOOKING_CURRENCY;
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
-export const MAX_IMAGES_PER_ENTITY = 10; // TODO(VERIFY-2)
+export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
-export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
+export const MAX_ITINERARY_DAYS = 60; // ITN-05 (VERIFY-11 resolved)
 export const MAX_ACTIVITIES_PER_DAY = 30;
-export const MAX_TAGS_PER_POST = 10;
+export const MAX_TAGS_PER_POST = 5;
 export const STATUS_HISTORY_MAX = 20;
 
 export const ADULT_MIN_AGE = 12; // TODO(VERIFY-20)
@@ -21,12 +21,12 @@ export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MAX_REVIEW_TEXT_LENGTH = 2000;
-export const MAX_ITINERARY_TITLE_LENGTH = 150;
+export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
-export const MAX_COMMENT_BODY_LENGTH = 2000;
+export const MAX_COMMENT_BODY_LENGTH = 500;
 
 // Min 8 characters with at least one letter and one digit (ACC-01).
 export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
@@ -51,12 +51,9 @@ export const TEMP_PASSWORD_LENGTH = 16;
 export const PASSWORD_CHANGE_TOKEN_TTL_MINUTES = 10;
 export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 
-// Pagination for every list endpoint (SCHEMA.md §10.4).
-export const DEFAULT_PAGE_LIMIT = 20;
+// Pagination for every list endpoint (SCHEMA.md §10.4). GEN-05: page size 10.
+export const DEFAULT_PAGE_LIMIT = 10;
 export const MAX_PAGE_LIMIT = 100;
-
-// BLG-02 / GEN-05: the public post list never returns more than 10 posts per page.
-export const BLOG_PAGE_LIMIT = 10;
 
 // ACC-14: longest accepted search term for the admin account list.
 export const MAX_ACCOUNT_SEARCH_LENGTH = 100;

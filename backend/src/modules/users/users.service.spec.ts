@@ -3,7 +3,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
-import { AccountStatus } from './users.enums';
+import { AccountStatus, ProviderType } from './users.enums';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { User } from './schemas/user.schema';
@@ -406,6 +406,168 @@ describe('UsersService', () => {
     it('skips the query when there is no valid id', async () => {
       await expect(service.findSummariesByIds([])).resolves.toEqual(new Map());
       expect(userModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findAssignedProviderId', () => {
+    const userId = new Types.ObjectId().toString();
+    const providerId = new Types.ObjectId();
+
+    it('returns the provider id when the assignment matches the type', async () => {
+      userModel.findById.mockReturnValue(
+        query({ moderatorAssignment: { providerType: ProviderType.HOTEL, providerId } }),
+      );
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBe(providerId.toString());
+    });
+
+    it('returns null when the assignment is for another provider type', async () => {
+      userModel.findById.mockReturnValue(
+        query({ moderatorAssignment: { providerType: ProviderType.AIRLINE, providerId } }),
+      );
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBeNull();
+    });
+
+    it.each([
+      ['no assignment', { moderatorAssignment: null }],
+      ['no user', null],
+    ])('returns null with %s', async (_label, user) => {
+      userModel.findById.mockReturnValue(query(user));
+
+      await expect(
+        service.findAssignedProviderId(userId, ProviderType.HOTEL),
+      ).resolves.toBeNull();
+    });
+
+    it('returns null for a malformed user id without querying', async () => {
+      await expect(
+        service.findAssignedProviderId('bad', ProviderType.HOTEL),
+      ).resolves.toBeNull();
+      expect(userModel.findById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('suspendAccount / reactivateAccount (ACC-16, ACC-15)', () => {
+    const id = new Types.ObjectId();
+    const suspendable = [
+      Role.TRAVELER,
+      Role.AIRLINE_MODERATOR,
+      Role.HOTEL_MODERATOR,
+    ];
+
+    it.each(suspendable)(
+      'suspends an active %s and increments tokenVersion',
+      async (role) => {
+        userModel.findById.mockReturnValue(
+          query({ _id: id, role, status: AccountStatus.ACTIVE }),
+        );
+        userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+        await expect(service.suspendAccount(id.toString())).resolves.toEqual({
+          outcome: 'CHANGED',
+          userId: id,
+          role,
+        });
+        expect(userModel.updateOne).toHaveBeenCalledWith(
+          { _id: id, role: { $in: suspendable }, status: AccountStatus.ACTIVE },
+          {
+            $set: { status: AccountStatus.SUSPENDED },
+            $inc: { tokenVersion: 1 },
+          },
+        );
+      },
+    );
+
+    it('reactivates a suspended account without touching tokenVersion', async () => {
+      userModel.findById.mockReturnValue(
+        query({
+          _id: id,
+          role: Role.TRAVELER,
+          status: AccountStatus.SUSPENDED,
+        }),
+      );
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.reactivateAccount(id.toString())).resolves.toEqual({
+        outcome: 'CHANGED',
+        userId: id,
+        role: Role.TRAVELER,
+      });
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: id,
+          role: { $in: suspendable },
+          status: AccountStatus.SUSPENDED,
+        },
+        { $set: { status: AccountStatus.ACTIVE } },
+      );
+    });
+
+    it.each([
+      ['suspend', 'suspendAccount', AccountStatus.SUSPENDED],
+      ['reactivate', 'reactivateAccount', AccountStatus.ACTIVE],
+    ] as const)(
+      'reports INVALID_STATE when asked to %s an account already in that state',
+      async (_l, method, status) => {
+        userModel.findById.mockReturnValue(
+          query({ _id: id, role: Role.TRAVELER, status }),
+        );
+
+        await expect(service[method](id.toString())).resolves.toEqual({
+          outcome: 'INVALID_STATE',
+        });
+        expect(userModel.updateOne).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['suspendAccount', 'reactivateAccount'] as const)(
+      '%s never changes an admin',
+      async (method) => {
+        userModel.findById.mockReturnValue(
+          query({ _id: id, role: Role.ADMIN, status: AccountStatus.ACTIVE }),
+        );
+
+        await expect(service[method](id.toString())).resolves.toEqual({
+          outcome: 'FORBIDDEN_TARGET',
+        });
+        expect(userModel.updateOne).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['malformed', 'nope', undefined],
+      ['unknown', new Types.ObjectId().toString(), null],
+      [
+        'deactivated',
+        new Types.ObjectId().toString(),
+        { role: Role.TRAVELER, status: AccountStatus.DEACTIVATED },
+      ],
+    ])('reports NOT_FOUND for a %s id', async (_l, targetId, found) => {
+      if (found !== undefined) userModel.findById.mockReturnValue(query(found));
+
+      await expect(service.suspendAccount(targetId)).resolves.toEqual({
+        outcome: 'NOT_FOUND',
+      });
+      await expect(service.reactivateAccount(targetId)).resolves.toEqual({
+        outcome: 'NOT_FOUND',
+      });
+      expect(userModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('reports INVALID_STATE when a concurrent request changed the status first', async () => {
+      userModel.findById.mockReturnValue(
+        query({ _id: id, role: Role.TRAVELER, status: AccountStatus.ACTIVE }),
+      );
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+
+      await expect(service.suspendAccount(id.toString())).resolves.toEqual({
+        outcome: 'INVALID_STATE',
+      });
     });
   });
 });

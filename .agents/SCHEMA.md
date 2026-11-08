@@ -36,11 +36,11 @@
 | `_id` | ObjectId | ✓ | |
 | `url` | string | ✓ | public URL |
 | `storageKey` | string | ✓ | key used by `StorageService` to delete the file |
-| `mimeType` | enum `image/jpeg \| image/png \| image/webp` | ✓ | |
-| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (default 5 MB) **[VERIFY-2]** |
+| `mimeType` | enum `image/jpeg \| image/png` | ✓ | |
+| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08).
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -88,10 +88,10 @@ Refund rule:
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
-| `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
+| `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
-| `MAX_IMAGES_PER_ENTITY` | 10 | [VERIFY-2] |
-| `MAX_TAGS_PER_POST` | 10 | |
+| `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
+| `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
@@ -532,6 +532,8 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `isActive` | boolean | ✓ | true | |
 
 A hotel with no `cancellationPolicy` is not bookable.
+
+`POST /hotels` (HTL-01), admin only, and `PATCH /hotels/:id` (HTL-01), by the assigned hotel moderator only. `PATCH` edits `name`, `address`, `cityId`, `description`, `starRating` and `amenities`, adds `photos` and removes `removePhotoIds`. A new city also sets `timeZone` from the city, or from an optional `timeZone` sent with it. Photos go through the shared GEN-08 pipeline (JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY` per hotel). Removed photos have their stored files deleted after the update. If the hotel's photos changed during the request, return 409 `HOTEL_PHOTOS_CHANGED` and apply nothing.
 Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
 
 ### 6.2 `rooms` — `Room` (individually bookable)
@@ -729,14 +731,14 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `ownerUserId` | ObjectId(User) | ✓ | | |
-| `title` | string | ✓ | | max 150 |
+| `title` | string | ✓ | | max 100 (ITN-01) |
 | `description` | string | | | max 5000 |
 | `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
 | `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
 | `visibility` | enum `PRIVATE \| PUBLIC` | ✓ | `PRIVATE` | |
 | `publishedAt` | Date \| null | | null | set when it first becomes PUBLIC |
 | `displayCurrency` | string | ✓ | `BOOKING_CURRENCY` | |
-| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS`; **array position is the order** |
+| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
 
@@ -799,7 +801,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `body` | string | ✓ | | max 50 000 |
 | `status` | enum `DRAFT \| PUBLISHED` | ✓ | `DRAFT` | |
 | `publishedAt` | Date \| null | | null | set on the first publish |
-| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST`, each ≤ 30 chars |
+| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST` (5), each ≤ 30 chars |
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
@@ -817,7 +819,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - `{ title: 'text', body: 'text', tags: 'text' }`
 
 ### 9.2 `comments` — `Comment`
-`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 2000) · `moderation` (✓) · `editedAt` (Date \| null)
+`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 500) · `moderation` (✓) · `editedAt` (Date \| null)
 Only the author may edit their comment. The author or an admin may delete it.
 Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 
@@ -846,7 +848,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 ### 10.2 Deletion policy
 | Entity | Policy |
 |---|---|
-| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay stored but are hidden from public reads (post list, post page, comments) while the author is deactivated **[VERIFY-13]** |
+| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts stay stored but are hidden from public reads (post list, post page) while the author is deactivated; their comments and reviews stay visible with the author shown as "Deleted user" and no id (ACC-12) **[VERIFY-13]** |
 | Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
 | Room | soft delete (§6.2) |
 | Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
@@ -856,10 +858,10 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
-- Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).
+- Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
 - Responses use `{ items, page, limit, total }`.
 - Sorting is restricted to an allowlist per endpoint.
 
@@ -869,7 +871,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits                                                      |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |
@@ -878,7 +880,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | 8   | Password rules                                                                   |
 | 9   | Maximum passengers per booking                                                   |
 | 10  | Whether infants occupy seats                                                     |
-| 11  | Maximum itinerary days                                                           |
+| 11  | Maximum itinerary days — **resolved**: 60 (ITN-05)                               |
 | 12  | Profile fields (ACC-09)                                                          |
 | 13  | Whether a deactivated email can be reused; content display after deactivation    |
 | 14  | Reportable content types and reasons                                             |

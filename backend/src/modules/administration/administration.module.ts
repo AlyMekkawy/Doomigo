@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { AdminAccountsController } from './admin-accounts.controller';
 import { AdminBookingsController } from './admin-bookings.controller';
 import { AdministrationController } from './administration.controller';
@@ -21,6 +22,8 @@ import {
     FlightBookingsModule,
     HotelBookingsModule,
     HotelsModule,
+    // GEN-01: account suspension / reactivation notifications (ACC-16, ACC-15).
+    NotificationsModule,
     MongooseModule.forFeature([
       { name: ContentReport.name, schema: ContentReportSchema },
       { name: AuditLog.name, schema: AuditLogSchema },
