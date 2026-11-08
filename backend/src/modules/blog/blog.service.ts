@@ -1,16 +1,24 @@
 import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
-import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+import {
+  Connection,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import type {
   Paginated,
   PaginationQueryDto,
 } from '../../common/dto/pagination-query.dto';
+import { withTransaction } from '../../common/database/with-transaction';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
+import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost, BlogPostDocument } from './schemas/blog-post.schema';
@@ -157,6 +165,7 @@ export class BlogService {
     @InjectModel(Comment.name)
     private readonly commentModel: Model<CommentDocument>,
     private readonly usersService: UsersService,
+    @InjectConnection() private readonly connection: Connection,
   ) {}
 
   // BLG-01: the author always comes from the authenticated user.
@@ -390,6 +399,70 @@ export class BlogService {
         total: commentTotal,
       },
     };
+  }
+
+  // BLG-05: a registered user comments on a post that is publicly visible (published, not
+  // hidden, author not deactivated per ACC-12). The comment insert and the commentCount
+  // $inc share one transaction (SCHEMA §10.1); a 404 thrown inside rolls the $inc back.
+  async addComment(
+    postId: string,
+    userId: string,
+    dto: CreateCommentDto,
+  ): Promise<PostCommentItem> {
+    if (!isValidObjectId(postId)) throw postNotFound();
+
+    return withTransaction(this.connection, async (session) => {
+      const visible = {
+        _id: postId,
+        status: BlogPostStatus.PUBLISHED,
+        'moderation.isHidden': false,
+      };
+      const post = await this.postModel
+        .findOne(visible, { authorUserId: 1 }, { session })
+        .lean<{ _id: Types.ObjectId; authorUserId: Types.ObjectId }>()
+        .exec();
+      if (!post) throw postNotFound();
+
+      const postAuthorId = post.authorUserId.toString();
+      const users = await this.usersService.findPublicAuthorsByIds([
+        postAuthorId,
+        userId,
+      ]);
+      const postAuthor = users.get(postAuthorId);
+      if (!postAuthor || postAuthor.status === AccountStatus.DEACTIVATED) {
+        throw postNotFound();
+      }
+
+      const [comment] = await this.commentModel.create(
+        [
+          {
+            postId: post._id,
+            authorUserId: new Types.ObjectId(userId),
+            body: dto.body,
+          },
+        ],
+        { session },
+      );
+
+      // Last write of the transaction: the post document is locked for the shortest time,
+      // which keeps write conflicts between concurrent commenters rare. The filter is
+      // repeated so a post unpublished or hidden meanwhile aborts the whole transaction.
+      const counted = await this.postModel
+        .updateOne(visible, { $inc: { commentCount: 1 } }, { session })
+        .exec();
+      if (counted.matchedCount === 0) throw postNotFound();
+
+      return {
+        id: comment.id as string,
+        author: {
+          id: userId,
+          name: users.get(userId)?.name ?? DELETED_USER_NAME,
+        },
+        body: comment.body,
+        createdAt: (comment as unknown as { createdAt: Date }).createdAt,
+        editedAt: comment.editedAt ?? null,
+      };
+    });
   }
 
   private toView(post: BlogPostDocument): BlogPostView {

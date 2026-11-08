@@ -25,6 +25,7 @@ import type { Paginated } from '../../common/dto/pagination-query.dto';
 import {
   ACCESS_COOKIE_NAME,
   MAX_BLOG_BODY_LENGTH,
+  MAX_COMMENT_BODY_LENGTH,
   MAX_BLOG_TITLE_LENGTH,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_POST,
@@ -35,10 +36,12 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
   BlogPostView,
   MyPostListItem,
+  PostCommentItem,
   PostDetail,
   PostListItem,
 } from './blog.service';
 import { BlogService } from './blog.service';
+import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 
@@ -135,5 +138,33 @@ export class BlogController {
     @Query() query: PaginationQueryDto,
   ): Promise<PostDetail> {
     return this.blogService.getPublished(id, query);
+  }
+
+  // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.
+  @Post(':id/comments')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Comment on a published post (BLG-05)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns { id, author: { id, name }, body, createdAt, editedAt: null }. The body is stored trimmed and the post commentCount goes up by one in the same transaction.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: body missing, not a string, empty or whitespace only, over ${MAX_COMMENT_BODY_LENGTH} characters, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  addComment(
+    @Param('id') id: string,
+    @Body() dto: CreateCommentDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<PostCommentItem> {
+    return this.blogService.addComment(id, current.id, dto);
   }
 }

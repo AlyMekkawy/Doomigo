@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
+import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 
@@ -14,6 +15,7 @@ describe('BlogController', () => {
     listMine: jest.fn(),
     listPublished: jest.fn(),
     getPublished: jest.fn(),
+    addComment: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -69,5 +71,15 @@ describe('BlogController', () => {
 
     expect(blogService.listMine).toHaveBeenCalledWith('u1', query);
     expect(result).toBe(page);
+  });
+
+  it('adds a comment as the authenticated user (BLG-05)', async () => {
+    const dto = { body: 'Nice' } as CreateCommentDto;
+    const user = { id: 'u1' } as AuthenticatedUser;
+    const comment = { id: 'c1', body: 'Nice' };
+    blogService.addComment.mockResolvedValue(comment);
+
+    await expect(controller.addComment('p1', dto, user)).resolves.toBe(comment);
+    expect(blogService.addComment).toHaveBeenCalledWith('p1', 'u1', dto);
   });
 });

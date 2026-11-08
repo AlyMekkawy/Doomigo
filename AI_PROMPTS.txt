@@ -213,3 +213,13 @@ Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by
 
 How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05 (depends on BLG-01)
+
+Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
+
+How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
+================================================
