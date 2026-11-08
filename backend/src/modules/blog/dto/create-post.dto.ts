@@ -1,25 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, Type } from 'class-transformer';
+import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
-  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
-  Max,
   MaxLength,
-  Min,
-  ValidateNested,
 } from 'class-validator';
 
-import { ImageMimeType } from '../../../common/schemas/image.schema';
 import {
   MAX_BLOG_BODY_LENGTH,
   MAX_BLOG_TITLE_LENGTH,
-  MAX_IMAGE_BYTES,
-  MAX_IMAGES_PER_ENTITY,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_POST,
 } from '../../../config/business.constants';
@@ -34,31 +27,6 @@ const trimEach = ({ value }: { value: unknown }) =>
         typeof item === 'string' ? item.trim() : item,
       )
     : value;
-
-// BLG-01: metadata of an already-uploaded image (no upload handling here).
-export class CreatePostImageDto {
-  @ApiProperty({ example: 'https://cdn.example.com/posts/a.jpg' })
-  @IsString()
-  @IsNotEmpty()
-  url: string;
-
-  @ApiProperty({ example: 'posts/a.jpg' })
-  @IsString()
-  @IsNotEmpty()
-  storageKey: string;
-
-  @ApiProperty({ enum: ImageMimeType })
-  @IsEnum(ImageMimeType, { message: 'Image type must be jpeg, png or webp' })
-  mimeType: ImageMimeType;
-
-  @ApiProperty({ example: 120000, maximum: MAX_IMAGE_BYTES })
-  @IsInt()
-  @Min(1)
-  @Max(MAX_IMAGE_BYTES, {
-    message: `Image size must be at most ${MAX_IMAGE_BYTES} bytes`,
-  })
-  sizeBytes: number;
-}
 
 // BLG-01: create a blog post as a draft or published.
 export class CreatePostDto {
@@ -94,19 +62,6 @@ export class CreatePostDto {
     message: `Each tag must be at most ${MAX_TAG_LENGTH} characters`,
   })
   tags?: string[];
-
-  @ApiPropertyOptional({
-    type: [CreatePostImageDto],
-    maxItems: MAX_IMAGES_PER_ENTITY,
-  })
-  @IsOptional()
-  @IsArray({ message: 'Images must be an array' })
-  @ArrayMaxSize(MAX_IMAGES_PER_ENTITY, {
-    message: `A post can have at most ${MAX_IMAGES_PER_ENTITY} images`,
-  })
-  @ValidateNested({ each: true })
-  @Type(() => CreatePostImageDto)
-  images?: CreatePostImageDto[];
 
   @ApiPropertyOptional({ enum: BlogPostStatus, default: BlogPostStatus.DRAFT })
   @IsOptional()

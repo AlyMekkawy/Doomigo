@@ -13,7 +13,6 @@ const fakeDoc = (input: Record<string, unknown>) => ({
   likeCount: 0,
   commentCount: 0,
   tags: [],
-  images: [],
   ...input,
 });
 

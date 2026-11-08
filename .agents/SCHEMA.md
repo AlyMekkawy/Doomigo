@@ -91,7 +91,7 @@ Refund rule:
 | `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
 | `MAX_IMAGES_PER_ENTITY` | 10 | [VERIFY-2] |
-| `MAX_TAGS_PER_POST` | 10 | |
+| `MAX_TAGS_PER_POST` | 5 | each tag ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
@@ -799,7 +799,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `body` | string | ✓ | | max 50 000 |
 | `status` | enum `DRAFT \| PUBLISHED` | ✓ | `DRAFT` | |
 | `publishedAt` | Date \| null | | null | set on the first publish |
-| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST`, each ≤ 30 chars |
+| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST` (5), each ≤ 30 chars |
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
@@ -817,7 +817,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - `{ title: 'text', body: 'text', tags: 'text' }`
 
 ### 9.2 `comments` — `Comment`
-`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 2000) · `moderation` (✓) · `editedAt` (Date \| null)
+`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 500) · `moderation` (✓) · `editedAt` (Date \| null)
 Only the author may edit their comment. The author or an admin may delete it.
 Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 

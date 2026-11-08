@@ -9,7 +9,7 @@ export const MAX_IMAGES_PER_ENTITY = 10; // TODO(VERIFY-2)
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
 export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
 export const MAX_ACTIVITIES_PER_DAY = 30;
-export const MAX_TAGS_PER_POST = 10;
+export const MAX_TAGS_PER_POST = 5;
 export const STATUS_HISTORY_MAX = 20;
 
 export const ADULT_MIN_AGE = 12; // TODO(VERIFY-20)
@@ -26,7 +26,7 @@ export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
-export const MAX_COMMENT_BODY_LENGTH = 2000;
+export const MAX_COMMENT_BODY_LENGTH = 500;
 
 // Min 8 characters with at least one letter and one digit (ACC-01).
 export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;

@@ -55,19 +55,14 @@ describe('POST /api/posts (e2e)', () => {
     ['missing body', { title: 'T' }, 'body'],
     [
       'too many tags',
-      { title: 'T', body: 'B', tags: Array.from({ length: 11 }, (_, i) => `t${i}`) },
+      { title: 'T', body: 'B', tags: Array.from({ length: 6 }, (_, i) => `t${i}`) },
       'tags',
     ],
+    ['tag over 30 chars', { title: 'T', body: 'B', tags: ['a'.repeat(31)] }, 'tags'],
     [
-      'bad image type',
-      {
-        title: 'T',
-        body: 'B',
-        images: [
-          { url: 'u', storageKey: 'k', mimeType: 'image/gif', sizeBytes: 10 },
-        ],
-      },
-      'images.0.mimeType',
+      'images (not supported until BLG-10)',
+      { title: 'T', body: 'B', images: [] },
+      'images',
     ],
     ['bad status', { title: 'T', body: 'B', status: 'ARCHIVED' }, 'status'],
     [
@@ -98,15 +93,12 @@ describe('POST /api/posts (e2e)', () => {
       title: 'Pyramids guide',
       body: 'Visit early',
       status: 'PUBLISHED',
-      images: [
-        { url: 'https://x/a.jpg', storageKey: 'a', mimeType: 'image/jpeg', sizeBytes: 100 },
-      ],
     });
 
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('PUBLISHED');
     expect(res.body.publishedAt).not.toBeNull();
-    expect(res.body.images).toHaveLength(1);
+    expect(res.body.images).toBeUndefined();
 
     const found = await connection
       .collection('blog_posts')

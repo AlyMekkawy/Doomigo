@@ -18,14 +18,6 @@ export interface BlogPostView {
   status: BlogPostStatus;
   publishedAt: Date | null;
   tags: string[];
-  images: {
-    id: string;
-    url: string;
-    storageKey: string;
-    mimeType: string;
-    sizeBytes: number;
-    uploadedAt: Date;
-  }[];
   likeCount: number;
   commentCount: number;
   createdAt?: Date;
@@ -81,13 +73,6 @@ export class BlogService {
           status,
           publishedAt: resolvePublishedAt(null, status, now),
           tags: dto.tags ?? [],
-          images: (dto.images ?? []).map((image) => ({
-            url: image.url,
-            storageKey: image.storageKey,
-            mimeType: image.mimeType,
-            sizeBytes: image.sizeBytes,
-            uploadedAt: now,
-          })),
         });
         return this.toView(post);
       } catch (error) {
@@ -113,14 +98,6 @@ export class BlogService {
       status: post.status,
       publishedAt: post.publishedAt,
       tags: post.tags,
-      images: post.images.map((image) => ({
-        id: image._id.toString(),
-        url: image.url,
-        storageKey: image.storageKey,
-        mimeType: image.mimeType,
-        sizeBytes: image.sizeBytes,
-        uploadedAt: image.uploadedAt,
-      })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
       createdAt: (post as unknown as { createdAt?: Date }).createdAt,
