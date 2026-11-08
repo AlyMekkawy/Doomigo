@@ -55,5 +55,8 @@ export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 export const DEFAULT_PAGE_LIMIT = 20;
 export const MAX_PAGE_LIMIT = 100;
 
+// BLG-02 / GEN-05: the public post list never returns more than 10 posts per page.
+export const BLOG_PAGE_LIMIT = 10;
+
 // ACC-14: longest accepted search term for the admin account list.
 export const MAX_ACCOUNT_SEARCH_LENGTH = 100;

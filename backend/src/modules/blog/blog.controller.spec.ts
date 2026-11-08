@@ -6,7 +6,7 @@ import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 
 describe('BlogController', () => {
   let controller: BlogController;
-  const blogService = { listPublished: jest.fn() };
+  const blogService = { listPublished: jest.fn(), getPublished: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -25,5 +25,13 @@ describe('BlogController', () => {
 
     await expect(controller.list(query)).resolves.toBe(result);
     expect(blogService.listPublished).toHaveBeenCalledWith(query);
+  });
+
+  it('delegates the post page to the service', async () => {
+    const result = { id: 'abc', comments: [] };
+    blogService.getPublished.mockResolvedValue(result);
+
+    await expect(controller.getOne('abc')).resolves.toBe(result);
+    expect(blogService.getPublished).toHaveBeenCalledWith('abc');
   });
 });

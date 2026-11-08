@@ -99,3 +99,13 @@ Prompt: Implement GET /api/posts. Requirements: a guest or registered user can b
 
 How the output was used: Generated GET /api/posts (BlogController.list, ListPostsQueryDto, BlogService.listPublished, UsersService.findPublicAuthorsByIds) and the unit and black-box e2e tests; reviewed before submission.
 ================================================
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02, ACC-12, GEN-05
+
+Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by deactivated authors are hidden, not renamed, and left out of the query and total; remove the limit fallback of 20 and let the DTO set the limit (max 10 per page); the post page shows title, author, date, body, tags, images, like count and comments.
+
+How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
+================================================

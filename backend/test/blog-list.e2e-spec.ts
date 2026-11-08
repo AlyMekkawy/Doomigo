@@ -85,12 +85,12 @@ describe('GET /api/posts (e2e)', () => {
     await testApp?.close();
   });
 
-  it('lets a guest list published posts newest first, without drafts or hidden posts', async () => {
+  it('lets a guest list published posts newest first, without drafts, hidden or deactivated-author posts', async () => {
     const res = await list();
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ page: 1, limit: 20, total: 4 });
-    expect(titles(res)).toEqual(['By deactivated', 'Newest', 'Middle', 'Oldest']);
+    expect(res.body).toMatchObject({ page: 1, limit: 10, total: 3 });
+    expect(titles(res)).toEqual(['Newest', 'Middle', 'Oldest']);
   });
 
   it('returns the list fields only, with a thumbnail and the author name', async () => {
@@ -122,22 +122,24 @@ describe('GET /api/posts (e2e)', () => {
   });
 
   it('paginates', async () => {
-    const first = await list({ limit: 3 });
-    const second = await list({ limit: 3, page: 2 });
+    const first = await list({ limit: 2 });
+    const second = await list({ limit: 2, page: 2 });
 
-    expect(first.body).toMatchObject({ page: 1, limit: 3, total: 4 });
-    expect(titles(first)).toEqual(['By deactivated', 'Newest', 'Middle']);
+    expect(first.body).toMatchObject({ page: 1, limit: 2, total: 3 });
+    expect(titles(first)).toEqual(['Newest', 'Middle']);
     expect(titles(second)).toEqual(['Oldest']);
   });
 
-  it('shows "Deactivated user" for a deactivated author', async () => {
-    const res = await list({ limit: 1 });
+  it('hides posts by a deactivated author instead of renaming them', async () => {
+    const res = await list();
 
-    expect(res.body.items[0].author.name).toBe('Deactivated user');
+    expect(titles(res)).not.toContain('By deactivated');
+    expect(JSON.stringify(res.body)).not.toContain('Deactivated user');
+    expect(JSON.stringify(res.body)).not.toContain('Gone User');
   });
 
   it.each([
-    ['limit above 100', { limit: 101 }, 'limit'],
+    ['limit above 10', { limit: 11 }, 'limit'],
     ['page 0', { page: 0 }, 'page'],
     ['unknown param', { sort: 'x' }, 'sort'],
   ])('returns 400 for %s', async (_name, query, field) => {

@@ -846,7 +846,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 ### 10.2 Deletion policy
 | Entity | Policy |
 |---|---|
-| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay with the author displayed as "Deactivated user" **[VERIFY-13]** |
+| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay stored but are hidden from public reads (post list, post page, comments) while the author is deactivated **[VERIFY-13]** |
 | Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
 | Room | soft delete (§6.2) |
 | Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
