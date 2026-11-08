@@ -6,6 +6,7 @@ import type {
   Paginated,
   PaginationQueryDto,
 } from '../../common/dto/pagination-query.dto';
+import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { BlogPostStatus } from './blog.enums';
 import { BlogPost, BlogPostDocument } from './schemas/blog-post.schema';
 
@@ -45,7 +46,7 @@ export class BlogService {
     query: PaginationQueryDto,
   ): Promise<Paginated<MyPostListItem>> {
     const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
     const filter = { authorUserId: new Types.ObjectId(userId) };
 
     const [posts, total] = await Promise.all([

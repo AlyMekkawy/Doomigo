@@ -110,7 +110,7 @@ describe('GET /api/posts/mine (e2e)', () => {
 
     expect(res.status).toBe(200);
     expect(titles(res)).toEqual(['Hidden', 'Draft', 'Old published']);
-    expect(res.body).toMatchObject({ page: 1, limit: 20, total: 3 });
+    expect(res.body).toMatchObject({ page: 1, limit: 10, total: 3 });
     const draft = res.body.items[1];
     expect(draft).toMatchObject({
       status: 'DRAFT',
