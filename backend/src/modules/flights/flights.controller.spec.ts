@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -6,27 +7,26 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
-import { Role } from '../../common/enums/shared.enums';
+import { CabinClass, Role } from '../../common/enums/shared.enums';
 import { AuthenticatedUser, JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { CreateAirlineDto } from './dto/create-airline.dto';
-import { UpdateAirlineDto } from './dto/update-airline.dto';
+import { CreateCabinDto } from './dto/create-cabin.dto';
+import { CreateFlightDto } from './dto/create-flight.dto';
+import { UpdateCabinDto } from './dto/update-cabin.dto';
+import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightsController } from './flights.controller';
+import { FlightStatus } from './flights.enums';
 import { FlightsService } from './flights.service';
 
-describe('FlightsController (FLT-01)', () => {
+describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
   let controller: FlightsController;
 
   const mockService = {
-    createAirline: jest.fn(),
-    findAirlineById: jest.fn(),
-    updateAirline: jest.fn(),
-  };
-
-  const adminUser: AuthenticatedUser = {
-    id: new Types.ObjectId().toString(),
-    role: Role.ADMIN,
-    sessionId: new Types.ObjectId().toString(),
+    createFlight: jest.fn(),
+    findFlightById: jest.fn(),
+    addCabin: jest.fn(),
+    updateCabin: jest.fn(),
+    updateFlight: jest.fn(),
   };
 
   const moderatorUser: AuthenticatedUser = {
@@ -35,13 +35,22 @@ describe('FlightsController (FLT-01)', () => {
     sessionId: new Types.ObjectId().toString(),
   };
 
-  const mockAirline = {
+  const mockFlight = {
     _id: new Types.ObjectId(),
-    name: 'EgyptAir',
-    code: 'MS',
-    description: 'Flag carrier',
-    logo: null,
-    isActive: true,
+    airlineId: new Types.ObjectId(),
+    flightNumber: 'MS777',
+    originAirportId: 'CAI',
+    destinationAirportId: 'LHR',
+    departureLocal: '2026-11-20T10:00',
+    arrivalLocal: '2026-11-20T14:30',
+    departureLocalDate: '2026-11-20',
+    departureUtc: new Date('2026-11-20T08:00:00Z'),
+    arrivalUtc: new Date('2026-11-20T14:30:00Z'),
+    status: FlightStatus.SCHEDULED,
+    cabins: [],
+    lastScheduleChangeAt: null,
+    cancelledAt: null,
+    cancellationReason: null,
   };
 
   beforeEach(async () => {
@@ -65,60 +74,62 @@ describe('FlightsController (FLT-01)', () => {
     controller = module.get<FlightsController>(FlightsController);
   });
 
-  describe('POST /api/airlines (create)', () => {
-    const dto: CreateAirlineDto = {
-      name: 'EgyptAir',
-      code: 'ms',
+  describe('POST /api/flights (create)', () => {
+    const dto: CreateFlightDto = {
+      flightNumber: 'MS777',
+      originAirportId: 'CAI',
+      destinationAirportId: 'LHR',
+      departureLocal: '2026-11-20T10:00',
+      arrivalLocal: '2026-11-20T14:30',
     };
 
-    it('delegates to flightsService.createAirline and returns the created airline', async () => {
-      mockService.createAirline.mockResolvedValue(mockAirline);
+    it('delegates to flightsService.createFlight and returns created flight', async () => {
+      mockService.createFlight.mockResolvedValue(mockFlight);
 
-      const result = await controller.create(dto, undefined, adminUser);
+      const result = await controller.create(dto, moderatorUser);
 
-      expect(mockService.createAirline).toHaveBeenCalledWith(
+      expect(mockService.createFlight).toHaveBeenCalledWith(
         dto,
-        undefined,
-        Role.ADMIN,
+        moderatorUser.id,
+        Role.AIRLINE_MODERATOR,
       );
-      expect(result).toEqual(mockAirline);
+      expect(result).toEqual(mockFlight);
     });
 
-    it('propagates ForbiddenException if caller is not an admin', async () => {
-      mockService.createAirline.mockRejectedValue(new ForbiddenException());
+    it('propagates BadRequestException if flight times or airports are invalid', async () => {
+      mockService.createFlight.mockRejectedValue(
+        new BadRequestException('Departure time must be in the future'),
+      );
 
-      const travelerUser: AuthenticatedUser = {
-        ...adminUser,
-        role: Role.TRAVELER,
-      };
-
-      await expect(
-        controller.create(dto, undefined, travelerUser),
-      ).rejects.toThrow(ForbiddenException);
+      await expect(controller.create(dto, moderatorUser)).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
-    it('propagates ConflictException on duplicate code', async () => {
-      mockService.createAirline.mockRejectedValue(new ConflictException());
+    it('propagates ConflictException on duplicate flight number on same departure date', async () => {
+      mockService.createFlight.mockRejectedValue(
+        new ConflictException('Flight already exists on this date'),
+      );
 
-      await expect(
-        controller.create(dto, undefined, adminUser),
-      ).rejects.toThrow(ConflictException);
+      await expect(controller.create(dto, moderatorUser)).rejects.toThrow(
+        ConflictException,
+      );
     });
   });
 
-  describe('GET /api/airlines/:id (findOne)', () => {
-    it('returns the airline profile for a given ID', async () => {
-      mockService.findAirlineById.mockResolvedValue(mockAirline);
+  describe('GET /api/flights/:id (findOne)', () => {
+    it('returns flight by ID', async () => {
+      mockService.findFlightById.mockResolvedValue(mockFlight);
 
-      const id = mockAirline._id.toString();
+      const id = mockFlight._id.toString();
       const result = await controller.findOne(id);
 
-      expect(mockService.findAirlineById).toHaveBeenCalledWith(id);
-      expect(result).toEqual(mockAirline);
+      expect(mockService.findFlightById).toHaveBeenCalledWith(id);
+      expect(result).toEqual(mockFlight);
     });
 
-    it('propagates NotFoundException if airline is not found', async () => {
-      mockService.findAirlineById.mockRejectedValue(new NotFoundException());
+    it('propagates NotFoundException if flight does not exist', async () => {
+      mockService.findFlightById.mockRejectedValue(new NotFoundException());
 
       await expect(controller.findOne('non-existent-id')).rejects.toThrow(
         NotFoundException,
@@ -126,40 +137,127 @@ describe('FlightsController (FLT-01)', () => {
     });
   });
 
-  describe('PATCH /api/airlines/:id (update)', () => {
-    const updateDto: UpdateAirlineDto = {
-      name: 'EgyptAir Updated',
+  describe('POST /api/flights/:id/cabins (addCabin)', () => {
+    const dto: CreateCabinDto = {
+      cabinClass: CabinClass.ECONOMY,
+      capacity: 180,
+      priceMinor: 25000,
+      freeBagCount: 1,
+      maxWeightKgPerBag: 23,
     };
 
-    it('delegates to flightsService.updateAirline for the assigned moderator', async () => {
-      const updated = { ...mockAirline, name: 'EgyptAir Updated' };
-      mockService.updateAirline.mockResolvedValue(updated);
+    it('delegates to flightsService.addCabin', async () => {
+      mockService.addCabin.mockResolvedValue(mockFlight);
 
-      const id = mockAirline._id.toString();
-      const result = await controller.update(
-        id,
-        updateDto,
-        moderatorUser,
-        undefined,
-      );
+      const flightId = mockFlight._id.toString();
+      const result = await controller.addCabin(flightId, dto, moderatorUser);
 
-      expect(mockService.updateAirline).toHaveBeenCalledWith(
-        id,
+      expect(mockService.addCabin).toHaveBeenCalledWith(
+        flightId,
+        dto,
         moderatorUser.id,
-        updateDto,
-        undefined,
         Role.AIRLINE_MODERATOR,
       );
-      expect(result).toEqual(updated);
+      expect(result).toEqual(mockFlight);
     });
 
-    it('propagates ForbiddenException if caller is not assigned to this airline', async () => {
-      mockService.updateAirline.mockRejectedValue(new ForbiddenException());
+    it('propagates ConflictException if cabinClass already exists or flight is departed', async () => {
+      mockService.addCabin.mockRejectedValue(
+        new ConflictException('Cabin class already exists on this flight'),
+      );
 
-      const id = mockAirline._id.toString();
+      const flightId = mockFlight._id.toString();
       await expect(
-        controller.update(id, updateDto, moderatorUser, undefined),
+        controller.addCabin(flightId, dto, moderatorUser),
+      ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('PATCH /api/flights/:id/cabins/:cabinId (updateCabin)', () => {
+    const dto: UpdateCabinDto = {
+      capacity: 190,
+      priceMinor: 28000,
+    };
+
+    it('delegates to flightsService.updateCabin', async () => {
+      mockService.updateCabin.mockResolvedValue(mockFlight);
+
+      const flightId = mockFlight._id.toString();
+      const cabinId = new Types.ObjectId().toString();
+      const result = await controller.updateCabin(
+        flightId,
+        cabinId,
+        dto,
+        moderatorUser,
+      );
+
+      expect(mockService.updateCabin).toHaveBeenCalledWith(
+        flightId,
+        cabinId,
+        dto,
+        moderatorUser.id,
+        Role.AIRLINE_MODERATOR,
+      );
+      expect(result).toEqual(mockFlight);
+    });
+
+    it('propagates ConflictException if capacity cannot be reduced below active bookings', async () => {
+      mockService.updateCabin.mockRejectedValue(
+        new ConflictException('INSUFFICIENT_INVENTORY'),
+      );
+
+      const flightId = mockFlight._id.toString();
+      const cabinId = new Types.ObjectId().toString();
+      await expect(
+        controller.updateCabin(flightId, cabinId, dto, moderatorUser),
+      ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('PATCH /api/flights/:id (updateFlight)', () => {
+    const dto: UpdateFlightDto = {
+      departureLocal: '2026-11-20T11:00',
+    };
+
+    it('delegates to flightsService.updateFlight', async () => {
+      mockService.updateFlight.mockResolvedValue(mockFlight);
+
+      const flightId = mockFlight._id.toString();
+      const result = await controller.updateFlight(
+        flightId,
+        dto,
+        moderatorUser,
+      );
+
+      expect(mockService.updateFlight).toHaveBeenCalledWith(
+        flightId,
+        dto,
+        moderatorUser.id,
+        Role.AIRLINE_MODERATOR,
+      );
+      expect(result).toEqual(mockFlight);
+    });
+
+    it('propagates ForbiddenException if moderator is not assigned to this flight', async () => {
+      mockService.updateFlight.mockRejectedValue(new ForbiddenException());
+
+      const flightId = mockFlight._id.toString();
+      await expect(
+        controller.updateFlight(flightId, dto, moderatorUser),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('propagates ConflictException if airports change while bookings exist', async () => {
+      mockService.updateFlight.mockRejectedValue(
+        new ConflictException(
+          'Airports cannot be changed once the flight has existing holds or bookings',
+        ),
+      );
+
+      const flightId = mockFlight._id.toString();
+      await expect(
+        controller.updateFlight(flightId, dto, moderatorUser),
+      ).rejects.toThrow(ConflictException);
     });
   });
 });
