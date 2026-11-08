@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { AuthModule } from '../auth/auth.module';
+import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { UsersModule } from '../users/users.module';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
@@ -15,6 +17,8 @@ import { Like, LikeSchema } from './schemas/like.schema';
       { name: Like.name, schema: LikeSchema },
     ]),
     UsersModule,
+    ItinerariesModule,
+    AuthModule,
   ],
   controllers: [BlogController],
   providers: [BlogService],

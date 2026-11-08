@@ -803,11 +803,12 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
+| `itineraryId` | ObjectId \| null | | null | ref Itinerary (BLG-13) |
 | `moderation` | Moderation | ✓ | | |
 
 - Public visibility: `status = PUBLISHED` and not hidden. Drafts are visible only to their author.
 - Deleting a post (by the author or an admin) deletes its comments and likes and resolves its open reports. An admin delete also writes AuditLog `CONTENT_DELETED` with an excerpt in the metadata.
-- Attaching an itinerary (BLG-13) is a bonus and is **not implemented**.
+- `itineraryId` (BLG-13) is set via `PATCH /api/posts/:id/itinerary` by the author. A PUBLIC itinerary can be attached by anyone; a PRIVATE one only by its owner. The public post page returns `itinerary: { id, title }` only while the itinerary is PUBLIC, otherwise `null`.
 
 **Indexes**
 - `{ slug: 1 }` unique

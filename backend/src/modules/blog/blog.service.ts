@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
+import { ItinerariesService } from '../itineraries/itineraries.service';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
@@ -43,6 +44,7 @@ export interface PostDetail {
   images: { url: string }[];
   likeCount: number;
   commentCount: number;
+  itinerary: { id: string; title: string } | null;
   comments: PostCommentItem[];
 }
 
@@ -60,6 +62,7 @@ interface StoredPost {
 
 interface StoredPostDetail extends StoredPost {
   body: string;
+  itineraryId?: Types.ObjectId | null;
 }
 
 interface StoredComment {
@@ -69,6 +72,21 @@ interface StoredComment {
   createdAt: Date;
   editedAt: Date | null;
 }
+
+export interface PostItineraryView {
+  id: string;
+  slug: string;
+  title: string;
+  status: BlogPostStatus;
+  itineraryId: string | null;
+}
+
+const itineraryNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Itinerary not found',
+  });
 
 const postNotFound = () =>
   new NotFoundException({
@@ -85,6 +103,7 @@ export class BlogService {
     @InjectModel(Comment.name)
     private readonly commentModel: Model<CommentDocument>,
     private readonly usersService: UsersService,
+    private readonly itinerariesService: ItinerariesService,
   ) {}
 
   // Public list: only PUBLISHED, not hidden posts by active authors, newest first, optional tag filter.
@@ -166,6 +185,7 @@ export class BlogService {
         'images.url': 1,
         likeCount: 1,
         commentCount: 1,
+        itineraryId: 1,
       })
       .lean<StoredPostDetail>()
       .exec();
@@ -176,6 +196,11 @@ export class BlogService {
     if (deactivatedIds.some((deactivated) => deactivated.toString() === authorId)) {
       throw postNotFound();
     }
+
+    // BLG-13: only a currently PUBLIC itinerary is shown, so readers never get a dead link.
+    const itinerary = post.itineraryId
+      ? await this.itinerariesService.findPublicSummary(post.itineraryId.toString())
+      : null;
 
     const comments = await this.commentModel
       .find({
@@ -206,6 +231,7 @@ export class BlogService {
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      itinerary,
       comments: comments.map(
         (comment): PostCommentItem => ({
           id: comment._id.toString(),
@@ -218,6 +244,54 @@ export class BlogService {
           editedAt: comment.editedAt,
         }),
       ),
+    };
+  }
+
+  // BLG-13: the author attaches (or, with null, detaches) an itinerary. Drafts and published posts both work.
+  // Someone else's post, an unknown id or an itinerary the caller cannot see all look like 404.
+  async attachItinerary(
+    postId: string,
+    authorId: string,
+    itineraryId: string | null,
+  ): Promise<PostItineraryView> {
+    if (!isValidObjectId(postId)) throw postNotFound();
+
+    const owned = await this.postModel
+      .exists({ _id: postId, authorUserId: authorId })
+      .exec();
+    if (!owned) throw postNotFound();
+
+    if (itineraryId !== null) {
+      const attachable = await this.itinerariesService.isAttachableBy(
+        itineraryId,
+        authorId,
+      );
+      if (!attachable) throw itineraryNotFound();
+    }
+
+    const post = await this.postModel
+      .findOneAndUpdate(
+        { _id: postId, authorUserId: authorId },
+        { $set: { itineraryId } },
+        { returnDocument: 'after' },
+      )
+      .select({ slug: 1, title: 1, status: 1, itineraryId: 1 })
+      .lean<{
+        _id: Types.ObjectId;
+        slug: string;
+        title: string;
+        status: BlogPostStatus;
+        itineraryId: Types.ObjectId | null;
+      }>()
+      .exec();
+    if (!post) throw postNotFound();
+
+    return {
+      id: post._id.toString(),
+      slug: post.slug,
+      title: post.title,
+      status: post.status,
+      itineraryId: post.itineraryId?.toString() ?? null,
     };
   }
 }

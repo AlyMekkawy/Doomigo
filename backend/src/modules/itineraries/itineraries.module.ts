@@ -11,6 +11,7 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     ]),
   ],
   controllers: [ItinerariesController],
-  providers: [ItinerariesService]
+  providers: [ItinerariesService],
+  exports: [ItinerariesService],
 })
 export class ItinerariesModule {}

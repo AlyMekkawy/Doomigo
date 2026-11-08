@@ -1,19 +1,27 @@
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 
 describe('BlogController', () => {
   let controller: BlogController;
-  const blogService = { listPublished: jest.fn(), getPublished: jest.fn() };
+  const blogService = {
+    listPublished: jest.fn(),
+    getPublished: jest.fn(),
+    attachItinerary: jest.fn(),
+  };
 
   beforeEach(async () => {
     jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [BlogController],
       providers: [{ provide: BlogService, useValue: blogService }],
-    }).compile();
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<BlogController>(BlogController);
   });
@@ -33,5 +41,17 @@ describe('BlogController', () => {
 
     await expect(controller.getOne('abc')).resolves.toBe(result);
     expect(blogService.getPublished).toHaveBeenCalledWith('abc');
+  });
+
+  it('delegates attach itinerary with the current user id', async () => {
+    const result = { id: 'abc', itineraryId: 'it1' };
+    blogService.attachItinerary.mockResolvedValue(result);
+
+    await expect(
+      controller.attachItinerary('abc', { itineraryId: 'it1' }, {
+        id: 'user1',
+      } as never),
+    ).resolves.toBe(result);
+    expect(blogService.attachItinerary).toHaveBeenCalledWith('abc', 'user1', 'it1');
   });
 });

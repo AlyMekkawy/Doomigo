@@ -118,6 +118,7 @@ describe('GET /api/posts/:id (e2e)', () => {
       images: [{ url: 'https://cdn/a.jpg' }],
       likeCount: 3,
       commentCount: 2,
+      itinerary: null,
       comments: [
         {
           id: expect.any(String),
@@ -181,5 +182,44 @@ describe('GET /api/posts/:id (e2e)', () => {
 
     expect(res.status).toBe(404);
     expect(res.body.code).toBe('NOT_FOUND');
+  });
+
+  describe('attached itinerary (BLG-13)', () => {
+    const insertItinerary = async (visibility: string) => {
+      const _id = new Types.ObjectId();
+      await connection.collection('itineraries').insertOne({
+        _id,
+        ownerUserId: jane,
+        title: 'Cairo trip',
+        visibility,
+        days: [],
+        createdAt: at(1),
+        updatedAt: at(1),
+      });
+      return _id;
+    };
+
+    it('shows a public itinerary as { id, title }', async () => {
+      const itineraryId = await insertItinerary('PUBLIC');
+      const id = await insertPost({ itineraryId });
+
+      const res = await get(id);
+
+      expect(res.status).toBe(200);
+      expect(res.body.itinerary).toEqual({
+        id: itineraryId.toString(),
+        title: 'Cairo trip',
+      });
+    });
+
+    it('shows null when the attached itinerary is private', async () => {
+      const itineraryId = await insertItinerary('PRIVATE');
+      const id = await insertPost({ itineraryId });
+
+      const res = await get(id);
+
+      expect(res.status).toBe(200);
+      expect(res.body.itinerary).toBeNull();
+    });
   });
 });

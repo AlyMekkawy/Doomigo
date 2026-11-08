@@ -3,6 +3,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { ItinerariesService } from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogService } from './blog.service';
@@ -42,7 +43,17 @@ const chainOf = (result: unknown) => ({
 describe('BlogService', () => {
   let service: BlogService;
   let chain: ReturnType<typeof chainOf>;
-  const model = { find: jest.fn(), findOne: jest.fn(), countDocuments: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    findOne: jest.fn(),
+    countDocuments: jest.fn(),
+    exists: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+  };
+  const itinerariesService = {
+    isAttachableBy: jest.fn(),
+    findPublicSummary: jest.fn(),
+  };
   const commentModel = { find: jest.fn() };
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
@@ -59,6 +70,7 @@ describe('BlogService', () => {
         { provide: getModelToken(BlogPost.name), useValue: model },
         { provide: getModelToken(Comment.name), useValue: commentModel },
         { provide: UsersService, useValue: usersService },
+        { provide: ItinerariesService, useValue: itinerariesService },
       ],
     }).compile();
 
@@ -193,6 +205,43 @@ describe('BlogService', () => {
       });
     });
 
+    it('returns itinerary null without a lookup when none is attached', async () => {
+      const found = post();
+      arrange(found);
+
+      const result = await service.getPublished(found._id.toString());
+
+      expect(result.itinerary).toBeNull();
+      expect(itinerariesService.findPublicSummary).not.toHaveBeenCalled();
+    });
+
+    it('returns the attached itinerary when it is public', async () => {
+      const itineraryId = new Types.ObjectId();
+      const found = { ...post(), itineraryId };
+      arrange(found);
+      itinerariesService.findPublicSummary.mockResolvedValue({
+        id: itineraryId.toString(),
+        title: 'Trip',
+      });
+
+      const result = await service.getPublished(found._id.toString());
+
+      expect(itinerariesService.findPublicSummary).toHaveBeenCalledWith(
+        itineraryId.toString(),
+      );
+      expect(result.itinerary).toEqual({ id: itineraryId.toString(), title: 'Trip' });
+    });
+
+    it('returns itinerary null when the attached one is private or gone', async () => {
+      const found = { ...post(), itineraryId: new Types.ObjectId() };
+      arrange(found);
+      itinerariesService.findPublicSummary.mockResolvedValue(null);
+
+      const result = await service.getPublished(found._id.toString());
+
+      expect(result.itinerary).toBeNull();
+    });
+
     it('throws NOT_FOUND for a malformed id without querying', async () => {
       await expect(service.getPublished('nope')).rejects.toBeInstanceOf(NotFoundException);
       expect(model.findOne).not.toHaveBeenCalled();
@@ -214,6 +263,91 @@ describe('BlogService', () => {
       await expect(
         service.getPublished(found._id.toString()),
       ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('attachItinerary', () => {
+    const postId = new Types.ObjectId();
+    const itineraryId = new Types.ObjectId();
+    const existsResult = (value: unknown) => ({
+      exec: jest.fn().mockResolvedValue(value),
+    });
+    const updated = (itinerary: Types.ObjectId | null) => ({
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue({
+        _id: postId,
+        slug: 's',
+        title: 'T',
+        status: 'DRAFT',
+        itineraryId: itinerary,
+      }),
+    });
+
+    it('attaches an attachable itinerary to the authors post', async () => {
+      model.exists.mockReturnValue(existsResult({ _id: postId }));
+      itinerariesService.isAttachableBy.mockResolvedValue(true);
+      model.findOneAndUpdate.mockReturnValue(updated(itineraryId));
+
+      const result = await service.attachItinerary(
+        postId.toString(),
+        authorA.toString(),
+        itineraryId.toString(),
+      );
+
+      expect(itinerariesService.isAttachableBy).toHaveBeenCalledWith(
+        itineraryId.toString(),
+        authorA.toString(),
+      );
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: postId.toString(), authorUserId: authorA.toString() },
+        { $set: { itineraryId: itineraryId.toString() } },
+        { returnDocument: 'after' },
+      );
+      expect(result.itineraryId).toBe(itineraryId.toString());
+    });
+
+    it('detaches with null without checking itineraries', async () => {
+      model.exists.mockReturnValue(existsResult({ _id: postId }));
+      model.findOneAndUpdate.mockReturnValue(updated(null));
+
+      const result = await service.attachItinerary(
+        postId.toString(),
+        authorA.toString(),
+        null,
+      );
+
+      expect(itinerariesService.isAttachableBy).not.toHaveBeenCalled();
+      expect(result.itineraryId).toBeNull();
+    });
+
+    it('404s on a malformed post id', async () => {
+      await expect(
+        service.attachItinerary('nope', authorA.toString(), null),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('404s when the post is not the callers', async () => {
+      model.exists.mockReturnValue(existsResult(null));
+
+      await expect(
+        service.attachItinerary(postId.toString(), authorA.toString(), null),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('404s when the itinerary is not attachable', async () => {
+      model.exists.mockReturnValue(existsResult({ _id: postId }));
+      itinerariesService.isAttachableBy.mockResolvedValue(false);
+
+      await expect(
+        service.attachItinerary(
+          postId.toString(),
+          authorA.toString(),
+          itineraryId.toString(),
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
     });
   });
 });

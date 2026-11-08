@@ -82,6 +82,10 @@ export class BlogPost {
   })
   commentCount: number;
 
+  // BLG-13: optional itinerary attached by the author (a PUBLIC one, or the author's own).
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Itinerary', default: null })
+  itineraryId: Types.ObjectId | null;
+
   @Prop({ type: ModerationSchema, required: true, default: () => ({}) })
   moderation: Moderation;
 }
