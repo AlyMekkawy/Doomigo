@@ -63,7 +63,7 @@ export class AuthController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Register a traveler account (ACC-01)' })
   @ApiCreatedResponse({
-    description: 'Account created. Returns { id, name, email, role, termsAcceptedAt, createdAt }.',
+    description: `Account created. Returns { id, name, email, role, termsAcceptedAt, createdAt } and starts a session: sets the same httpOnly "${ACCESS_COOKIE_NAME}" and "${REFRESH_COOKIE_NAME}" cookies as login, so no separate login is needed (GEN-15).`,
   })
   @ApiBadRequestResponse({
     description:
@@ -72,8 +72,13 @@ export class AuthController {
   @ApiConflictResponse({
     description: 'EMAIL_TAKEN: the email is already registered.',
   })
-  register(@Body() dto: RegisterDto): Promise<RegisteredUser> {
-    return this.authService.register(dto);
+  async register(
+    @Body() dto: RegisterDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<RegisteredUser> {
+    const { user, tokens } = await this.authService.register(dto);
+    setSessionCookies(res, tokens);
+    return user;
   }
 
   @Post('login')

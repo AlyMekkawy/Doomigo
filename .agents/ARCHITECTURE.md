@@ -109,6 +109,7 @@ Keep constants/enums near the feature that owns them. Add a shared utility to `c
 - Validate pagination, filtering, sorting, dates, IDs, and ownership on the server. Never accept a client-supplied price or privilege change without independently checking it.
 - Document endpoints, request DTOs, response shape, authorization, and important errors with Swagger decorators.
 - Use a deliberate, consistent response convention across modules; do not introduce competing response wrappers.
+- **GEN-15 understandable, low-effort API:** every error carries a `code` and a message a user can read (`ReadableErrorFilter` in `common/filters/` covers unknown routes and unexpected failures; internals stay in the server log). Avoid extra round trips in workflows: sign-up starts a session like login, and edits return the updated record.
 
 ## 7. Authentication, authorization, and moderation
 

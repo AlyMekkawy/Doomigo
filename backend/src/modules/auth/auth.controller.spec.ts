@@ -59,17 +59,20 @@ describe('AuthController', () => {
     controller = module.get<AuthController>(AuthController);
   });
 
-  it('delegates registration to AuthService', async () => {
+  it('registers and signs the new user in with httpOnly cookies only (GEN-15)', async () => {
     const dto = {
       name: 'Jane',
       email: 'jane@example.com',
       password: 'secret123',
       acceptedTerms: true,
     };
-    authService.register.mockResolvedValue({ id: '1' });
+    authService.register.mockResolvedValue({ user: { id: '1' }, tokens });
+    const res = response();
 
-    await expect(controller.register(dto)).resolves.toEqual({ id: '1' });
+    await expect(controller.register(dto, res as never)).resolves.toEqual({ id: '1' });
     expect(authService.register).toHaveBeenCalledWith(dto);
+    expect(res.cookie).toHaveBeenCalledWith('access_token', 'access-jwt', ACCESS_COOKIE_OPTIONS);
+    expect(res.cookie).toHaveBeenCalledWith('refresh_token', 'refresh-raw', REFRESH_COOKIE_OPTIONS);
   });
 
   it('login puts both tokens only in httpOnly cookies, never in the body', async () => {

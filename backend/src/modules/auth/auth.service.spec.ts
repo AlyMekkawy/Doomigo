@@ -64,9 +64,12 @@ describe('AuthService', () => {
         ...input,
         termsConsent: { acceptedAt: termsAcceptedAt, revokedAt: null },
         role: Role.TRAVELER,
+        tokenVersion: 0,
         createdAt,
       }),
     );
+    sessions.create.mockResolvedValue({ sessionId: 'sid-1', refreshToken: 'refresh-raw' });
+    jwtService.signAsync.mockResolvedValue('jwt');
 
     const before = new Date();
     const result = await service.register(dto);
@@ -85,7 +88,7 @@ describe('AuthService', () => {
     expect(input.passwordHash).not.toBe(dto.password);
     await expect(compare(dto.password, input.passwordHash)).resolves.toBe(true);
 
-    expect(result).toEqual({
+    expect(result.user).toEqual({
       id: id.toString(),
       name: dto.name,
       email: dto.email,
@@ -95,7 +98,28 @@ describe('AuthService', () => {
     });
   });
 
-  it('propagates EMAIL_TAKEN conflicts', async () => {
+  it('signs the new traveler in like a login (GEN-15)', async () => {
+    const id = new Types.ObjectId();
+    usersService.createTraveler.mockImplementation(async (input) => ({
+      _id: id,
+      name: input.name,
+      email: input.email,
+      role: Role.TRAVELER,
+      tokenVersion: 0,
+      termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+      createdAt: new Date(),
+    }));
+    sessions.create.mockResolvedValue({ sessionId: 'sid-1', refreshToken: 'refresh-raw' });
+    jwtService.signAsync.mockResolvedValue('jwt');
+
+    const result = await service.register(dto);
+
+    expect(result.tokens).toEqual({ accessToken: 'jwt', refreshToken: 'refresh-raw' });
+    expect(sessions.create).toHaveBeenCalledWith(id, 0, expect.any(Date));
+    expect(usersService.recordSuccessfulLogin).toHaveBeenCalledWith(id, expect.any(Date));
+  });
+
+  it('propagates EMAIL_TAKEN conflicts and starts no session', async () => {
     usersService.createTraveler.mockRejectedValue(
       new ConflictException({ code: 'EMAIL_TAKEN' }),
     );
@@ -103,6 +127,8 @@ describe('AuthService', () => {
     await expect(service.register(dto)).rejects.toBeInstanceOf(
       ConflictException,
     );
+    expect(sessions.create).not.toHaveBeenCalled();
+    expect(usersService.recordSuccessfulLogin).not.toHaveBeenCalled();
   });
 
   describe('login', () => {

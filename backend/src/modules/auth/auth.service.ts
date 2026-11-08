@@ -55,6 +55,12 @@ export interface SessionTokens {
   refreshToken: string;
 }
 
+// GEN-15: sign-up also logs the traveler in, so no separate login step is needed.
+export interface RegistrationResult {
+  user: RegisteredUser;
+  tokens: SessionTokens;
+}
+
 // Correct credentials either start a session, or (ACC-07a) only allow a forced password change.
 export type LoginResult =
   | { kind: 'SESSION'; user: LoggedInUser; tokens: SessionTokens }
@@ -134,7 +140,7 @@ export class AuthService {
   ) {}
 
   // ACC-01. RegisterDto guarantees acceptedTerms === true; the acceptance time is stored per user.
-  async register(dto: RegisterDto): Promise<RegisteredUser> {
+  async register(dto: RegisterDto): Promise<RegistrationResult> {
     const passwordHash = await hash(dto.password, PASSWORD_HASH_ROUNDS);
     const user = await this.usersService.createTraveler({
       name: dto.name,
@@ -143,13 +149,21 @@ export class AuthService {
       termsAcceptedAt: new Date(),
     });
 
+    // GEN-15: the new account is signed in straight away, exactly like a login.
+    const now = new Date();
+    await this.usersService.recordSuccessfulLogin(user._id, now);
+    const { tokens } = await this.startSession(user, now);
+
     return {
-      id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      termsAcceptedAt: user.termsConsent!.acceptedAt,
-      createdAt: (user as unknown as { createdAt: Date }).createdAt,
+      user: {
+        id: user._id.toString(),
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        termsAcceptedAt: user.termsConsent!.acceptedAt,
+        createdAt: (user as unknown as { createdAt: Date }).createdAt,
+      },
+      tokens,
     };
   }
 

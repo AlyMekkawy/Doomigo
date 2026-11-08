@@ -1,9 +1,10 @@
 // Black-box tests for POST /api/auth/register (ACC-01).
 // They talk to the app only over HTTP; the database is a throwaway in-memory MongoDB,
 // never the shared Atlas instance.
-import { Connection } from 'mongoose';
+import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
+import { cookieHeader, findSetCookie } from './utils/cookies';
 import { TestApp, createTestApp } from './utils/test-app';
 
 jest.setTimeout(120_000);
@@ -43,6 +44,7 @@ describe('POST /api/auth/register (e2e)', () => {
 
   beforeEach(async () => {
     await connection.collection('users').deleteMany({});
+    await connection.collection('auth_sessions').deleteMany({});
   });
 
   afterAll(async () => {
@@ -87,6 +89,44 @@ describe('POST /api/auth/register (e2e)', () => {
     it('accepts a password of exactly 8 characters with a letter and a digit', async () => {
       const res = await register({ ...validPayload(), password: 'abcdefg1' });
       expect(res.status).toBe(201);
+    });
+  });
+
+  describe('signs the new traveler in (GEN-15)', () => {
+    it('starts a session with httpOnly cookies, so no separate login is needed', async () => {
+      const res = await register(validPayload());
+
+      expect(res.status).toBe(201);
+      for (const name of ['access_token', 'refresh_token']) {
+        expect(findSetCookie(res, name)).toMatch(/HttpOnly/i);
+      }
+      expect(JSON.stringify(res.body)).not.toMatch(/token/i);
+
+      const me = await request(testApp.app.getHttpServer())
+        .get('/api/auth/me')
+        .set('Cookie', cookieHeader(res));
+      expect(me.status).toBe(200);
+      expect(me.body).toEqual(
+        expect.objectContaining({ id: res.body.id, email: 'jane@example.com', role: 'TRAVELER' }),
+      );
+
+      const userId = new Types.ObjectId(res.body.id as string);
+      expect(await connection.collection('auth_sessions').countDocuments({ userId })).toBe(1);
+      const stored = await connection.collection('users').findOne({ _id: userId });
+      expect(stored?.lastLoginAt).toBeInstanceOf(Date);
+    });
+
+    it('sets no session cookie when the sign-up is rejected', async () => {
+      const invalid = await register({ ...validPayload(), password: 'short' });
+      await register(validPayload());
+      const taken = await register(validPayload());
+
+      for (const res of [invalid, taken]) {
+        expect(res.status).toBeGreaterThanOrEqual(400);
+        expect(findSetCookie(res, 'access_token')).toBeUndefined();
+        expect(findSetCookie(res, 'refresh_token')).toBeUndefined();
+      }
+      expect(await connection.collection('auth_sessions').countDocuments()).toBe(1);
     });
   });
 

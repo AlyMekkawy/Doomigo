@@ -143,3 +143,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-15 (with ACC-01)
+
+Prompt: Implement GEN-15: "The system shall provide an intuitive, easy-to-learn interface with clearly visible actions, understandable labels, and efficient workflows that minimize unnecessary steps and user effort." Approved plan (backend part): make registration start a session like login so a new traveler does not have to log in right after signing up (ACC-01 behavior change); add a global filter so the errors Nest raises itself (unknown route, unexpected failure) get a project code and a readable message without leaking internals; document the rule; add unit and e2e tests.
+
+How the output was used: Generated the RegistrationResult return of AuthService.register (recordSuccessfulLogin + startSession), the session cookies in AuthController.register, ReadableErrorFilter (bare 401/403/404 mapped to UNAUTHENTICATED/FORBIDDEN/NOT_FOUND, unexpected errors to 500 INTERNAL_ERROR with server-side logging, coded errors and 400s unchanged) registered in configureApp, INTERNAL_ERROR in SCHEMA.md and the GEN-15 rule in ARCHITECTURE.md, updated auth unit tests, a filter spec, two register e2e cases (cookies set and /api/auth/me works without login; no cookies on rejected sign-ups) and a 5-case readable-errors e2e test. Ran lint, unit tests, e2e tests and build; reviewed before keeping.
+================================================

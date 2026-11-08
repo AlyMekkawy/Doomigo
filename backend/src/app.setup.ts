@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 
+import { ReadableErrorFilter } from './common/filters/readable-error.filter';
 import {
   PUBLIC_UPLOAD_PATH,
   resolveUploadDir,
@@ -55,6 +56,8 @@ export const configureApp = (app: NestExpressApplication): void => {
   // Session tokens arrive only as httpOnly cookies.
   app.use(cookieParser());
   app.useGlobalPipes(createValidationPipe());
+  // GEN-15: every error carries a code and a message a user can read.
+  app.useGlobalFilters(new ReadableErrorFilter());
 
   // GEN-08: uploaded images are public files served by URL (not under /api).
   app.useStaticAssets(resolveUploadDir(app.get(ConfigService)), {
