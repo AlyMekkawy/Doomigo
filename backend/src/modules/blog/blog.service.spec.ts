@@ -10,6 +10,7 @@ import { BlogService, buildSlug, resolvePublishedAt } from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost } from './schemas/blog-post.schema';
 import { Comment } from './schemas/comment.schema';
+import { Like } from './schemas/like.schema';
 
 const authorA = new Types.ObjectId();
 const authorGone = new Types.ObjectId();
@@ -66,8 +67,15 @@ describe('BlogService', () => {
     find: jest.fn(),
     findOne: jest.fn(),
     countDocuments: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+    deleteOne: jest.fn(),
   };
-  const commentModel = { find: jest.fn(), countDocuments: jest.fn() };
+  const commentModel = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    deleteMany: jest.fn(),
+  };
+  const likeModel = { deleteMany: jest.fn() };
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
@@ -96,10 +104,135 @@ describe('BlogService', () => {
         BlogService,
         { provide: getModelToken(BlogPost.name), useValue: model },
         { provide: getModelToken(Comment.name), useValue: commentModel },
+        { provide: getModelToken(Like.name), useValue: likeModel },
         { provide: UsersService, useValue: usersService },
       ],
     }).compile();
     service = module.get(BlogService);
+  });
+
+  describe('update (BLG-04)', () => {
+    const postId = new Types.ObjectId().toHexString();
+    const arrangeCurrent = (current: unknown) => {
+      for (const key of ['select', 'lean'] as const) {
+        chain[key].mockReturnValue(chain);
+      }
+      chain.exec.mockResolvedValue(current);
+      model.findOne.mockReturnValue(chain);
+    };
+    const arrangeUpdate = (doc: unknown) =>
+      model.findOneAndUpdate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(doc),
+      });
+
+    it('rejects a malformed id as not found', async () => {
+      await expect(
+        service.update(authorId, 'nope', { title: 'X' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it("reports another user's post as not found", async () => {
+      arrangeCurrent(null);
+
+      await expect(
+        service.update(authorId, postId, { title: 'X' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(model.findOne.mock.calls[0][0]).toMatchObject({
+        _id: postId,
+        authorUserId: new Types.ObjectId(authorId),
+      });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('updates only the fields sent', async () => {
+      arrangeCurrent({ status: BlogPostStatus.DRAFT, publishedAt: null });
+      arrangeUpdate(
+        fakeDoc({
+          authorUserId: new Types.ObjectId(authorId),
+          title: 'New',
+        }),
+      );
+
+      const view = await service.update(authorId, postId, { title: 'New' });
+
+      expect(model.findOneAndUpdate.mock.calls[0][1]).toEqual({
+        $set: { title: 'New' },
+      });
+      expect(view.title).toBe('New');
+    });
+
+    it('sets publishedAt on the first publish', async () => {
+      arrangeCurrent({ status: BlogPostStatus.DRAFT, publishedAt: null });
+      arrangeUpdate(fakeDoc({ authorUserId: new Types.ObjectId(authorId) }));
+
+      await service.update(authorId, postId, {
+        status: BlogPostStatus.PUBLISHED,
+      });
+
+      const set = model.findOneAndUpdate.mock.calls[0][1].$set;
+      expect(set.status).toBe(BlogPostStatus.PUBLISHED);
+      expect(set.publishedAt).toBeInstanceOf(Date);
+    });
+
+    it('keeps the original publishedAt when republished', async () => {
+      const first = new Date('2026-01-01');
+      arrangeCurrent({ status: BlogPostStatus.DRAFT, publishedAt: first });
+      arrangeUpdate(fakeDoc({ authorUserId: new Types.ObjectId(authorId) }));
+
+      await service.update(authorId, postId, {
+        status: BlogPostStatus.PUBLISHED,
+      });
+
+      expect(model.findOneAndUpdate.mock.calls[0][1].$set.publishedAt).toBe(
+        first,
+      );
+    });
+  });
+
+  describe('remove (BLG-04)', () => {
+    const postId = new Types.ObjectId().toHexString();
+
+    it('deletes the own post with its comments and likes', async () => {
+      model.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 1 }),
+      });
+      commentModel.deleteMany.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({}),
+      });
+      likeModel.deleteMany.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({}),
+      });
+
+      await service.remove(authorId, postId);
+
+      expect(model.deleteOne).toHaveBeenCalledWith({
+        _id: postId,
+        authorUserId: new Types.ObjectId(authorId),
+      });
+      const cascade = { postId: new Types.ObjectId(postId) };
+      expect(commentModel.deleteMany).toHaveBeenCalledWith(cascade);
+      expect(likeModel.deleteMany).toHaveBeenCalledWith(cascade);
+    });
+
+    it("reports another user's post as not found and deletes nothing else", async () => {
+      model.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
+      });
+
+      await expect(service.remove(authorId, postId)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(commentModel.deleteMany).not.toHaveBeenCalled();
+      expect(likeModel.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed id as not found', async () => {
+      await expect(service.remove(authorId, 'nope')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(model.deleteOne).not.toHaveBeenCalled();
+    });
   });
 
   describe('create (BLG-01)', () => {

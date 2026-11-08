@@ -18,12 +18,12 @@ import {
 } from '../../../config/business.constants';
 import { BlogPostStatus } from '../blog.enums';
 
-const trim = ({ value }: { value: unknown }) =>
+export const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
 // BLG-08: tags are stored trimmed, lowercased and de-duplicated (SCHEMA.md §9.1), so they
 // are normalised the same way before validation and the 5-tag limit counts distinct tags.
-const normalizeTags = ({ value }: { value: unknown }) => {
+export const normalizeTags =({ value }: { value: unknown }) => {
   if (!Array.isArray(value)) return value;
   const normalized = value.map((item: unknown) =>
     typeof item === 'string' ? item.trim().toLowerCase() : item,

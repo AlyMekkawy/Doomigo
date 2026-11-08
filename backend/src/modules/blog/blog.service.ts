@@ -13,8 +13,10 @@ import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { UpdatePostDto } from './dto/update-post.dto';
 import { BlogPost, BlogPostDocument } from './schemas/blog-post.schema';
 import { Comment, CommentDocument } from './schemas/comment.schema';
+import { Like, LikeDocument } from './schemas/like.schema';
 
 const MAX_SLUG_ATTEMPTS = 5;
 
@@ -156,6 +158,8 @@ export class BlogService {
     private readonly postModel: Model<BlogPostDocument>,
     @InjectModel(Comment.name)
     private readonly commentModel: Model<CommentDocument>,
+    @InjectModel(Like.name)
+    private readonly likeModel: Model<LikeDocument>,
     private readonly usersService: UsersService,
   ) {}
 
@@ -191,6 +195,64 @@ export class BlogService {
     }
 
     throw lastError;
+  }
+
+  // BLG-04: only the author can edit. Ownership is part of the filter, so another user's post
+  // (or an unknown id) is reported as not found. The slug stays the same so links keep working.
+  async update(
+    userId: string,
+    id: string,
+    dto: UpdatePostDto,
+  ): Promise<BlogPostView> {
+    if (!isValidObjectId(id)) throw postNotFound();
+    const filter = { _id: id, authorUserId: new Types.ObjectId(userId) };
+
+    const current = await this.postModel
+      .findOne(filter)
+      .select({ status: 1, publishedAt: 1 })
+      .lean<{ status: BlogPostStatus; publishedAt: Date | null }>()
+      .exec();
+    if (!current) throw postNotFound();
+
+    const fields: Record<string, unknown> = {};
+    if (dto.title !== undefined) fields.title = dto.title;
+    if (dto.body !== undefined) fields.body = dto.body;
+    if (dto.tags !== undefined) fields.tags = dto.tags;
+    if (dto.status !== undefined) {
+      fields.status = dto.status;
+      fields.publishedAt = resolvePublishedAt(
+        current.publishedAt ?? null,
+        dto.status,
+        new Date(),
+      );
+    }
+
+    const post = await this.postModel
+      .findOneAndUpdate(
+        filter,
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .exec();
+    if (!post) throw postNotFound();
+    return this.toView(post);
+  }
+
+  // BLG-04: the author deletes their own post, with its comments and likes.
+  // TODO: also resolve open reports on the post once the reports module is available here.
+  async remove(userId: string, id: string): Promise<void> {
+    if (!isValidObjectId(id)) throw postNotFound();
+
+    const result = await this.postModel
+      .deleteOne({ _id: id, authorUserId: new Types.ObjectId(userId) })
+      .exec();
+    if (result.deletedCount === 0) throw postNotFound();
+
+    const postId = new Types.ObjectId(id);
+    await Promise.all([
+      this.commentModel.deleteMany({ postId }).exec(),
+      this.likeModel.deleteMany({ postId }).exec(),
+    ]);
   }
 
   // Author's own posts: drafts and published, hidden ones included (owners may

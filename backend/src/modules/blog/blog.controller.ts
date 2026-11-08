@@ -1,10 +1,13 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -13,6 +16,7 @@ import {
   ApiBadRequestResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -41,6 +45,7 @@ import type {
 import { BlogService } from './blog.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { UpdatePostDto } from './dto/update-post.dto';
 
 @ApiTags('posts')
 @Controller('posts')
@@ -135,5 +140,72 @@ export class BlogController {
     @Query() query: PaginationQueryDto,
   ): Promise<PostDetail> {
     return this.blogService.getPublished(id, query);
+  }
+
+  // BLG-04: author-only edit. Another user's post is reported as not found.
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Edit your own post (BLG-04)' })
+  @ApiOkResponse({
+    description:
+      'Returns the updated post { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }. Only the fields sent change; the slug never changes; publishedAt is set on the first publish only.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: no field sent (details.body), a field breaks the creation rules, or an unknown field (images are added with BLG-10).',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, or the post belongs to another user.',
+  })
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdatePostDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    if (
+      dto.title === undefined &&
+      dto.body === undefined &&
+      dto.tags === undefined &&
+      dto.status === undefined
+    ) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          body: ['Provide at least one of title, body, tags or status'],
+        },
+      });
+    }
+    return this.blogService.update(current.id, id, dto);
+  }
+
+  // BLG-04: author-only delete; also removes the post's comments and likes.
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Delete your own post with its comments and likes (BLG-04)',
+    description: 'Permanent. The frontend asks the user to confirm first.',
+  })
+  @ApiNoContentResponse({ description: 'Deleted.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, or the post belongs to another user.',
+  })
+  remove(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<void> {
+    return this.blogService.remove(current.id, id);
   }
 }
