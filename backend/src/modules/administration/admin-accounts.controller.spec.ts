@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -6,6 +6,9 @@ import { Role } from '../../common/enums/shared.enums';
 import { AuthService } from '../auth/auth.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AdminAccountsController } from './admin-accounts.controller';
 import { AuditAction, AuditActorRole } from './administration.enums';
@@ -13,7 +16,12 @@ import { AuditService } from './audit.service';
 
 describe('AdminAccountsController', () => {
   let controller: AdminAccountsController;
-  const authService = { adminResetPassword: jest.fn() };
+  const authService = {
+    adminResetPassword: jest.fn(),
+    adminSuspend: jest.fn(),
+    adminReactivate: jest.fn(),
+  };
+  const notificationsService = { notify: jest.fn() };
   const auditService = { record: jest.fn() };
   const usersService = { listAccounts: jest.fn() };
   const admin = { id: new Types.ObjectId().toString(), role: Role.ADMIN, sessionId: 's' };
@@ -26,6 +34,7 @@ describe('AdminAccountsController', () => {
         { provide: AuthService, useValue: authService },
         { provide: AuditService, useValue: auditService },
         { provide: UsersService, useValue: usersService },
+        { provide: NotificationsService, useValue: notificationsService },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -88,5 +97,116 @@ describe('AdminAccountsController', () => {
     await expect(controller.listAccounts(query)).resolves.toBe(page);
     expect(usersService.listAccounts).toHaveBeenCalledWith(query);
     expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  describe('suspend / reactivate (ACC-16, ACC-15)', () => {
+    const userId = new Types.ObjectId();
+    const req = { ip: '10.0.0.1' } as never;
+
+    it('suspends, then audits with the reason and notifies without it', async () => {
+      authService.adminSuspend.mockResolvedValue({
+        userId,
+        targetRole: Role.HOTEL_MODERATOR,
+      });
+
+      await expect(
+        controller.suspend(
+          userId.toString(),
+          { reason: 'Abusive comments' },
+          admin,
+          req,
+        ),
+      ).resolves.toEqual({
+        id: userId.toString(),
+        status: AccountStatus.SUSPENDED,
+      });
+
+      expect(authService.adminSuspend).toHaveBeenCalledWith(userId.toString());
+      expect(auditService.record).toHaveBeenCalledWith({
+        actorUserId: admin.id,
+        actorRole: AuditActorRole.ADMIN,
+        action: AuditAction.ACCOUNT_SUSPENDED,
+        targetType: 'USER',
+        targetId: userId,
+        metadata: {
+          targetRole: Role.HOTEL_MODERATOR,
+          before: AccountStatus.ACTIVE,
+          after: AccountStatus.SUSPENDED,
+          reason: 'Abusive comments',
+        },
+        ip: '10.0.0.1',
+      });
+      expect(notificationsService.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({ type: NotificationType.ACCOUNT_SUSPENDED }),
+      );
+      expect(
+        JSON.stringify(notificationsService.notify.mock.calls),
+      ).not.toContain('Abusive');
+    });
+
+    it('reactivates and leaves the reason out of the audit metadata when none is given', async () => {
+      authService.adminReactivate.mockResolvedValue({
+        userId,
+        targetRole: Role.TRAVELER,
+      });
+
+      await expect(
+        controller.reactivate(userId.toString(), {}, admin, req),
+      ).resolves.toEqual({
+        id: userId.toString(),
+        status: AccountStatus.ACTIVE,
+      });
+
+      expect(auditService.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.ACCOUNT_REACTIVATED,
+          metadata: {
+            targetRole: Role.TRAVELER,
+            before: AccountStatus.SUSPENDED,
+            after: AccountStatus.ACTIVE,
+          },
+        }),
+      );
+      expect(notificationsService.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({ type: NotificationType.ACCOUNT_REACTIVATED }),
+      );
+    });
+
+    it('writes the audit entry before the notification', async () => {
+      const order: string[] = [];
+      authService.adminSuspend.mockResolvedValue({
+        userId,
+        targetRole: Role.TRAVELER,
+      });
+      auditService.record.mockImplementation(
+        async () => void order.push('audit'),
+      );
+      notificationsService.notify.mockImplementation(
+        async () => void order.push('notify'),
+      );
+
+      await controller.suspend(userId.toString(), {}, admin, req);
+
+      expect(order).toEqual(['audit', 'notify']);
+    });
+
+    it.each([
+      ['suspend', 'adminSuspend', new ConflictException()],
+      ['suspend', 'adminSuspend', new NotFoundException()],
+      ['reactivate', 'adminReactivate', new ConflictException()],
+    ] as const)(
+      '%s writes no audit and sends no notification when %s fails',
+      async (method, authMethod, error) => {
+        authService[authMethod].mockRejectedValue(error);
+
+        await expect(
+          controller[method]('x', { reason: 'r' }, admin, req),
+        ).rejects.toBe(error);
+        expect(auditService.record).not.toHaveBeenCalled();
+        expect(notificationsService.notify).not.toHaveBeenCalled();
+      },
+    );
   });
 });

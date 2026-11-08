@@ -148,3 +148,13 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
+
+Date: 2026-11-07
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
+
+Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate registered users. Suspended users cannot log in, their existing bookings remain valid, and their content stays visible." Spec §8.2: PATCH /api/admin/accounts/:id/suspend and /reactivate (ACC-15, ACC-16). Report the existing account status code, whether suspension ends existing sessions, the ACC-14 admin controller structure and the edge cases (self, another admin, already suspended, deactivated), then propose a minimal plan with a GEN-01 notification and a GEN-07 audit entry written only after the status change succeeds. Approved: suspendable roles TRAVELER, AIRLINE_MODERATOR and HOTEL_MODERATOR (admins 403); repeat calls 409 INVALID_STATE_TRANSITION with no audit or notification; optional trimmed reason (max 500) stored in the audit metadata only; revoke all sessions and increment tokenVersion on suspend, with an e2e test proving old cookies stay dead after reactivation.
+
+How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
+================================================
