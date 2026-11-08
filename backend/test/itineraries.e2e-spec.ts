@@ -969,4 +969,253 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect((await getOne()).body.days).toHaveLength(3);
     });
   });
+
+  describe('Activities (ITN-10)', () => {
+    let id: string;
+    let dayId: string;
+    const addActivity = (body: unknown, cookie = owner, targetDay = dayId, itineraryId = id) =>
+      http()
+        .post(`/api/itineraries/${itineraryId}/days/${targetDay}/activities`)
+        .set('Cookie', cookie)
+        .send(body);
+    const editActivity = (activityId: string, body: unknown, cookie = owner) =>
+      http().patch(`/api/activities/${activityId}`).set('Cookie', cookie).send(body);
+    const deleteActivity = (activityId: string, cookie = owner) =>
+      http().delete(`/api/activities/${activityId}`).set('Cookie', cookie);
+    const stored = () => itineraries().findOne({ _id: new Types.ObjectId(id) });
+    const GIZA = {
+      title: 'Giza Pyramids',
+      description: 'Guided tour',
+      startTime: '09:00',
+      cost: { amountMinor: 70000, currency: 'EGP' },
+    };
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      await setDays(id, ['cairo', 'dubai']);
+      dayId = (await stored())!.days[0]._id.toString();
+    });
+
+    describe('POST /api/itineraries/:id/days/:dayId/activities', () => {
+      it('requires a session', async () => {
+        const res = await http()
+          .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+          .send({ title: 'x' });
+        expect(res.status).toBe(401);
+      });
+
+      it('adds an activity with name, description, time and cost', async () => {
+        const res = await addActivity(GIZA);
+
+        expect(res.status).toBe(201);
+        expect(res.body.days[0].activities).toEqual([
+          {
+            id: expect.any(String),
+            title: 'Giza Pyramids',
+            description: 'Guided tour',
+            attractionId: null,
+            startTime: '09:00',
+            cost: { amountMinor: 70000, currency: 'EGP' },
+            images: [],
+          },
+        ]);
+        expect(res.body.days[1].activities).toEqual([]);
+      });
+
+      it('makes time and cost optional', async () => {
+        const res = await addActivity({ title: 'Khan el-Khalili walk' });
+
+        expect(res.status).toBe(201);
+        expect(res.body.days[0].activities[0]).toMatchObject({
+          title: 'Khan el-Khalili walk',
+          description: null,
+          startTime: null,
+          cost: null,
+        });
+      });
+
+      it('adds activities in order', async () => {
+        await addActivity({ title: 'First' });
+        const res = await addActivity({ title: 'Second' });
+
+        expect(res.body.days[0].activities.map((a: { title: string }) => a.title)).toEqual([
+          'First',
+          'Second',
+        ]);
+      });
+
+      it('validates the fields', async () => {
+        expectFieldError(await addActivity({}), 'title');
+        expectFieldError(await addActivity({ title: '   ' }), 'title');
+        expectFieldError(await addActivity({ title: 'x', startTime: '25:00' }), 'startTime');
+        expectFieldError(await addActivity({ title: 'x', startTime: '9am' }), 'startTime');
+        expect(
+          (await addActivity({ title: 'x', cost: { amountMinor: -1, currency: 'EGP' } })).status,
+        ).toBe(400);
+        expect(
+          (await addActivity({ title: 'x', cost: { amountMinor: 10.5, currency: 'EGP' } })).status,
+        ).toBe(400);
+        expect(
+          (await addActivity({ title: 'x', cost: { amountMinor: 100, currency: 'pounds' } })).status,
+        ).toBe(400);
+        expect((await addActivity({ title: 'x', cost: 100 })).status).toBe(400);
+        expect((await addActivity({ title: 'x', attractionId: 'att-1' })).status).toBe(400);
+        expect((await stored())!.days[0].activities).toEqual([]);
+      });
+
+      it('allows at most 30 activities per day', async () => {
+        await itineraries().updateOne(
+          { _id: new Types.ObjectId(id) },
+          {
+            $set: {
+              'days.0.activities': Array.from({ length: 29 }, (_, n) => ({
+                _id: new Types.ObjectId(),
+                title: `Activity ${n + 1}`,
+                images: [],
+              })),
+            },
+          },
+        );
+
+        expect((await addActivity({ title: 'Thirtieth' })).status).toBe(201);
+        expectFieldError(await addActivity({ title: 'Thirty-first' }), 'activities');
+        expect((await stored())!.days[0].activities).toHaveLength(30);
+      });
+
+      it('returns 404 for an unknown or malformed day, or an unknown itinerary', async () => {
+        expect((await addActivity({ title: 'x' }, owner, new Types.ObjectId().toString())).status).toBe(404);
+        expect((await addActivity({ title: 'x' }, owner, 'not-a-day')).status).toBe(404);
+        expect(
+          (await addActivity({ title: 'x' }, owner, dayId, new Types.ObjectId().toString())).status,
+        ).toBe(404);
+      });
+
+      it("returns 404 for someone else's itinerary and adds nothing", async () => {
+        const other = await signIn('other@example.com');
+
+        expect((await addActivity({ title: 'x' }, other)).status).toBe(404);
+        expect((await stored())!.days[0].activities).toEqual([]);
+      });
+
+      it("counts the cost in the city group's budget subtotal", async () => {
+        await addActivity(GIZA);
+        const res = await addActivity({ title: 'Show', cost: { amountMinor: 1500, currency: 'USD' } });
+
+        expect(res.body.cityGroups[0].budgetSubtotals).toEqual([
+          { currency: 'EGP', amountMinor: 70000 },
+          { currency: 'USD', amountMinor: 1500 },
+        ]);
+      });
+    });
+
+    describe('PATCH /api/activities/:id', () => {
+      let activityId: string;
+
+      beforeEach(async () => {
+        activityId = (await addActivity(GIZA)).body.days[0].activities[0].id;
+      });
+
+      it('requires a session', async () => {
+        expect((await http().patch(`/api/activities/${activityId}`).send({ title: 'x' })).status).toBe(401);
+      });
+
+      it('changes only the supplied fields', async () => {
+        const res = await editActivity(activityId, { title: 'Pyramids at sunrise', startTime: '06:00' });
+
+        expect(res.status).toBe(200);
+        expect(res.body.days[0].activities[0]).toMatchObject({
+          id: activityId,
+          title: 'Pyramids at sunrise',
+          description: 'Guided tour',
+          startTime: '06:00',
+          cost: { amountMinor: 70000, currency: 'EGP' },
+        });
+      });
+
+      it('changes the cost', async () => {
+        const res = await editActivity(activityId, { cost: { amountMinor: 50, currency: 'USD' } });
+
+        expect(res.body.days[0].activities[0].cost).toEqual({ amountMinor: 50, currency: 'USD' });
+        expect(res.body.cityGroups[0].budgetSubtotals).toEqual([{ currency: 'USD', amountMinor: 50 }]);
+      });
+
+      it('clears description, time and cost', async () => {
+        const res = await editActivity(activityId, { description: '', startTime: null, cost: null });
+
+        expect(res.status).toBe(200);
+        expect(res.body.days[0].activities[0]).toMatchObject({
+          title: 'Giza Pyramids',
+          description: null,
+          startTime: null,
+          cost: null,
+        });
+        expect(res.body.cityGroups[0].budgetSubtotals).toEqual([]);
+      });
+
+      it('validates the fields and rejects an empty update', async () => {
+        expectFieldError(await editActivity(activityId, {}), 'body');
+        expectFieldError(await editActivity(activityId, { title: '' }), 'title');
+        expectFieldError(await editActivity(activityId, { title: null }), 'title');
+        expectFieldError(await editActivity(activityId, { startTime: '7:5' }), 'startTime');
+        expect(
+          (await editActivity(activityId, { cost: { amountMinor: 1, currency: 'egp' } })).status,
+        ).toBe(400);
+      });
+
+      it('edits the right activity when the itinerary has several', async () => {
+        const res = await http()
+          .post(`/api/itineraries/${id}/days/${(await stored())!.days[1]._id}/activities`)
+          .set('Cookie', owner)
+          .send({ title: 'Burj Khalifa' });
+        const otherId = res.body.days[1].activities[0].id;
+
+        const edited = await editActivity(otherId, { startTime: '18:00' });
+
+        expect(edited.body.days[1].activities[0]).toMatchObject({ title: 'Burj Khalifa', startTime: '18:00' });
+        expect(edited.body.days[0].activities[0]).toMatchObject({ title: 'Giza Pyramids', startTime: '09:00' });
+      });
+
+      it("returns 404 for an unknown, malformed or someone else's activity", async () => {
+        const other = await signIn('other@example.com');
+
+        expect((await editActivity(new Types.ObjectId().toString(), { title: 'x' })).status).toBe(404);
+        expect((await editActivity('not-an-id', { title: 'x' })).status).toBe(404);
+        const res = await editActivity(activityId, { title: 'Hijacked' }, other);
+        expect(res.status).toBe(404);
+        expect(res.body.message).toBe('Activity not found');
+        expect((await stored())!.days[0].activities[0].title).toBe('Giza Pyramids');
+      });
+    });
+
+    describe('DELETE /api/activities/:id', () => {
+      let activityId: string;
+
+      beforeEach(async () => {
+        activityId = (await addActivity(GIZA)).body.days[0].activities[0].id;
+        await addActivity({ title: 'Walk' });
+      });
+
+      it('requires a session', async () => {
+        expect((await http().delete(`/api/activities/${activityId}`)).status).toBe(401);
+      });
+
+      it('deletes the activity and keeps the others', async () => {
+        const res = await deleteActivity(activityId);
+
+        expect(res.status).toBe(200);
+        expect(res.body.days[0].activities.map((a: { title: string }) => a.title)).toEqual(['Walk']);
+        expect(res.body.cityGroups[0].budgetSubtotals).toEqual([]);
+        expect((await deleteActivity(activityId)).status).toBe(404);
+      });
+
+      it("returns 404 for an unknown, malformed or someone else's activity", async () => {
+        const other = await signIn('other@example.com');
+
+        expect((await deleteActivity(new Types.ObjectId().toString())).status).toBe(404);
+        expect((await deleteActivity('not-an-id')).status).toBe(404);
+        expect((await deleteActivity(activityId, other)).status).toBe(404);
+        expect((await stored())!.days[0].activities).toHaveLength(2);
+      });
+    });
+  });
 });

@@ -9,11 +9,16 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
-import { MAX_ITINERARY_DAYS } from '../../config/business.constants';
+import {
+  MAX_ACTIVITIES_PER_DAY,
+  MAX_ITINERARY_DAYS,
+} from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
+import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
+import { UpdateActivityDto } from './dto/update-activity.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
@@ -67,6 +72,13 @@ const dayNotFound = () =>
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
     message: 'Day not found',
+  });
+
+const activityNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Activity not found',
   });
 
 const fieldError = (field: string, message: string) =>
@@ -135,6 +147,7 @@ export interface ActivityView {
   description: string | null;
   attractionId: string | null;
   startTime: string | null;
+  cost: CurrencyAmount | null;
   images: ImageView[];
 }
 
@@ -236,6 +249,9 @@ const toActivityView = (activity: Activity): ActivityView => ({
   description: activity.description ?? null,
   attractionId: activity.attractionId ?? null,
   startTime: activity.startTime ?? null,
+  cost: activity.cost
+    ? { amountMinor: activity.cost.amountMinor, currency: activity.cost.currency }
+    : null,
   images: (activity.images ?? []).map(toImageView),
 });
 
@@ -261,12 +277,16 @@ const toDayView = (
   budgetEntries: (day.budgetEntries ?? []).map(toBudgetEntryView),
 });
 
-// Transport costs sit between cities, so only the days' own budget entries count.
-// Currencies are listed alphabetically so the order is stable.
+// The days' budget entries and activity costs (ITN-10) count; transport costs sit
+// between cities, so they don't. Currencies are listed alphabetically so the order is stable.
 const sumByCurrency = (days: ItineraryDayView[]): CurrencyAmount[] => {
   const totals = new Map<string, number>();
-  for (const entry of days.flatMap((day) => day.budgetEntries)) {
-    totals.set(entry.currency, (totals.get(entry.currency) ?? 0) + entry.amountMinor);
+  const amounts: CurrencyAmount[] = days.flatMap((day) => [
+    ...day.budgetEntries,
+    ...day.activities.flatMap((activity) => (activity.cost ? [activity.cost] : [])),
+  ]);
+  for (const amount of amounts) {
+    totals.set(amount.currency, (totals.get(amount.currency) ?? 0) + amount.amountMinor);
   }
   return [...totals.keys()]
     .sort()
@@ -635,6 +655,120 @@ export class ItinerariesService {
     const owned = await this.itineraryModel.exists({ _id: id, ownerUserId }).exec();
     if (!owned) throw itineraryNotFound();
     throw fieldError('dayIds', 'dayIds must list every day of the itinerary exactly once');
+  }
+
+  // ITN-10: appends an activity to a day. The filter only matches while the day has
+  // fewer than MAX_ACTIVITIES_PER_DAY activities (no element at the last allowed
+  // index), so the limit holds under concurrent requests.
+  async addActivity(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+    dto: CreateActivityDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const dayObjectId = new Types.ObjectId(dayId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          days: {
+            $elemMatch: {
+              _id: dayObjectId,
+              [`activities.${MAX_ACTIVITIES_PER_DAY - 1}`]: { $exists: false },
+            },
+          },
+        },
+        {
+          $push: {
+            'days.$.activities': {
+              _id: new Types.ObjectId(),
+              title: dto.title,
+              description: dto.description || null,
+              attractionId: null,
+              startTime: dto.startTime ?? null,
+              cost: dto.cost
+                ? { amountMinor: dto.cost.amountMinor, currency: dto.cost.currency }
+                : null,
+              images: [],
+            },
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return toDetail(updated);
+
+    // Nothing matched: work out whether the itinerary, the day or the limit was the reason.
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days._id': 1 })
+      .lean<{ days: { _id: Types.ObjectId }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId)) throw dayNotFound();
+    throw fieldError(
+      'activities',
+      `A day can have at most ${MAX_ACTIVITIES_PER_DAY} activities`,
+    );
+  }
+
+  // ITN-10: edits an activity wherever it is. Filtering on ownerUserId means another
+  // user's activity is simply not found (SCHEMA.md §8.1).
+  async updateActivity(
+    ownerUserId: string,
+    activityId: string,
+    dto: UpdateActivityDto,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(activityId)) throw activityNotFound();
+    const objectId = new Types.ObjectId(activityId);
+
+    const path = (field: string) => `days.$[d].activities.$[a].${field}`;
+    const fields: Record<string, unknown> = {};
+    if (dto.title !== undefined) fields[path('title')] = dto.title;
+    if (dto.description !== undefined) fields[path('description')] = dto.description || null;
+    if (dto.startTime !== undefined) fields[path('startTime')] = dto.startTime;
+    if (dto.cost !== undefined) {
+      fields[path('cost')] = dto.cost
+        ? { amountMinor: dto.cost.amountMinor, currency: dto.cost.currency }
+        : null;
+    }
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.activities._id': objectId },
+        { $set: fields },
+        {
+          arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+          returnDocument: 'after',
+          runValidators: true,
+        },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw activityNotFound();
+    return toDetail(updated);
+  }
+
+  // ITN-10. Deleting an activity's image files is added with ITN-12.
+  async removeActivity(ownerUserId: string, activityId: string): Promise<ItineraryDetail> {
+    if (!isValidObjectId(activityId)) throw activityNotFound();
+    const objectId = new Types.ObjectId(activityId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.activities._id': objectId },
+        { $pull: { 'days.$.activities': { _id: objectId } } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw activityNotFound();
+    return toDetail(updated);
   }
 
   private async findDayContext(

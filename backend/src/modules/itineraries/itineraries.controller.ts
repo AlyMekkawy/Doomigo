@@ -31,6 +31,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
+import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
@@ -166,6 +167,27 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addDay(current.id, id, dto);
+  }
+
+  @Post(':id/days/:dayId/activities')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Add an activity to a day (ITN-10)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary. The activity is { id, title (its name), description, attractionId, startTime, cost, images }; its cost also counts in the city group\'s budgetSubtotals.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.title (missing or blank), details.startTime (not HH:mm), cost not { amountMinor: whole number >= 0, currency: 3-letter code }, or details.activities (the day already has 30 activities).',
+  })
+  @ApiNotFoundResponse({ description: `${NOT_FOUND} Also returned for an unknown or malformed day id.` })
+  addActivity(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body() dto: CreateActivityDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addActivity(current.id, id, dayId, dto);
   }
 
   // Declared before ':id/days/:dayId' so that "reorder" is not taken as a day id.

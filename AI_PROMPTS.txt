@@ -243,3 +243,13 @@ Prompt: ITN-09: each itinerary day must have a city, and consecutive days in the
 
 How the output was used: Generated the plan and tests, and extended the computed cityGroups in ItinerariesService with dayCount and budgetSubtotals (summed per currency from the group's days' budget entries, transport costs excluded); updated the existing group assertions and added unit and black-box e2e tests, including reorder and delete recalculating groups and days requiring a city. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-10
+
+Prompt: ITN-10: a user adds, edits and deletes activities for an itinerary day, with name, description, optional time and optional cost. Plan first (add an optional cost { amountMinor, currency } to the Activity schema and count it in city-group budget subtotals; keep the schema's "title" field for the name; routes from the API catalog), then implement test-first.
+
+How the output was used: Generated the plan, the Activity cost subdocument and SCHEMA.md update, unit and black-box e2e tests, the activity DTOs, ItinerariesService.addActivity (atomic 30-per-day cap via $elemMatch), updateActivity (arrayFilters, null clears optional fields) and removeActivity (all owner-scoped, 404 otherwise), the POST /api/itineraries/:id/days/:dayId/activities route and an ActivitiesController for PATCH/DELETE /api/activities/:id. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

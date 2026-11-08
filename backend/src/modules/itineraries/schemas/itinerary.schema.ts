@@ -25,6 +25,18 @@ import {
   Visibility,
 } from '../itineraries.enums';
 
+// ITN-10: an activity's optional cost.
+@Schema({ _id: false })
+export class ActivityCost {
+  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  amountMinor: number;
+
+  @Prop({ type: String, required: true, match: CURRENCY_REGEX })
+  currency: string;
+}
+
+export const ActivityCostSchema = SchemaFactory.createForClass(ActivityCost);
+
 // SERVICE-RULE: attractionId must be in the day's city.
 @Schema()
 export class Activity {
@@ -41,6 +53,9 @@ export class Activity {
 
   @Prop({ type: String, default: null, match: LOCAL_TIME_REGEX })
   startTime: string | null;
+
+  @Prop({ type: ActivityCostSchema, default: null })
+  cost: ActivityCost | null;
 
   @Prop({
     type: [ImageSchema],

@@ -307,6 +307,7 @@ describe('ItinerariesService', () => {
           description: null,
           attractionId: 'att-1',
           startTime: '09:00',
+          cost: null,
           images: [
             {
               id: imageId.toString(),
@@ -788,6 +789,240 @@ describe('ItinerariesService', () => {
       });
 
       expect((await service.getById(OWNER_ID, ITINERARY_ID)).cityGroups).toEqual([]);
+    });
+
+    it('counts activity costs in the subtotal (ITN-10)', async () => {
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          stored({
+            days: [
+              storedDay('cairo', {
+                budgetEntries: [entry(30000, 'EGP')],
+                activities: [
+                  { _id: new Types.ObjectId(), title: 'Giza', cost: { amountMinor: 70000, currency: 'EGP' }, images: [] },
+                  { _id: new Types.ObjectId(), title: 'Walk', cost: null, images: [] },
+                  { _id: new Types.ObjectId(), title: 'Show', cost: { amountMinor: 1500, currency: 'USD' }, images: [] },
+                ],
+              }),
+            ],
+          }),
+        ),
+      });
+
+      const [group] = (await service.getById(OWNER_ID, ITINERARY_ID)).cityGroups;
+
+      expect(group.budgetSubtotals).toEqual([
+        { currency: 'EGP', amountMinor: 100000 },
+        { currency: 'USD', amountMinor: 1500 },
+      ]);
+    });
+  });
+
+  describe('activities (ITN-10)', () => {
+    const dayId = new Types.ObjectId();
+    const activityId = new Types.ObjectId();
+    const activity = (extra: Record<string, unknown> = {}) => ({
+      _id: activityId,
+      title: 'Giza Pyramids',
+      description: null,
+      attractionId: null,
+      startTime: null,
+      cost: null,
+      images: [],
+      ...extra,
+    });
+
+    describe('addActivity', () => {
+      it('returns 404 for a malformed day id without querying', async () => {
+        await expect(
+          service.addActivity(OWNER_ID, ITINERARY_ID, 'bad', { title: 'Giza' }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 for a malformed itinerary id without querying', async () => {
+        await expect(
+          service.addActivity(OWNER_ID, 'bad', dayId.toString(), { title: 'Giza' }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('pushes the activity onto the day only while it has fewer than 30', async () => {
+        model.findOneAndUpdate.mockImplementation((_filter, update) =>
+          queryChain(
+            stored({
+              days: [storedDay('cairo', { _id: dayId, activities: [update.$push['days.$.activities']] })],
+            }),
+          ),
+        );
+
+        const detail = await service.addActivity(OWNER_ID, ITINERARY_ID, dayId.toString(), {
+          title: 'Giza Pyramids',
+          description: 'Guided tour',
+          startTime: '09:00',
+          cost: { amountMinor: 70000, currency: 'EGP' },
+        });
+
+        const [filter, update, options] = model.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({
+          _id: ITINERARY_ID,
+          ownerUserId: OWNER_ID,
+          days: { $elemMatch: { _id: dayId, 'activities.29': { $exists: false } } },
+        });
+        expect(update.$push['days.$.activities']).toEqual({
+          _id: expect.any(Types.ObjectId),
+          title: 'Giza Pyramids',
+          description: 'Guided tour',
+          attractionId: null,
+          startTime: '09:00',
+          cost: { amountMinor: 70000, currency: 'EGP' },
+          images: [],
+        });
+        expect(options).toEqual({ returnDocument: 'after', runValidators: true });
+        expect(detail.days[0].activities[0]).toMatchObject({
+          title: 'Giza Pyramids',
+          startTime: '09:00',
+          cost: { amountMinor: 70000, currency: 'EGP' },
+        });
+      });
+
+      it('stores missing optional fields as null', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+        await service.addActivity(OWNER_ID, ITINERARY_ID, dayId.toString(), {
+          title: 'Walk',
+          description: '',
+        });
+
+        expect(model.findOneAndUpdate.mock.calls[0][1].$push['days.$.activities']).toMatchObject({
+          description: null,
+          startTime: null,
+          cost: null,
+        });
+      });
+
+      it('rejects a 31st activity', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo', { _id: dayId })] })));
+
+        await expect(
+          service.addActivity(OWNER_ID, ITINERARY_ID, dayId.toString(), { title: 'Too many' }),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { details: { activities: ['A day can have at most 30 activities'] } },
+        });
+      });
+
+      it('returns 404 for a day that is not in the itinerary', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+        await expect(
+          service.addActivity(OWNER_ID, ITINERARY_ID, dayId.toString(), { title: 'Giza' }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+      });
+
+      it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.addActivity(OWNER_ID, ITINERARY_ID, dayId.toString(), { title: 'Giza' }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+        expect(model.findOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      });
+    });
+
+    describe('updateActivity', () => {
+      it('returns 404 for a malformed activity id without querying', async () => {
+        await expect(service.updateActivity(OWNER_ID, 'bad', { title: 'x' })).rejects.toMatchObject({
+          status: 404,
+          response: { message: 'Activity not found' },
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it("sets only the supplied fields on the caller's activity", async () => {
+        model.findOneAndUpdate.mockReturnValue(
+          queryChain(stored({ days: [storedDay('cairo', { activities: [activity({ title: 'Renamed' })] })] })),
+        );
+
+        const detail = await service.updateActivity(OWNER_ID, activityId.toString(), {
+          title: 'Renamed',
+          startTime: '10:30',
+        });
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { ownerUserId: OWNER_ID, 'days.activities._id': activityId },
+          {
+            $set: {
+              'days.$[d].activities.$[a].title': 'Renamed',
+              'days.$[d].activities.$[a].startTime': '10:30',
+            },
+          },
+          {
+            arrayFilters: [{ 'd.activities._id': activityId }, { 'a._id': activityId }],
+            returnDocument: 'after',
+            runValidators: true,
+          },
+        );
+        expect(detail.days[0].activities[0].title).toBe('Renamed');
+      });
+
+      it('clears description, time and cost when they are sent as null or empty', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+        await service.updateActivity(OWNER_ID, activityId.toString(), {
+          description: '',
+          startTime: null,
+          cost: null,
+        });
+
+        expect(model.findOneAndUpdate.mock.calls[0][1]).toEqual({
+          $set: {
+            'days.$[d].activities.$[a].description': null,
+            'days.$[d].activities.$[a].startTime': null,
+            'days.$[d].activities.$[a].cost': null,
+          },
+        });
+      });
+
+      it("returns 404 when the activity is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.updateActivity(OWNER_ID, activityId.toString(), { title: 'x' }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Activity not found' } });
+      });
+    });
+
+    describe('removeActivity', () => {
+      it('returns 404 for a malformed activity id without querying', async () => {
+        await expect(service.removeActivity(OWNER_ID, 'bad')).rejects.toMatchObject({ status: 404 });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it("pulls the activity from the caller's itinerary", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+        const detail = await service.removeActivity(OWNER_ID, activityId.toString());
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { ownerUserId: OWNER_ID, 'days.activities._id': activityId },
+          { $pull: { 'days.$.activities': { _id: activityId } } },
+          { returnDocument: 'after' },
+        );
+        expect(detail.days[0].activities).toEqual([]);
+      });
+
+      it("returns 404 when the activity is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.removeActivity(OWNER_ID, activityId.toString()),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Activity not found' } });
+      });
     });
   });
 });
