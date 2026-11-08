@@ -77,7 +77,7 @@ const requirePassword = (name: string) => {
   const value = requireEnv(name);
   if (!PASSWORD_RULE.test(value)) {
     throw new Error(
-      `${name} must have at least 8 characters, with an uppercase letter, a lowercase letter, a digit and a symbol`,
+      `${name} must have at least 8 characters, with at least one letter and one digit`,
     );
   }
   return value;
