@@ -88,7 +88,7 @@ Refund rule:
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
-| `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
+| `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 10 | |
@@ -731,14 +731,14 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `ownerUserId` | ObjectId(User) | ✓ | | |
-| `title` | string | ✓ | | max 150 |
+| `title` | string | ✓ | | max 100 (ITN-01) |
 | `description` | string | | | max 5000 |
 | `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
 | `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
 | `visibility` | enum `PRIVATE \| PUBLIC` | ✓ | `PRIVATE` | |
 | `publishedAt` | Date \| null | | null | set when it first becomes PUBLIC |
 | `displayCurrency` | string | ✓ | `BOOKING_CURRENCY` | |
-| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS`; **array position is the order** |
+| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
 
@@ -880,7 +880,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | 8   | Password rules                                                                   |
 | 9   | Maximum passengers per booking                                                   |
 | 10  | Whether infants occupy seats                                                     |
-| 11  | Maximum itinerary days                                                           |
+| 11  | Maximum itinerary days — **resolved**: 60 (ITN-05)                               |
 | 12  | Profile fields (ACC-09)                                                          |
 | 13  | Whether a deactivated email can be reused; content display after deactivation    |
 | 14  | Reportable content types and reasons                                             |

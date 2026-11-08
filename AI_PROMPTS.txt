@@ -150,6 +150,31 @@ How the output was used: Kept the original HotelsService/HotelsController/DTO/de
 ================================================
 
 Date: 2026-11-07
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-01
+
+Prompt: ITN-01: a registered user creates an itinerary with a required title (max 100 characters), one or more countries from the predefined list and a start date; edits its title, countries and start date; and deletes it after confirmation. It is private by default; deleting it removes it from public search while clones made by other users remain unaffected. Plan first, then implement test-first.
+
+How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-03
+
+Prompt: ITN-03: a user lists their itineraries (title, countries, start date, days and visibility), most recently updated first, and opens any itinerary to view its full details. Plan first (days in the list as a day count; the detail route is owner-only, public viewing is ITN-21), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.listMine (paginated aggregate with a $size day count, newest updated first) and getById (owner-scoped, 404 otherwise, with computed day numbers, dates and city groups, storageKey hidden), and the GET /api/itineraries and GET /api/itineraries/:id routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-05
+
+Prompt: ITN-05: a user adds days to their itinerary and edits each day's city (from the predefined city list shared with hotels and airports) and notes. Days are numbered sequentially, their dates derive from the itinerary start date, and an itinerary has at most 60 days. Plan first (limit 60 per the workbook; a day's city must be in one of the itinerary's countries), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, the add/update day DTOs, ItinerariesService.addDay (city validated against the reference list and the itinerary's countries, atomic 60-day cap with $expr) and updateDay (only sent fields change, empty notes clear), and the POST /api/itineraries/:id/days and PATCH /api/itineraries/:id/days/:dayId routes; set MAX_ITINERARY_DAYS to 60 and updated SCHEMA.md (VERIFY-11 resolved). Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)

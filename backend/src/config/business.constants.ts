@@ -7,7 +7,7 @@ export const getBookingCurrency = (): string =>
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
-export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
+export const MAX_ITINERARY_DAYS = 60; // ITN-05 (VERIFY-11 resolved)
 export const MAX_ACTIVITIES_PER_DAY = 30;
 export const MAX_TAGS_PER_POST = 10;
 export const STATUS_HISTORY_MAX = 20;
@@ -21,7 +21,7 @@ export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MAX_REVIEW_TEXT_LENGTH = 2000;
-export const MAX_ITINERARY_TITLE_LENGTH = 150;
+export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
