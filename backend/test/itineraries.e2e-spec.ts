@@ -1,7 +1,12 @@
-// Black-box tests for creating, editing and deleting itineraries (ITN-01).
+// Black-box tests for the itinerary endpoints (ITN-01, 03, 05, 07, 08, 09, 10, 12).
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
+import { MAX_IMAGE_BYTES } from '../src/config/business.constants';
 import { cookieHeader } from './utils/cookies';
 import { TestApp, createTestApp, insertUser } from './utils/test-app';
 
@@ -51,8 +56,14 @@ describe('Itineraries ITN-01 (e2e)', () => {
   };
 
   let owner: string;
+  let uploadDir: string;
+  let previousUploadDir: string | undefined;
 
   beforeAll(async () => {
+    // A throwaway upload folder, so ITN-12 test images never land in the repository.
+    uploadDir = await mkdtemp(join(tmpdir(), 'doomigo-itineraries-'));
+    previousUploadDir = process.env.UPLOAD_DIR;
+    process.env.UPLOAD_DIR = uploadDir;
     testApp = await createTestApp();
     connection = testApp.connection;
   });
@@ -77,6 +88,12 @@ describe('Itineraries ITN-01 (e2e)', () => {
 
   afterAll(async () => {
     await testApp?.close();
+    if (previousUploadDir === undefined) {
+      delete process.env.UPLOAD_DIR;
+    } else {
+      process.env.UPLOAD_DIR = previousUploadDir;
+    }
+    await rm(uploadDir, { recursive: true, force: true });
   });
 
   describe('POST /api/itineraries', () => {
@@ -1215,6 +1232,199 @@ describe('Itineraries ITN-01 (e2e)', () => {
         expect((await deleteActivity('not-an-id')).status).toBe(404);
         expect((await deleteActivity(activityId, other)).status).toBe(404);
         expect((await stored())!.days[0].activities).toHaveLength(2);
+      });
+    });
+  });
+
+  describe('Activity images (ITN-12, GEN-08)', () => {
+    const PNG = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(32, 1),
+    ]);
+    const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32, 2)]);
+    const NOT_AN_IMAGE = Buffer.from('<html><script>alert(1)</script></html>');
+
+    let id: string;
+    let activityId: string;
+    const upload = (buffer: Buffer, filename = 'photo.png', cookie = owner, target = activityId) =>
+      http().post(`/api/activities/${target}/images`).set('Cookie', cookie).attach('file', buffer, filename);
+    const removeImage = (imageId: string, cookie = owner, target = activityId) =>
+      http().delete(`/api/activities/${target}/images/${imageId}`).set('Cookie', cookie);
+    const storedFiles = () => readdir(uploadDir);
+    const imagesOf = (res: request.Response) => res.body.days[0].activities[0].images;
+
+    beforeEach(async () => {
+      for (const file of await storedFiles()) {
+        await rm(join(uploadDir, file), { force: true });
+      }
+      id = (await create(VALID, owner)).body.id;
+      await setDays(id, ['cairo', 'dubai']);
+      const dayId = (await itineraries().findOne({ _id: new Types.ObjectId(id) }))!.days[0]._id;
+      const res = await http()
+        .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+        .set('Cookie', owner)
+        .send({ title: 'Giza Pyramids' });
+      activityId = res.body.days[0].activities[0].id;
+    });
+
+    describe('POST /api/activities/:id/images', () => {
+      it('requires a session', async () => {
+        const res = await http().post(`/api/activities/${activityId}/images`).attach('file', PNG, 'a.png');
+        expect(res.status).toBe(401);
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it('stores a PNG or JPG on the server and serves it by URL', async () => {
+        const res = await upload(PNG);
+
+        expect(res.status).toBe(201);
+        expect(imagesOf(res)).toEqual([
+          {
+            id: expect.any(String),
+            url: expect.stringMatching(/^\/uploads\/[0-9a-f-]+\.png$/),
+            mimeType: 'image/png',
+            sizeBytes: PNG.length,
+            uploadedAt: expect.any(String),
+          },
+        ]);
+        expect(JSON.stringify(res.body)).not.toContain('storageKey');
+
+        const served = await http()
+          .get(imagesOf(res)[0].url)
+          .buffer(true)
+          .parse((r, done) => {
+            const chunks: Buffer[] = [];
+            r.on('data', (chunk: Buffer) => chunks.push(chunk));
+            r.on('end', () => done(null, Buffer.concat(chunks)));
+          });
+        expect(served.status).toBe(200);
+        expect(served.body).toEqual(PNG);
+
+        const jpeg = await upload(JPEG, 'photo.jpg');
+        expect(jpeg.status).toBe(201);
+        expect(imagesOf(jpeg)[1].mimeType).toBe('image/jpeg');
+        expect(await storedFiles()).toHaveLength(2);
+      });
+
+      it('allows at most 5 images per activity', async () => {
+        for (let n = 0; n < 5; n++) {
+          expect((await upload(PNG)).status).toBe(201);
+        }
+
+        const sixth = await upload(PNG);
+
+        expect(sixth.status).toBe(400);
+        expect(sixth.body.code).toBe('IMAGE_LIMIT_REACHED');
+        expect(await storedFiles()).toHaveLength(5);
+      });
+
+      it('rejects files that are not JPG or PNG, whatever their name says', async () => {
+        const res = await upload(NOT_AN_IMAGE, 'fake.png');
+
+        expectFieldError(res, 'file');
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it('rejects images over 5 MB', async () => {
+        const res = await upload(Buffer.concat([PNG, Buffer.alloc(MAX_IMAGE_BYTES)]));
+
+        expect(res.status).toBe(413);
+        expect(res.body.code).toBe('FILE_TOO_LARGE');
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it('requires a file', async () => {
+        const res = await http()
+          .post(`/api/activities/${activityId}/images`)
+          .set('Cookie', owner)
+          .field('note', 'no file');
+
+        expect(res.status).toBe(400);
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it("returns 404 for an unknown, malformed or someone else's activity and stores nothing", async () => {
+        const other = await signIn('other@example.com');
+
+        expect((await upload(PNG, 'a.png', owner, new Types.ObjectId().toString())).status).toBe(404);
+        expect((await upload(PNG, 'a.png', owner, 'not-an-id')).status).toBe(404);
+        expect((await upload(PNG, 'a.png', other)).status).toBe(404);
+        expect(await storedFiles()).toEqual([]);
+      });
+    });
+
+    describe('DELETE /api/activities/:id/images/:imageId', () => {
+      it('removes the image and deletes its file', async () => {
+        await upload(PNG);
+        const [first, second] = imagesOf(await upload(JPEG, 'b.jpg'));
+
+        const res = await removeImage(first.id);
+
+        expect(res.status).toBe(200);
+        expect(imagesOf(res).map((image: { id: string }) => image.id)).toEqual([second.id]);
+        expect(await storedFiles()).toEqual([second.url.replace('/uploads/', '')]);
+        expect((await http().get(first.url)).status).toBe(404);
+        expect((await removeImage(first.id)).status).toBe(404);
+      });
+
+      it('frees a slot under the 5-image limit', async () => {
+        let last: request.Response | undefined;
+        for (let n = 0; n < 5; n++) last = await upload(PNG);
+        await removeImage(imagesOf(last!)[0].id);
+
+        expect((await upload(PNG)).status).toBe(201);
+      });
+
+      it("returns 404 for an unknown image, another activity's image or someone else's activity", async () => {
+        const imageId = imagesOf(await upload(PNG))[0].id;
+        const other = await signIn('other@example.com');
+        const dayId = (await itineraries().findOne({ _id: new Types.ObjectId(id) }))!.days[1]._id;
+        const otherActivity = (
+          await http()
+            .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+            .set('Cookie', owner)
+            .send({ title: 'Burj Khalifa' })
+        ).body.days[1].activities[0].id;
+
+        expect((await removeImage(new Types.ObjectId().toString())).status).toBe(404);
+        expect((await removeImage('not-an-id')).status).toBe(404);
+        expect((await removeImage(imageId, owner, otherActivity)).status).toBe(404);
+        expect((await removeImage(imageId, other)).status).toBe(404);
+        expect(await storedFiles()).toHaveLength(1);
+      });
+    });
+
+    describe('deleting what holds images', () => {
+      beforeEach(async () => {
+        await upload(PNG);
+        await upload(JPEG, 'b.jpg');
+      });
+
+      it("deletes an activity's image files with the activity", async () => {
+        expect((await http().delete(`/api/activities/${activityId}`).set('Cookie', owner)).status).toBe(200);
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it("deletes a day's image files with the day", async () => {
+        const dayId = (await itineraries().findOne({ _id: new Types.ObjectId(id) }))!.days[0]._id;
+
+        expect(
+          (await http().delete(`/api/itineraries/${id}/days/${dayId}`).set('Cookie', owner)).status,
+        ).toBe(200);
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it("deletes an itinerary's image files with the itinerary", async () => {
+        expect((await remove(id, owner)).status).toBe(204);
+        expect(await storedFiles()).toEqual([]);
+      });
+
+      it('keeps the files when someone else tries to delete', async () => {
+        const other = await signIn('other@example.com');
+
+        expect((await http().delete(`/api/activities/${activityId}`).set('Cookie', other)).status).toBe(404);
+        expect((await remove(id, other)).status).toBe(404);
+        expect(await storedFiles()).toHaveLength(2);
       });
     });
   });

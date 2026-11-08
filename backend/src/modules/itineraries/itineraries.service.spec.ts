@@ -2,6 +2,8 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { ImageUploadService } from '../../common/media/image-upload.service';
+import { StorageService } from '../../common/media/storage.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
@@ -32,7 +34,7 @@ describe('ItinerariesService', () => {
   const model = {
     create: jest.fn(),
     findOneAndUpdate: jest.fn(),
-    deleteOne: jest.fn(),
+    findOneAndDelete: jest.fn(),
     aggregate: jest.fn(),
     countDocuments: jest.fn(),
     findOne: jest.fn(),
@@ -42,14 +44,19 @@ describe('ItinerariesService', () => {
     findExistingCountryIds: jest.fn(),
     findCityById: jest.fn(),
   };
+  const imageUploadService = { processUpload: jest.fn() };
+  const storageService = { delete: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    storageService.delete.mockResolvedValue(undefined);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ItinerariesService,
         { provide: getModelToken(Itinerary.name), useValue: model },
         { provide: ReferenceDataService, useValue: referenceDataService },
+        { provide: ImageUploadService, useValue: imageUploadService },
+        { provide: StorageService, useValue: storageService },
       ],
     }).compile();
 
@@ -134,26 +141,48 @@ describe('ItinerariesService', () => {
   });
 
   describe('remove (ITN-01)', () => {
-    const deleted = (deletedCount: number) => ({
-      exec: jest.fn().mockResolvedValue({ deletedCount }),
-    });
-
     it('deletes only the caller\'s itinerary', async () => {
-      model.deleteOne.mockReturnValue(deleted(1));
+      model.findOneAndDelete.mockReturnValue(queryChain({ _id: ITINERARY_ID, days: [] }));
 
       await expect(service.remove(OWNER_ID, ITINERARY_ID)).resolves.toBeUndefined();
-      expect(model.deleteOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      expect(model.findOneAndDelete).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      expect(storageService.delete).not.toHaveBeenCalled();
     });
 
     it('returns 404 when nothing was deleted', async () => {
-      model.deleteOne.mockReturnValue(deleted(0));
+      model.findOneAndDelete.mockReturnValue(queryChain(null));
 
       await expect(service.remove(OWNER_ID, ITINERARY_ID)).rejects.toMatchObject({ status: 404 });
     });
 
     it('returns 404 for a malformed id without querying', async () => {
       await expect(service.remove(OWNER_ID, 'bad')).rejects.toMatchObject({ status: 404 });
-      expect(model.deleteOne).not.toHaveBeenCalled();
+      expect(model.findOneAndDelete).not.toHaveBeenCalled();
+    });
+
+    it("deletes the files of every activity image (ITN-12)", async () => {
+      model.findOneAndDelete.mockReturnValue(
+        queryChain({
+          _id: ITINERARY_ID,
+          days: [
+            { activities: [{ images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }] }] },
+            { activities: [{ images: [] }, { images: [{ storageKey: 'c.png' }] }] },
+          ],
+        }),
+      );
+
+      await service.remove(OWNER_ID, ITINERARY_ID);
+
+      expect(storageService.delete.mock.calls.map(([key]) => key)).toEqual(['a.png', 'b.jpg', 'c.png']);
+    });
+
+    it('still succeeds when a file cannot be deleted', async () => {
+      model.findOneAndDelete.mockReturnValue(
+        queryChain({ _id: ITINERARY_ID, days: [{ activities: [{ images: [{ storageKey: 'a.png' }] }] }] }),
+      );
+      storageService.delete.mockRejectedValue(new Error('disk error'));
+
+      await expect(service.remove(OWNER_ID, ITINERARY_ID)).resolves.toBeUndefined();
     });
   });
 
@@ -657,6 +686,26 @@ describe('ItinerariesService', () => {
       await expect(
         service.removeDay(OWNER_ID, ITINERARY_ID, day._id.toString()),
       ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+      expect(storageService.delete).not.toHaveBeenCalled();
+    });
+
+    it("deletes the image files of the removed day's activities only (ITN-12)", async () => {
+      const image = (storageKey: string) => ({ _id: new Types.ObjectId(), storageKey, url: `/uploads/${storageKey}` });
+      const removed = storedDay('cairo', {
+        activities: [{ _id: new Types.ObjectId(), title: 'Giza', images: [image('gone.png')] }],
+      });
+      const kept = storedDay('cairo', {
+        activities: [{ _id: new Types.ObjectId(), title: 'Walk', images: [image('kept.png')] }],
+      });
+      model.findOne.mockReturnValue(queryChain(stored({ days: [removed, kept], transportCosts: [] })));
+      model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [kept], transportCosts: [] })));
+
+      await service.removeDay(OWNER_ID, ITINERARY_ID, removed._id.toString());
+
+      expect(model.findOne.mock.results[0].value.select).toHaveBeenCalledWith(
+        expect.objectContaining({ 'days.activities.images.storageKey': 1 }),
+      );
+      expect(storageService.delete.mock.calls).toEqual([['gone.png']]);
     });
   });
 
@@ -1004,24 +1053,232 @@ describe('ItinerariesService', () => {
       });
 
       it("pulls the activity from the caller's itinerary", async () => {
+        model.findOne.mockReturnValue(
+          queryChain(stored({ days: [storedDay('cairo', { activities: [activity()] })] })),
+        );
         model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
 
         const detail = await service.removeActivity(OWNER_ID, activityId.toString());
 
+        expect(model.findOne).toHaveBeenCalledWith({ ownerUserId: OWNER_ID, 'days.activities._id': activityId });
         expect(model.findOneAndUpdate).toHaveBeenCalledWith(
           { ownerUserId: OWNER_ID, 'days.activities._id': activityId },
           { $pull: { 'days.$.activities': { _id: activityId } } },
           { returnDocument: 'after' },
         );
         expect(detail.days[0].activities).toEqual([]);
+        expect(storageService.delete).not.toHaveBeenCalled();
       });
 
-      it("returns 404 when the activity is unknown or not the caller's", async () => {
-        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      it("returns 404 when the activity is unknown or not the caller's, without writing", async () => {
+        model.findOne.mockReturnValue(queryChain(null));
 
         await expect(
           service.removeActivity(OWNER_ID, activityId.toString()),
         ).rejects.toMatchObject({ status: 404, response: { message: 'Activity not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it("deletes the activity's image files (ITN-12)", async () => {
+        model.findOne.mockReturnValue(
+          queryChain(
+            stored({
+              days: [
+                storedDay('cairo', {
+                  activities: [
+                    activity({ images: [{ storageKey: 'a.png' }, { storageKey: 'b.png' }] }),
+                    { _id: new Types.ObjectId(), images: [{ storageKey: 'other.png' }] },
+                  ],
+                }),
+              ],
+            }),
+          ),
+        );
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+        await service.removeActivity(OWNER_ID, activityId.toString());
+
+        expect(storageService.delete.mock.calls).toEqual([['a.png'], ['b.png']]);
+      });
+    });
+  });
+
+  describe('activity images (ITN-12)', () => {
+    const activityId = new Types.ObjectId();
+    const imageId = new Types.ObjectId();
+    const file = { buffer: Buffer.from('png') };
+    const uploadedAt = new Date('2026-11-08T00:00:00.000Z');
+    const savedImage = {
+      url: '/uploads/new.png',
+      storageKey: 'new.png',
+      mimeType: 'image/png',
+      sizeBytes: 3,
+      uploadedAt,
+    };
+    const withImages = (images: unknown[]) =>
+      stored({
+        days: [storedDay('cairo', { activities: [{ _id: activityId, title: 'Giza', images }] })],
+      });
+
+    describe('addActivityImage', () => {
+      it('returns 404 for a malformed activity id without uploading', async () => {
+        await expect(service.addActivityImage(OWNER_ID, 'bad', file)).rejects.toMatchObject({
+          status: 404,
+          response: { message: 'Activity not found' },
+        });
+        expect(imageUploadService.processUpload).not.toHaveBeenCalled();
+      });
+
+      it("returns 404 for an unknown or someone else's activity without uploading", async () => {
+        model.findOne.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.addActivityImage(OWNER_ID, activityId.toString(), file),
+        ).rejects.toMatchObject({ status: 404 });
+        expect(model.findOne).toHaveBeenCalledWith({ ownerUserId: OWNER_ID, 'days.activities._id': activityId });
+        expect(imageUploadService.processUpload).not.toHaveBeenCalled();
+      });
+
+      it('passes the current image count to the shared GEN-08 check', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([{ _id: new Types.ObjectId() }, { _id: new Types.ObjectId() }])));
+        imageUploadService.processUpload.mockRejectedValue(new Error('rejected by GEN-08'));
+
+        await expect(
+          service.addActivityImage(OWNER_ID, activityId.toString(), file),
+        ).rejects.toThrow('rejected by GEN-08');
+        expect(imageUploadService.processUpload).toHaveBeenCalledWith(file, 2);
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('pushes the saved image while the activity has fewer than 5', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([])));
+        imageUploadService.processUpload.mockResolvedValue(savedImage);
+        model.findOneAndUpdate.mockImplementation((_filter, update) =>
+          queryChain(withImages([update.$push['days.$[d].activities.$[a].images']])),
+        );
+
+        const detail = await service.addActivityImage(OWNER_ID, activityId.toString(), file);
+
+        const [filter, update, options] = model.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({
+          ownerUserId: OWNER_ID,
+          'days.activities': { $elemMatch: { _id: activityId, 'images.4': { $exists: false } } },
+        });
+        expect(update.$push['days.$[d].activities.$[a].images']).toEqual({
+          _id: expect.any(Types.ObjectId),
+          ...savedImage,
+        });
+        expect(options).toEqual({
+          arrayFilters: [{ 'd.activities._id': activityId }, { 'a._id': activityId }],
+          returnDocument: 'after',
+          runValidators: true,
+        });
+        expect(detail.days[0].activities[0].images).toEqual([
+          { id: expect.any(String), url: '/uploads/new.png', mimeType: 'image/png', sizeBytes: 3, uploadedAt },
+        ]);
+        expect(storageService.delete).not.toHaveBeenCalled();
+      });
+
+      it('deletes the saved file and reports the limit when a concurrent upload filled the last slot', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([])));
+        imageUploadService.processUpload.mockResolvedValue(savedImage);
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.exists.mockReturnValue({ exec: jest.fn().mockResolvedValue({ _id: ITINERARY_ID }) });
+
+        await expect(
+          service.addActivityImage(OWNER_ID, activityId.toString(), file),
+        ).rejects.toMatchObject({ status: 400, response: { code: 'IMAGE_LIMIT_REACHED' } });
+        expect(storageService.delete).toHaveBeenCalledWith('new.png');
+      });
+
+      it('deletes the saved file and returns 404 when the activity was deleted meanwhile', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([])));
+        imageUploadService.processUpload.mockResolvedValue(savedImage);
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.exists.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
+
+        await expect(
+          service.addActivityImage(OWNER_ID, activityId.toString(), file),
+        ).rejects.toMatchObject({ status: 404 });
+        expect(storageService.delete).toHaveBeenCalledWith('new.png');
+      });
+
+      it('deletes the saved file when the database write fails', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([])));
+        imageUploadService.processUpload.mockResolvedValue(savedImage);
+        model.findOneAndUpdate.mockReturnValue({
+          lean: jest.fn().mockReturnThis(),
+          exec: jest.fn().mockRejectedValue(new Error('db down')),
+        });
+
+        await expect(
+          service.addActivityImage(OWNER_ID, activityId.toString(), file),
+        ).rejects.toThrow('db down');
+        expect(storageService.delete).toHaveBeenCalledWith('new.png');
+      });
+    });
+
+    describe('removeActivityImage', () => {
+      it('returns 404 for a malformed activity or image id without querying', async () => {
+        await expect(
+          service.removeActivityImage(OWNER_ID, 'bad', imageId.toString()),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Activity not found' } });
+        await expect(
+          service.removeActivityImage(OWNER_ID, activityId.toString(), 'bad'),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Image not found' } });
+        expect(model.findOne).not.toHaveBeenCalled();
+      });
+
+      it("returns 404 for an unknown or someone else's activity", async () => {
+        model.findOne.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.removeActivityImage(OWNER_ID, activityId.toString(), imageId.toString()),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Activity not found' } });
+      });
+
+      it('returns 404 for an image that is not on the activity, without writing', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([{ _id: new Types.ObjectId(), storageKey: 'x.png' }])));
+
+        await expect(
+          service.removeActivityImage(OWNER_ID, activityId.toString(), imageId.toString()),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Image not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('pulls the image from that activity and deletes its file', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([{ _id: imageId, storageKey: 'old.png' }])));
+        model.findOneAndUpdate.mockReturnValue(queryChain(withImages([])));
+
+        const detail = await service.removeActivityImage(
+          OWNER_ID,
+          activityId.toString(),
+          imageId.toString(),
+        );
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          {
+            ownerUserId: OWNER_ID,
+            'days.activities': { $elemMatch: { _id: activityId, 'images._id': imageId } },
+          },
+          { $pull: { 'days.$[d].activities.$[a].images': { _id: imageId } } },
+          {
+            arrayFilters: [{ 'd.activities._id': activityId }, { 'a._id': activityId }],
+            returnDocument: 'after',
+          },
+        );
+        expect(storageService.delete).toHaveBeenCalledWith('old.png');
+        expect(detail.days[0].activities[0].images).toEqual([]);
+      });
+
+      it('returns 404 and keeps the file when a concurrent request removed the image first', async () => {
+        model.findOne.mockReturnValue(queryChain(withImages([{ _id: imageId, storageKey: 'old.png' }])));
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.removeActivityImage(OWNER_ID, activityId.toString(), imageId.toString()),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Image not found' } });
+        expect(storageService.delete).not.toHaveBeenCalled();
       });
     });
   });

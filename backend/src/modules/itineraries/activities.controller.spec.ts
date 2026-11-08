@@ -10,6 +10,8 @@ describe('ActivitiesController', () => {
   const itinerariesService = {
     updateActivity: jest.fn(),
     removeActivity: jest.fn(),
+    addActivityImage: jest.fn(),
+    removeActivityImage: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -54,5 +56,34 @@ describe('ActivitiesController', () => {
 
     await expect(controller.remove('activity-id', user)).resolves.toBe(detail);
     expect(itinerariesService.removeActivity).toHaveBeenCalledWith('user-id', 'activity-id');
+  });
+
+  it('uploads an image to an activity for the signed-in user (ITN-12)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const file = { buffer: Buffer.from('png') } as Express.Multer.File;
+    itinerariesService.addActivityImage.mockResolvedValue(detail);
+
+    await expect(controller.addImage('activity-id', user, file)).resolves.toBe(detail);
+    expect(itinerariesService.addActivityImage).toHaveBeenCalledWith('user-id', 'activity-id', file);
+  });
+
+  it('passes a missing file through so the shared check can reject it', async () => {
+    itinerariesService.addActivityImage.mockResolvedValue({});
+
+    await controller.addImage('activity-id', user);
+
+    expect(itinerariesService.addActivityImage).toHaveBeenCalledWith('user-id', 'activity-id', undefined);
+  });
+
+  it('removes an image from an activity for the signed-in user (ITN-12)', async () => {
+    const detail = { id: 'itinerary-id' };
+    itinerariesService.removeActivityImage.mockResolvedValue(detail);
+
+    await expect(controller.removeImage('activity-id', 'image-id', user)).resolves.toBe(detail);
+    expect(itinerariesService.removeActivityImage).toHaveBeenCalledWith(
+      'user-id',
+      'activity-id',
+      'image-id',
+    );
   });
 });

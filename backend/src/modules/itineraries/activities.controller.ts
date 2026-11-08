@@ -3,14 +3,18 @@ import {
   Body,
   Controller,
   Delete,
+  HttpCode,
   HttpStatus,
   Param,
   Patch,
+  Post,
+  UploadedFile,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiCookieAuth,
+  ApiCreatedResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -18,6 +22,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import { ImageUpload } from '../../common/media/image-upload.decorator';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -83,5 +88,43 @@ export class ActivitiesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.removeActivity(current.id, id);
+  }
+
+  @Post(':id/images')
+  @HttpCode(HttpStatus.CREATED)
+  @ImageUpload()
+  @ApiOperation({
+    summary: 'Attach an image to an activity (ITN-12, GEN-08)',
+    description:
+      'One JPG or PNG per request in the "file" form field, at most 5 MB; an activity holds at most 5 images. The file type is checked from its bytes, not its name.',
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary; the image is { id, url, mimeType, sizeBytes, uploadedAt } and is served at its url.',
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  addImage(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addActivityImage(current.id, id, file);
+  }
+
+  @Delete(':id/images/:imageId')
+  @ApiOperation({
+    summary: 'Remove an image from an activity (ITN-12)',
+    description: 'Also deletes the stored file.',
+  })
+  @ApiOkResponse({ description: 'Returns the full itinerary without the image.' })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned for an unknown or malformed image id, or an image that belongs to another activity.`,
+  })
+  removeImage(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.removeActivityImage(current.id, id, imageId);
   }
 }

@@ -10,7 +10,14 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import {
+  ImageUploadService,
+  UploadedImageFile,
+} from '../../common/media/image-upload.service';
+import { imageLimitReached } from '../../common/media/media.errors';
+import { StorageService } from '../../common/media/storage.service';
+import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAYS,
 } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
@@ -102,11 +109,36 @@ interface StoredDayContext {
   days: { _id: Types.ObjectId }[];
 }
 
-// What removeDay needs to find the transport costs a deletion would orphan.
+// Just enough of an activity to find its image files (ITN-12).
+interface StoredActivityImages {
+  _id?: Types.ObjectId;
+  images?: { _id?: Types.ObjectId; storageKey: string }[];
+}
+
+// What removeDay needs to find the transport costs a deletion would orphan, and the
+// image files it removes.
 interface StoredRemovalContext {
-  days: { _id: Types.ObjectId; cityId: string }[];
+  days: { _id: Types.ObjectId; cityId: string; activities?: StoredActivityImages[] }[];
   transportCosts?: { _id: Types.ObjectId; fromCityId: string; toCityId: string }[];
 }
+
+const imageNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Image not found',
+  });
+
+const storageKeysOf = (activities: StoredActivityImages[] = []): string[] =>
+  activities.flatMap((activity) => (activity.images ?? []).map((image) => image.storageKey));
+
+const findActivity = (
+  days: { activities?: StoredActivityImages[] }[],
+  activityId: string,
+): StoredActivityImages | undefined =>
+  days
+    .flatMap((day) => day.activities ?? [])
+    .find((activity) => activity._id?.toString() === activityId);
 
 const toResponse = (itinerary: StoredItinerary): ItineraryResponse => ({
   id: itinerary._id.toString(),
@@ -358,7 +390,18 @@ export class ItinerariesService {
     @InjectModel(Itinerary.name)
     private readonly itineraryModel: Model<Itinerary>,
     private readonly referenceDataService: ReferenceDataService,
+    private readonly imageUploadService: ImageUploadService,
+    private readonly storageService: StorageService,
   ) {}
+
+  // SCHEMA.md §10.2: removing an image subdocument also deletes its stored file. Best
+  // effort, as in HotelsService: the database is the source of truth, so a file that
+  // cannot be deleted never fails the request.
+  private async deleteStoredFiles(storageKeys: string[]): Promise<void> {
+    await Promise.allSettled(
+      storageKeys.map((storageKey) => this.storageService.delete(storageKey)),
+    );
+  }
 
   // ITN-01. visibility defaults to PRIVATE in the schema.
   async create(
@@ -462,13 +505,18 @@ export class ItinerariesService {
   }
 
   // ITN-01: a hard delete (SCHEMA.md §10.2). Clones are separate documents with their
-  // own clonedFrom snapshot, so they are left as they are.
+  // own clonedFrom snapshot and copied images, so they are left as they are.
   async remove(ownerUserId: string, id: string): Promise<void> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
-    const result = await this.itineraryModel
-      .deleteOne({ _id: id, ownerUserId })
+    const deleted = await this.itineraryModel
+      .findOneAndDelete({ _id: id, ownerUserId })
+      .select({ 'days.activities.images.storageKey': 1 })
+      .lean<{ days?: { activities?: StoredActivityImages[] }[] }>()
       .exec();
-    if (result.deletedCount === 0) throw itineraryNotFound();
+    if (!deleted) throw itineraryNotFound();
+    await this.deleteStoredFiles(
+      (deleted.days ?? []).flatMap((day) => storageKeysOf(day.activities)),
+    );
   }
 
   // ITN-05: appends a day. The $expr filter re-checks the limit at write time, so two
@@ -560,13 +608,13 @@ export class ItinerariesService {
         'transportCosts._id': 1,
         'transportCosts.fromCityId': 1,
         'transportCosts.toCityId': 1,
+        'days.activities.images.storageKey': 1,
       })
       .lean<StoredRemovalContext>()
       .exec();
     if (!itinerary) throw itineraryNotFound();
-    if (!itinerary.days.some((day) => day._id.toString() === dayId)) {
-      throw dayNotFound();
-    }
+    const removedDay = itinerary.days.find((day) => day._id.toString() === dayId);
+    if (!removedDay) throw dayNotFound();
 
     const remainingCities = new Set(
       itinerary.days
@@ -595,6 +643,7 @@ export class ItinerariesService {
       .exec();
     // Another request deleted the day (or the itinerary) in the meantime.
     if (!updated) throw dayNotFound();
+    await this.deleteStoredFiles(storageKeysOf(removedDay.activities));
     return toDetail(updated);
   }
 
@@ -754,10 +803,11 @@ export class ItinerariesService {
     return toDetail(updated);
   }
 
-  // ITN-10. Deleting an activity's image files is added with ITN-12.
+  // ITN-10; ITN-12 also deletes the activity's image files.
   async removeActivity(ownerUserId: string, activityId: string): Promise<ItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     const objectId = new Types.ObjectId(activityId);
+    const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
 
     const updated = await this.itineraryModel
       .findOneAndUpdate(
@@ -768,7 +818,116 @@ export class ItinerariesService {
       .lean<StoredDetail>()
       .exec();
     if (!updated) throw activityNotFound();
+    await this.deleteStoredFiles(storageKeysOf([owned]));
     return toDetail(updated);
+  }
+
+  // ITN-12: stores the upload through the shared GEN-08 pipeline (type, size and the
+  // 5-image limit), then attaches it. The push re-checks the limit, so two uploads at
+  // once cannot make a sixth image; if the push does not happen, the file just saved is
+  // deleted so no orphan is left on disk.
+  async addActivityImage(
+    ownerUserId: string,
+    activityId: string,
+    file: UploadedImageFile | undefined,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(activityId)) throw activityNotFound();
+    const objectId = new Types.ObjectId(activityId);
+    const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
+
+    const saved = await this.imageUploadService.processUpload(file, owned.images?.length ?? 0);
+    const image = { _id: new Types.ObjectId(), ...saved };
+
+    let updated: StoredDetail | null;
+    try {
+      updated = await this.itineraryModel
+        .findOneAndUpdate(
+          {
+            ownerUserId,
+            'days.activities': {
+              $elemMatch: {
+                _id: objectId,
+                [`images.${MAX_IMAGES_PER_ENTITY - 1}`]: { $exists: false },
+              },
+            },
+          },
+          { $push: { 'days.$[d].activities.$[a].images': image } },
+          {
+            arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+            returnDocument: 'after',
+            runValidators: true,
+          },
+        )
+        .lean<StoredDetail>()
+        .exec();
+    } catch (error) {
+      await this.deleteStoredFiles([saved.storageKey]);
+      throw error;
+    }
+
+    if (!updated) {
+      await this.deleteStoredFiles([saved.storageKey]);
+      const stillThere = await this.itineraryModel
+        .exists({ ownerUserId, 'days.activities._id': objectId })
+        .exec();
+      if (!stillThere) throw activityNotFound();
+      throw imageLimitReached(MAX_IMAGES_PER_ENTITY);
+    }
+    return toDetail(updated);
+  }
+
+  // ITN-12: detaches one image from that activity and deletes its file.
+  async removeActivityImage(
+    ownerUserId: string,
+    activityId: string,
+    imageId: string,
+  ): Promise<ItineraryDetail> {
+    if (!isValidObjectId(activityId)) throw activityNotFound();
+    if (!isValidObjectId(imageId)) throw imageNotFound();
+    const objectId = new Types.ObjectId(activityId);
+    const imageObjectId = new Types.ObjectId(imageId);
+
+    const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
+    const image = (owned.images ?? []).find((stored) => stored._id?.toString() === imageId);
+    if (!image) throw imageNotFound();
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          ownerUserId,
+          'days.activities': { $elemMatch: { _id: objectId, 'images._id': imageObjectId } },
+        },
+        { $pull: { 'days.$[d].activities.$[a].images': { _id: imageObjectId } } },
+        {
+          arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+          returnDocument: 'after',
+        },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    // Another request removed it first, and that request deletes the file.
+    if (!updated) throw imageNotFound();
+    await this.deleteStoredFiles([image.storageKey]);
+    return toDetail(updated);
+  }
+
+  // The caller's activity with its images' ids and storage keys; 404 otherwise.
+  private async findOwnedActivityImages(
+    ownerUserId: string,
+    activityId: Types.ObjectId,
+  ): Promise<StoredActivityImages> {
+    const itinerary = await this.itineraryModel
+      .findOne({ ownerUserId, 'days.activities._id': activityId })
+      .select({
+        'days.activities._id': 1,
+        'days.activities.images._id': 1,
+        'days.activities.images.storageKey': 1,
+      })
+      .lean<{ days: { activities?: StoredActivityImages[] }[] }>()
+      .exec();
+    const activity = itinerary && findActivity(itinerary.days, activityId.toString());
+    if (!activity) throw activityNotFound();
+    return activity;
   }
 
   private async findDayContext(
