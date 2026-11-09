@@ -16,7 +16,7 @@ describe('PATCH /api/users/me (e2e)', () => {
   const http = () => request(testApp.app.getHttpServer());
   const login = (email: string) =>
     http().post('/api/auth/login').send({ email, password: PASSWORD });
-  const update = (body: unknown, cookie?: string) => {
+  const update = (body: object, cookie?: string) => {
     const req = http().patch('/api/users/me').send(body);
     return cookie ? req.set('Cookie', cookie) : req;
   };
@@ -43,6 +43,12 @@ describe('PATCH /api/users/me (e2e)', () => {
   beforeAll(async () => {
     testApp = await createTestApp();
     connection = testApp.connection;
+    // GEN-12: the supported currencies come from the seeded countries (plus the booking currency, USD).
+    await connection.collection('countries').insertMany([
+      { _id: 'EG', name: 'Egypt', currency: 'EGP' },
+      { _id: 'AE', name: 'United Arab Emirates', currency: 'AED' },
+      { _id: 'SA', name: 'Saudi Arabia', currency: 'SAR' },
+    ] as never[]);
   });
 
   beforeEach(async () => {
@@ -151,5 +157,35 @@ describe('PATCH /api/users/me (e2e)', () => {
     expectFieldError(res, 'phone');
     const stored = await connection.collection('users').findOne({ _id: id });
     expect(stored?.name).toBe('Original Name');
+  });
+
+  it('rejects a currency that is not supported, saving nothing (ACC-09)', async () => {
+    const { id, cookie } = await insertAndLogin();
+
+    const res = await update(
+      { name: 'Should Not Save', displayCurrency: 'zzz' },
+      cookie,
+    );
+
+    expectFieldError(res, 'displayCurrency');
+    const stored = await connection.collection('users').findOne({ _id: id });
+    expect(stored?.name).toBe('Original Name');
+    expect(stored?.preferences?.displayCurrency).toBeUndefined();
+  });
+
+  it("accepts a seeded country's currency", async () => {
+    const { cookie } = await insertAndLogin();
+
+    const res = await update({ displayCurrency: 'aed' }, cookie);
+
+    expect(res.status).toBe(200);
+    expect(res.body.displayCurrency).toBe('AED');
+  });
+
+  it('lists the supported currencies for guests: countries plus the booking currency (GEN-12)', async () => {
+    const res = await http().get('/api/currencies');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(['AED', 'EGP', 'SAR', 'USD']);
   });
 });

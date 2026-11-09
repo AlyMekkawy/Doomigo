@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { MAX_ADMIN_BOOKINGS_WINDOW } from '../../config/business.constants';
 import {
   AdminFlightBookingRow,
   FlightBookingsService,
@@ -64,6 +65,20 @@ export class AdministrationService {
   async listBookings(
     input: ListAdminBookingsInput,
   ): Promise<Paginated<AdminBookingListItem>> {
+    // Very deep pages would load whole collections into memory; narrow the filters instead.
+    if (input.page * input.limit > MAX_ADMIN_BOOKINGS_WINDOW) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          page: [
+            `page × limit must be at most ${MAX_ADMIN_BOOKINGS_WINDOW}; narrow the filters to reach older bookings`,
+          ],
+        },
+      });
+    }
+
     const filter = {
       status: input.status,
       createdFrom: input.from ? new Date(`${input.from}T00:00:00.000Z`) : undefined,

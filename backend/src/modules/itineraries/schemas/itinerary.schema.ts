@@ -13,7 +13,11 @@ import {
 } from '../../../common/schemas/schema.validators';
 import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_ACTIVITY_DESCRIPTION_LENGTH,
+  MAX_ACTIVITY_TITLE_LENGTH,
+  MAX_AMOUNT_MINOR,
   MAX_IMAGES_PER_ENTITY,
+  MAX_ITINERARY_DAY_NOTES_LENGTH,
   MAX_ITINERARY_DAYS,
   MAX_ITINERARY_DESCRIPTION_LENGTH,
   MAX_ITINERARY_TITLE_LENGTH,
@@ -25,15 +29,33 @@ import {
   Visibility,
 } from '../itineraries.enums';
 
+// ITN-10: an activity's optional cost.
+@Schema({ _id: false })
+export class ActivityCost {
+  @Prop({
+    type: Number,
+    required: true,
+    min: 0,
+    max: MAX_AMOUNT_MINOR,
+    validate: integerValidator,
+  })
+  amountMinor: number;
+
+  @Prop({ type: String, required: true, match: CURRENCY_REGEX })
+  currency: string;
+}
+
+export const ActivityCostSchema = SchemaFactory.createForClass(ActivityCost);
+
 // SERVICE-RULE: attractionId must be in the day's city.
 @Schema()
 export class Activity {
   _id: Types.ObjectId;
 
-  @Prop({ type: String, required: true })
+  @Prop({ type: String, required: true, maxlength: MAX_ACTIVITY_TITLE_LENGTH })
   title: string;
 
-  @Prop({ type: String })
+  @Prop({ type: String, maxlength: MAX_ACTIVITY_DESCRIPTION_LENGTH })
   description?: string;
 
   @Prop({ type: String, ref: 'Attraction', default: null })
@@ -41,6 +63,9 @@ export class Activity {
 
   @Prop({ type: String, default: null, match: LOCAL_TIME_REGEX })
   startTime: string | null;
+
+  @Prop({ type: ActivityCostSchema, default: null })
+  cost: ActivityCost | null;
 
   @Prop({
     type: [ImageSchema],
@@ -80,7 +105,7 @@ export class ItineraryDay {
   @Prop({ type: String, ref: 'City', required: true })
   cityId: string;
 
-  @Prop({ type: String })
+  @Prop({ type: String, maxlength: MAX_ITINERARY_DAY_NOTES_LENGTH })
   notes?: string;
 
   @Prop({

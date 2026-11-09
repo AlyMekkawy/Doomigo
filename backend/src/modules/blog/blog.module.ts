@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
+import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { UsersModule } from '../users/users.module';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
@@ -15,9 +17,13 @@ import { Like, LikeSchema } from './schemas/like.schema';
       { name: Comment.name, schema: CommentSchema },
       { name: Like.name, schema: LikeSchema },
     ]),
-    // JwtAuthGuard for create / mine; UsersService for author names (BLG-02, ACC-12).
+    // JwtAuthGuard for create / mine / edit / delete / comment / like; UsersService for author names (BLG-02, ACC-12).
     AuthModule,
     UsersModule,
+    // StorageService: a deleted post's image files are removed too (BLG-04).
+    MediaModule,
+    // ItinerariesService: the itinerary linked from a post (BLG-13).
+    ItinerariesModule,
   ],
   controllers: [BlogController],
   providers: [BlogService],

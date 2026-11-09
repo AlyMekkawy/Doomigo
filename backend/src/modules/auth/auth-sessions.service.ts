@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'node:crypto';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
 
 import { SESSION_IDLE_MINUTES } from '../../config/business.constants';
 import { AuthSession } from './schemas/auth-session.schema';
@@ -104,11 +104,16 @@ export class AuthSessionsService {
   }
 
   // ACC-07a: an admin password reset logs the user out on every device.
-  async revokeAllForUser(userId: Types.ObjectId, now: Date): Promise<void> {
+  async revokeAllForUser(
+    userId: Types.ObjectId,
+    now: Date,
+    session?: ClientSession,
+  ): Promise<void> {
     await this.sessionModel
       .updateMany(
         { userId, revokedAt: null },
         { $set: { revokedAt: now, expiresAt: now } },
+        { session },
       )
       .exec();
   }

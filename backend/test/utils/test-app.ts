@@ -3,7 +3,7 @@ import { getConnectionToken } from '@nestjs/mongoose';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { hash } from 'bcryptjs';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { Connection, Types } from 'mongoose';
 import { App } from 'supertest/types';
 
@@ -21,7 +21,10 @@ export interface TestApp {
 // Boots the real AppModule against a throwaway in-memory MongoDB
 // (never the shared Atlas database) with the production HTTP configuration.
 export const createTestApp = async (): Promise<TestApp> => {
-  const mongo = await MongoMemoryServer.create();
+  // Single-node replica set: transactions (SCHEMA §10.1) need one.
+  const mongo = await MongoMemoryReplSet.create({
+    replSet: { count: 1, storageEngine: 'wiredTiger' },
+  });
   process.env.MONGODB_URI = mongo.getUri('doomigo-test');
   process.env.JWT_SECRET = TEST_JWT_SECRET;
 

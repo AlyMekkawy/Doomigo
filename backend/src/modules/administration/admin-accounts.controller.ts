@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Param,
   Patch,
   Post,
@@ -12,6 +13,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { InjectConnection } from '@nestjs/mongoose';
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
@@ -24,7 +26,9 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
+import type { ClientSession, Connection } from 'mongoose';
 
+import { withTransaction } from '../../common/database/with-transaction';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
@@ -65,11 +69,14 @@ export interface AccountStatusResponse {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class AdminAccountsController {
+  private readonly logger = new Logger(AdminAccountsController.name);
+
   constructor(
     private readonly authService: AuthService,
     private readonly auditService: AuditService,
     private readonly usersService: UsersService,
     private readonly notificationsService: NotificationsService,
+    @InjectConnection() private readonly connection: Connection,
   ) {}
 
   @Get('accounts')
@@ -113,17 +120,23 @@ export class AdminAccountsController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<TemporaryPasswordResponse> {
-    const reset = await this.authService.adminResetPassword(id);
-
-    // The temporary password is deliberately not part of the audit entry.
-    await this.auditService.record({
-      actorUserId: admin.id,
-      actorRole: AuditActorRole.ADMIN,
-      action: AuditAction.ADMIN_PASSWORD_RESET,
-      targetType: 'USER',
-      targetId: reset.userId,
-      metadata: { targetRole: reset.targetRole },
-      ip: req.ip ?? null,
+    // GEN-07: the reset and its audit entry commit together, or neither does.
+    const reset = await withTransaction(this.connection, async (session) => {
+      const result = await this.authService.adminResetPassword(id, session);
+      // The temporary password is deliberately not part of the audit entry.
+      await this.auditService.record(
+        {
+          actorUserId: admin.id,
+          actorRole: AuditActorRole.ADMIN,
+          action: AuditAction.ADMIN_PASSWORD_RESET,
+          targetType: 'USER',
+          targetId: result.userId,
+          metadata: { targetRole: result.targetRole },
+          ip: req.ip ?? null,
+        },
+        session,
+      );
+      return result;
     });
 
     res.setHeader('Cache-Control', 'no-store');
@@ -164,10 +177,9 @@ export class AdminAccountsController {
     @CurrentUser() admin: AuthenticatedUser,
     @Req() req: Request,
   ): Promise<AccountStatusResponse> {
-    // Throws on 404 / 403 / 409, so nothing below runs unless the status changed.
-    const change = await this.authService.adminSuspend(id);
-    return this.recordStatusChange(
-      change,
+    // Throws on 404 / 403 / 409, so nothing is recorded unless the status changed.
+    return this.changeStatus(
+      (session) => this.authService.adminSuspend(id, session),
       AccountStatus.SUSPENDED,
       body,
       admin,
@@ -205,9 +217,8 @@ export class AdminAccountsController {
     @CurrentUser() admin: AuthenticatedUser,
     @Req() req: Request,
   ): Promise<AccountStatusResponse> {
-    const change = await this.authService.adminReactivate(id);
-    return this.recordStatusChange(
-      change,
+    return this.changeStatus(
+      (session) => this.authService.adminReactivate(id, session),
       AccountStatus.ACTIVE,
       body,
       admin,
@@ -215,10 +226,12 @@ export class AdminAccountsController {
     );
   }
 
-  // GEN-07 audit entry, then GEN-01 notification; only called after a successful change.
+  // GEN-07: the status change and its audit entry commit in one transaction, so a change is
+  // never left without its entry. GEN-01: the notification is sent once that has committed;
+  // a failure there is logged and does not undo the change.
   // The reason goes to the audit log only, never to the user.
-  private async recordStatusChange(
-    change: AccountStatusChange,
+  private async changeStatus(
+    apply: (session: ClientSession) => Promise<AccountStatusChange>,
     after: AccountStatus.SUSPENDED | AccountStatus.ACTIVE,
     body: AccountStatusChangeDto,
     admin: AuthenticatedUser,
@@ -226,38 +239,53 @@ export class AdminAccountsController {
   ): Promise<AccountStatusResponse> {
     const suspended = after === AccountStatus.SUSPENDED;
 
-    await this.auditService.record({
-      actorUserId: admin.id,
-      actorRole: AuditActorRole.ADMIN,
-      action: suspended
-        ? AuditAction.ACCOUNT_SUSPENDED
-        : AuditAction.ACCOUNT_REACTIVATED,
-      targetType: 'USER',
-      targetId: change.userId,
-      metadata: {
-        targetRole: change.targetRole,
-        before: suspended ? AccountStatus.ACTIVE : AccountStatus.SUSPENDED,
-        after,
-        ...(body.reason && { reason: body.reason }),
-      },
-      ip: req.ip ?? null,
+    const change = await withTransaction(this.connection, async (session) => {
+      const changed = await apply(session);
+      await this.auditService.record(
+        {
+          actorUserId: admin.id,
+          actorRole: AuditActorRole.ADMIN,
+          action: suspended
+            ? AuditAction.ACCOUNT_SUSPENDED
+            : AuditAction.ACCOUNT_REACTIVATED,
+          targetType: 'USER',
+          targetId: changed.userId,
+          metadata: {
+            targetRole: changed.targetRole,
+            before: suspended ? AccountStatus.ACTIVE : AccountStatus.SUSPENDED,
+            after,
+            ...(body.reason && { reason: body.reason }),
+          },
+          ip: req.ip ?? null,
+        },
+        session,
+      );
+      return changed;
     });
 
-    await this.notificationsService.notify(
-      change.userId,
-      suspended
-        ? {
-            type: NotificationType.ACCOUNT_SUSPENDED,
-            title: 'Account suspended',
-            message:
-              'Your account has been suspended by an administrator. Your existing bookings remain valid.',
-          }
-        : {
-            type: NotificationType.ACCOUNT_REACTIVATED,
-            title: 'Account reactivated',
-            message: 'Your account has been reactivated. You can log in again.',
-          },
-    );
+    try {
+      await this.notificationsService.notify(
+        change.userId,
+        suspended
+          ? {
+              type: NotificationType.ACCOUNT_SUSPENDED,
+              title: 'Account suspended',
+              message:
+                'Your account has been suspended by an administrator. Your existing bookings remain valid.',
+            }
+          : {
+              type: NotificationType.ACCOUNT_REACTIVATED,
+              title: 'Account reactivated',
+              message:
+                'Your account has been reactivated. You can log in again.',
+            },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Account ${change.userId.toString()} is ${after}, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
 
     return { id: change.userId.toString(), status: after };
   }
