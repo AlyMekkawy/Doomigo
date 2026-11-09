@@ -104,7 +104,9 @@ export class FlightsController {
     description: 'FORBIDDEN: moderator does not own this flight',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: invalid cabin values' })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid cabin values',
+  })
   addCabin(
     @Param('id') id: string,
     @Body() dto: CreateCabinDto,

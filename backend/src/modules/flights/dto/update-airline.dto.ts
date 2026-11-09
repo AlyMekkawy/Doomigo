@@ -56,4 +56,3 @@ export class UpdateAirlineRequestBody extends UpdateAirlineDto {
   })
   logo?: unknown;
 }
-

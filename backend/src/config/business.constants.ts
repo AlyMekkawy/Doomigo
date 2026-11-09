@@ -6,10 +6,11 @@ export const getBookingCurrency = (): string =>
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
+export const MAX_AVAILABILITY_RANGE_DAYS = 366;
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
-export const MAX_ITINERARY_DAYS = 90; // TODO(VERIFY-11)
+export const MAX_ITINERARY_DAYS = 60; // ITN-05 (VERIFY-11 resolved)
 export const MAX_ACTIVITIES_PER_DAY = 30;
-export const MAX_TAGS_PER_POST = 10;
+export const MAX_TAGS_PER_POST = 5;
 export const STATUS_HISTORY_MAX = 20;
 
 export const ADULT_MIN_AGE = 12; // TODO(VERIFY-20)
@@ -21,18 +22,25 @@ export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MAX_REVIEW_TEXT_LENGTH = 2000;
-export const MAX_ITINERARY_TITLE_LENGTH = 150;
+export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
+// ITN-05: free-text notes per day; bounded so 60 days stay far below MongoDB's 16 MB limit.
+export const MAX_ITINERARY_DAY_NOTES_LENGTH = 2000;
+// ITN-01: an itinerary may span several countries, not an unbounded list.
+export const MAX_ITINERARY_COUNTRIES = 20;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
-export const MAX_COMMENT_BODY_LENGTH = 2000;
+export const MAX_COMMENT_BODY_LENGTH = 500;
 
 // Min 8 characters with at least one letter and one digit (ACC-01).
 export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 
 // bcryptjs cost used by the seed script and the auth module.
 export const PASSWORD_HASH_ROUNDS = 10;
+// bcrypt ignores everything after the first 72 bytes, so longer passwords are rejected rather
+// than silently shortened.
+export const MAX_PASSWORD_BYTES = 72;
 
 // ACC-06: consecutive failed logins before the account is locked, and the lock duration.
 export const MAX_FAILED_LOGINS = 5;
@@ -55,5 +63,15 @@ export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 export const DEFAULT_PAGE_LIMIT = 10;
 export const MAX_PAGE_LIMIT = 100;
 
+// ACC-17: deepest reachable row (page × limit) of the admin booking list.
+export const MAX_ADMIN_BOOKINGS_WINDOW = 10_000;
+
 // ACC-14: longest accepted search term for the admin account list.
 export const MAX_ACCOUNT_SEARCH_LENGTH = 100;
+
+// SCHEMA.md §10.1: transient transaction errors (e.g. WriteConflict when several users
+// comment on or like the same post at once) are retried with jittered exponential
+// backoff until this deadline, instead of a fixed retry count.
+export const TRANSACTION_RETRY_DEADLINE_MS = 2000;
+export const TRANSACTION_RETRY_BASE_DELAY_MS = 20;
+export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;

@@ -1,5 +1,6 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -27,8 +28,12 @@ export class ReferenceDataController {
   })
   @ApiOkResponse({
     description:
-      'Array of predefined airports matching the filter, or all airports if no filter is provided.',
+      'Array of airports sorted by name: [{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]. Not paginated: the predefined list is shorter than one page (GEN-05).',
     type: [AirportResponseDto],
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: countryCode not 2 letters, q or cityId over 100 characters, or an unknown parameter.',
   })
   findAll(@Query() query: ListAirportsQueryDto): Promise<AirportReference[]> {
     return this.referenceDataService.findAllAirports(query);
@@ -46,7 +51,8 @@ export class ReferenceDataController {
     example: 'CAI',
   })
   @ApiOkResponse({
-    description: 'Predefined airport reference matching the specified IATA code.',
+    description:
+      'Predefined airport reference matching the specified IATA code.',
     type: AirportResponseDto,
   })
   @ApiNotFoundResponse({
@@ -54,5 +60,23 @@ export class ReferenceDataController {
   })
   findOne(@Param('iataCode') iataCode: string): Promise<AirportReference> {
     return this.referenceDataService.findAirportById(iataCode);
+  }
+}
+
+// GEN-12 / ACC-09: the supported currencies, for the profile's display-currency choice.
+@ApiTags('Reference Data')
+@Controller('currencies')
+export class CurrenciesController {
+  constructor(private readonly referenceDataService: ReferenceDataService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List the supported currencies (GEN-12)' })
+  @ApiOkResponse({
+    description:
+      'Sorted ISO 4217 codes: the seeded countries’ currencies plus the booking currency, e.g. ["AED", "EGP", "USD"]. Not paginated (a short, fixed list).',
+    schema: { type: 'array', items: { type: 'string', example: 'EGP' } },
+  })
+  findAll(): Promise<string[]> {
+    return this.referenceDataService.findSupportedCurrencies();
   }
 }

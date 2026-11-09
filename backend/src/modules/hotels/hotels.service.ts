@@ -18,18 +18,24 @@ import {
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
+  MAX_AVAILABILITY_RANGE_DAYS,
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_ENTITY,
+  getBookingCurrency,
 } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateHotelDto } from './dto/create-hotel.dto';
+import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
+import { UpdateRoomDto } from './dto/update-room.dto';
 import { UpdateHotelDto } from './dto/update-hotel.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
 import { RoomAvailability } from './schemas/room-availability.schema';
-import { Room } from './schemas/room.schema';
+import { Room, RoomDocument } from './schemas/room.schema';
 
 export interface HotelPhotoFile {
   buffer: Buffer;
@@ -72,6 +78,43 @@ export interface HotelResponse {
   updatedAt: Date;
 }
 
+export interface CreatedRoomResponse {
+  id: string;
+  hotelId: string;
+  roomNumber: string;
+  roomType: string;
+  bedCount?: number;
+  maxOccupancy: number;
+  basePriceMinor: number;
+  currency: string;
+  status: RoomStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UpdatedRoomResponse extends CreatedRoomResponse {
+  repricedNights: number;
+}
+
+export interface RoomAvailabilityUpdateResponse {
+  hotelId: string;
+  roomId: string;
+  startDate: string;
+  endDate: string;
+  removedNights: number;
+  repricedNights: number;
+}
+
+export interface RoomAvailabilityRangeResponse {
+  hotelId: string;
+  roomId: string;
+  startDate: string;
+  endDate: string;
+  nightCount: number;
+  priceMinor: number;
+  currency: string;
+}
+
 export interface HotelStay {
   checkInDate: string;
   checkOutDate: string;
@@ -105,6 +148,7 @@ interface StoredNight {
 
 type StoredRoom = Room & { _id: Types.ObjectId };
 
+const MONGO_DUPLICATE_KEY = 11000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const validationFailed = (field: string, message: string) =>
@@ -128,6 +172,76 @@ const hotelPhotosChanged = () =>
     code: 'HOTEL_PHOTOS_CHANGED',
     message: "The hotel's photos changed during this request; please try again",
   });
+
+const roomNotFound = () =>
+  new NotFoundException({
+    statusCode: 404,
+    code: 'NOT_FOUND',
+    message: 'Room not found',
+  });
+
+const availabilityOverlap = () => {
+  const message =
+    'The date range overlaps availability already defined for this room';
+  return new ConflictException({
+    statusCode: 409,
+    code: 'AVAILABILITY_OVERLAP',
+    message,
+    details: { startDate: [message] },
+  });
+};
+
+const addDays = (date: string, days: number): string => {
+  const shifted = new Date(`${date}T00:00:00.000Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+};
+
+// Nights the moderator may change; held and booked nights belong to reservations.
+const EDITABLE_NIGHT_STATUSES = [
+  AvailabilityStatus.AVAILABLE,
+  AvailabilityStatus.BLOCKED,
+];
+const RESERVED_NIGHT_STATUSES = [
+  AvailabilityStatus.HELD,
+  AvailabilityStatus.BOOKED,
+];
+
+const roomHasFutureBookings = (dates: string[]) =>
+  new ConflictException({
+    statusCode: 409,
+    code: 'ROOM_HAS_FUTURE_BOOKINGS',
+    message: `This change overlaps reservations on: ${dates.join(', ')}`,
+  });
+
+const roomNumberTaken = () =>
+  new ConflictException({
+    statusCode: 409,
+    code: 'ROOM_NUMBER_TAKEN',
+    message: 'This room number is already used in this hotel',
+    details: { roomNumber: ['This room number is already used in this hotel'] },
+  });
+
+const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
+  const { createdAt, updatedAt } = room as RoomDocument & {
+    createdAt: Date;
+    updatedAt: Date;
+  };
+
+  return {
+    id: room._id.toString(),
+    hotelId: room.hotelId.toString(),
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    bedCount: room.bedCount,
+    maxOccupancy: room.maxOccupancy,
+    basePriceMinor: room.basePriceMinor,
+    currency: room.currency,
+    status: room.status,
+    createdAt,
+    updatedAt,
+  };
+};
 
 const todayInZone = (timeZone: string): string =>
   new Intl.DateTimeFormat('en-CA', {
@@ -173,6 +287,242 @@ export class HotelsService {
     private readonly storageService: StorageService,
     private readonly usersService: UsersService,
   ) {}
+
+  // HTL-03: the room number is unique per hotel; the unique index settles races.
+  async createRoom(
+    hotelId: string,
+    moderatorUserId: string,
+    dto: CreateRoomDto,
+  ): Promise<CreatedRoomResponse> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+
+    try {
+      const room = await this.roomModel.create({
+        hotelId: hotel._id,
+        roomNumber: dto.roomNumber,
+        roomType: dto.roomType,
+        bedCount: dto.bedCount,
+        maxOccupancy: dto.maxOccupancy,
+        basePriceMinor: dto.basePriceMinor,
+        currency: getBookingCurrency(),
+      });
+      return toRoomResponse(room);
+    } catch (error) {
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        throw roomNumberTaken();
+      }
+      throw error;
+    }
+  }
+
+  // HTL-04: defines bookable nights [startDate, endDate]; the whole range is refused if any
+  // night already has a row. The unique {roomId, localDate} index settles races.
+  async createRoomAvailability(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: CreateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityRangeResponse> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const room = await this.findManagedRoom(hotelId, roomId);
+
+    const { startDate, endDate } = dto;
+    if (startDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed('startDate', 'Start date cannot be in the past');
+    }
+
+    const nightCount =
+      countNights({ checkInDate: startDate, checkOutDate: endDate }) + 1;
+    if (nightCount > MAX_AVAILABILITY_RANGE_DAYS) {
+      throw validationFailed(
+        'endDate',
+        `A date range can cover at most ${MAX_AVAILABILITY_RANGE_DAYS} nights`,
+      );
+    }
+
+    const overlapping = await this.availabilityModel
+      .exists({
+        roomId: room._id,
+        localDate: { $gte: startDate, $lte: endDate },
+      })
+      .exec();
+    if (overlapping) throw availabilityOverlap();
+
+    const nights = Array.from({ length: nightCount }, (_unused, index) => ({
+      _id: new Types.ObjectId(),
+      roomId: room._id,
+      hotelId: hotel._id,
+      localDate: addDays(startDate, index),
+      priceMinor: room.basePriceMinor,
+      currency: room.currency,
+    }));
+
+    try {
+      await this.availabilityModel.insertMany(nights);
+    } catch (error) {
+      // A concurrent request took a night: undo what this request inserted.
+      await this.availabilityModel
+        .deleteMany({
+          _id: { $in: nights.map((night) => night._id) },
+          status: AvailabilityStatus.AVAILABLE,
+        })
+        .exec();
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        throw availabilityOverlap();
+      }
+      throw error;
+    }
+
+    return {
+      hotelId: hotel._id.toString(),
+      roomId: room._id.toString(),
+      startDate,
+      endDate,
+      nightCount,
+      priceMinor: room.basePriceMinor,
+      currency: room.currency,
+    };
+  }
+
+  // HTL-05: beds, occupancy and price. A price change reaches only nights from today that
+  // are not held or booked, so existing reservations keep the price they were made at.
+  async updateRoom(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: UpdateRoomDto,
+  ): Promise<UpdatedRoomResponse> {
+    const { bedCount, maxOccupancy, basePriceMinor } = dto;
+    if (
+      bedCount === undefined &&
+      maxOccupancy === undefined &&
+      basePriceMinor === undefined
+    ) {
+      throw validationFailed('body', 'At least one field to change is required');
+    }
+
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    await this.findManagedRoom(hotelId, roomId);
+
+    const changes: Partial<Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>> = {};
+    if (bedCount !== undefined) changes.bedCount = bedCount;
+    if (maxOccupancy !== undefined) changes.maxOccupancy = maxOccupancy;
+    if (basePriceMinor !== undefined) changes.basePriceMinor = basePriceMinor;
+
+    const room = await this.roomModel
+      .findOneAndUpdate(
+        {
+          _id: roomId,
+          hotelId,
+          status: RoomStatus.ACTIVE,
+          deletedAt: null,
+        },
+        { $set: changes },
+        { new: true },
+      )
+      .exec();
+    if (!room) throw roomNotFound();
+
+    let repricedNights = 0;
+    if (basePriceMinor !== undefined) {
+      const result = await this.availabilityModel
+        .updateMany(
+          {
+            roomId: room._id,
+            localDate: { $gte: todayInZone(hotel.timeZone) },
+            status: { $in: EDITABLE_NIGHT_STATUSES },
+          },
+          { $set: { priceMinor: basePriceMinor } },
+        )
+        .exec();
+      repricedNights = result.modifiedCount;
+    }
+
+    return { ...toRoomResponse(room), repricedNights };
+  }
+
+  // HTL-05: remove or reprice a range of nights. Nights with a reservation are never
+  // removed (409) and never repriced.
+  async updateRoomAvailability(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+    dto: UpdateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityUpdateResponse> {
+    const { startDate, endDate, remove, priceMinor } = dto;
+    if ((remove === true) === (priceMinor !== undefined)) {
+      throw validationFailed(
+        'remove',
+        'Send either remove: true or priceMinor, not both and not neither',
+      );
+    }
+
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const room = await this.findManagedRoom(hotelId, roomId);
+
+    if (startDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed('startDate', 'Start date cannot be in the past');
+    }
+
+    const nights = {
+      roomId: room._id,
+      localDate: { $gte: startDate, $lte: endDate },
+    };
+
+    let removedNights = 0;
+    let repricedNights = 0;
+    if (remove === true) {
+      const reserved = await this.availabilityModel
+        .find({ ...nights, status: { $in: RESERVED_NIGHT_STATUSES } })
+        .sort({ localDate: 1 })
+        .select({ localDate: 1 })
+        .lean<{ localDate: string }[]>()
+        .exec();
+      if (reserved.length > 0) {
+        throw roomHasFutureBookings(reserved.map((night) => night.localDate));
+      }
+
+      // The status filter keeps a night that was held in the meantime.
+      const result = await this.availabilityModel
+        .deleteMany({ ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } })
+        .exec();
+      removedNights = result.deletedCount;
+    } else {
+      const result = await this.availabilityModel
+        .updateMany(
+          { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
+          { $set: { priceMinor } },
+        )
+        .exec();
+      repricedNights = result.modifiedCount;
+    }
+
+    return {
+      hotelId: hotel._id.toString(),
+      roomId: room._id.toString(),
+      startDate,
+      endDate,
+      removedNights,
+      repricedNights,
+    };
+  }
+
+  private async findManagedRoom(hotelId: string, roomId: string) {
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+
+    const room = await this.roomModel
+      .findOne({
+        _id: roomId,
+        hotelId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      })
+      .select({ basePriceMinor: 1, currency: 1 })
+      .lean<{ _id: Types.ObjectId; basePriceMinor: number; currency: string }>()
+      .exec();
+    if (!room) throw roomNotFound();
+    return room;
+  }
 
   private async findManagedHotel(
     hotelId: string,

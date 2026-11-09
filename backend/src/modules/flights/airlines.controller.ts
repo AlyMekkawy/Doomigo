@@ -21,6 +21,7 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -42,8 +43,10 @@ import {
   UpdateAirlineDto,
   UpdateAirlineRequestBody,
 } from './dto/update-airline.dto';
-import { FlightsService } from './flights.service';
-import { AirlineDocument } from './schemas/airline.schema';
+import { FlightsService, LOGO_FIELD } from './flights.service';
+import type { AirlineResponse } from './flights.service';
+
+const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo that is not a JPG/PNG image (details.${LOGO_FIELD}).`;
 
 @ApiTags('airlines')
 @Controller('airlines')
@@ -54,37 +57,39 @@ export class AirlinesController {
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
-  @UseInterceptors(ImageFilesInterceptor('logo', 1))
+  @UseInterceptors(ImageFilesInterceptor(LOGO_FIELD, 1))
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiBody({ type: CreateAirlineRequestBody })
   @ApiOperation({ summary: 'Create an airline profile (FLT-01)' })
   @ApiCreatedResponse({
-    description: 'Airline created successfully',
+    description:
+      'Returns { id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }. The code is stored uppercase.',
     type: AirlineResponseDto,
   })
+  @ApiBadRequestResponse({ description: LOGO_ERRORS })
+  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiConflictResponse({
-    description: 'AIRLINE_CODE_EXISTS: airline code already registered',
+    description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
   })
-  @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin' })
-  @ApiUnauthorizedResponse({ description: 'No valid active session' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  @ApiPayloadTooLargeResponse({
+    description: 'FILE_TOO_LARGE: the logo is over 5 MB.',
+  })
   create(
     @Body() dto: CreateAirlineDto,
     @UploadedFiles() logos?: Express.Multer.File[],
-    @CurrentUser() user?: AuthenticatedUser,
-  ): Promise<AirlineDocument> {
-    return this.flightsService.createAirline(dto, logos?.[0], user?.role);
+  ): Promise<AirlineResponse> {
+    return this.flightsService.createAirline(dto, logos?.[0]);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get airline profile by ID (FLT-01)' })
-  @ApiParam({ name: 'id', description: 'Airline ObjectId' })
-  @ApiOkResponse({
-    description: 'Airline profile details',
-    type: AirlineResponseDto,
+  @ApiOperation({ summary: 'Get an airline profile (FLT-01)' })
+  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiOkResponse({ type: AirlineResponseDto })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: Airline not found' })
-  findOne(@Param('id') id: string): Promise<AirlineDocument> {
+  findOne(@Param('id') id: string): Promise<AirlineResponse> {
     return this.flightsService.findAirlineById(id);
   }
 
@@ -92,39 +97,42 @@ export class AirlinesController {
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.AIRLINE_MODERATOR)
-  @UseInterceptors(ImageFilesInterceptor('logo', 1))
+  @UseInterceptors(ImageFilesInterceptor(LOGO_FIELD, 1))
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiBody({ type: UpdateAirlineRequestBody })
   @ApiOperation({
-    summary: "Edit moderator-assigned airline's profile (FLT-01)",
+    summary:
+      "Edit your airline's profile: name, code, description, logo (FLT-01)",
   })
-  @ApiParam({ name: 'id', description: 'Airline ObjectId' })
+  @ApiParam({ name: 'id', description: 'Airline id' })
   @ApiOkResponse({
-    description: 'Airline updated successfully',
+    description:
+      'Returns the updated profile (same shape as create). A new logo replaces the old one.',
     type: AirlineResponseDto,
   })
-  @ApiConflictResponse({
-    description: 'AIRLINE_CODE_EXISTS: updated code belongs to another airline',
+  @ApiBadRequestResponse({
+    description: `${LOGO_ERRORS} Also when nothing to change is sent.`,
   })
+  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
   @ApiForbiddenResponse({
     description:
-      'FORBIDDEN: caller is not an airline moderator or not assigned to this airline',
+      'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: Airline not found' })
-  @ApiUnauthorizedResponse({ description: 'No valid active session' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  })
+  @ApiConflictResponse({
+    description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
+  })
+  @ApiPayloadTooLargeResponse({
+    description: 'FILE_TOO_LARGE: the logo is over 5 MB.',
+  })
   update(
     @Param('id') id: string,
     @Body() dto: UpdateAirlineDto,
     @CurrentUser() user: AuthenticatedUser,
     @UploadedFiles() logos?: Express.Multer.File[],
-  ): Promise<AirlineDocument> {
-    return this.flightsService.updateAirline(
-      id,
-      user.id,
-      dto,
-      logos?.[0],
-      user.role,
-    );
+  ): Promise<AirlineResponse> {
+    return this.flightsService.updateAirline(id, user.id, dto, logos?.[0]);
   }
 }

@@ -150,6 +150,56 @@ How the output was used: Kept the original HotelsService/HotelsController/DTO/de
 ================================================
 
 Date: 2026-11-07
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-03
+
+Prompt: Implement POST /api/hotels/:id/rooms. Requirement: the system shall allow a hotel moderator to add a room (an individually bookable unit) with a room number/name unique within the hotel, type, number of beds, maximum occupancy (>=1) and price per night (>0); read AGENTS.md before implementing, write black-box tests before implementing, do it on a new branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (38 cases: validation, uniqueness incl. parallel requests, access), then CreateRoomDto, HotelsService.createRoom (ROOM_NUMBER_TAKEN on duplicate key), the HotelsController route, the Room.bedCount field, SCHEMA.md updates and unit tests; reviewed before keeping.
+
+Date: 2026-11-07
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-04
+
+Prompt: Implement POST /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to define non-overlapping date ranges when a room is bookable; read AGENTS.md before implementing, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (42 cases: range contents, overlap and parallel requests, validation, access), then CreateRoomAvailabilityDto, HotelsService.createRoomAvailability (overlap pre-check, insertMany with cleanup on a unique-index race, AVAILABILITY_OVERLAP), the controller route, the MAX_AVAILABILITY_RANGE_DAYS constant, SCHEMA.md updates and unit tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-05
+
+Prompt: Implement PATCH /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to edit a room's beds, occupancy, price and availability; price changes do not affect existing reservations and availability cannot be removed for dates with confirmed reservations. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (room edit with repricing of unreserved nights; availability remove/reprice with 409 ROOM_HAS_FUTURE_BOOKINGS, validation, access), then UpdateRoomDto, UpdateRoomAvailabilityDto, HotelsService.updateRoom and updateRoomAvailability, the two controller routes, SCHEMA.md updates and unit tests; reviewed before keeping.
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-01
+
+Prompt: ITN-01: a registered user creates an itinerary with a required title (max 100 characters), one or more countries from the predefined list and a start date; edits its title, countries and start date; and deletes it after confirmation. It is private by default; deleting it removes it from public search while clones made by other users remain unaffected. Plan first, then implement test-first.
+
+How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-03
+
+Prompt: ITN-03: a user lists their itineraries (title, countries, start date, days and visibility), most recently updated first, and opens any itinerary to view its full details. Plan first (days in the list as a day count; the detail route is owner-only, public viewing is ITN-21), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.listMine (paginated aggregate with a $size day count, newest updated first) and getById (owner-scoped, 404 otherwise, with computed day numbers, dates and city groups, storageKey hidden), and the GET /api/itineraries and GET /api/itineraries/:id routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-05
+
+Prompt: ITN-05: a user adds days to their itinerary and edits each day's city (from the predefined city list shared with hotels and airports) and notes. Days are numbered sequentially, their dates derive from the itinerary start date, and an itinerary has at most 60 days. Plan first (limit 60 per the workbook; a day's city must be in one of the itinerary's countries), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, the add/update day DTOs, ItinerariesService.addDay (city validated against the reference list and the itinerary's countries, atomic 60-day cap with $expr) and updateDay (only sent fields change, empty notes clear), and the POST /api/itineraries/:id/days and PATCH /api/itineraries/:id/days/:dayId routes; set MAX_ITINERARY_DAYS to 60 and updated SCHEMA.md (VERIFY-11 resolved). Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
@@ -157,8 +207,70 @@ Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
 Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate registered users. Suspended users cannot log in, their existing bookings remain valid, and their content stays visible." Spec §8.2: PATCH /api/admin/accounts/:id/suspend and /reactivate (ACC-15, ACC-16). Report the existing account status code, whether suspension ends existing sessions, the ACC-14 admin controller structure and the edge cases (self, another admin, already suspended, deactivated), then propose a minimal plan with a GEN-01 notification and a GEN-07 audit entry written only after the status change succeeds. Approved: suspendable roles TRAVELER, AIRLINE_MODERATOR and HOTEL_MODERATOR (admins 403); repeat calls 409 INVALID_STATE_TRANSITION with no audit or notification; optional trimmed reason (max 500) stored in the audit metadata only; revoke all sessions and increment tokenVersion on suspend, with an e2e test proving old cookies stay dead after reactivation.
 
 How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-01
+
+Prompt: Implement POST /api/posts. Requirements: a registered user can create a post with a required title and body, optional tags and images, and save it as Draft or Publish; published posts appear in the author's blog and in search.
+
+How the output was used: Generated POST /api/posts (BlogController, CreatePostDto, BlogService.create with slug generation and collision retry), the BlogModule wiring and the unit and black-box e2e tests; images are accepted as JSON metadata only; reviewed before submission.
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02
+
+Prompt: Implement GET /api/posts. Requirements: a guest or registered user can browse a paginated list of published posts filterable by tag.
+
+How the output was used: Generated GET /api/posts (BlogController.list, ListPostsQueryDto, BlogService.listPublished, UsersService.findPublicAuthorsByIds) and the unit and black-box e2e tests; reviewed before submission.
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02, ACC-12, GEN-05
+
+Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by deactivated authors are hidden, not renamed, and left out of the query and total; remove the limit fallback of 20 and let the DTO set the limit (max 10 per page); the post page shows title, author, date, body, tags, images, like count and comments.
+
+How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
 
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05 (depends on BLG-01)
+
+Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
+
+How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05 (depends on BLG-01)
+
+Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
+
+How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-04 (depends on BLG-01)
+
+Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
+
+How the output was used: Generated the plan, UpdatePostDto (only the fields sent change, same rules as BLG-01), BlogService.update (publishedAt kept after the first publish, slug kept) and BlogService.remove (hard delete cascading to comments, likes and stored image files), the PATCH and DELETE /api/posts/:id routes, the MediaModule import, unit tests and a 25-case black-box e2e suite (blog-edit-delete.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-01
+
+Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
+
+How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
 Date: 2026-11-07
 Student: Mohab Khaled
 Tool: Claude
@@ -172,9 +284,9 @@ How the output was used: Verified Airport schema and custom airportToJSON transf
 Date: 2026-11-08
 Student: Mohab Khaled
 Tool: Claude
-Related Requirement: FLT-01
+Related Requirement: FLT-03, FLT-04, FLT-05, FLT-30
 
-Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
+Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FLT-05, FLT-30). Update Flight and CabinInventory schemas with FlightStatus (SCHEDULED, DEPARTED, CANCELLED), compound uniqueness on (airlineId, flightNumber, departureLocalDate), seat counters, fares, and baggage constraints. Implement localDateTimeToUtc and extractLocalDate helpers using native Intl.DateTimeFormat. Implement DTOs (CreateFlightDto, CreateCabinDto, UpdateCabinDto, UpdateFlightDto, FlightResponseDto) with validation. Implement FlightsService and FlightsController endpoints: POST /api/flights (moderator ownership, airport lookups, UTC conversion, future check, duplicate flight-number prevention), GET /api/flights/:id (public read, lazy DEPARTED sync), POST /api/flights/:id/cabins (unique category, inventory initialization), PATCH /api/flights/:id/cabins/:cabinId (concurrency-safe capacity guard against active bookings), PATCH /api/flights/:id (schedule and airport changes, airport modification guard when bookings exist, schedule change notification hook). Add unit tests and 24-case black-box e2e test suite.
 
-How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================

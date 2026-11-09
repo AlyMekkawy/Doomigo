@@ -3,19 +3,19 @@ import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
+  PayloadTooLargeException,
 } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { CabinClass, Role } from '../../common/enums/shared.enums';
-import { ImageUploadService } from '../../common/media/image-upload.service';
 import { StorageService } from '../../common/media/storage.service';
+import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
-import { CreateAirlineDto } from './dto/create-airline.dto';
 import { CreateCabinDto } from './dto/create-cabin.dto';
-import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightStatus } from './flights.enums';
 import {
@@ -26,117 +26,119 @@ import {
 import { Airline } from './schemas/airline.schema';
 import { Flight } from './schemas/flight.schema';
 
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(32, 1),
+]);
+const at = new Date('2026-11-01T00:00:00.000Z');
+
+type Query = { select: jest.Mock; exec: jest.Mock };
+const query = (result: unknown): Query => {
+  const chain: Query = { select: jest.fn(), exec: jest.fn() };
+  chain.select.mockReturnValue(chain);
+  chain.exec.mockResolvedValue(result);
+  return chain;
+};
+const rejectingQuery = (error: unknown) => ({
+  select: jest.fn(),
+  exec: jest.fn().mockRejectedValue(error),
+});
+const duplicateKey = () =>
+  Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+
+const responseOf = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+  } catch (error) {
+    return (error as BadRequestException).getResponse() as Record<
+      string,
+      unknown
+    >;
+  }
+  throw new Error('expected the call to fail');
+};
+
 describe('FlightsService', () => {
   let service: FlightsService;
 
-  const mockAirlineId = new Types.ObjectId().toString();
-  const mockModeratorId = new Types.ObjectId().toString();
-
-  const mockExistingAirline = {
-    _id: new Types.ObjectId(mockAirlineId),
+  const airlineId = new Types.ObjectId();
+  const moderatorId = new Types.ObjectId().toString();
+  const oldLogo = {
+    _id: new Types.ObjectId(),
+    url: '/uploads/old-logo.png',
+    storageKey: 'old-logo.png',
+    mimeType: 'image/png',
+    sizeBytes: 1000,
+    uploadedAt: at,
+  };
+  const stored = (fields: Record<string, unknown> = {}) => ({
+    _id: airlineId,
     name: 'EgyptAir',
     code: 'MS',
     description: 'National carrier',
-    logo: {
-      _id: new Types.ObjectId(),
-      url: '/uploads/old-logo.png',
-      storageKey: 'old-logo.png',
-      mimeType: 'image/png',
-      sizeBytes: 1000,
-      uploadedAt: new Date(),
-    },
+    logo: null,
     isActive: true,
-  };
+    baggagePolicy: null,
+    cancellationPolicy: null,
+    createdAt: at,
+    updatedAt: at,
+    ...fields,
+  });
 
-  const airlineModel: any = {
+  const airlineModel = {
     create: jest.fn(),
+    exists: jest.fn(),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
   };
 
-  const flightModel: any = {
+  const flightModel = {
     create: jest.fn(),
     findById: jest.fn(),
     findOne: jest.fn(),
     updateMany: jest.fn(),
   };
 
-  const referenceDataService = {
-    findAirportById: jest.fn(),
-  };
-
-  const usersService = {
-    findAssignedProviderId: jest.fn(),
-  };
-
-  const storageService = {
-    save: jest.fn(),
-    delete: jest.fn(),
-  };
-
-  const imageUploadService = {
-    processUpload: jest.fn(),
-  };
+  const usersService = { findAssignedProviderId: jest.fn() };
+  const storageService = { save: jest.fn(), delete: jest.fn() };
+  const referenceDataService = { findAirportById: jest.fn() };
 
   const notifyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
     notifyScheduleChange: notifyMock,
   };
 
+  const arrangeUpdate = (current = stored()) => {
+    usersService.findAssignedProviderId.mockResolvedValue(airlineId.toString());
+    airlineModel.findOne.mockReturnValue(query(current));
+    airlineModel.exists.mockReturnValue(query(null));
+  };
+
   beforeEach(async () => {
     jest.resetAllMocks();
+    storageService.save.mockResolvedValue({
+      url: '/uploads/new-logo.png',
+      storageKey: 'new-logo.png',
+    });
+    storageService.delete.mockResolvedValue(undefined);
 
-    airlineModel.create = jest.fn().mockImplementation((dto) =>
-      Promise.resolve({
-        _id: new Types.ObjectId(mockAirlineId),
-        ...dto,
-      }),
-    );
-    airlineModel.findOne = jest.fn();
-    airlineModel.findOneAndUpdate = jest.fn();
-
-    flightModel.create = jest.fn().mockImplementation((dto) =>
+    flightModel.create.mockImplementation((dto: any) =>
       Promise.resolve({
         _id: new Types.ObjectId(),
         ...dto,
         save: jest.fn().mockResolvedValue(dto),
       }),
     );
-    flightModel.findById = jest.fn();
-    flightModel.findOne = jest.fn();
-    flightModel.updateMany = jest.fn();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FlightsService,
-        {
-          provide: getModelToken(Airline.name),
-          useValue: airlineModel,
-        },
-        {
-          provide: getModelToken(Flight.name),
-          useValue: flightModel,
-        },
-        {
-          provide: ReferenceDataService,
-          useValue: referenceDataService,
-        },
-        {
-          provide: UsersService,
-          useValue: usersService,
-        },
-        {
-          provide: StorageService,
-          useValue: storageService,
-        },
-        {
-          provide: ImageUploadService,
-          useValue: imageUploadService,
-        },
-        {
-          provide: FLIGHT_BOOKING_NOTIFIER,
-          useValue: mockNotifier,
-        },
+        { provide: getModelToken(Airline.name), useValue: airlineModel },
+        { provide: getModelToken(Flight.name), useValue: flightModel },
+        { provide: UsersService, useValue: usersService },
+        { provide: StorageService, useValue: storageService },
+        { provide: ReferenceDataService, useValue: referenceDataService },
+        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: mockNotifier },
       ],
     }).compile();
 
@@ -148,119 +150,167 @@ describe('FlightsService', () => {
   // ==========================================
 
   describe('createAirline', () => {
-    const dto: CreateAirlineDto = {
-      name: 'EgyptAir',
-      code: 'ms',
-      description: 'National carrier of Egypt',
-    };
+    const dto = { name: 'EgyptAir', code: 'MS', description: 'Flag carrier' };
 
-    it('creates an airline profile when caller is ADMIN', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
+    beforeEach(() => {
+      airlineModel.exists.mockReturnValue(query(null));
+      airlineModel.create.mockImplementation(
+        (fields: Record<string, unknown>) => Promise.resolve(stored(fields)),
+      );
+    });
 
-      const result = await service.createAirline(dto, undefined, Role.ADMIN);
+    it('creates the airline and returns the public profile only', async () => {
+      const result = await service.createAirline(dto);
 
+      expect(airlineModel.exists).toHaveBeenCalledWith({ code: 'MS' });
       expect(airlineModel.create).toHaveBeenCalledWith({
+        ...dto,
+        logo: null,
+      });
+      expect(result).toEqual({
+        id: airlineId.toString(),
         name: 'EgyptAir',
         code: 'MS',
-        description: 'National carrier of Egypt',
+        description: 'Flag carrier',
         logo: null,
-        isActive: true,
+        createdAt: at,
+        updatedAt: at,
       });
-      expect(result.code).toBe('MS');
     });
 
-    it('rejects creation if caller is not an ADMIN', async () => {
-      await expect(
-        service.createAirline(dto, undefined, Role.TRAVELER),
-      ).rejects.toThrow(ForbiddenException);
+    it('stores a PNG logo and returns it without its storage key', async () => {
+      const result = await service.createAirline(dto, { buffer: PNG });
+
+      expect(storageService.save).toHaveBeenCalledWith(PNG, 'image/png');
+      expect(result.logo).toEqual({
+        id: expect.any(String),
+        url: '/uploads/new-logo.png',
+        mimeType: 'image/png',
+        sizeBytes: PNG.length,
+        uploadedAt: expect.any(Date),
+      });
     });
 
-    it('rejects creation if airline code already exists', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(mockExistingAirline),
-      });
+    it('rejects an unsupported image type with 400', async () => {
+      const gif = Buffer.from('GIF89a...');
+      await expect(
+        service.createAirline(dto, { buffer: gif }),
+      ).rejects.toThrow(BadRequestException);
+      expect(storageService.save).not.toHaveBeenCalled();
+    });
+
+    it('rejects a file over MAX_IMAGE_BYTES with 413', async () => {
+      const large = Buffer.alloc(MAX_IMAGE_BYTES + 1);
+      await expect(
+        service.createAirline(dto, { buffer: large }),
+      ).rejects.toThrow(PayloadTooLargeException);
+    });
+
+    it('deletes the stored logo when the database insert fails', async () => {
+      airlineModel.create.mockRejectedValue(new Error('db down'));
 
       await expect(
-        service.createAirline(dto, undefined, Role.ADMIN),
-      ).rejects.toThrow(ConflictException);
+        service.createAirline(dto, { buffer: PNG }),
+      ).rejects.toThrow('db down');
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
+    });
+
+    it('turns a duplicate-key race on the code into 409', async () => {
+      airlineModel.create.mockRejectedValue(duplicateKey());
+
+      const response = await responseOf(service.createAirline(dto));
+      expect(response).toMatchObject({
+        statusCode: 409,
+        code: 'AIRLINE_CODE_TAKEN',
+      });
     });
   });
 
   describe('findAirlineById', () => {
-    it('returns an active airline document', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(mockExistingAirline),
-      });
+    it('returns the public profile for an existing active airline', async () => {
+      airlineModel.findOne.mockReturnValue(query(stored({ logo: oldLogo })));
 
-      const result = await service.findAirlineById(mockAirlineId);
-      expect(result).toEqual(mockExistingAirline);
+      const result = await service.findAirlineById(airlineId.toString());
+
+      expect(airlineModel.findOne).toHaveBeenCalledWith({
+        _id: airlineId.toString(),
+        isActive: true,
+      });
+      expect(result).toMatchObject({
+        id: airlineId.toString(),
+        name: 'EgyptAir',
+        code: 'MS',
+        logo: { url: '/uploads/old-logo.png' },
+      });
     });
 
-    it('throws NotFoundException for invalid ObjectId or missing airline', async () => {
-      await expect(service.findAirlineById('invalid-id')).rejects.toThrow(
+    it('throws NotFoundException for a malformed id', async () => {
+      await expect(service.findAirlineById('not-an-id')).rejects.toThrow(
         NotFoundException,
       );
+      expect(airlineModel.findOne).not.toHaveBeenCalled();
+    });
 
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
-      await expect(service.findAirlineById(mockAirlineId)).rejects.toThrow(
-        NotFoundException,
-      );
+    it('throws NotFoundException when no active airline matches', async () => {
+      airlineModel.findOne.mockReturnValue(query(null));
+
+      await expect(
+        service.findAirlineById(airlineId.toString()),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 
   describe('updateAirline', () => {
-    const updateDto: UpdateAirlineDto = {
-      name: 'Updated EgyptAir',
-      code: 'eg',
-    };
+    const id = airlineId.toString();
 
-    it('allows assigned airline moderator to update profile and code', async () => {
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
-      airlineModel.findOne
-        .mockReturnValueOnce({
-          exec: jest.fn().mockResolvedValue(mockExistingAirline),
-        })
-        .mockReturnValueOnce({
-          exec: jest.fn().mockResolvedValue(null),
-        });
-      airlineModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue({
-          ...mockExistingAirline,
-          name: 'Updated EgyptAir',
-          code: 'EG',
-        }),
-      });
-
-      const result = await service.updateAirline(
-        mockAirlineId,
-        mockModeratorId,
-        updateDto,
-        undefined,
-        Role.AIRLINE_MODERATOR,
+    it('rejects an update with nothing to change with 400', async () => {
+      await expect(service.updateAirline(id, moderatorId, {})).rejects.toThrow(
+        BadRequestException,
       );
-
-      expect(result.name).toBe('Updated EgyptAir');
-      expect(result.code).toBe('EG');
     });
 
-    it('rejects if moderator is assigned to a different airline', async () => {
+    it('rejects a moderator assigned to another airline with 403', async () => {
       usersService.findAssignedProviderId.mockResolvedValue(
         new Types.ObjectId().toString(),
       );
 
       await expect(
-        service.updateAirline(
-          mockAirlineId,
-          mockModeratorId,
-          updateDto,
-          undefined,
-          Role.AIRLINE_MODERATOR,
-        ),
+        service.updateAirline(id, moderatorId, { name: 'X' }),
       ).rejects.toThrow(ForbiddenException);
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a code used by another airline with 409', async () => {
+      arrangeUpdate();
+      airlineModel.exists.mockReturnValue(query({ _id: new Types.ObjectId() }));
+
+      await expect(
+        service.updateAirline(id, moderatorId, { code: 'EK' }),
+      ).rejects.toThrow(ConflictException);
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('replaces the logo and deletes the old file only after the update', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      const order: string[] = [];
+      airlineModel.findOneAndUpdate.mockImplementation(() => {
+        order.push('update');
+        return query(stored());
+      });
+      storageService.delete.mockImplementation(() => {
+        order.push('delete old');
+        return Promise.resolve();
+      });
+
+      await service.updateAirline(id, moderatorId, {}, { buffer: PNG });
+
+      const [, set] = airlineModel.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        { $set: { logo: { storageKey: string } } },
+      ];
+      expect(set.$set.logo.storageKey).toBe('new-logo.png');
+      expect(storageService.delete).toHaveBeenCalledWith('old-logo.png');
+      expect(order).toEqual(['update', 'delete old']);
     });
   });
 
@@ -292,15 +342,19 @@ describe('FlightsService', () => {
     };
 
     beforeEach(() => {
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
       airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(mockExistingAirline),
+        exec: jest.fn().mockResolvedValue(stored()),
       });
-      referenceDataService.findAirportById.mockImplementation((code: string) => {
-        if (code === 'CAI') return Promise.resolve(mockOriginAirport);
-        if (code === 'LHR') return Promise.resolve(mockDestAirport);
-        return Promise.reject(new NotFoundException('Airport not found'));
-      });
+      referenceDataService.findAirportById.mockImplementation(
+        (code: string) => {
+          if (code === 'CAI') return Promise.resolve(mockOriginAirport);
+          if (code === 'LHR') return Promise.resolve(mockDestAirport);
+          return Promise.reject(new NotFoundException('Airport not found'));
+        },
+      );
       flightModel.findOne.mockReturnValue({
         exec: jest.fn().mockResolvedValue(null),
       });
@@ -309,7 +363,7 @@ describe('FlightsService', () => {
     it('creates a flight with correct UTC conversion and SCHEDULED status', async () => {
       const flight = await service.createFlight(
         createFlightPayload,
-        mockModeratorId,
+        moderatorId,
         Role.AIRLINE_MODERATOR,
       );
 
@@ -334,7 +388,7 @@ describe('FlightsService', () => {
       await expect(
         service.createFlight(
           { ...createFlightPayload, destinationAirportId: 'CAI' },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(BadRequestException);
@@ -348,7 +402,7 @@ describe('FlightsService', () => {
             departureLocal: '2020-01-01T10:00',
             arrivalLocal: '2020-01-01T14:00',
           },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(BadRequestException);
@@ -360,9 +414,9 @@ describe('FlightsService', () => {
           {
             ...createFlightPayload,
             departureLocal: '2026-11-20T14:00',
-            arrivalLocal: '2026-11-20T10:00', // In UTC: arr 10:00Z <= dep 12:00Z
+            arrivalLocal: '2026-11-20T10:00',
           },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(BadRequestException);
@@ -376,7 +430,7 @@ describe('FlightsService', () => {
       await expect(
         service.createFlight(
           createFlightPayload,
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
@@ -388,7 +442,7 @@ describe('FlightsService', () => {
       await expect(
         service.createFlight(
           createFlightPayload,
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ForbiddenException);
@@ -404,7 +458,7 @@ describe('FlightsService', () => {
       const pastFlight: any = {
         _id: new Types.ObjectId(),
         flightNumber: 'MS777',
-        departureUtc: new Date(Date.now() - 3600000), // 1 hour ago
+        departureUtc: new Date(Date.now() - 3600000),
         status: FlightStatus.SCHEDULED,
         save: jest.fn().mockResolvedValue(true),
       };
@@ -447,8 +501,8 @@ describe('FlightsService', () => {
     beforeEach(() => {
       scheduledFlight = {
         _id: new Types.ObjectId(),
-        airlineId: new Types.ObjectId(mockAirlineId),
-        departureUtc: new Date(Date.now() + 86400000 * 5), // 5 days in future
+        airlineId,
+        departureUtc: new Date(Date.now() + 86400000 * 5),
         status: FlightStatus.SCHEDULED,
         cabins: [],
         save: jest.fn().mockImplementation(function (this: any) {
@@ -456,7 +510,9 @@ describe('FlightsService', () => {
         }),
       };
 
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
       flightModel.findById.mockReturnValue({
         exec: jest.fn().mockResolvedValue(scheduledFlight),
       });
@@ -466,7 +522,7 @@ describe('FlightsService', () => {
       const result = await service.addCabin(
         scheduledFlight._id.toString(),
         createCabinDto,
-        mockModeratorId,
+        moderatorId,
         Role.AIRLINE_MODERATOR,
       );
 
@@ -492,7 +548,7 @@ describe('FlightsService', () => {
         service.addCabin(
           scheduledFlight._id.toString(),
           createCabinDto,
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
@@ -505,7 +561,7 @@ describe('FlightsService', () => {
         service.addCabin(
           scheduledFlight._id.toString(),
           createCabinDto,
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
@@ -524,7 +580,7 @@ describe('FlightsService', () => {
       cabinId = new Types.ObjectId().toString();
       flightWithCabin = {
         _id: new Types.ObjectId(),
-        airlineId: new Types.ObjectId(mockAirlineId),
+        airlineId,
         departureUtc: new Date(Date.now() + 86400000 * 5),
         status: FlightStatus.SCHEDULED,
         cabins: [
@@ -546,7 +602,9 @@ describe('FlightsService', () => {
         }),
       };
 
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
       flightModel.findById.mockReturnValue({
         exec: jest.fn().mockResolvedValue(flightWithCabin),
       });
@@ -557,23 +615,22 @@ describe('FlightsService', () => {
         flightWithCabin._id.toString(),
         cabinId,
         { capacity: 180 },
-        mockModeratorId,
+        moderatorId,
         Role.AIRLINE_MODERATOR,
       );
 
       const cabin = result.cabins[0];
       expect(cabin.capacity).toBe(180);
-      expect(cabin.seatsAvailable).toBe(160); // 180 - (10 + 10)
+      expect(cabin.seatsAvailable).toBe(160);
     });
 
     it('rejects capacity reduction below heldCount + confirmedCount', async () => {
-      // 10 held + 10 confirmed = 20 minimum
       await expect(
         service.updateCabin(
           flightWithCabin._id.toString(),
           cabinId,
           { capacity: 15 },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
@@ -584,7 +641,7 @@ describe('FlightsService', () => {
         flightWithCabin._id.toString(),
         cabinId,
         { priceMinor: 30000 },
-        mockModeratorId,
+        moderatorId,
         Role.AIRLINE_MODERATOR,
       );
 
@@ -605,7 +662,7 @@ describe('FlightsService', () => {
     beforeEach(() => {
       flight = {
         _id: new Types.ObjectId(),
-        airlineId: new Types.ObjectId(mockAirlineId),
+        airlineId,
         flightNumber: 'MS777',
         originAirportId: 'CAI',
         destinationAirportId: 'LHR',
@@ -621,7 +678,9 @@ describe('FlightsService', () => {
         }),
       };
 
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
       flightModel.findById.mockReturnValue({
         exec: jest.fn().mockResolvedValue(flight),
       });
@@ -629,23 +688,25 @@ describe('FlightsService', () => {
         exec: jest.fn().mockResolvedValue(null),
       });
 
-      referenceDataService.findAirportById.mockImplementation((code: string) => {
-        if (code === 'CAI') {
-          return Promise.resolve({
-            id: 'CAI',
-            iataCode: 'CAI',
-            timeZone: 'Africa/Cairo',
-          });
-        }
-        if (code === 'LHR') {
-          return Promise.resolve({
-            id: 'LHR',
-            iataCode: 'LHR',
-            timeZone: 'Europe/London',
-          });
-        }
-        return Promise.reject(new NotFoundException('Airport not found'));
-      });
+      referenceDataService.findAirportById.mockImplementation(
+        (code: string) => {
+          if (code === 'CAI') {
+            return Promise.resolve({
+              id: 'CAI',
+              iataCode: 'CAI',
+              timeZone: 'Africa/Cairo',
+            });
+          }
+          if (code === 'LHR') {
+            return Promise.resolve({
+              id: 'LHR',
+              iataCode: 'LHR',
+              timeZone: 'Europe/London',
+            });
+          }
+          return Promise.reject(new NotFoundException('Airport not found'));
+        },
+      );
     });
 
     it('updates departureLocal, recomputes UTC, and triggers notification hook', async () => {
@@ -656,7 +717,7 @@ describe('FlightsService', () => {
       const result = await service.updateFlight(
         flight._id.toString(),
         updateDto,
-        mockModeratorId,
+        moderatorId,
         Role.AIRLINE_MODERATOR,
       );
 
@@ -688,7 +749,7 @@ describe('FlightsService', () => {
         service.updateFlight(
           flight._id.toString(),
           { destinationAirportId: 'CDG' },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
@@ -701,7 +762,7 @@ describe('FlightsService', () => {
         service.updateFlight(
           flight._id.toString(),
           { flightNumber: 'MS778' },
-          mockModeratorId,
+          moderatorId,
           Role.AIRLINE_MODERATOR,
         ),
       ).rejects.toThrow(ConflictException);
