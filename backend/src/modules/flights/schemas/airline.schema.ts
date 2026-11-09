@@ -16,18 +16,25 @@ import { baseToJSON } from '../../../common/schemas/schema.transforms';
 // SERVICE-RULE: airlines are never hard-deleted while flights or bookings exist; use isActive: false.
 @Schema({ timestamps: true, collection: 'airlines', toJSON: baseToJSON })
 export class Airline {
-  @Prop({ type: String, required: true })
+  @Prop({
+    type: String,
+    required: true,
+    trim: true,
+    minlength: 1,
+    maxlength: 100,
+  })
   name: string;
 
   @Prop({
     type: String,
     required: true,
+    trim: true,
     uppercase: true,
     match: /^[A-Z0-9]{2}$/,
   })
   code: string;
 
-  @Prop({ type: String })
+  @Prop({ type: String, trim: true, maxlength: 1000 })
   description?: string;
 
   @Prop({ type: ImageSchema, default: null })
