@@ -55,4 +55,3 @@ export class CreateAirlineRequestBody extends CreateAirlineDto {
   })
   logo?: unknown;
 }
-

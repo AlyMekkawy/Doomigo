@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   HttpStatus,
@@ -6,20 +7,49 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, isValidObjectId } from 'mongoose';
+import { Model, Types, isValidObjectId } from 'mongoose';
 
-import { Role } from '../../common/enums/shared.enums';
+import { detectImageType } from '../../common/media/detect-image-type';
 import {
-  ImageFields,
-  ImageUploadService,
-  UploadedImageFile,
-} from '../../common/media/image-upload.service';
+  imageTooLarge,
+  unsupportedImageType,
+} from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
+import { Image, ImageMimeType } from '../../common/schemas/image.schema';
+import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateAirlineDto } from './dto/create-airline.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { Airline, AirlineDocument } from './schemas/airline.schema';
+
+// The only part of an uploaded file this service reads; a Multer file is assignable to it.
+export interface AirlineLogoFile {
+  buffer: Buffer;
+}
+
+export interface AirlineLogoResponse {
+  id: string;
+  url: string;
+  mimeType: ImageMimeType;
+  sizeBytes: number;
+  uploadedAt: Date;
+}
+
+// FLT-01: the airline profile (name, code, logo). Policies belong to FLT-04/08/09.
+export interface AirlineResponse {
+  id: string;
+  name: string;
+  code: string;
+  description: string | null;
+  logo: AirlineLogoResponse | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// GEN-08: the logo arrives in the "logo" form field; errors name that field.
+export const LOGO_FIELD = 'logo';
+const MONGO_DUPLICATE_KEY = 11000;
 
 const airlineNotFound = () =>
   new NotFoundException({
@@ -28,26 +58,57 @@ const airlineNotFound = () =>
     message: 'Airline not found',
   });
 
-const airlineCodeExists = (code: string) =>
-  new ConflictException({
+const airlineCodeTaken = (code: string) => {
+  const message = `The airline code "${code}" is already used by another airline`;
+  return new ConflictException({
     statusCode: HttpStatus.CONFLICT,
-    code: 'AIRLINE_CODE_EXISTS',
-    message: `An airline with code "${code}" already exists`,
+    code: 'AIRLINE_CODE_TAKEN',
+    message,
+    details: { code: [message] },
   });
+};
 
-const onlyAdminCanCreate = () =>
-  new ForbiddenException({
-    statusCode: HttpStatus.FORBIDDEN,
-    code: 'FORBIDDEN',
-    message: 'Only administrators can create airline profiles',
-  });
-
-const moderatorForbidden = () =>
+const notAssignedAirline = () =>
   new ForbiddenException({
     statusCode: HttpStatus.FORBIDDEN,
     code: 'FORBIDDEN',
     message: 'You can only manage the airline assigned to you',
   });
+
+const nothingToChange = () =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { body: ['At least one field to change is required'] },
+  });
+
+const isDuplicateKey = (error: unknown): boolean =>
+  (error as { code?: number })?.code === MONGO_DUPLICATE_KEY;
+
+const toLogoResponse = (logo: Image): AirlineLogoResponse => ({
+  id: logo._id.toString(),
+  url: logo.url,
+  mimeType: logo.mimeType,
+  sizeBytes: logo.sizeBytes,
+  uploadedAt: logo.uploadedAt,
+});
+
+const toAirlineResponse = (airline: AirlineDocument): AirlineResponse => {
+  const { createdAt, updatedAt } = airline as AirlineDocument & {
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  return {
+    id: airline._id.toString(),
+    name: airline.name,
+    code: airline.code,
+    description: airline.description ?? null,
+    logo: airline.logo ? toLogoResponse(airline.logo) : null,
+    createdAt,
+    updatedAt,
+  };
+};
 
 @Injectable()
 export class FlightsService {
@@ -56,149 +117,135 @@ export class FlightsService {
     private readonly airlineModel: Model<AirlineDocument>,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
-    private readonly imageUploadService: ImageUploadService,
   ) {}
 
-  /**
-   * FLT-01: Admin creates an airline profile.
-   * Checks caller role (ADMIN only), code uniqueness, and handles optional logo upload.
-   */
+  // FLT-01: an admin creates an airline profile (the route guard admits admins only).
+  // The code is unique; the unique index settles two simultaneous requests.
   async createAirline(
     dto: CreateAirlineDto,
-    logoFile?: UploadedImageFile,
-    callerRole?: Role,
-  ): Promise<AirlineDocument> {
-    if (callerRole !== undefined && callerRole !== Role.ADMIN) {
-      throw onlyAdminCanCreate();
-    }
+    logoFile?: AirlineLogoFile,
+  ): Promise<AirlineResponse> {
+    await this.assertCodeFree(dto.code);
+    const logo = logoFile ? await this.storeLogo(logoFile) : null;
 
-    const normalizedCode = dto.code.trim().toUpperCase();
-    const existing = await this.airlineModel
-      .findOne({ code: normalizedCode })
-      .exec();
-    if (existing) {
-      throw airlineCodeExists(normalizedCode);
+    try {
+      const airline = await this.airlineModel.create({
+        name: dto.name,
+        code: dto.code,
+        description: dto.description,
+        logo,
+      });
+      return toAirlineResponse(airline);
+    } catch (error) {
+      if (logo) await this.deleteStoredFile(logo.storageKey);
+      if (isDuplicateKey(error)) throw airlineCodeTaken(dto.code);
+      throw error;
     }
-
-    let logo: ImageFields | null = null;
-    if (logoFile) {
-      logo = await this.imageUploadService.processUpload(logoFile, 0, 1);
-    }
-
-    return this.airlineModel.create({
-      name: dto.name.trim(),
-      code: normalizedCode,
-      description: dto.description?.trim(),
-      logo: logo ?? null,
-      isActive: true,
-    });
   }
 
-  /**
-   * FLT-01: Public read-only endpoint returning airline profile by ObjectId.
-   */
-  async findAirlineById(id: string): Promise<AirlineDocument> {
-    if (!isValidObjectId(id)) {
-      throw airlineNotFound();
-    }
+  // FLT-01: the public airline profile; inactive or unknown airlines are 404.
+  async findAirlineById(id: string): Promise<AirlineResponse> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
 
     const airline = await this.airlineModel
       .findOne({ _id: id, isActive: true })
       .exec();
-
-    if (!airline) {
-      throw airlineNotFound();
-    }
-
-    return airline;
+    if (!airline) throw airlineNotFound();
+    return toAirlineResponse(airline);
   }
 
-  /**
-   * FLT-01: Airline moderator edits their assigned airline's profile.
-   * Verifies moderator ownership, uniqueness of updated code, replaces logo if uploaded,
-   * and removes the previously stored logo file from disk/storage.
-   */
+  // FLT-01: the moderator assigned to this airline edits its name, code, description or logo.
+  // A new logo is stored first; the old file is deleted only once the update has succeeded,
+  // and the new file is deleted if the update fails.
   async updateAirline(
     id: string,
     moderatorUserId: string,
     dto: UpdateAirlineDto,
-    logoFile?: UploadedImageFile,
-    callerRole?: Role,
-  ): Promise<AirlineDocument> {
-    if (callerRole !== undefined && callerRole !== Role.AIRLINE_MODERATOR) {
-      throw moderatorForbidden();
-    }
+    logoFile?: AirlineLogoFile,
+  ): Promise<AirlineResponse> {
+    const changes: Partial<Pick<Airline, 'name' | 'code' | 'description'>> = {};
+    if (dto.name !== undefined) changes.name = dto.name;
+    if (dto.code !== undefined) changes.code = dto.code;
+    if (dto.description !== undefined) changes.description = dto.description;
+    if (Object.keys(changes).length === 0 && !logoFile) throw nothingToChange();
 
-    if (!isValidObjectId(id)) {
-      throw airlineNotFound();
-    }
-
+    if (!isValidObjectId(id)) throw airlineNotFound();
     const assignedAirlineId = await this.usersService.findAssignedProviderId(
       moderatorUserId,
       ProviderType.AIRLINE,
     );
-
-    if (!assignedAirlineId || assignedAirlineId !== id) {
-      throw moderatorForbidden();
-    }
+    if (assignedAirlineId !== id) throw notAssignedAirline();
 
     const airline = await this.airlineModel
       .findOne({ _id: id, isActive: true })
+      .select({ logo: 1 })
       .exec();
-
-    if (!airline) {
-      throw airlineNotFound();
+    if (!airline) throw airlineNotFound();
+    if (changes.code !== undefined) {
+      await this.assertCodeFree(changes.code, airline._id);
     }
 
-    const updateSet: Record<string, unknown> = {};
-
-    if (dto.name !== undefined) {
-      updateSet.name = dto.name.trim();
-    }
-
-    if (dto.code !== undefined) {
-      const normalizedCode = dto.code.trim().toUpperCase();
-      const conflict = await this.airlineModel
-        .findOne({ _id: { $ne: id }, code: normalizedCode })
+    const logo = logoFile ? await this.storeLogo(logoFile) : null;
+    let updated: AirlineDocument | null;
+    try {
+      updated = await this.airlineModel
+        .findOneAndUpdate(
+          { _id: id, isActive: true },
+          { $set: { ...changes, ...(logo && { logo }) } },
+          { returnDocument: 'after', runValidators: true },
+        )
         .exec();
-      if (conflict) {
-        throw airlineCodeExists(normalizedCode);
-      }
-      updateSet.code = normalizedCode;
+    } catch (error) {
+      if (logo) await this.deleteStoredFile(logo.storageKey);
+      if (isDuplicateKey(error)) throw airlineCodeTaken(changes.code ?? '');
+      throw error;
     }
-
-    if (dto.description !== undefined) {
-      updateSet.description = dto.description.trim();
-    }
-
-    if (logoFile) {
-      const newLogo = await this.imageUploadService.processUpload(
-        logoFile,
-        0,
-        1,
-      );
-      if (airline.logo?.storageKey) {
-        await this.storageService.delete(airline.logo.storageKey);
-      }
-      updateSet.logo = newLogo;
-    }
-
-    if (Object.keys(updateSet).length === 0) {
-      return airline;
-    }
-
-    const updated = await this.airlineModel
-      .findOneAndUpdate(
-        { _id: id, isActive: true },
-        { $set: updateSet },
-        { returnDocument: 'after', runValidators: true },
-      )
-      .exec();
-
     if (!updated) {
+      if (logo) await this.deleteStoredFile(logo.storageKey);
       throw airlineNotFound();
     }
 
-    return updated;
+    if (logo && airline.logo) {
+      await this.deleteStoredFile(airline.logo.storageKey);
+    }
+    return toAirlineResponse(updated);
+  }
+
+  private async assertCodeFree(
+    code: string,
+    exceptAirlineId?: Types.ObjectId,
+  ): Promise<void> {
+    const taken = await this.airlineModel
+      .exists({
+        code,
+        ...(exceptAirlineId && { _id: { $ne: exceptAirlineId } }),
+      })
+      .exec();
+    if (taken) throw airlineCodeTaken(code);
+  }
+
+  // GEN-08: JPG or PNG decided by the bytes, at most MAX_IMAGE_BYTES. Multer already limits
+  // the size; it is checked again so the service is safe on its own.
+  private async storeLogo(file: AirlineLogoFile): Promise<Image> {
+    if (file.buffer.length > MAX_IMAGE_BYTES) throw imageTooLarge();
+    const mimeType = detectImageType(file.buffer);
+    if (!mimeType) throw unsupportedImageType(LOGO_FIELD);
+
+    const { url, storageKey } = await this.storageService.save(
+      file.buffer,
+      mimeType,
+    );
+    return {
+      _id: new Types.ObjectId(),
+      url,
+      storageKey,
+      mimeType,
+      sizeBytes: file.buffer.length,
+      uploadedAt: new Date(),
+    };
+  }
+
+  private async deleteStoredFile(storageKey: string): Promise<void> {
+    await Promise.allSettled([this.storageService.delete(storageKey)]);
   }
 }

@@ -23,6 +23,9 @@ const PNG = Buffer.concat([
   Buffer.alloc(32, 1),
 ]);
 
+// The stored file's name is the last segment of its public URL.
+const fileOf = (url: string) => url.split('/').pop() as string;
+
 describe('Airlines API (FLT-01, e2e)', () => {
   let testApp: TestApp;
   let connection: Connection;
@@ -119,12 +122,15 @@ describe('Airlines API (FLT-01, e2e)', () => {
         });
 
       expect(res.status).toBe(201);
-      expect(res.body.name).toBe('Emirates');
-      expect(res.body.code).toBe('EK');
-      expect(res.body.description).toBe('Dubai international airline');
-      expect(res.body.isActive).toBe(true);
-      expect(res.body.logo).toBeNull();
-      expect(res.body._id).toBeDefined();
+      expect(res.body).toEqual({
+        id: expect.any(String),
+        name: 'Emirates',
+        code: 'EK',
+        description: 'Dubai international airline',
+        logo: null,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      });
     });
 
     it('creates an airline profile with logo file via multipart/form-data', async () => {
@@ -138,15 +144,55 @@ describe('Airlines API (FLT-01, e2e)', () => {
       expect(res.status).toBe(201);
       expect(res.body.name).toBe('Qatar Airways');
       expect(res.body.code).toBe('QR');
-      expect(res.body.logo).toBeDefined();
-      expect(res.body.logo.url).toContain('/uploads/');
-      expect(res.body.logo.mimeType).toBe('image/png');
+      expect(res.body.description).toBeNull();
+      expect(res.body.logo).toEqual({
+        id: expect.any(String),
+        url: expect.stringMatching(/^\/uploads\//),
+        mimeType: 'image/png',
+        sizeBytes: PNG.length,
+        uploadedAt: expect.any(String),
+      });
+      expect(await readdir(uploadDir)).toContain(fileOf(res.body.logo.url));
 
-      const files = await readdir(uploadDir);
-      expect(files.length).toBeGreaterThanOrEqual(1);
+      const served = await http().get(res.body.logo.url);
+      expect(served.status).toBe(200);
     });
 
-    it('rejects duplicate airline code with 409 ConflictException', async () => {
+    it('decides the logo type from its bytes, not its name', async () => {
+      const res = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Saudia')
+        .field('code', 'SV')
+        .attach('logo', PNG, {
+          filename: 'logo.jpg',
+          contentType: 'image/jpeg',
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.logo.mimeType).toBe('image/png');
+    });
+
+    it('rejects a logo that is not a JPG or PNG on the logo field, creating nothing', async () => {
+      const res = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Gif Air')
+        .field('code', 'GF')
+        .attach('logo', Buffer.from('GIF89a-not-allowed'), {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(res.body.details.logo.length).toBeGreaterThan(0);
+      expect(
+        await connection.collection('airlines').countDocuments({ code: 'GF' }),
+      ).toBe(0);
+    });
+
+    it('rejects duplicate airline code with 409 AIRLINE_CODE_TAKEN', async () => {
       const res = await http()
         .post('/api/airlines')
         .set('Cookie', adminCookie)
@@ -156,7 +202,44 @@ describe('Airlines API (FLT-01, e2e)', () => {
         });
 
       expect(res.status).toBe(409);
-      expect(res.body.code).toBe('AIRLINE_CODE_EXISTS');
+      expect(res.body.code).toBe('AIRLINE_CODE_TAKEN');
+      expect(res.body.details.code.length).toBeGreaterThan(0);
+    });
+
+    it('lets only one of two simultaneous requests take a code', async () => {
+      const create = (name: string) =>
+        http()
+          .post('/api/airlines')
+          .set('Cookie', adminCookie)
+          .send({ name, code: 'RJ' });
+
+      const results = await Promise.all([
+        create('Royal Jordanian'),
+        create('Royal Jordanian 2'),
+      ]);
+
+      expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+        201, 409,
+      ]);
+      expect(
+        await connection.collection('airlines').countDocuments({ code: 'RJ' }),
+      ).toBe(1);
+    });
+
+    it('rejects an invalid code or unknown field with 400', async () => {
+      const badCode = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .send({ name: 'Bad', code: 'ABC' });
+      const unknown = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .send({ name: 'Bad', code: 'BD', isActive: false });
+
+      expect(badCode.status).toBe(400);
+      expect(badCode.body.details.code.length).toBeGreaterThan(0);
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.details.isActive.length).toBeGreaterThan(0);
     });
 
     it('rejects non-admin caller with 403 FORBIDDEN', async () => {
@@ -172,12 +255,10 @@ describe('Airlines API (FLT-01, e2e)', () => {
     });
 
     it('rejects unauthenticated caller with 401', async () => {
-      const res = await http()
-        .post('/api/airlines')
-        .send({
-          name: 'Unauth Airlines',
-          code: 'UA',
-        });
+      const res = await http().post('/api/airlines').send({
+        name: 'Unauth Airlines',
+        code: 'UA',
+      });
 
       expect(res.status).toBe(401);
     });
@@ -188,9 +269,26 @@ describe('Airlines API (FLT-01, e2e)', () => {
       const res = await http().get(`/api/airlines/${airlineId}`);
 
       expect(res.status).toBe(200);
-      expect(res.body._id).toBe(airlineId);
-      expect(res.body.name).toBe('EgyptAir');
-      expect(res.body.code).toBe('MS');
+      expect(res.body).toEqual({
+        id: airlineId,
+        name: 'EgyptAir',
+        code: 'MS',
+        description: 'Flag carrier of Egypt',
+        logo: null,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      });
+    });
+
+    it('returns 404 NOT_FOUND for an inactive airline', async () => {
+      const inactive = await connection
+        .model('Airline')
+        .create({ name: 'Gone Air', code: 'GO', isActive: false });
+
+      const res = await http().get(`/api/airlines/${inactive._id.toString()}`);
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('NOT_FOUND');
     });
 
     it('returns 404 NOT_FOUND for non-existent ID', async () => {
@@ -233,8 +331,8 @@ describe('Airlines API (FLT-01, e2e)', () => {
         .attach('logo', PNG, 'logo1.png');
 
       expect(res1.status).toBe(200);
-      const firstStorageKey = res1.body.logo.storageKey;
-      expect(firstStorageKey).toBeDefined();
+      expect(res1.body.logo.storageKey).toBeUndefined();
+      const firstStorageKey = fileOf(res1.body.logo.url);
 
       const filesAfterFirst = await readdir(uploadDir);
       expect(filesAfterFirst).toContain(firstStorageKey);
@@ -246,13 +344,57 @@ describe('Airlines API (FLT-01, e2e)', () => {
         .attach('logo', PNG, 'logo2.png');
 
       expect(res2.status).toBe(200);
-      const secondStorageKey = res2.body.logo.storageKey;
+      const secondStorageKey = fileOf(res2.body.logo.url);
       expect(secondStorageKey).not.toBe(firstStorageKey);
 
       // Verify old logo was deleted from disk
       const filesAfterSecond = await readdir(uploadDir);
       expect(filesAfterSecond).not.toContain(firstStorageKey);
       expect(filesAfterSecond).toContain(secondStorageKey);
+    });
+
+    it('keeps the current logo when the new one is rejected', async () => {
+      const before = await http().get(`/api/airlines/${airlineId}`);
+
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', moderatorCookie)
+        .attach('logo', Buffer.from('not an image'), 'logo.png');
+
+      expect(res.status).toBe(400);
+      expect(res.body.details.logo.length).toBeGreaterThan(0);
+      const after = await http().get(`/api/airlines/${airlineId}`);
+      expect(after.body.logo).toEqual(before.body.logo);
+      expect(await readdir(uploadDir)).toContain(fileOf(after.body.logo.url));
+    });
+
+    it('rejects an empty change with 400 VALIDATION_FAILED', async () => {
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', moderatorCookie)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+    });
+
+    it('lets the moderator change the code, stored uppercase', async () => {
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', moderatorCookie)
+        .send({ code: 'ms' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.code).toBe('MS');
+    });
+
+    it('rejects an admin with 403 (only the airline moderator edits)', async () => {
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', adminCookie)
+        .send({ name: 'Admin Edit' });
+
+      expect(res.status).toBe(403);
     });
 
     it('rejects update by an unassigned moderator with 403 FORBIDDEN', async () => {
@@ -281,7 +423,7 @@ describe('Airlines API (FLT-01, e2e)', () => {
         .send({ code: 'EK' }); // EK was created by Emirates in earlier test
 
       expect(res.status).toBe(409);
-      expect(res.body.code).toBe('AIRLINE_CODE_EXISTS');
+      expect(res.body.code).toBe('AIRLINE_CODE_TAKEN');
     });
   });
 });

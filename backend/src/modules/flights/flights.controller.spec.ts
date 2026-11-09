@@ -13,6 +13,7 @@ import { CreateAirlineDto } from './dto/create-airline.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { FlightsController } from './flights.controller';
 import { FlightsService } from './flights.service';
+import type { AirlineResponse } from './flights.service';
 
 describe('FlightsController (FLT-01)', () => {
   let controller: FlightsController;
@@ -23,26 +24,22 @@ describe('FlightsController (FLT-01)', () => {
     updateAirline: jest.fn(),
   };
 
-  const adminUser: AuthenticatedUser = {
-    id: new Types.ObjectId().toString(),
-    role: Role.ADMIN,
-    sessionId: new Types.ObjectId().toString(),
-  };
-
   const moderatorUser: AuthenticatedUser = {
     id: new Types.ObjectId().toString(),
     role: Role.AIRLINE_MODERATOR,
     sessionId: new Types.ObjectId().toString(),
   };
 
-  const mockAirline = {
-    _id: new Types.ObjectId(),
+  const mockAirline: AirlineResponse = {
+    id: new Types.ObjectId().toString(),
     name: 'EgyptAir',
     code: 'MS',
     description: 'Flag carrier',
     logo: null,
-    isActive: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
   };
+  const logoFile = { buffer: Buffer.from('logo') } as Express.Multer.File;
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -74,35 +71,26 @@ describe('FlightsController (FLT-01)', () => {
     it('delegates to flightsService.createAirline and returns the created airline', async () => {
       mockService.createAirline.mockResolvedValue(mockAirline);
 
-      const result = await controller.create(dto, undefined, adminUser);
+      const result = await controller.create(dto, undefined);
 
-      expect(mockService.createAirline).toHaveBeenCalledWith(
-        dto,
-        undefined,
-        Role.ADMIN,
-      );
+      expect(mockService.createAirline).toHaveBeenCalledWith(dto, undefined);
       expect(result).toEqual(mockAirline);
     });
 
-    it('propagates ForbiddenException if caller is not an admin', async () => {
-      mockService.createAirline.mockRejectedValue(new ForbiddenException());
+    it('passes the single uploaded logo through', async () => {
+      mockService.createAirline.mockResolvedValue(mockAirline);
 
-      const travelerUser: AuthenticatedUser = {
-        ...adminUser,
-        role: Role.TRAVELER,
-      };
+      await controller.create(dto, [logoFile]);
 
-      await expect(
-        controller.create(dto, undefined, travelerUser),
-      ).rejects.toThrow(ForbiddenException);
+      expect(mockService.createAirline).toHaveBeenCalledWith(dto, logoFile);
     });
 
     it('propagates ConflictException on duplicate code', async () => {
       mockService.createAirline.mockRejectedValue(new ConflictException());
 
-      await expect(
-        controller.create(dto, undefined, adminUser),
-      ).rejects.toThrow(ConflictException);
+      await expect(controller.create(dto, undefined)).rejects.toThrow(
+        ConflictException,
+      );
     });
   });
 
@@ -110,7 +98,7 @@ describe('FlightsController (FLT-01)', () => {
     it('returns the airline profile for a given ID', async () => {
       mockService.findAirlineById.mockResolvedValue(mockAirline);
 
-      const id = mockAirline._id.toString();
+      const id = mockAirline.id;
       const result = await controller.findOne(id);
 
       expect(mockService.findAirlineById).toHaveBeenCalledWith(id);
@@ -135,20 +123,16 @@ describe('FlightsController (FLT-01)', () => {
       const updated = { ...mockAirline, name: 'EgyptAir Updated' };
       mockService.updateAirline.mockResolvedValue(updated);
 
-      const id = mockAirline._id.toString();
-      const result = await controller.update(
-        id,
-        updateDto,
-        moderatorUser,
-        undefined,
-      );
+      const id = mockAirline.id;
+      const result = await controller.update(id, updateDto, moderatorUser, [
+        logoFile,
+      ]);
 
       expect(mockService.updateAirline).toHaveBeenCalledWith(
         id,
         moderatorUser.id,
         updateDto,
-        undefined,
-        Role.AIRLINE_MODERATOR,
+        logoFile,
       );
       expect(result).toEqual(updated);
     });
@@ -156,7 +140,7 @@ describe('FlightsController (FLT-01)', () => {
     it('propagates ForbiddenException if caller is not assigned to this airline', async () => {
       mockService.updateAirline.mockRejectedValue(new ForbiddenException());
 
-      const id = mockAirline._id.toString();
+      const id = mockAirline.id;
       await expect(
         controller.update(id, updateDto, moderatorUser, undefined),
       ).rejects.toThrow(ForbiddenException);

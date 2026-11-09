@@ -1,93 +1,111 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
+  PayloadTooLargeException,
 } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
-import { Role } from '../../common/enums/shared.enums';
-import { ImageUploadService } from '../../common/media/image-upload.service';
 import { StorageService } from '../../common/media/storage.service';
+import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
-import { CreateAirlineDto } from './dto/create-airline.dto';
-import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
+
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(32, 1),
+]);
+const at = new Date('2026-11-01T00:00:00.000Z');
+
+// A query whose terminal call is exec(); select() chains.
+type Query = { select: jest.Mock; exec: jest.Mock };
+const query = (result: unknown): Query => {
+  const chain: Query = { select: jest.fn(), exec: jest.fn() };
+  chain.select.mockReturnValue(chain);
+  chain.exec.mockResolvedValue(result);
+  return chain;
+};
+const rejectingQuery = (error: unknown) => ({
+  select: jest.fn(),
+  exec: jest.fn().mockRejectedValue(error),
+});
+const duplicateKey = () =>
+  Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+
+const responseOf = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+  } catch (error) {
+    return (error as BadRequestException).getResponse() as Record<
+      string,
+      unknown
+    >;
+  }
+  throw new Error('expected the call to fail');
+};
 
 describe('FlightsService (FLT-01)', () => {
   let service: FlightsService;
 
-  const mockAirlineId = new Types.ObjectId().toString();
-  const mockModeratorId = new Types.ObjectId().toString();
-
-  const mockExistingAirline = {
-    _id: new Types.ObjectId(mockAirlineId),
+  const airlineId = new Types.ObjectId();
+  const moderatorId = new Types.ObjectId().toString();
+  const oldLogo = {
+    _id: new Types.ObjectId(),
+    url: '/uploads/old-logo.png',
+    storageKey: 'old-logo.png',
+    mimeType: 'image/png',
+    sizeBytes: 1000,
+    uploadedAt: at,
+  };
+  const stored = (fields: Record<string, unknown> = {}) => ({
+    _id: airlineId,
     name: 'EgyptAir',
     code: 'MS',
     description: 'National carrier',
-    logo: {
-      _id: new Types.ObjectId(),
-      url: '/uploads/old-logo.png',
-      storageKey: 'old-logo.png',
-      mimeType: 'image/png',
-      sizeBytes: 1000,
-      uploadedAt: new Date(),
-    },
+    logo: null,
     isActive: true,
-  };
+    baggagePolicy: null,
+    cancellationPolicy: null,
+    createdAt: at,
+    updatedAt: at,
+    ...fields,
+  });
 
-  const airlineModel: any = {
+  const airlineModel = {
     create: jest.fn(),
+    exists: jest.fn(),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
   };
+  const usersService = { findAssignedProviderId: jest.fn() };
+  const storageService = { save: jest.fn(), delete: jest.fn() };
 
-  const usersService = {
-    findAssignedProviderId: jest.fn(),
-  };
-
-  const storageService = {
-    save: jest.fn(),
-    delete: jest.fn(),
-  };
-
-  const imageUploadService = {
-    processUpload: jest.fn(),
+  // The assigned moderator edits an existing airline whose code check passes.
+  const arrangeUpdate = (current = stored()) => {
+    usersService.findAssignedProviderId.mockResolvedValue(airlineId.toString());
+    airlineModel.findOne.mockReturnValue(query(current));
+    airlineModel.exists.mockReturnValue(query(null));
   };
 
   beforeEach(async () => {
     jest.resetAllMocks();
-    airlineModel.create = jest.fn().mockImplementation((dto) =>
-      Promise.resolve({
-        _id: new Types.ObjectId(mockAirlineId),
-        ...dto,
-      }),
-    );
-    airlineModel.findOne = jest.fn();
-    airlineModel.findOneAndUpdate = jest.fn();
+    storageService.save.mockResolvedValue({
+      url: '/uploads/new-logo.png',
+      storageKey: 'new-logo.png',
+    });
+    storageService.delete.mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FlightsService,
-        {
-          provide: getModelToken(Airline.name),
-          useValue: airlineModel,
-        },
-        {
-          provide: UsersService,
-          useValue: usersService,
-        },
-        {
-          provide: StorageService,
-          useValue: storageService,
-        },
-        {
-          provide: ImageUploadService,
-          useValue: imageUploadService,
-        },
+        { provide: getModelToken(Airline.name), useValue: airlineModel },
+        { provide: UsersService, useValue: usersService },
+        { provide: StorageService, useValue: storageService },
       ],
     }).compile();
 
@@ -95,244 +113,293 @@ describe('FlightsService (FLT-01)', () => {
   });
 
   describe('createAirline', () => {
-    const dto: CreateAirlineDto = {
-      name: 'EgyptAir',
-      code: 'ms',
-      description: 'Flag carrier',
-    };
+    const dto = { name: 'EgyptAir', code: 'MS', description: 'Flag carrier' };
 
-    it('succeeds for ADMIN and normalizes code to uppercase', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
-
-      const result = await service.createAirline(dto, undefined, Role.ADMIN);
-
-      expect(airlineModel.findOne).toHaveBeenCalledWith({ code: 'MS' });
-      expect(result.name).toBe('EgyptAir');
-      expect(result.code).toBe('MS');
-      expect(result.description).toBe('Flag carrier');
-      expect(result.isActive).toBe(true);
+    beforeEach(() => {
+      airlineModel.exists.mockReturnValue(query(null));
+      airlineModel.create.mockImplementation(
+        (fields: Record<string, unknown>) => Promise.resolve(stored(fields)),
+      );
     });
 
-    it('uploads logo if provided', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
+    it('creates the airline and returns the public profile only', async () => {
+      const result = await service.createAirline(dto);
 
-      const logoFile = { buffer: Buffer.from('fake-logo') };
-      imageUploadService.processUpload.mockResolvedValue({
-        url: '/uploads/logo.png',
-        storageKey: 'logo.png',
+      expect(airlineModel.exists).toHaveBeenCalledWith({ code: 'MS' });
+      expect(airlineModel.create).toHaveBeenCalledWith({
+        ...dto,
+        logo: null,
+      });
+      expect(result).toEqual({
+        id: airlineId.toString(),
+        name: 'EgyptAir',
+        code: 'MS',
+        description: 'Flag carrier',
+        logo: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+    });
+
+    it('stores a PNG logo and returns it without its storage key', async () => {
+      const result = await service.createAirline(dto, { buffer: PNG });
+
+      expect(storageService.save).toHaveBeenCalledWith(PNG, 'image/png');
+      expect(result.logo).toEqual({
+        id: expect.any(String),
+        url: '/uploads/new-logo.png',
         mimeType: 'image/png',
-        sizeBytes: 100,
-        uploadedAt: new Date(),
+        sizeBytes: PNG.length,
+        uploadedAt: expect.any(Date),
       });
-
-      const result = await service.createAirline(
-        dto,
-        logoFile as any,
-        Role.ADMIN,
-      );
-
-      expect(imageUploadService.processUpload).toHaveBeenCalledWith(
-        logoFile,
-        0,
-        1,
-      );
-      expect(result.logo?.storageKey).toBe('logo.png');
     });
 
-    it('rejects non-admin callers with 403 FORBIDDEN', async () => {
-      await expect(
-        service.createAirline(dto, undefined, Role.TRAVELER),
-      ).rejects.toThrow(ForbiddenException);
+    it('rejects a logo that is not a JPG or PNG on the logo field, storing nothing', async () => {
+      const response = await responseOf(
+        service.createAirline(dto, { buffer: Buffer.from('GIF89a....') }),
+      );
 
-      await expect(
-        service.createAirline(dto, undefined, Role.AIRLINE_MODERATOR),
-      ).rejects.toThrow(ForbiddenException);
+      expect(response).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: { logo: [expect.any(String)] },
+      });
+      expect(storageService.save).not.toHaveBeenCalled();
     });
 
-    it('rejects duplicate airline codes with 409 ConflictException', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(mockExistingAirline),
-      });
+    it('rejects a logo over the size limit with 413', async () => {
+      const big = Buffer.concat([PNG, Buffer.alloc(MAX_IMAGE_BYTES)]);
 
-      await expect(
-        service.createAirline(dto, undefined, Role.ADMIN),
-      ).rejects.toThrow(ConflictException);
+      await expect(service.createAirline(dto, { buffer: big })).rejects.toThrow(
+        PayloadTooLargeException,
+      );
+    });
+
+    it('rejects a code already in use with 409 AIRLINE_CODE_TAKEN', async () => {
+      airlineModel.exists.mockReturnValue(query({ _id: new Types.ObjectId() }));
+
+      const response = await responseOf(service.createAirline(dto));
+
+      expect(response).toMatchObject({
+        statusCode: 409,
+        code: 'AIRLINE_CODE_TAKEN',
+        details: { code: [expect.any(String)] },
+      });
+      expect(airlineModel.create).not.toHaveBeenCalled();
+    });
+
+    it('turns a duplicate-key race into 409 and deletes the stored logo', async () => {
+      airlineModel.create.mockRejectedValue(duplicateKey());
+
+      await expect(service.createAirline(dto, { buffer: PNG })).rejects.toThrow(
+        ConflictException,
+      );
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
+    });
+
+    it('deletes the stored logo when the insert fails for another reason', async () => {
+      airlineModel.create.mockRejectedValue(new Error('db down'));
+
+      await expect(service.createAirline(dto, { buffer: PNG })).rejects.toThrow(
+        'db down',
+      );
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
     });
   });
 
   describe('findAirlineById', () => {
-    it('returns the airline profile for a valid ID', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(mockExistingAirline),
-      });
+    it('returns the public profile of an active airline', async () => {
+      airlineModel.findOne.mockReturnValue(query(stored({ logo: oldLogo })));
 
-      const result = await service.findAirlineById(mockAirlineId);
+      const result = await service.findAirlineById(airlineId.toString());
 
       expect(airlineModel.findOne).toHaveBeenCalledWith({
-        _id: mockAirlineId,
+        _id: airlineId.toString(),
         isActive: true,
       });
-      expect(result).toEqual(mockExistingAirline);
+      expect(result.logo).toEqual({
+        id: oldLogo._id.toString(),
+        url: oldLogo.url,
+        mimeType: 'image/png',
+        sizeBytes: 1000,
+        uploadedAt: at,
+      });
+      expect(Object.keys(result).sort()).toEqual(
+        [
+          'code',
+          'createdAt',
+          'description',
+          'id',
+          'logo',
+          'name',
+          'updatedAt',
+        ].sort(),
+      );
     });
 
-    it('throws 404 NOT_FOUND for invalid ObjectId', async () => {
+    it('reports a missing description as null', async () => {
+      airlineModel.findOne.mockReturnValue(
+        query(stored({ description: undefined })),
+      );
+
+      const result = await service.findAirlineById(airlineId.toString());
+
+      expect(result.description).toBeNull();
+    });
+
+    it('returns 404 for a malformed id without querying', async () => {
       await expect(service.findAirlineById('invalid-id')).rejects.toThrow(
         NotFoundException,
       );
+      expect(airlineModel.findOne).not.toHaveBeenCalled();
     });
 
-    it('throws 404 NOT_FOUND if airline is not found', async () => {
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
+    it('returns 404 for an unknown or inactive airline', async () => {
+      airlineModel.findOne.mockReturnValue(query(null));
 
-      await expect(service.findAirlineById(mockAirlineId)).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.findAirlineById(airlineId.toString()),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 
   describe('updateAirline', () => {
-    const updateDto: UpdateAirlineDto = {
-      name: 'EgyptAir Express',
-      code: 'ms',
-    };
+    const id = airlineId.toString();
 
-    it('succeeds for the assigned AIRLINE_MODERATOR updating fields', async () => {
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
-      airlineModel.findOne.mockImplementation((filter: any) => {
-        if (filter._id === mockAirlineId) {
-          return { exec: jest.fn().mockResolvedValue(mockExistingAirline) };
-        }
-        return { exec: jest.fn().mockResolvedValue(null) };
-      });
-
-      const updatedDoc = {
-        ...mockExistingAirline,
-        name: 'EgyptAir Express',
-        code: 'MS',
-      };
-      airlineModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(updatedDoc),
-      });
-
-      const result = await service.updateAirline(
-        mockAirlineId,
-        mockModeratorId,
-        updateDto,
-        undefined,
-        Role.AIRLINE_MODERATOR,
+    it('updates the sent fields for the assigned moderator', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        query(stored({ name: 'EgyptAir Express', code: 'MX' })),
       );
+
+      const result = await service.updateAirline(id, moderatorId, {
+        name: 'EgyptAir Express',
+        code: 'MX',
+      });
 
       expect(usersService.findAssignedProviderId).toHaveBeenCalledWith(
-        mockModeratorId,
+        moderatorId,
         ProviderType.AIRLINE,
       );
-      expect(result.name).toBe('EgyptAir Express');
-    });
-
-    it('replaces logo and deletes previous logo file', async () => {
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
-      airlineModel.findOne.mockImplementation((filter: any) => {
-        if (filter._id === mockAirlineId) {
-          return { exec: jest.fn().mockResolvedValue(mockExistingAirline) };
-        }
-        return { exec: jest.fn().mockResolvedValue(null) };
+      expect(airlineModel.exists).toHaveBeenCalledWith({
+        code: 'MX',
+        _id: { $ne: airlineId },
       });
-
-      const newLogoFile = { buffer: Buffer.from('new-logo-bytes') };
-      imageUploadService.processUpload.mockResolvedValue({
-        url: '/uploads/new-logo.png',
-        storageKey: 'new-logo.png',
-        mimeType: 'image/png',
-        sizeBytes: 200,
-        uploadedAt: new Date(),
-      });
-
-      airlineModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue({
-          ...mockExistingAirline,
-          logo: { storageKey: 'new-logo.png' },
-        }),
-      });
-
-      await service.updateAirline(
-        mockAirlineId,
-        mockModeratorId,
-        {},
-        newLogoFile as any,
-        Role.AIRLINE_MODERATOR,
-      );
-
-      expect(storageService.delete).toHaveBeenCalledWith('old-logo.png');
       expect(airlineModel.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: mockAirlineId, isActive: true },
-        expect.objectContaining({
-          $set: expect.objectContaining({
-            logo: expect.objectContaining({ storageKey: 'new-logo.png' }),
-          }),
-        }),
-        expect.any(Object),
+        { _id: id, isActive: true },
+        { $set: { name: 'EgyptAir Express', code: 'MX' } },
+        { returnDocument: 'after', runValidators: true },
       );
+      expect(result).toMatchObject({ name: 'EgyptAir Express', code: 'MX' });
     });
 
-    it('rejects caller if not AIRLINE_MODERATOR', async () => {
+    it('rejects an empty change with 400 before any lookup', async () => {
+      const response = await responseOf(
+        service.updateAirline(id, moderatorId, {}),
+      );
+
+      expect(response).toMatchObject({
+        statusCode: 400,
+        code: 'VALIDATION_FAILED',
+      });
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+    });
+
+    it('rejects a moderator of another airline with 403', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
       await expect(
-        service.updateAirline(
-          mockAirlineId,
-          mockModeratorId,
-          updateDto,
-          undefined,
-          Role.TRAVELER,
-        ),
+        service.updateAirline(id, moderatorId, { name: 'X' }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a moderator with no assignment with 403', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(null);
+
+      await expect(
+        service.updateAirline(id, moderatorId, { name: 'X' }),
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('rejects an unassigned moderator with 403 FORBIDDEN', async () => {
-      const differentAirlineId = new Types.ObjectId().toString();
-      usersService.findAssignedProviderId.mockResolvedValue(differentAirlineId);
+    it('returns 404 for an inactive airline', async () => {
+      arrangeUpdate();
+      airlineModel.findOne.mockReturnValue(query(null));
 
       await expect(
-        service.updateAirline(
-          mockAirlineId,
-          mockModeratorId,
-          updateDto,
-          undefined,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ForbiddenException);
+        service.updateAirline(id, moderatorId, { name: 'X' }),
+      ).rejects.toThrow(NotFoundException);
     });
 
-    it('rejects duplicate code if another airline uses it', async () => {
-      usersService.findAssignedProviderId.mockResolvedValue(mockAirlineId);
-      airlineModel.findOne.mockImplementation((filter: any) => {
-        if (filter._id === mockAirlineId) {
-          return { exec: jest.fn().mockResolvedValue(mockExistingAirline) };
-        }
-        if (filter.code === 'EK') {
-          return {
-            exec: jest.fn().mockResolvedValue({
-              _id: new Types.ObjectId(),
-              code: 'EK',
-            }),
-          };
-        }
-        return { exec: jest.fn().mockResolvedValue(null) };
+    it('rejects a code used by another airline with 409', async () => {
+      arrangeUpdate();
+      airlineModel.exists.mockReturnValue(query({ _id: new Types.ObjectId() }));
+
+      await expect(
+        service.updateAirline(id, moderatorId, { code: 'EK' }),
+      ).rejects.toThrow(ConflictException);
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('replaces the logo and deletes the old file only after the update', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      const order: string[] = [];
+      airlineModel.findOneAndUpdate.mockImplementation(() => {
+        order.push('update');
+        return query(stored());
+      });
+      storageService.delete.mockImplementation(() => {
+        order.push('delete old');
+        return Promise.resolve();
       });
 
+      await service.updateAirline(id, moderatorId, {}, { buffer: PNG });
+
+      const [, set] = airlineModel.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        { $set: { logo: { storageKey: string } } },
+      ];
+      expect(set.$set.logo.storageKey).toBe('new-logo.png');
+      expect(storageService.delete).toHaveBeenCalledWith('old-logo.png');
+      expect(order).toEqual(['update', 'delete old']);
+    });
+
+    it('keeps the old logo and deletes the new file when the update fails', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        rejectingQuery(new Error('db down')),
+      );
+
       await expect(
-        service.updateAirline(
-          mockAirlineId,
-          mockModeratorId,
-          { code: 'ek' },
-          undefined,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+        service.updateAirline(id, moderatorId, {}, { buffer: PNG }),
+      ).rejects.toThrow('db down');
+      expect(storageService.delete).toHaveBeenCalledTimes(1);
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
+    });
+
+    it('deletes the new file when the airline disappeared meanwhile', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      airlineModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(
+        service.updateAirline(id, moderatorId, {}, { buffer: PNG }),
+      ).rejects.toThrow(NotFoundException);
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
+      expect(storageService.delete).not.toHaveBeenCalledWith('old-logo.png');
+    });
+
+    it('turns a duplicate-key race on the code into 409', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        rejectingQuery(duplicateKey()),
+      );
+
+      const response = await responseOf(
+        service.updateAirline(id, moderatorId, { code: 'EK' }),
+      );
+
+      expect(response).toMatchObject({ code: 'AIRLINE_CODE_TAKEN' });
     });
   });
 });
