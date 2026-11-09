@@ -2,11 +2,9 @@ import { hash } from 'bcryptjs';
 import { Types } from 'mongoose';
 
 import { Role } from '../common/enums/shared.enums';
+import { PASSWORD_HASH_ROUNDS } from '../config/business.constants';
 import { ProviderType } from '../modules/users/users.enums';
-import { AnyModel, SeedReport, insertOnly, warn } from './seed.utils';
-
-// The auth module must hash and compare with bcryptjs at this cost.
-export const PASSWORD_HASH_ROUNDS = 10;
+import { AnyModel, SeedReport, insertOnly } from './seed.utils';
 
 export const TEST_USER_EMAILS = {
   traveler: 'traveler@doomigo.test',
@@ -37,9 +35,11 @@ export const seedAdmin = async (
     const existing = await User.findById(_id, { role: 1 }).lean<{
       role: Role;
     }>();
+    // ACC-18: the seed is the only way to create an admin, so a setup that ends without one
+    // must fail instead of reporting success.
     if (existing?.role !== Role.ADMIN) {
-      warn(
-        `${normalizedEmail} already exists with role ${existing?.role}; it was not changed to ADMIN`,
+      throw new Error(
+        `${normalizedEmail} already exists with role ${existing?.role}; choose another SEED_ADMIN_EMAIL (it was not changed to ADMIN)`,
       );
     }
   }

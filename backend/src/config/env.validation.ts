@@ -8,4 +8,6 @@ export const envValidationSchema = Joi.object({
   PORT: Joi.number().port().default(3000),
 
   MONGODB_URI: Joi.string().required(),
+
+  JWT_SECRET: Joi.string().min(32).required(),
 });

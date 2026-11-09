@@ -16,6 +16,7 @@ import { FlightHold, FlightHoldSchema } from './schemas/flight-hold.schema';
     ]),
   ],
   controllers: [FlightBookingsController],
-  providers: [FlightBookingsService]
+  providers: [FlightBookingsService],
+  exports: [FlightBookingsService],
 })
 export class FlightBookingsModule {}

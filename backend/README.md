@@ -2,34 +2,51 @@
 
 REST API for Doomigo, a travel planning and booking platform. It's a single NestJS modular monolith on MongoDB Atlas (Mongoose). The Next.js frontend is a separate app.
 
-**Status:** kickoff skeleton. App bootstrap, config validation, Swagger and the health check are in place. Feature modules are empty stubs, ready for implementation.
+**Status:** accounts and admin, airline and airport reference data, hotel profiles and rooms, blog (posts and comments) and itineraries (with days) are implemented. Bookings, payments, likes, reports and the remaining itinerary features are not built yet; see requirements.md for the full list.
 
 ## Getting started
 
-Requires Node.js 20+ and access to a MongoDB database.
+Requires Node.js 20+ and a MongoDB **replica set** (see below).
 
 ```bash
 npm install
-cp .env.example .env   # then fill in MONGODB_URI
+cp .env.example .env   # then fill in MONGODB_URI and JWT_SECRET
+npm run seed           # reference data, the admin and demo data (development only)
 npm run start:dev
 ```
 
 Once it's running (default port 3000):
 
-- Health check: <http://localhost:3000/api/health>
+- Health check: <http://localhost:3000/api/health> (200 when the API and the database are up, 503 otherwise)
 - Swagger docs: <http://localhost:3000/api/docs>
 
-All routes are served under `/api`.
+All routes are served under `/api`. Uploaded images are served under `/uploads`.
+
+### MongoDB must be a replica set
+
+Some writes are transactions (a comment and the post's comment count, a post and its comments when deleted, an admin action and its audit entry). MongoDB only supports transactions on a replica set:
+
+- **MongoDB Atlas** clusters are replica sets, so they work as they are.
+- **Local MongoDB**: start it as a one-node replica set, e.g. `mongod --replSet rs0` and then `rs.initiate()` once in `mongosh`, and use `mongodb://localhost:27017/doomigo?replicaSet=rs0`. A plain standalone `mongod` makes those requests fail with 500.
+- The e2e tests start their own in-memory replica set; they never touch your database.
 
 ## Environment variables
 
 | Variable | Required | Default | Notes |
 |---|---|---|---|
-| `MONGODB_URI` | Yes | - | Connection string. The app won't start without it. |
+| `MONGODB_URI` | Yes | - | Connection string of a replica set. The app won't start without it. |
+| `JWT_SECRET` | Yes | - | Signs session tokens; at least 32 characters (`openssl rand -hex 32`). |
 | `PORT` | No | `3000` | |
 | `NODE_ENV` | No | `development` | `development`, `test` or `production` |
+| `BOOKING_CURRENCY` | No | `USD` | The one currency all flight and hotel prices are stored in. |
+| `UPLOAD_DIR` | No | `uploads` | Folder for uploaded images. A relative path resolves from the folder the server is started in (`backend/` with the npm scripts), so use an absolute path in production. |
+| `SEED_ADMIN_EMAIL` | Seed only | - | The admin account the seed creates (ACC-18). |
+| `SEED_ADMIN_PASSWORD` | Seed only | - | At least 8 characters with a letter and a digit. |
+| `SEED_DEMO_PASSWORD` | Seed only | - | Shared password of the demo traveler and moderators. |
+| `SEED_REFERENCE_DIR` | No | `seed/reference` | Folder with Countries, Cities, Airports and Attractions CSV files. |
 
-Don't ever commit .env. 
+Don't ever commit `.env`.
+
 ## Scripts
 
 | Command | Purpose |
@@ -37,20 +54,37 @@ Don't ever commit .env.
 | `npm run start:dev` | Run with watch mode |
 | `npm run build` | Compile to `dist/` |
 | `npm run start:prod` | Run the compiled build |
+| `npm run seed` | Load reference data, the admin and demo data (refuses to run with `NODE_ENV=production`) |
 | `npm run lint` | Lint with oxlint |
 | `npm test` | Run unit tests |
 | `npm run test:cov` | Run unit tests with coverage |
+| `npm run test:e2e` | Run the HTTP end-to-end tests against an in-memory MongoDB replica set |
+
+## Setting up production
+
+The seed is a development tool: it refuses to run with `NODE_ENV=production`, and besides the reference data and the admin it always creates demo content (airlines, flights, hotels, posts) and demo accounts (a traveler and two moderators) that share `SEED_DEMO_PASSWORD`. To set up a production database with it:
+
+1. Run it once from a trusted machine with `NODE_ENV=development` and `MONGODB_URI` pointing at the production cluster. Set `SEED_ADMIN_PASSWORD` and `SEED_DEMO_PASSWORD` to long random values that are not reused anywhere.
+2. Log in as the admin and suspend the demo traveler and moderator accounts (`PATCH /api/admin/accounts/:id/suspend`), or delete them and the demo content directly in the database.
+3. Run the API with `NODE_ENV=production`, an absolute `UPLOAD_DIR` on persistent storage, and the same `BOOKING_CURRENCY` as the seeded data.
+
+Re-running the seed is safe: it skips what already exists.
 
 ## Project layout
 
 ```text
 src/
-  main.ts          # bootstrap: /api prefix, validation, Swagger
+  main.ts          # bootstrap and Swagger
+  app.setup.ts     # /api prefix, body limits, validation, error format, uploads (shared with e2e tests)
   app.module.ts    # config, Mongo connection, module wiring
-  config/          # environment validation
+  config/          # environment validation and business constants
+  common/          # shared DTOs, schemas, media uploads, transactions
   health/          # GET /api/health
   modules/         # one folder per domain
+  seed/            # npm run seed
 ```
+
+Every error response has the same shape: `{ statusCode, code, message, details? }`, where `details` maps a field name to its messages.
 
 | Module | Owns |
 |---|---|

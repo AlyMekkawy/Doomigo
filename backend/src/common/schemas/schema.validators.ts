@@ -1,4 +1,5 @@
 export const CURRENCY_REGEX = /^[A-Z]{3}$/;
+export const E164_PHONE_REGEX = /^\+[1-9]\d{1,14}$/;
 export const LOCAL_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const NO_WHITESPACE_REGEX = /^\S+$/;
 

@@ -36,11 +36,11 @@
 | `_id` | ObjectId | ✓ | |
 | `url` | string | ✓ | public URL |
 | `storageKey` | string | ✓ | key used by `StorageService` to delete the file |
-| `mimeType` | enum `image/jpeg \| image/png \| image/webp` | ✓ | |
-| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (default 5 MB) **[VERIFY-2]** |
+| `mimeType` | enum `image/jpeg \| image/png` | ✓ | |
+| `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08).
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -80,28 +80,29 @@ Refund rule:
 |---|---|---|
 | `FLIGHT_HOLD_MINUTES` | 15 | [VERIFY-5] |
 | `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
-| `MAX_FAILED_LOGINS` | 5 | [VERIFY-6] |
-| `LOCKOUT_MINUTES` | 15 | [VERIFY-6] |
-| `JWT_TTL_MINUTES` | 60 | [VERIFY-7] |
-| `PASSWORD_RULE` | min 8, upper, lower, digit, symbol | [VERIFY-8] |
+| `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
+| `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
+| `ACCESS_TOKEN_TTL_MINUTES` | 15 | VERIFY-7 resolved |
+| `SESSION_IDLE_MINUTES` | 30 | session expires after 30 min without an authenticated request (VERIFY-7 resolved) |
+| `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
-| `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
+| `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
-| `MAX_IMAGES_PER_ENTITY` | 10 | [VERIFY-2] |
-| `MAX_TAGS_PER_POST` | 10 | |
+| `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
+| `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
 
 ---
 
-## 1. Module → collection ownership (24 collections)
+## 1. Module → collection ownership (25 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
-| `auth` | — | uses `UsersService`; defines no model |
+| `auth` | `auth_sessions` | uses `UsersService` for accounts; owns sessions and refresh tokens (§2.1a) |
 | `users` | `users` | |
 | `administration` | `content_reports`, `audit_logs` | `AuditService` is exported for every module |
 | `notifications` | `notifications` | `NotificationsService` is exported |
@@ -116,7 +117,7 @@ Refund rule:
 
 Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
 
-**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs), AuthSession (replaced by `User.tokenVersion` — see [VERIFY-7]: if the workbook requires an idle timeout or per-device logout, add an `auth_sessions` collection with a TTL index).
+**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
 
 ---
 
@@ -133,11 +134,12 @@ Only the owning module's service writes to a collection. Other modules call that
 | `moderatorAssignment` | subdoc \| null | | null | see below |
 | `profile` | `{ phone?: string, country?: ObjectId(Country), bio?: string }` | | `{}` | **[VERIFY-12]** align with ACC-09 |
 | `preferences` | `{ displayCurrency?: string }` | | `{}` | ISO 4217 |
+| `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
-| `tokenVersion` | number | ✓ | 0 | incremented on logout, password change, admin reset, suspension |
+| `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), suspension; **not** on logout (per-device sessions) |
 | `passwordChangedAt` | Date \| null | | null | |
-| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a) |
+| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a); cleared by `POST /api/auth/reset-password` |
 | `lastLoginAt` | Date \| null | | null | |
 | `deactivatedAt` | Date \| null | | null | |
 
@@ -148,19 +150,51 @@ Only the owning module's service writes to a collection. Other modules call that
 - `AIRLINE_MODERATOR` ⇒ `providerType = AIRLINE`, and `providerId` must exist in `airlines`. Same for hotels.
 - One moderator manages exactly one provider. A provider **may** have several moderators (do not add a unique index).
 - `ADMIN` accounts are created only by the seed script (env `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`). Registration DTOs never accept `role`.
+- Revoking terms consent sets `termsConsent.revokedAt` and soft-deletes the account (`DEACTIVATED`, as below).
 - `DEACTIVATED` (ACC-12) is a soft delete. Set `deactivatedAt`, increment `tokenVersion`, and keep the email reserved. **[VERIFY-13]**: whether the email can be reused.
 
 **Auth contract**
-- JWT in an httpOnly, `Secure`, `SameSite=Lax` cookie with claims `{ sub, role, tv }`.
-- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`.
+- Two httpOnly, `Secure` cookies:
+  - `access_token`: JWT with claims `{ sub, role, tv, sid }`, `SameSite=Lax`, `Path=/`, lifetime `ACCESS_TOKEN_TTL_MINUTES`.
+  - `refresh_token`: opaque random token, `SameSite=Strict`, `Path=/`, Max-Age `SESSION_IDLE_MINUTES`. Only its SHA-256 hash is stored, in `auth_sessions`. It is **not rotated**: it stays fixed for the session's life and dies on logout, idle expiry or a `tokenVersion` bump.
+- The guard loads the user on every request and rejects the token unless `status === ACTIVE` and `tv === tokenVersion`. It then atomically checks that session `sid` is live and slides its `expiresAt` to now + `SESSION_IDLE_MINUTES`. 30 minutes without an authenticated request expires the session: 401 `SESSION_EXPIRED`, a new login is required.
+- **Silent refresh** (no separate endpoint): when the access JWT is missing or expired and a `refresh_token` cookie is present, the guard finds the live session by token hash (sliding it), checks the user (ACTIVE, `tokenVersion` equals the session's), signs a new access JWT and re-sets both cookies on the same response. A forged or malformed access JWT never falls back to the refresh cookie. Parallel requests are safe because the refresh token is not rotated.
+- 401 codes: `UNAUTHENTICATED` (no or invalid token), `SESSION_EXPIRED` (log in again; cookies are cleared).
+- **Change password (ACC-08)**, `PATCH /api/auth/change-password { currentPassword, newPassword }`, any logged-in user:
+  - Account locked (`lockedUntil > now`) → 423 without checking the password.
+  - Wrong `currentPassword` → counts as a failed login on the **same** ACC-06 counter as login. Below the limit: 400 `details.currentPassword`. On the `MAX_FAILED_LOGINS`-th consecutive failure: the account is locked, every session is revoked, cookies are cleared, 423.
+  - `newPassword` must meet `PASSWORD_RULE` and differ from the current password (400 `details.newPassword`).
+  - Success: one conditional update on `{ _id, tokenVersion, status: ACTIVE }` sets the hash and `passwordChangedAt`, resets `failedLoginAttempts` and increments `tokenVersion`. The **current** session is moved to the new `tokenVersion` and gets a new access cookie; every **other** session is revoked. 204.
+- **Admin password reset (ACC-07a)**, `POST /api/admin/users/:id/reset-password`, ADMIN only:
+  - Targets TRAVELER and moderators only (an ADMIN target → 403; unknown, malformed or DEACTIVATED → 404).
+  - One conditional update: new hash of a server-generated temporary password (`TEMP_PASSWORD_LENGTH`, meets `PASSWORD_RULE`), `mustChangePassword = true`, lockout cleared, `tokenVersion` incremented. Then every session of the user is revoked.
+  - Response 200 `{ userId, temporaryPassword, mustChangePassword }` with `Cache-Control: no-store`. AuditLog `ADMIN_PASSWORD_RESET` with `metadata.targetRole`; the password is never logged or audited.
+- **Login with `mustChangePassword = true`** (correct credentials, ACTIVE): no session. 403 `PASSWORD_CHANGE_REQUIRED` and a `password_change_token` cookie: a JWT `{ sub, tv }` with `aud: 'password-change'`, `PASSWORD_CHANGE_TOKEN_TTL_MINUTES` (10), httpOnly, Secure, SameSite=Strict, `Path=/api/auth/reset-password`.
+- **`POST /api/auth/reset-password { newPassword }`**: verifies the change token (audience, expiry, `tv === tokenVersion`, `mustChangePassword`). `newPassword` must meet `PASSWORD_RULE` and differ from the temporary password. One conditional update on `{ _id, tokenVersion: tv, mustChangePassword: true }` sets the hash, clears the flag, sets `passwordChangedAt` and increments `tokenVersion`, so each change token works once. It then starts a normal session and clears the change cookie.
 - Login: if `lockedUntil > now`, return 423. A wrong password increments `failedLoginAttempts`; when it reaches `MAX_FAILED_LOGINS`, set `lockedUntil` and reset the counter. On success, reset the counter and set `lastLoginAt`.
-- Logout: clear the cookie and increment `tokenVersion`. This logs out all devices, which is accepted behaviour.
+- Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
 
 **Indexes**
 - `{ email: 1 }` unique
 - `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
 - `{ 'moderatorAssignment.providerId': 1 }`
+
+### 2.1a `auth_sessions` — model `AuthSession` (owned by `auth`)
+One document per logged-in device. A session is **live** when `revokedAt = null` and `expiresAt > now`.
+
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | | |
+| `refreshTokenHash` | string | ✓ | | SHA-256 hex of the refresh token; the raw token is never stored |
+| `tokenVersion` | number | ✓ | | `User.tokenVersion` at login; a later bump invalidates the session on silent refresh |
+| `lastActivityAt` | Date | ✓ | | |
+| `expiresAt` | Date | ✓ | | `lastActivityAt + SESSION_IDLE_MINUTES`; slid by every authenticated request, including silent refreshes |
+| `revokedAt` | Date \| null | | null | set by logout, together with `expiresAt = now` |
+
+Every check-and-extend (guard `touch` by session id, silent refresh by token hash) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently. An admin password reset revokes all of a user's sessions.
+
+**Indexes:** `{ refreshTokenHash: 1 }` unique, `{ userId: 1 }`, `{ expiresAt: 1 }` TTL (`expireAfterSeconds: 0`) to delete dead sessions.
 
 ### 2.2 `content_reports` — model `ContentReport`
 | Field | Type | Req | Default | Notes |
@@ -282,6 +316,11 @@ Indexes: `{ countryCode: 1, name: 1 }`, `{ name: 'text' }`
 
 Indexes: `{ cityId: 1 }`, `{ countryCode: 1 }`, `{ name: 1 }`
 
+**API (FLT-02, public, read-only)**
+- `GET /api/airports?q=&countryCode=&cityId=` returns `[{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]` sorted by name. `q` is a case-insensitive substring of the code or the name; `countryCode` must be 2 letters. The list is a plain array, not paginated: GEN-05 only covers lists longer than 10 rows and the official dataset has fewer airports (exception to §10.4).
+- `GET /api/airports/:iataCode` returns one airport (code case-insensitive); unknown or malformed → 404 `NOT_FOUND`.
+- Flight creation (FLT-03) and flight search (FLT-11) check airport codes with `ReferenceDataService.validateAirportsExist({ field: code })`; an unknown code → 400 `VALIDATION_FAILED` on that field.
+
 ### 3.4 `attractions` — `Attraction`
 | Field | Source column | Type | Req | Validation |
 |---|---|---|---|---|
@@ -309,13 +348,22 @@ Indexes: `{ cityId: 1, name: 1 }`
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
+**API (FLT-01)**
+- `POST /api/airlines` (admin): JSON or multipart `{ name, code, description?, logo? }`; the code is stored uppercase.
+- `GET /api/airlines/:id` (public): unknown, malformed or inactive → 404 `NOT_FOUND`.
+- `PATCH /api/airlines/:id` (the airline moderator assigned to this airline; others 403): any of `name`, `code`, `description`, `logo`; nothing sent → 400. A new logo replaces the old one, whose file is deleted only after the update succeeds.
+- Response: `{ id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }` (no `storageKey`; policies are returned by their own endpoints).
+- The logo follows GEN-08 (JPG/PNG by content, 5 MB); errors name the `logo` field.
+- A code used by another airline → 409 `AIRLINE_CODE_TAKEN` (error code added for FLT-01; also returned when two requests race for one code).
+- A logo replacement applies only if the logo is still the one the request started from; when a parallel request replaced it first → 409 `AIRLINE_LOGO_CHANGED` (retry), and this request's uploaded file is deleted.
+
 ### 4.2 `flights` — `Flight` (cabin inventory embedded)
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `airlineId` | ObjectId(Airline) | ✓ | | |
 | `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
-| `originAirportId` | ObjectId(Airport) | ✓ | | |
-| `destinationAirportId` | ObjectId(Airport) | ✓ | | ≠ origin |
+| `originAirportId` | string (IATA code, ref Airport) | ✓ | | must be in the airport list (FLT-02) |
+| `destinationAirportId` | string (IATA code, ref Airport) | ✓ | | ≠ origin; must be in the airport list (FLT-02) |
 | `departureUtc` | Date | ✓ | | |
 | `arrivalUtc` | Date | ✓ | | > `departureUtc` |
 | `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
@@ -498,6 +546,8 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `isActive` | boolean | ✓ | true | |
 
 A hotel with no `cancellationPolicy` is not bookable.
+
+`POST /hotels` (HTL-01), admin only, and `PATCH /hotels/:id` (HTL-01), by the assigned hotel moderator only. `PATCH` edits `name`, `address`, `cityId`, `description`, `starRating` and `amenities`, adds `photos` and removes `removePhotoIds`. A new city also sets `timeZone` from the city, or from an optional `timeZone` sent with it. Photos go through the shared GEN-08 pipeline (JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY` per hotel). Removed photos have their stored files deleted after the update. If the hotel's photos changed during the request, return 409 `HOTEL_PHOTOS_CHANGED` and apply nothing.
 Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
 
 ### 6.2 `rooms` — `Room` (individually bookable)
@@ -507,13 +557,16 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `roomNumber` | string | ✓ | | unique within the hotel |
 | `roomType` | string | ✓ | | e.g. `DOUBLE`, `SUITE` |
 | `maxOccupancy` | int ≥1 | ✓ | | |
+| `bedCount` | int ≥1 | | | number of beds; required by `POST /hotels/:id/rooms` |
 | `bedConfiguration` | string | | | |
 | `amenities` | string[] | | `[]` | |
 | `images` | Image[] | | `[]` | |
-| `basePriceMinor` | int | ✓ | | default nightly price when availability rows are created |
+| `basePriceMinor` | int | ✓ | | default nightly price when availability rows are created; `POST /hotels/:id/rooms` requires > 0 |
 | `currency` | string | ✓ | | equals `BOOKING_CURRENCY` |
 | `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
 | `deletedAt` | Date \| null | | null | |
+
+`PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `DELETE /hotels/:id/rooms/:roomId` (HTL-06):
 - If the room has future `HELD`/`BOOKED` nights, return 409 `ROOM_HAS_FUTURE_BOOKINGS`.
@@ -537,8 +590,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 **Semantics**
 - A night is bookable **only if** a row exists with status `AVAILABLE`.
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
-- `POST …/availability` (HTL-04) bulk-inserts a date range, at most `MAX_AVAILABILITY_RANGE_DAYS`. Dates that already have a row are skipped.
-- `PATCH …/availability` (HTL-05, HTL-06): change price or block/unblock. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
+- `POST …/availability` (HTL-04) bulk-inserts a date range (both ends included), at most `MAX_AVAILABILITY_RANGE_DAYS` nights. Ranges must not overlap: if any date already has a row, the whole request fails with 409 `AVAILABILITY_OVERLAP` and nothing is inserted.
+- `PATCH …/availability` (HTL-05): body `{ startDate, endDate, remove: true }` removes the nights in the range, or `{ startDate, endDate, priceMinor }` reprices them (exactly one of the two). Block/unblock belongs to HTL-06. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`. Removing a range that contains a `HELD`/`BOOKED` night returns 409 `ROOM_HAS_FUTURE_BOOKINGS` and changes nothing; repricing skips those nights.
 
 **Indexes**
 - `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking
@@ -695,14 +748,14 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `ownerUserId` | ObjectId(User) | ✓ | | |
-| `title` | string | ✓ | | max 150 |
+| `title` | string | ✓ | | max 100 (ITN-01) |
 | `description` | string | | | max 5000 |
 | `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
 | `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
 | `visibility` | enum `PRIVATE \| PUBLIC` | ✓ | `PRIVATE` | |
 | `publishedAt` | Date \| null | | null | set when it first becomes PUBLIC |
 | `displayCurrency` | string | ✓ | `BOOKING_CURRENCY` | |
-| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS`; **array position is the order** |
+| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
 
@@ -765,7 +818,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `body` | string | ✓ | | max 50 000 |
 | `status` | enum `DRAFT \| PUBLISHED` | ✓ | `DRAFT` | |
 | `publishedAt` | Date \| null | | null | set on the first publish |
-| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST`, each ≤ 30 chars |
+| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST` (5), each ≤ 30 chars |
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
@@ -783,7 +836,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - `{ title: 'text', body: 'text', tags: 'text' }`
 
 ### 9.2 `comments` — `Comment`
-`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 2000) · `moderation` (✓) · `editedAt` (Date \| null)
+`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 500) · `moderation` (✓) · `editedAt` (Date \| null)
 Only the author may edit their comment. The author or an admin may delete it.
 Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 
@@ -807,12 +860,12 @@ Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
 
-Every transaction is wrapped in a helper that retries on `TransientTransactionError` and `UnknownTransactionCommitResult`, up to 3 times.
+Every transaction is wrapped in `withTransaction` (`src/common/database/with-transaction.ts`), which retries on `TransientTransactionError` (whole transaction) and `UnknownTransactionCommitResult` (commit only) with jittered exponential backoff until `TRANSACTION_RETRY_DEADLINE_MS` (2 s) has passed. A fixed cap of 3 retries let concurrent writers to the same document (e.g. a post's `commentCount`) fail with a `WriteConflict` (BLG-05).
 
 ### 10.2 Deletion policy
 | Entity | Policy |
 |---|---|
-| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay with the author displayed as "Deactivated user" **[VERIFY-13]** |
+| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts stay stored but are hidden from public reads (post list, post page) while the author is deactivated; their comments and reviews stay visible with the author shown as "Deleted user" and no id (ACC-12) **[VERIFY-13]** |
 | Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
 | Room | soft delete (§6.2) |
 | Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
@@ -822,10 +875,10 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
-- Every list endpoint takes `page` (default 1) and `limit` (default 20, max 100).
+- Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
 - Responses use `{ items, page, limit, total }`.
 - Sorting is restricted to an allowlist per endpoint.
 
@@ -835,16 +888,16 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits                                                      |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |
 | 6   | Lockout threshold and duration                                                   |
-| 7   | Session expiry semantics (absolute vs idle; per-device logout → `auth_sessions`) |
+| 7   | Session expiry semantics — **resolved**: 30-min idle expiry, per-device logout, `auth_sessions` (§2.1a) |
 | 8   | Password rules                                                                   |
 | 9   | Maximum passengers per booking                                                   |
 | 10  | Whether infants occupy seats                                                     |
-| 11  | Maximum itinerary days                                                           |
+| 11  | Maximum itinerary days — **resolved**: 60 (ITN-05)                               |
 | 12  | Profile fields (ACC-09)                                                          |
 | 13  | Whether a deactivated email can be reused; content display after deactivation    |
 | 14  | Reportable content types and reasons                                             |

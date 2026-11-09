@@ -1,0 +1,282 @@
+================================================
+Format that should be followed:
+Date: 2026-10-10
+Student: Student Name
+Tool: ChatGPT
+Related Requirement: FLT-22
+
+Prompt: How can concurrent flight bookings be handled?
+
+How the output was used: Used the explanation to design the inventory-hold implementation. (Brief one sentence description)
+================================================
+
+Date: 2026-11-04
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-01
+
+Prompt: Implement the user sign-up flow only as a single /api/auth/register endpoint: name, unique email, password (min 8 chars with a letter and a digit) and terms-and-privacy consent; reject invalid email, already-registered email, bad password or missing consent with inline errors. Write black-box tests for the endpoint first and make the implementation pass them; read AGENTS.md before implementing.
+
+How the output was used: Generated the e2e black-box tests (in-memory MongoDB), the RegisterDto, UsersService.createTraveler, AuthService.register, the register route and the field-keyed validation error envelope; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-05, ACC-06
+
+Prompt: Implement the login endpoint /api/auth/login used by registered users, admins and moderators: email and password in, role returned for the home page; generic "Invalid email or password" on failure, "account suspended" only for suspended accounts with correct credentials; lock the account for 15 minutes after 5 consecutive failed attempts with a lockout message; successful logins reset the counter; secure httpOnly cookies only.
+
+How the output was used: Generated the black-box login e2e tests and shared test helper, LoginDto, AuthService.login, the atomic failed-login lockout in UsersService, JWT cookie issuing and the related unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-06, ACC-19
+
+Prompt: Implement the logout functionality. When a user logs out, clear the authentication cookie and revoke the refresh token stored in the server. A session expires if no authenticated request happens in 30 minutes, at which point a new login is required.
+
+How the output was used: Generated the auth_sessions schema with hashed rotating refresh tokens, the JWT auth guard enforcing the 30-minute idle timeout, the logout/refresh/me endpoints, cookie helpers, black-box session e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-07a
+
+Prompt: Implement the endpoint /api/admin/users/:id/reset-password [POST]. An admin can reset a user or moderator password to a temporary password that meets the password rules. At the next login they must set a new password that meets the password rules; if credentials match using the temp password, they are not issued a session until they set a new password. TDD as always. (Follow-up in the same task: replace the /api/auth/refresh endpoint with silent refresh inside the auth guard, without refresh-token rotation.)
+
+How the output was used: Generated the admin reset endpoint with roles guard and audit logging, the temporary-password generator, the password-change token and POST /api/auth/reset-password, the silent-refresh auth guard, black-box e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-08
+
+Prompt: Implement endpoint PATCH /api/auth/change-password. Requirements: user is logged in; user enters their current password (re-auth); user enters a new one that meets the password criteria.
+
+How the output was used: Generated the change-password endpoint (re-authentication sharing the ACC-06 lockout counter, keep-current/end-other sessions), black-box e2e tests and unit tests; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: ACC-09
+
+Prompt: Create TDD tests and implement PATCH /api/users/me so any logged-in user can atomically update any non-empty subset of name, E.164 phone number and preferred display currency, saving only when every supplied field passes validation.
+
+How the output was used: Generated the profile-update DTO, guarded users endpoint, atomic UsersService update, schema validation, Swagger documentation, and unit/e2e test coverage; reviewed and kept.
+================================================
+
+Date: 2026-11-05
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-14
+
+Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a paginated list of all accounts (name, email, role, status, registration date) and to search by name or email and filter by role and status.
+
+How the output was used: Generated GET /api/admin/accounts, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
+================================================
+
+Date: 2026-11-05
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-17
+
+Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-only list of any and all flight and hotel bookings (reference, user, provider, dates, amount, status); allow filtering by type, status and date range; write black-box tests before implementing; read agents.md before implementing.
+
+How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
+================================================
+
+Date: 2026-11-07
+Student: Samir Sherif
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG (GET /api/posts/mine)
+
+Prompt: The system shall allow a user to list their own posts, including drafts, with title, status, date, like count and comment count. GET /api/posts/mine
+
+How the output was used: Generated GET /api/posts/mine (BlogController.mine, BlogService.listMine, AuthModule import in BlogModule) and the unit and e2e tests; reviewed before submission.
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create backend/src/common/media/detect-image-type.ts exporting detectImageType(buffer: Buffer): ImageMimeType | null, which detects PNG (89 50 4E 47 0D 0A 1A 0A) and JPEG (FF D8 FF) from their magic bytes using module-level signature constants and a private startsWith helper that returns false for buffers shorter than the signature, with no external libraries (file-type is ESM-only). Add a spec covering PNG, JPEG, plain text, an empty buffer, a buffer shorter than the PNG signature and a PNG signature with one wrong byte.
+
+How the output was used: Generated the magic-byte detector and its six unit tests; reviewed the code line by line before keeping it. It lets uploads be validated by their real content instead of the client-supplied Content-Type.
+Related Requirement: GEN-05
+
+Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page size 10)." Report where DEFAULT_PAGE_LIMIT and MAX_PAGE_LIMIT are used, every GET endpoint that returns a list and whether it uses the shared pagination DTO and returns total/page/limit, which tests assume a default page size of 20, and whether the paginated response shape is consistent; then propose the minimal change. Approved follow-up: set DEFAULT_PAGE_LIMIT = 10 (keep MAX_PAGE_LIMIT = 100), add a GEN-05 comment to PaginationQueryDto, check that Swagger shows the new default, update the affected tests.
+
+How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: Create an @Injectable StorageService and a MediaModule that provides and exports it. save(buffer, mimeType) stores the file under a random UUID storage key with an extension derived from the MIME type (never the client's filename), in UPLOAD_DIR (default "uploads", resolved from process.cwd(), created if missing), and returns { url: "/uploads/<key>", storageKey }. delete(storageKey) validates the key against a strict UUID + .png/.jpg pattern so "../" paths are rejected, and ignores ENOENT so deleting twice is safe. Add a spec using a temporary directory and document UPLOAD_DIR in .env.example. No routes or static serving yet.
+
+How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
+
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
+
+Prompt: GEN-08 step 5: serve uploaded images and add a reusable upload helper for teammates' routes, without adding feature routes. Extract the UPLOAD_DIR resolution into one shared helper; serve the upload folder at /uploads with useStaticAssets (index: false, dotfiles: 'deny', X-Content-Type-Options: nosniff; check for helmet first); export Multer options (memory storage, 5 MB, 1 file); add an ImageUploadService.processUpload(file, currentCount, max) that rejects a missing file (400), a full entity (400), oversized files (413) and non-JPG/PNG bytes (400) in the project's error format, stores the file and returns the Image fields with the detected MIME type; add an ApiImageUpload() Swagger decorator; unit-test the service and e2e-test the static serving; document the wiring in media.module.ts.
+
+How the output was used: Generated media.config.ts (PUBLIC_UPLOAD_PATH, resolveUploadDir, imageUploadOptions), media.errors.ts, ImageUploadService, ApiImageUpload, the static serving in app.setup.ts (with the NestExpressApplication type change in main.ts and test-app.ts), multer as a direct dependency, 8 unit tests and a 5-case e2e test (serving with nosniff, dotfile, ../ and encoded ../, no folder listing); reviewed the explanation of each line before keeping it.
+
+Follow-up prompt (step 6): Make Multer errors use the project error format: wrap the file upload so LIMIT_FILE_SIZE becomes 413 FILE_TOO_LARGE and LIMIT_FILE_COUNT / LIMIT_UNEXPECTED_FILE become 400 VALIDATION_FAILED, optionally combined with ApiImageUpload() into one decorator; update the media.module.ts usage comment; add an e2e test with a test-only controller.
+
+How the output was used: Generated ImageFileInterceptor (calls multer directly and maps its stable error codes, because Nest's FileInterceptor drops them), the @ImageUpload() decorator (interceptor + Swagger), IMAGE_FIELD_NAME, the updated usage comment and a 5-case e2e test (valid upload served by URL, over 5 MB, wrong field, two files, no file); reviewed the explanation of each line before keeping it.
+Related Requirement: GEN-01
+
+Prompt: GEN-01: "The system shall show in-app notifications (unread count, notification list, mark as read) for booking confirmation, cancellation and refund, flight schedule change, and account or provider suspension." Report the notification schema, the notifications module, existing notification creators, the current-user pattern and enum coverage, then propose a minimal plan. Approved: implement a NotificationsService for other modules (notify, notifyMany) and the user endpoints (list with PaginationQueryDto, unread count, mark one / all as read) with ownership checks, add the missing provider notification types, document the event-to-ticket wiring (confirmed FLT-23/HTL-17, cancelled by airline FLT-06, schedule change FLT-05, refund PAY-03, moderator suspension + provider deactivation ACC-15, user suspension ACC-16, user cancellation FLT-26/HTL-21 even at 0% refund), with unit and e2e tests.
+
+How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
+
+Date: 2026-11-07
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-01, HTL-02 (with GEN-08)
+
+Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so it works with the merged GEN-08 upload pipeline (#130), keeping the original implementation rather than rewriting it: take the HTL-01/HTL-02 files from #128, strip the HTL-03..06 room code, delete the duplicate common/storage layer and point photo handling at common/media (byte-sniffed JPG/PNG only, 5 MB, 5 photos per hotel, served at /uploads with nosniff, GEN-08 error codes), and update the tests to the GEN-08 rules and the GEN-05 page size.
+
+How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
+================================================
+
+Date: 2026-11-07
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-03
+
+Prompt: Implement POST /api/hotels/:id/rooms. Requirement: the system shall allow a hotel moderator to add a room (an individually bookable unit) with a room number/name unique within the hotel, type, number of beds, maximum occupancy (>=1) and price per night (>0); read AGENTS.md before implementing, write black-box tests before implementing, do it on a new branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (38 cases: validation, uniqueness incl. parallel requests, access), then CreateRoomDto, HotelsService.createRoom (ROOM_NUMBER_TAKEN on duplicate key), the HotelsController route, the Room.bedCount field, SCHEMA.md updates and unit tests; reviewed before keeping.
+
+Date: 2026-11-07
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-04
+
+Prompt: Implement POST /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to define non-overlapping date ranges when a room is bookable; read AGENTS.md before implementing, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (42 cases: range contents, overlap and parallel requests, validation, access), then CreateRoomAvailabilityDto, HotelsService.createRoomAvailability (overlap pre-check, insertMany with cleanup on a unique-index race, AVAILABILITY_OVERLAP), the controller route, the MAX_AVAILABILITY_RANGE_DAYS constant, SCHEMA.md updates and unit tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-05
+
+Prompt: Implement PATCH /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to edit a room's beds, occupancy, price and availability; price changes do not affect existing reservations and availability cannot be removed for dates with confirmed reservations. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (room edit with repricing of unreserved nights; availability remove/reprice with 409 ROOM_HAS_FUTURE_BOOKINGS, validation, access), then UpdateRoomDto, UpdateRoomAvailabilityDto, HotelsService.updateRoom and updateRoomAvailability, the two controller routes, SCHEMA.md updates and unit tests; reviewed before keeping.
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-01
+
+Prompt: ITN-01: a registered user creates an itinerary with a required title (max 100 characters), one or more countries from the predefined list and a start date; edits its title, countries and start date; and deletes it after confirmation. It is private by default; deleting it removes it from public search while clones made by other users remain unaffected. Plan first, then implement test-first.
+
+How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-03
+
+Prompt: ITN-03: a user lists their itineraries (title, countries, start date, days and visibility), most recently updated first, and opens any itinerary to view its full details. Plan first (days in the list as a day count; the detail route is owner-only, public viewing is ITN-21), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.listMine (paginated aggregate with a $size day count, newest updated first) and getById (owner-scoped, 404 otherwise, with computed day numbers, dates and city groups, storageKey hidden), and the GET /api/itineraries and GET /api/itineraries/:id routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-05
+
+Prompt: ITN-05: a user adds days to their itinerary and edits each day's city (from the predefined city list shared with hotels and airports) and notes. Days are numbered sequentially, their dates derive from the itinerary start date, and an itinerary has at most 60 days. Plan first (limit 60 per the workbook; a day's city must be in one of the itinerary's countries), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, the add/update day DTOs, ItinerariesService.addDay (city validated against the reference list and the itinerary's countries, atomic 60-day cap with $expr) and updateDay (only sent fields change, empty notes clear), and the POST /api/itineraries/:id/days and PATCH /api/itineraries/:id/days/:dayId routes; set MAX_ITINERARY_DAYS to 60 and updated SCHEMA.md (VERIFY-11 resolved). Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
+
+Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate registered users. Suspended users cannot log in, their existing bookings remain valid, and their content stays visible." Spec §8.2: PATCH /api/admin/accounts/:id/suspend and /reactivate (ACC-15, ACC-16). Report the existing account status code, whether suspension ends existing sessions, the ACC-14 admin controller structure and the edge cases (self, another admin, already suspended, deactivated), then propose a minimal plan with a GEN-01 notification and a GEN-07 audit entry written only after the status change succeeds. Approved: suspendable roles TRAVELER, AIRLINE_MODERATOR and HOTEL_MODERATOR (admins 403); repeat calls 409 INVALID_STATE_TRANSITION with no audit or notification; optional trimmed reason (max 500) stored in the audit metadata only; revoke all sessions and increment tokenVersion on suspend, with an e2e test proving old cookies stay dead after reactivation.
+
+How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-01
+
+Prompt: Implement POST /api/posts. Requirements: a registered user can create a post with a required title and body, optional tags and images, and save it as Draft or Publish; published posts appear in the author's blog and in search.
+
+How the output was used: Generated POST /api/posts (BlogController, CreatePostDto, BlogService.create with slug generation and collision retry), the BlogModule wiring and the unit and black-box e2e tests; images are accepted as JSON metadata only; reviewed before submission.
+
+Date: 2026-11-07
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02
+
+Prompt: Implement GET /api/posts. Requirements: a guest or registered user can browse a paginated list of published posts filterable by tag.
+
+How the output was used: Generated GET /api/posts (BlogController.list, ListPostsQueryDto, BlogService.listPublished, UsersService.findPublicAuthorsByIds) and the unit and black-box e2e tests; reviewed before submission.
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-02, ACC-12, GEN-05
+
+Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by deactivated authors are hidden, not renamed, and left out of the query and total; remove the limit fallback of 20 and let the DTO set the limit (max 10 per page); the post page shows title, author, date, body, tags, images, like count and comments.
+
+How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
+================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05 (depends on BLG-01)
+
+Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
+
+How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05 (depends on BLG-01)
+
+Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
+
+How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-04 (depends on BLG-01)
+
+Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
+
+How the output was used: Generated the plan, UpdatePostDto (only the fields sent change, same rules as BLG-01), BlogService.update (publishedAt kept after the first publish, slug kept) and BlogService.remove (hard delete cascading to comments, likes and stored image files), the PATCH and DELETE /api/posts/:id routes, the MediaModule import, unit tests and a 25-case black-box e2e suite (blog-edit-delete.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-01
+
+Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
+
+How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+Date: 2026-11-07
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-02
+
+Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
+
+How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
+
