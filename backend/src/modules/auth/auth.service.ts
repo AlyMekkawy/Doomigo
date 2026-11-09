@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import {
@@ -150,7 +150,10 @@ const sameAsTemporaryPassword = () =>
 @Injectable()
 export class AuthService {
   // Compared against when no usable account exists, so response time does not reveal it.
-  private readonly dummyHash = hash('dummy-password-for-timing', PASSWORD_HASH_ROUNDS);
+  private readonly dummyHash = hash(
+    'dummy-password-for-timing',
+    PASSWORD_HASH_ROUNDS,
+  );
 
   constructor(
     private readonly usersService: UsersService,
@@ -193,17 +196,41 @@ export class AuthService {
       throw accountLocked(user.lockedUntil);
     }
 
+    // ACC-05: the attempt is counted before the password is checked, so parallel guesses
+    // cannot get past the limit.
+    const reservation = await this.usersService.reserveLoginAttempt(
+      user._id,
+      now,
+    );
+    if (!reservation.reserved) throw accountLocked(reservation.lockedUntil);
+
     if (!(await compare(dto.password, user.passwordHash))) {
-      const result = await this.usersService.recordFailedLogin(user._id, now);
-      throw result.locked ? accountLocked(result.lockedUntil) : invalidCredentials();
+      const result = await this.usersService.recordFailedLogin(
+        user._id,
+        reservation.attempt,
+        now,
+      );
+      throw result.locked
+        ? accountLocked(result.lockedUntil)
+        : invalidCredentials();
     }
+
+    // The correct password releases the reserved attempt. A suspended account is not logged in,
+    // so its last-login time stays as it was.
+    const suspended = user.status === AccountStatus.SUSPENDED;
+    const unlocked = await this.usersService.recordSuccessfulLogin(
+      user._id,
+      now,
+      {
+        markLogin: !suspended,
+      },
+    );
+    // A concurrent request locked the account while this password was being checked.
+    if (!unlocked)
+      throw accountLocked(await this.usersService.findLockEnd(user._id, now));
 
     // Only revealed once the credentials are proven correct.
-    if (user.status === AccountStatus.SUSPENDED) {
-      throw accountSuspended();
-    }
-
-    await this.usersService.recordSuccessfulLogin(user._id, now);
+    if (suspended) throw accountSuspended();
 
     // ACC-07a: a temporary password never yields a session, only a change token.
     if (user.mustChangePassword) {
@@ -221,7 +248,9 @@ export class AuthService {
     changeToken: string | undefined,
     newPassword: string,
   ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
-    const claims = changeToken ? await this.verifyChangeToken(changeToken) : null;
+    const claims = changeToken
+      ? await this.verifyChangeToken(changeToken)
+      : null;
     if (!claims) throw passwordChangeExpired();
 
     const user = await this.usersService.findForPasswordChange(claims.sub);
@@ -267,13 +296,38 @@ export class AuthService {
       throw accountLocked(user.lockedUntil);
     }
 
+    // ACC-05: counted before the check, exactly as on login.
+    const reservation = await this.usersService.reserveLoginAttempt(
+      user._id,
+      now,
+    );
+    if (!reservation.reserved) {
+      await this.sessions.revokeAllForUser(user._id, now);
+      throw accountLocked(reservation.lockedUntil);
+    }
+
     if (!(await compare(dto.currentPassword, user.passwordHash))) {
-      const result = await this.usersService.recordFailedLogin(user._id, now);
+      const result = await this.usersService.recordFailedLogin(
+        user._id,
+        reservation.attempt,
+        now,
+      );
       if (result.locked) {
         await this.sessions.revokeAllForUser(user._id, now);
         throw accountLocked(result.lockedUntil);
       }
       throw fieldError('currentPassword', 'Current password is incorrect');
+    }
+
+    // The correct password releases the reserved attempt, unless a parallel wrong guess
+    // locked the account meanwhile.
+    if (
+      !(await this.usersService.recordSuccessfulLogin(user._id, now, {
+        markLogin: false,
+      }))
+    ) {
+      await this.sessions.revokeAllForUser(user._id, now);
+      throw accountLocked(await this.usersService.findLockEnd(user._id, now));
     }
 
     if (await compare(dto.newPassword, user.passwordHash)) {
@@ -310,17 +364,22 @@ export class AuthService {
 
   // ACC-07a: issues a temporary password for a traveler or moderator and logs them
   // out everywhere. The caller (administration) records the audit entry.
-  async adminResetPassword(targetId: string): Promise<AdminPasswordReset> {
+  // `session`: the caller's transaction, so the change and its audit entry commit together.
+  async adminResetPassword(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AdminPasswordReset> {
     const temporaryPassword = generateTemporaryPassword();
     const result = await this.usersService.adminResetPassword(
       targetId,
       await hash(temporaryPassword, PASSWORD_HASH_ROUNDS),
+      session,
     );
 
     if (result.outcome === 'NOT_FOUND') throw userNotFound();
     if (result.outcome === 'FORBIDDEN_TARGET') throw adminTargetForbidden();
 
-    await this.sessions.revokeAllForUser(result.userId, new Date());
+    await this.sessions.revokeAllForUser(result.userId, new Date(), session);
     return {
       userId: result.userId,
       targetRole: result.role,
@@ -330,20 +389,26 @@ export class AuthService {
 
   // ACC-16 / ACC-15: suspends a traveler or moderator and logs them out everywhere.
   // The caller (administration) records the audit entry and sends the notification.
-  async adminSuspend(targetId: string): Promise<AccountStatusChange> {
+  async adminSuspend(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChange> {
     const change = this.statusChanged(
-      await this.usersService.suspendAccount(targetId),
+      await this.usersService.suspendAccount(targetId, session),
       'Account is already suspended',
     );
-    await this.sessions.revokeAllForUser(change.userId, new Date());
+    await this.sessions.revokeAllForUser(change.userId, new Date(), session);
     return change;
   }
 
   // ACC-16 / ACC-15: lets a suspended traveler or moderator log in again. Sessions from
   // before the suspension stay dead (revoked, and their tokenVersion no longer matches).
-  async adminReactivate(targetId: string): Promise<AccountStatusChange> {
+  async adminReactivate(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChange> {
     return this.statusChanged(
-      await this.usersService.reactivateAccount(targetId),
+      await this.usersService.reactivateAccount(targetId, session),
       'Account is not suspended',
     );
   }

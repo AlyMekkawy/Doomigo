@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { ACCESS_TOKEN_TTL_MINUTES } from '../../config/business.constants';
+import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { UsersModule } from '../users/users.module';
 import { UsersController } from '../users/users.controller';
 import { AuthSessionsService } from './auth-sessions.service';
@@ -16,6 +17,8 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
 @Module({
   imports: [
     UsersModule,
+    // ACC-09 (UsersController): the display currency must be a supported currency (GEN-12).
+    ReferenceDataModule,
     MongooseModule.forFeature([
       { name: AuthSession.name, schema: AuthSessionSchema },
     ]),

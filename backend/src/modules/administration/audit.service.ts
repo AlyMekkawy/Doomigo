@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditLog } from './schemas/audit-log.schema';
@@ -24,17 +24,24 @@ export class AuditService {
     @InjectModel(AuditLog.name) private readonly auditModel: Model<AuditLog>,
   ) {}
 
-  async record(entry: AuditEntry): Promise<void> {
-    await this.auditModel.create({
-      actorUserId: entry.actorUserId
-        ? new Types.ObjectId(entry.actorUserId)
-        : null,
-      actorRole: entry.actorRole,
-      action: entry.action,
-      targetType: entry.targetType,
-      targetId: entry.targetId ? new Types.ObjectId(entry.targetId) : null,
-      metadata: entry.metadata,
-      ip: entry.ip ?? null,
-    });
+  // `session`: written in the caller's transaction, so the action and its audit entry are
+  // saved together or not at all (GEN-07).
+  async record(entry: AuditEntry, session?: ClientSession): Promise<void> {
+    await this.auditModel.create(
+      [
+        {
+          actorUserId: entry.actorUserId
+            ? new Types.ObjectId(entry.actorUserId)
+            : null,
+          actorRole: entry.actorRole,
+          action: entry.action,
+          targetType: entry.targetType,
+          targetId: entry.targetId ? new Types.ObjectId(entry.targetId) : null,
+          metadata: entry.metadata,
+          ip: entry.ip ?? null,
+        },
+      ],
+      { session },
+    );
   }
 }

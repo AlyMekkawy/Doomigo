@@ -17,6 +17,7 @@ import {
   MAX_ACTIVITY_TITLE_LENGTH,
   MAX_AMOUNT_MINOR,
   MAX_IMAGES_PER_ENTITY,
+  MAX_ITINERARY_DAY_NOTES_LENGTH,
   MAX_ITINERARY_DAYS,
   MAX_ITINERARY_DESCRIPTION_LENGTH,
   MAX_ITINERARY_TITLE_LENGTH,
@@ -104,7 +105,7 @@ export class ItineraryDay {
   @Prop({ type: String, ref: 'City', required: true })
   cityId: string;
 
-  @Prop({ type: String })
+  @Prop({ type: String, maxlength: MAX_ITINERARY_DAY_NOTES_LENGTH })
   notes?: string;
 
   @Prop({

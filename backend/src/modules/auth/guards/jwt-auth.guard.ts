@@ -10,7 +10,11 @@ import {
 import { AccountStatus } from '../../users/users.enums';
 import { UsersService } from '../../users/users.service';
 import { AuthSessionsService } from '../auth-sessions.service';
-import { clearSessionCookies, setSessionCookies } from '../auth.cookies';
+import {
+  clearSessionCookies,
+  setRefreshCookie,
+  setSessionCookies,
+} from '../auth.cookies';
 import { sessionExpired, unauthenticated } from '../auth.errors';
 import { JwtClaims, signAccessToken } from '../auth.tokens';
 
@@ -48,15 +52,18 @@ export class JwtAuthGuard implements CanActivate {
 
     const access = await this.checkAccessToken(cookies[ACCESS_COOKIE_NAME]);
 
+    const refreshToken = cookies[REFRESH_COOKIE_NAME];
+
     if (access.status === 'VALID') {
       req.user = await this.authenticateAccess(access.claims, res, now);
+      // ACC-06: the server just slid the idle deadline forward; slide the cookie with it.
+      if (refreshToken) setRefreshCookie(res, refreshToken);
       return true;
     }
 
     // A forged or malformed token never falls back to the refresh cookie.
     if (access.status === 'INVALID') throw unauthenticated();
 
-    const refreshToken = cookies[REFRESH_COOKIE_NAME];
     if (!refreshToken) {
       throw access.status === 'EXPIRED' ? sessionExpired() : unauthenticated();
     }
@@ -65,7 +72,9 @@ export class JwtAuthGuard implements CanActivate {
     return true;
   }
 
-  private async checkAccessToken(token: string | undefined): Promise<AccessCheck> {
+  private async checkAccessToken(
+    token: string | undefined,
+  ): Promise<AccessCheck> {
     if (!token) return { status: 'MISSING' };
     try {
       const claims = await this.jwtService.verifyAsync<JwtClaims>(token);
@@ -75,7 +84,9 @@ export class JwtAuthGuard implements CanActivate {
       }
       return { status: 'VALID', claims };
     } catch (error) {
-      return { status: error instanceof TokenExpiredError ? 'EXPIRED' : 'INVALID' };
+      return {
+        status: error instanceof TokenExpiredError ? 'EXPIRED' : 'INVALID',
+      };
     }
   }
 
@@ -124,7 +135,11 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     setSessionCookies(res, {
-      accessToken: await signAccessToken(this.jwtService, user, session.sessionId),
+      accessToken: await signAccessToken(
+        this.jwtService,
+        user,
+        session.sessionId,
+      ),
       refreshToken,
     });
     return {

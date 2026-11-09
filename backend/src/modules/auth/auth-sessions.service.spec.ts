@@ -108,6 +108,7 @@ describe('AuthSessionsService', () => {
     expect(model.updateMany).toHaveBeenCalledWith(
       { userId, revokedAt: null },
       { $set: { revokedAt: now, expiresAt: now } },
+      { session: undefined },
     );
   });
 

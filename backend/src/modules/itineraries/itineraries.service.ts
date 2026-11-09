@@ -67,7 +67,16 @@ const RESPONSE_FIELDS = {
   updatedAt: 1,
 } as const;
 
-const itineraryNotFound = () =>
+// BLG-13: the minimum the blog module needs about a linked itinerary.
+export interface ItineraryLinkSummary {
+  id: string;
+  ownerUserId: string;
+  title: string;
+  visibility: Visibility;
+}
+
+// Exported so the blog reports an itinerary it cannot link in the same way (BLG-13).
+export const itineraryNotFound = () =>
   new NotFoundException({
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
@@ -446,6 +455,7 @@ export class ItinerariesService {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     if (dto.countryIds !== undefined) {
       await this.assertCountriesExist(dto.countryIds);
+      await this.assertDaysStayInCountries(ownerUserId, id, dto.countryIds);
     }
 
     const fields: Partial<Pick<Itinerary, 'title' | 'countryIds' | 'startDate'>> = {};
@@ -522,6 +532,32 @@ export class ItinerariesService {
     return toDetail(itinerary);
   }
 
+  // BLG-13: what the blog needs to decide whether an itinerary can be linked from a post
+  // and shown on its public page. Null for a malformed or unknown id. The caller applies the
+  // visibility rules (ACC-11, ITN-20) and the owner-status rule (ACC-12).
+  // TODO(GEN-10): once itineraries can be hidden by moderation, return that flag too so a
+  // hidden itinerary is not shown on public post pages.
+  async findLinkSummary(id: string): Promise<ItineraryLinkSummary | null> {
+    if (!isValidObjectId(id)) return null;
+    const itinerary = await this.itineraryModel
+      .findById(id)
+      .select({ ownerUserId: 1, title: 1, visibility: 1 })
+      .lean<{
+        _id: Types.ObjectId;
+        ownerUserId: Types.ObjectId;
+        title: string;
+        visibility: Visibility;
+      }>()
+      .exec();
+    if (!itinerary) return null;
+    return {
+      id: itinerary._id.toString(),
+      ownerUserId: itinerary.ownerUserId.toString(),
+      title: itinerary.title,
+      visibility: itinerary.visibility,
+    };
+  }
+
   // ITN-01: a hard delete (SCHEMA.md §10.2). Clones are separate documents with their
   // own clonedFrom snapshot and copied images, so they are left as they are.
   async remove(ownerUserId: string, id: string): Promise<void> {
@@ -570,7 +606,13 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (!updated) throw dayLimitReached();
+    if (!updated) {
+      // Either another request filled the last day, or the itinerary was deleted meanwhile.
+      const stillThere = await this.itineraryModel
+        .exists({ _id: id, ownerUserId })
+        .exec();
+      throw stillThere ? dayLimitReached() : itineraryNotFound();
+    }
     return toDetail(updated);
   }
 
@@ -992,6 +1034,40 @@ export class ItinerariesService {
     if (!cost) return;
     if (!(await this.referenceDataService.isSupportedCurrency(cost.currency))) {
       throw fieldError('cost.currency', `Unsupported currency: ${cost.currency}`);
+    }
+  }
+
+  // ITN-01 / ITN-05: every day's city must stay in one of the itinerary's countries, so a
+  // country cannot be removed while days are in its cities. The days are named (1-based).
+  private async assertDaysStayInCountries(
+    ownerUserId: string,
+    id: string,
+    countryIds: string[],
+  ): Promise<void> {
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days.cityId': 1 })
+      .lean<{ days: { cityId: string }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (itinerary.days.length === 0) return;
+
+    const cities = await this.referenceDataService.findCitiesByIds(
+      itinerary.days.map((day) => day.cityId),
+    );
+    const outside = itinerary.days.flatMap((day, index) => {
+      const country = cities.get(day.cityId)?.countryCode;
+      return country && !countryIds.includes(country)
+        ? [{ dayNumber: index + 1, country }]
+        : [];
+    });
+    if (outside.length > 0) {
+      const removed = [...new Set(outside.map((day) => day.country))].join(', ');
+      const days = outside.map((day) => day.dayNumber).join(', ');
+      throw fieldError(
+        'countryIds',
+        `Day ${days} ${outside.length === 1 ? 'is' : 'are'} in ${removed}; change ${outside.length === 1 ? "that day's" : "those days'"} city before removing the country`,
+      );
     }
   }
 
