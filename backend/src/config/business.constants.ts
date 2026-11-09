@@ -34,6 +34,9 @@ export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 
 // bcryptjs cost used by the seed script and the auth module.
 export const PASSWORD_HASH_ROUNDS = 10;
+// bcrypt ignores everything after the first 72 bytes, so longer passwords are rejected rather
+// than silently shortened.
+export const MAX_PASSWORD_BYTES = 72;
 
 // ACC-06: consecutive failed logins before the account is locked, and the lock duration.
 export const MAX_FAILED_LOGINS = 5;

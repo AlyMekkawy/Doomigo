@@ -1,3 +1,4 @@
+import { applyDecorators } from '@nestjs/common';
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
@@ -8,12 +9,36 @@ import {
   IsString,
   Matches,
   MaxLength,
+  ValidateBy,
 } from 'class-validator';
 
 import {
+  MAX_PASSWORD_BYTES,
   MAX_USER_NAME_LENGTH,
   PASSWORD_RULE,
 } from '../../../config/business.constants';
+
+// ACC-01 password rule, applied to every password a user chooses (register, change, reset).
+// bcrypt only uses the first MAX_PASSWORD_BYTES bytes (UTF-8), so a longer password is
+// rejected instead of being silently shortened.
+export const IsNewPassword = (requiredMessage = 'Password is required') =>
+  applyDecorators(
+    IsString({ message: requiredMessage }),
+    Matches(PASSWORD_RULE, {
+      message:
+        'Password must be at least 8 characters and contain a letter and a digit',
+    }),
+    ValidateBy({
+      name: 'maxUtf8Bytes',
+      validator: {
+        validate: (value: unknown) =>
+          typeof value !== 'string' ||
+          Buffer.byteLength(value, 'utf8') <= MAX_PASSWORD_BYTES,
+        defaultMessage: () =>
+          `Password must be at most ${MAX_PASSWORD_BYTES} bytes long`,
+      },
+    }),
+  );
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -40,13 +65,10 @@ export class RegisterDto {
   @ApiProperty({
     example: 'secret123',
     minLength: 8,
-    description: 'At least 8 characters, with at least one letter and one digit',
+    description:
+      'At least 8 characters, with at least one letter and one digit; at most 72 bytes',
   })
-  @IsString({ message: 'Password is required' })
-  @Matches(PASSWORD_RULE, {
-    message:
-      'Password must be at least 8 characters and contain a letter and a digit',
-  })
+  @IsNewPassword()
   password: string;
 
   @ApiProperty({
