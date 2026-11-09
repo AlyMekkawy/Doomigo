@@ -111,4 +111,24 @@ export class FlightBookingsService {
 
     return { rows: rows.map(toAdminRow), total };
   }
+
+  // ACC-15: travelers with a Confirmed booking on a flight of this airline that has not
+  // departed yet, to tell them the airline was deactivated. Reads the booking's flight
+  // snapshot; no index covers it, which is acceptable for this rare admin action.
+  async findUserIdsWithUpcomingFlights(
+    airlineId: string,
+    now: Date,
+  ): Promise<Types.ObjectId[]> {
+    return (await this.flightBookingModel
+      .distinct('userId', {
+        status: BookingStatus.CONFIRMED,
+        segments: {
+          $elemMatch: {
+            'flightSnapshot.airlineId': new Types.ObjectId(airlineId),
+            'flightSnapshot.departureUtc': { $gt: now },
+          },
+        },
+      })
+      .exec()) as Types.ObjectId[];
+  }
 }

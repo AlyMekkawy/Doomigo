@@ -84,6 +84,33 @@ describe('UsersService', () => {
     await expect(service.createTraveler(input)).rejects.toBe(boom);
   });
 
+  describe('findModeratorIdsByProvider (ACC-15)', () => {
+    it("returns the provider's moderators that are not deactivated", async () => {
+      const providerId = new Types.ObjectId();
+      const ids = [new Types.ObjectId(), new Types.ObjectId()];
+      userModel.find.mockReturnValue(query(ids.map((_id) => ({ _id }))));
+
+      await expect(
+        service.findModeratorIdsByProvider(
+          ProviderType.HOTEL,
+          providerId.toString(),
+        ),
+      ).resolves.toEqual(ids);
+      expect(userModel.find).toHaveBeenCalledWith({
+        'moderatorAssignment.providerType': ProviderType.HOTEL,
+        'moderatorAssignment.providerId': providerId,
+        status: { $ne: AccountStatus.DEACTIVATED },
+      });
+    });
+
+    it('returns nothing for a malformed id, without querying', async () => {
+      await expect(
+        service.findModeratorIdsByProvider(ProviderType.AIRLINE, 'bad'),
+      ).resolves.toEqual([]);
+      expect(userModel.find).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createModerator (ACC-13)', () => {
     const providerId = new Types.ObjectId().toString();
     const adminId = new Types.ObjectId().toString();

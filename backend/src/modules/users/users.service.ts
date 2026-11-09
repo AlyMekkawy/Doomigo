@@ -360,6 +360,25 @@ export class UsersService {
       : { outcome: 'NOT_FOUND' };
   }
 
+  // ACC-15: the moderators assigned to this airline or hotel, for provider notifications.
+  // Deactivated (deleted) accounts are left out; suspended ones still see it later.
+  async findModeratorIdsByProvider(
+    providerType: ProviderType,
+    providerId: string,
+  ): Promise<Types.ObjectId[]> {
+    if (!isValidObjectId(providerId)) return [];
+    const moderators = await this.userModel
+      .find({
+        'moderatorAssignment.providerType': providerType,
+        'moderatorAssignment.providerId': new Types.ObjectId(providerId),
+        status: { $ne: AccountStatus.DEACTIVATED },
+      })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    return moderators.map((moderator) => moderator._id);
+  }
+
   // ACC-16 / ACC-15: ACTIVE -> SUSPENDED. tokenVersion is incremented so every access
   // token and session issued before the suspension stays invalid after a reactivation.
   suspendAccount(

@@ -294,4 +294,19 @@ export class HotelBookingsService {
       total,
     };
   }
+
+  // ACC-15: travelers whose Confirmed stay at this hotel has not ended yet (check-out
+  // today or later, as a YYYY-MM-DD date), to tell them the hotel was deactivated.
+  async findUserIdsWithUpcomingStays(
+    hotelId: string,
+    today: string,
+  ): Promise<Types.ObjectId[]> {
+    return (await this.hotelBookingModel
+      .distinct('userId', {
+        hotelId: new Types.ObjectId(hotelId),
+        status: BookingStatus.CONFIRMED,
+        checkOutDate: { $gte: today },
+      })
+      .exec()) as Types.ObjectId[];
+  }
 }

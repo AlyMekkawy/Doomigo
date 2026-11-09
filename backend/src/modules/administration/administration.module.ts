@@ -8,6 +8,7 @@ import { HotelsModule } from '../hotels/hotels.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { AdminAccountsController } from './admin-accounts.controller';
 import { AdminBookingsController } from './admin-bookings.controller';
+import { AdminProvidersController } from './admin-providers.controller';
 import { AdministrationController } from './administration.controller';
 import { AdministrationService } from './administration.service';
 import { AuditService } from './audit.service';
@@ -36,6 +37,7 @@ import {
     AdministrationController,
     AdminAccountsController,
     AdminBookingsController,
+    AdminProvidersController,
   ],
   providers: [AdministrationService, AuditService],
   exports: [AuditService],

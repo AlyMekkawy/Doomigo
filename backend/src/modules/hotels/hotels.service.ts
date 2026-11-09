@@ -1267,4 +1267,39 @@ export class HotelsService {
       null
     );
   }
+
+  // ACC-15: an admin deactivates (active = false) or reactivates the hotel. One
+  // conditional update on the expected current state, so of two requests at once only one
+  // changes it; the other gets INVALID_STATE. `session`: the caller's transaction (GEN-07:
+  // with its audit entry).
+  async setHotelActive(
+    id: string,
+    active: boolean,
+    session?: import('mongoose').ClientSession,
+  ): Promise<
+    | { outcome: 'CHANGED'; name: string }
+    | { outcome: 'NOT_FOUND' }
+    | { outcome: 'INVALID_STATE' }
+  > {
+    if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
+    const current = await this.hotelModel
+      .findById(id)
+      .select({ name: 1, isActive: 1 })
+      .session(session ?? null)
+      .lean<{ name: string; isActive: boolean }>()
+      .exec();
+    if (!current) return { outcome: 'NOT_FOUND' };
+    if (current.isActive === active) return { outcome: 'INVALID_STATE' };
+
+    const result = await this.hotelModel
+      .updateOne(
+        { _id: id, isActive: !active },
+        { $set: { isActive: active } },
+        { session },
+      )
+      .exec();
+    return result.matchedCount === 1
+      ? { outcome: 'CHANGED', name: current.name }
+      : { outcome: 'INVALID_STATE' };
+  }
 }
