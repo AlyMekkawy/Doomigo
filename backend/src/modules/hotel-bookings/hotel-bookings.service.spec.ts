@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
@@ -28,7 +29,7 @@ describe('HotelBookingsService', () => {
     findRoomForDeletion: jest.fn(),
     softDeleteRoom: jest.fn(),
   };
-  const usersService = { findSummariesByIds: jest.fn() };
+  const usersService = { findPublicAuthorsByIds: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -109,7 +110,7 @@ describe('HotelBookingsService', () => {
       hotelsService.getDetails.mockResolvedValue({ id: hotelId });
       reviewModel.find.mockReturnValue(chain([]));
       reviewModel.countDocuments.mockReturnValue(chain(0));
-      usersService.findSummariesByIds.mockResolvedValue(new Map());
+      usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
     });
 
     it('asks for rooms only when both dates are present', async () => {
@@ -159,16 +160,47 @@ describe('HotelBookingsService', () => {
         ]),
       );
       reviewModel.countDocuments.mockReturnValue(chain(2));
-      usersService.findSummariesByIds.mockResolvedValue(
-        new Map([[known.toString(), { name: 'Jane', email: 'jane@example.com' }]]),
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([[known.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }]]),
       );
 
       const { reviews } = await service.getHotelDetails(hotelId, query);
 
       expect(reviews.items).toEqual([
         { ...base, id: firstId.toString(), authorName: 'Jane', editedAt: null },
-        { ...base, id: secondId.toString(), authorName: null, editedAt: createdAt },
+        {
+          ...base,
+          id: secondId.toString(),
+          authorName: 'Deleted user',
+          editedAt: createdAt,
+        },
       ]);
+    });
+
+    it('shows a deactivated reviewer as "Deleted user", never their name (ACC-12)', async () => {
+      const deactivated = new Types.ObjectId();
+      reviewModel.find.mockReturnValue(
+        chain([
+          {
+            _id: new Types.ObjectId(),
+            authorUserId: deactivated,
+            rating: 4,
+            text: 'Fine',
+            createdAt: new Date('2026-01-02T00:00:00Z'),
+          },
+        ]),
+      );
+      reviewModel.countDocuments.mockReturnValue(chain(1));
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [deactivated.toString(), { name: 'Gone User', status: AccountStatus.DEACTIVATED }],
+        ]),
+      );
+
+      const { reviews } = await service.getHotelDetails(hotelId, query);
+
+      expect(reviews.items[0].authorName).toBe('Deleted user');
+      expect(JSON.stringify(reviews)).not.toContain('Gone User');
     });
   });
 });

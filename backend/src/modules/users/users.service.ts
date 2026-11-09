@@ -68,6 +68,9 @@ export type FailedLoginResult =
 export type LoginAttemptReservation =
   { reserved: true; attempt: number } | { reserved: false; lockedUntil: Date };
 
+// ACC-12: how a deactivated (or missing) account is shown next to its comments and reviews.
+export const DELETED_USER_NAME = 'Deleted user';
+
 // No lock, or one that has already run out.
 const notLockedAt = (now: Date) => ({
   $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],

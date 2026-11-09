@@ -22,7 +22,7 @@ import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
-import { UsersService } from '../users/users.service';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
@@ -35,7 +35,8 @@ import { Like, LikeDocument } from './schemas/like.schema';
 const MAX_SLUG_ATTEMPTS = 5;
 
 // ACC-12: comments by a deactivated (or missing) account are shown under this name, with no id.
-export const DELETED_USER_NAME = 'Deleted user';
+// Shared with hotel reviews, so it lives in the users module.
+export { DELETED_USER_NAME };
 
 export interface PostListItem {
   id: string;
