@@ -1,8 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
-  IsBoolean,
-  IsInt,
   Equals,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  MaxLength,
   Min,
   ValidateBy,
   ValidateIf,
@@ -10,10 +15,15 @@ import {
 
 import { isCalendarDate } from '../../../common/schemas/schema.validators';
 import { MAX_AVAILABILITY_RANGE_DAYS } from '../../../config/business.constants';
+import { trim } from './create-hotel.dto';
+
+export const MAX_BLOCKED_REASON_LENGTH = 500;
+export const AVAILABILITY_STATUSES = ['BLOCKED', 'AVAILABLE'] as const;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-const IsCalendarDate = () =>
+// Exported for the HTL-08 availability view, which takes the same date range.
+export const IsCalendarDate = () =>
   ValidateBy({
     name: 'isCalendarDate',
     validator: {
@@ -24,7 +34,7 @@ const IsCalendarDate = () =>
     },
   });
 
-const IsWithinRange = () =>
+export const IsWithinRange = () =>
   ValidateBy({
     name: 'isWithinRange',
     validator: {
@@ -46,17 +56,31 @@ const IsWithinRange = () =>
 
 const isProvided = (_dto: object, value: unknown) => value !== undefined;
 
-// Exactly one of remove / priceMinor must be sent.
+// Exactly one of remove / priceMinor / status must be sent.
 const ExactlyOneAction = () =>
   ValidateBy({
     name: 'exactlyOneAction',
     validator: {
       validate: (_value: unknown, args) => {
         const dto = args?.object as UpdateRoomAvailabilityDto;
-        return (dto.remove !== undefined) !== (dto.priceMinor !== undefined);
+        const sent = [dto.remove, dto.priceMinor, dto.status].filter(
+          (value) => value !== undefined,
+        );
+        return sent.length === 1;
       },
       defaultMessage: () =>
-        'Send either remove: true or priceMinor, not both and not neither',
+        'Send exactly one of remove: true, priceMinor, or status',
+    },
+  });
+
+const OnlyWhenBlocking = () =>
+  ValidateBy({
+    name: 'onlyWhenBlocking',
+    validator: {
+      validate: (_value: unknown, args) =>
+        (args?.object as UpdateRoomAvailabilityDto | undefined)?.status ===
+        'BLOCKED',
+      defaultMessage: () => 'A reason is only allowed when blocking',
     },
   });
 
@@ -100,4 +124,30 @@ export class UpdateRoomAvailabilityDto {
   @IsInt({ message: 'Price must be an integer in minor units' })
   @Min(1, { message: 'Price must be greater than 0' })
   priceMinor?: number;
+
+  @ApiPropertyOptional({
+    enum: AVAILABILITY_STATUSES,
+    example: 'BLOCKED',
+    description:
+      'BLOCKED blocks the available nights in the range (rejected with 409 if any night is held or booked); AVAILABLE unblocks the blocked ones',
+  })
+  @ValidateIf(isProvided)
+  @IsIn(AVAILABILITY_STATUSES, {
+    message: 'status must be BLOCKED or AVAILABLE',
+  })
+  status?: (typeof AVAILABILITY_STATUSES)[number];
+
+  @ApiPropertyOptional({
+    example: 'Renovation',
+    description: `Why the nights are blocked; only with status BLOCKED, at most ${MAX_BLOCKED_REASON_LENGTH} characters`,
+  })
+  @Transform(trim)
+  @ValidateIf(isProvided)
+  @IsString({ message: 'Reason must be a string' })
+  @IsNotEmpty({ message: 'Reason cannot be blank' })
+  @MaxLength(MAX_BLOCKED_REASON_LENGTH, {
+    message: `Reason must be at most ${MAX_BLOCKED_REASON_LENGTH} characters`,
+  })
+  @OnlyWhenBlocking()
+  blockedReason?: string;
 }

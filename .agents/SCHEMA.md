@@ -537,9 +537,9 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `amenities` | string[] | | `[]` | lowercase normalized; used for filtering (HTL-12) **[VERIFY-22]** |
 | `images` | Image[] | | `[]` | |
 | `timeZone` | IANA string | ✓ | | used for check-in instants, cancellation deadlines and stay completion |
-| `checkInTime` | `HH:mm` | ✓ | | |
+| `checkInTime` | `HH:mm` | ✓ | | set at creation and by `PUT /hotels/:id/policies { checkInTime, checkOutTime }` (HTL-09, sent together, moderator only); shown on the hotel page and snapshotted on bookings |
 | `checkOutTime` | `HH:mm` | ✓ | | |
-| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /hotels/:id/policies` (HTL-08, HTL-10) |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /hotels/:id/policies { cancellationTiers: [{ daysBeforeCheckIn, refundPercent }] }` (HTL-10): unique thresholds, stored as `minHoursBefore = days × 24` with `flatFeeMinor = 0`, `refundable = tiers.length > 0`, replaced as a whole, `version` +1 atomically per PUT. Refund selection is the shared rule above |
 | `houseRules` | string | | | |
 | `avgRating` | number | ✓ | 0 | kept in sync on review create, edit and delete |
 | `reviewCount` | int | ✓ | 0 | |
@@ -568,9 +568,11 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 
 `PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
-`DELETE /hotels/:id/rooms/:roomId` (HTL-06):
-- If the room has future `HELD`/`BOOKED` nights, return 409 `ROOM_HAS_FUTURE_BOOKINGS`.
-- Otherwise soft delete: set `status = INACTIVE` and `deletedAt`, and delete its future `AVAILABLE`/`BLOCKED` rows.
+`PATCH /hotels/:id/rooms/:roomId { status: 'INACTIVE' }` (HTL-06, sent alone) deactivates a room: 409 `ROOM_HAS_FUTURE_BOOKINGS` if it has `HELD`/`BOOKED` nights from today onward, otherwise `status = INACTIVE` (availability rows are kept). Inactive rooms are excluded from search and can no longer be edited or given availability. There is no reactivation route yet.
+
+`DELETE /hotels/:id/rooms/:roomId` (HTL-06), served by `hotel-bookings` because it owns the booking history:
+- Allowed only for a room that has **never been reserved**: if any `hotel_bookings` document in any status references the room, or a night is `HELD`/`BOOKED` or has a `bookingId`, return 409 `ROOM_HAS_BEEN_RESERVED` (deactivate it instead).
+- Otherwise soft delete: set `status = INACTIVE` and `deletedAt`, and delete all of its remaining `AVAILABLE`/`BLOCKED` rows. The room number stays taken because the `{ hotelId, roomNumber }` unique index still covers it.
 
 Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 
@@ -591,7 +593,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 - A night is bookable **only if** a row exists with status `AVAILABLE`.
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
 - `POST …/availability` (HTL-04) bulk-inserts a date range (both ends included), at most `MAX_AVAILABILITY_RANGE_DAYS` nights. Ranges must not overlap: if any date already has a row, the whole request fails with 409 `AVAILABILITY_OVERLAP` and nothing is inserted.
-- `PATCH …/availability` (HTL-05): body `{ startDate, endDate, remove: true }` removes the nights in the range, or `{ startDate, endDate, priceMinor }` reprices them (exactly one of the two). Block/unblock belongs to HTL-06. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`. Removing a range that contains a `HELD`/`BOOKED` night returns 409 `ROOM_HAS_FUTURE_BOOKINGS` and changes nothing; repricing skips those nights.
+- `GET /hotels/:id/availability?startDate&endDate` (HTL-08), moderator only, served by `hotel-bookings` because it reads booking references: lists every active room with its nights in the range (both ends included, at most `MAX_AVAILABILITY_RANGE_DAYS`) as `AVAILABLE`, `BOOKED` (with the booking's `bookingReference`) or `BLOCKED` (with `blockedReason`). `HELD` nights are shown as `BOOKED` with a null reference until confirmation; dates without a row are omitted.
+- `PATCH …/availability` (HTL-05): body `{ startDate, endDate, remove: true }` removes the nights in the range, or `{ startDate, endDate, priceMinor }` reprices them (exactly one of `remove`, `priceMinor` and `status`). `PATCH …/availability` (HTL-06) with `{ startDate, endDate, status: 'BLOCKED', blockedReason? }` blocks the `AVAILABLE` nights in the range, and `status: 'AVAILABLE'` unblocks the `BLOCKED` ones and clears the reason; a reason is only allowed when blocking. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`. Removing or blocking a range that contains a `HELD` (Pending Payment) or `BOOKED` (Confirmed) night returns 409 `ROOM_HAS_FUTURE_BOOKINGS` and changes nothing; repricing and unblocking skip those nights.
 
 **Indexes**
 - `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking
@@ -628,6 +631,7 @@ State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED
 **`POST /api/hotel-bookings` (HTL-16, HTL-18).** One **transaction**:
 1. `updateMany({ roomId: { $in: roomIds }, localDate: { $in: nights }, status: 'AVAILABLE' }, { $set: { status: 'HELD', bookingId, heldUntil } })`.
 2. If `modifiedCount !== rooms × nights`, abort and return 409 `ROOMS_UNAVAILABLE`.
+2a. Read the rooms in the same transaction; unless every one is `ACTIVE` with `deletedAt = null`, abort and return 409 `ROOMS_UNAVAILABLE` (HTL-06). Room deactivation, room deletion and the availability block/remove PATCH write the room's AVAILABLE nights in their own transaction, so with this check a hold racing any of them always loses or wins cleanly.
 3. Read the held rows to build the `nights` prices.
 4. Insert the booking.
 
@@ -877,7 +881,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

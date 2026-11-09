@@ -237,76 +237,6 @@ How the output was used: Generated BlogService.getPublished, BlogController.getO
 ================================================
 
 Date: 2026-11-08
-Student: Khaled Waleed Abbas
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: ITN-07
-
-Prompt: ITN-07: a user deletes a day after confirmation; the remaining days are renumbered and their dates and budget totals recalculated. Plan first (transport costs to or from a city left without any day are removed in the same update), then implement test-first.
-
-How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.removeDay (owner-scoped, 404 for unknown days, one $pull of the day and any orphaned transport costs, returning the renumbered itinerary) and the DELETE /api/itineraries/:id/days/:dayId route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Khaled Waleed Abbas
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: ITN-08
-
-Prompt: ITN-08: a user moves a day to a new position, with days renumbered and dates and groupings recalculated. Compare sending the full ordered list of day ids with sending one dayId and a position; chosen: the full list, as SCHEMA.md specifies. Implement test-first.
-
-How the output was used: Generated the comparison, unit and black-box e2e tests, ReorderItineraryDaysDto, ItinerariesService.reorderDays (one pipeline update that reorders the stored days and only applies if the list is exactly the current set of days; 400 otherwise, 404 for other users) and the PATCH /api/itineraries/:id/days/reorder route, declared before the day edit route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Khaled Waleed Abbas
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: ITN-09
-
-Prompt: ITN-09: each itinerary day must have a city, and consecutive days in the same city are shown as a group with the group's day count and budget subtotal. Budget entries can be in different currencies and FX conversion (ITN-14/18) is not built yet, so the subtotal is one amount per currency; a converted total can be added once the team agrees on the FX integration. Implement test-first.
-
-How the output was used: Generated the plan and tests, and extended the computed cityGroups in ItinerariesService with dayCount and budgetSubtotals (summed per currency from the group's days' budget entries, transport costs excluded); updated the existing group assertions and added unit and black-box e2e tests, including reorder and delete recalculating groups and days requiring a city. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Khaled Waleed Abbas
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: ITN-10
-
-Prompt: ITN-10: a user adds, edits and deletes activities for an itinerary day, with name, description, optional time and optional cost. Plan first (add an optional cost { amountMinor, currency } to the Activity schema and count it in city-group budget subtotals; keep the schema's "title" field for the name; routes from the API catalog), then implement test-first.
-
-How the output was used: Generated the plan, the Activity cost subdocument and SCHEMA.md update, unit and black-box e2e tests, the activity DTOs, ItinerariesService.addActivity (atomic 30-per-day cap via $elemMatch), updateActivity (arrayFilters, null clears optional fields) and removeActivity (all owner-scoped, 404 otherwise), the POST /api/itineraries/:id/days/:dayId/activities route and an ActivitiesController for PATCH/DELETE /api/activities/:id. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Khaled Waleed Abbas
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: ITN-12, GEN-08
-
-Prompt: ITN-12: a user attaches images to and removes images from an activity under the shared media-upload rule GEN-08 (JPG or PNG, up to 5 MB each, up to 5 images per activity, stored on the server and served by URL; uploads outside these limits are rejected). Plan first (reuse the GEN-08 ImageUploadService, @ImageUpload() and StorageService; deleting an activity, day or itinerary also deletes its image files), then implement test-first.
-
-How the output was used: Generated the plan, unit and black-box e2e tests (real PNG/JPEG bytes in a temporary upload folder), ItinerariesService.addActivityImage (GEN-08 checks, atomic 5-image cap, the saved file deleted if it cannot be attached) and removeActivityImage (file deleted with the image), file clean-up in the existing activity, day and itinerary deletes, and the POST /api/activities/:id/images and DELETE /api/activities/:id/images/:imageId routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Adham Walaa Elewa
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: BLG-05 (depends on BLG-01)
-
-Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
-
-How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Adham Walaa Elewa
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: BLG-05 (depends on BLG-01)
-
-Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
-
-How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-04 (depends on BLG-01)
@@ -331,22 +261,42 @@ Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matc
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
 
 
-Date: 2026-11-08
-Student: Mahmoud Samir
+Date: 2026-11-09
+Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
-Related Requirement: BLG-13
+Related Requirement: HTL-06
 
-Prompt: The system shall allow an author to attach an itinerary to a post. PATCH /api/posts/:id/itinerary. Public itineraries can be attached by anyone; private ones only by their owner; null detaches.
+Prompt: Implement DELETE /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to block date ranges for a room and to deactivate or delete a room; blocking, deactivation or deletion is rejected if it overlaps any Confirmed or Pending Payment reservation; deactivated rooms are excluded from search; deletion is allowed only for rooms that have never been reserved. Read AGENTS.md first, write black-box tests before implementing, new branch, do not commit.
 
-How the output was used: Generated BlogController.attachItinerary, AttachItineraryDto, BlogService.attachItinerary, ItinerariesService.isAttachableBy, the BlogPost.itineraryId field and the unit and black-box e2e tests; reviewed before submission.
+How the output was used: Generated black-box e2e tests first (block/unblock, deactivate, delete: reservations, race, validation, access), then the block/unblock branch of updateRoomAvailability, status INACTIVE on updateRoom, HotelsService.findRoomForDeletion/softDeleteRoom, HotelBookingsService.deleteRoom with its controller (ROOM_HAS_BEEN_RESERVED), SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
 
 Date: 2026-11-09
-Student: Aly Moataz
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: BLG-13 (bonus), BLG-04, ACC-11, ACC-12, ITN-20
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-08
 
-Prompt: Review PR #156 against .agents (requirements.md takes priority), then merge develop into it and fix the findings: link itineraries through the BLG-04 PATCH /api/posts/:id instead of a separate endpoint, hide itineraries of deactivated owners (ACC-12), reuse findOwned, and keep requirements.md unchanged.
+Prompt: Implement GET /api/hotels/:id/availability. Requirement: the system shall allow a hotel moderator to view each room's status for a chosen date range as Available, Booked (with reservation reference) or Blocked. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
 
-How the output was used: Generated the itineraryId field on UpdatePostDto, BlogService.assertLinkable and the getPublished itinerary lookup, ItinerariesService.findLinkSummary and its export, the SCHEMA.md §9.1 rules, and the rewritten unit and e2e tests; reviewed before keeping.
+How the output was used: Generated black-box e2e tests first (statuses, range handling, room listing, validation, access), then HotelsService.listRoomNights, HotelBookingsService.viewAvailability, HotelAvailabilityController, GetAvailabilityQueryDto, the SCHEMA.md note and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-09
+
+Prompt: Implement PUT /api/hotels/:id/policies. Requirement: the system shall allow a hotel moderator to set the hotel's standard check-in and check-out times, shown on the hotel page and the booking summary. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (times stored and shown on the hotel page, idempotence, validation, access), then UpdateHotelPoliciesDto, HotelsService.updateHotelPolicies, the controller route, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-10
+
+Prompt: Implement PUT /api/hotels/:id/policies for cancellation tiers. Requirement: the system shall allow a hotel moderator to define cancellation tiers, each with a unique days-before-check-in threshold (integer >=0) and a refund percentage (0-100%), applied with the same selection rule as FLT-09. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (tier storage and ordering, replacement and versioning, parallel updates, validation, access), then CancellationTierDto and the extended UpdateHotelPoliciesDto, the atomic pipeline update in HotelsService.updateHotelPolicies (days stored as hours), Swagger text, SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
