@@ -6,6 +6,7 @@ import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { UsersModule } from '../users/users.module';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
+import { TagsController } from './tags.controller';
 import { BlogPost, BlogPostSchema } from './schemas/blog-post.schema';
 import { Comment, CommentSchema } from './schemas/comment.schema';
 import { Like, LikeSchema } from './schemas/like.schema';
@@ -25,7 +26,7 @@ import { Like, LikeSchema } from './schemas/like.schema';
     // ItinerariesService: the itinerary linked from a post (BLG-13).
     ItinerariesModule,
   ],
-  controllers: [BlogController],
+  controllers: [BlogController, TagsController],
   providers: [BlogService],
   exports: [BlogService],
 })
