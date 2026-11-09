@@ -260,3 +260,43 @@ Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matc
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
 
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-06
+
+Prompt: Implement DELETE /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to block date ranges for a room and to deactivate or delete a room; blocking, deactivation or deletion is rejected if it overlaps any Confirmed or Pending Payment reservation; deactivated rooms are excluded from search; deletion is allowed only for rooms that have never been reserved. Read AGENTS.md first, write black-box tests before implementing, new branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (block/unblock, deactivate, delete: reservations, race, validation, access), then the block/unblock branch of updateRoomAvailability, status INACTIVE on updateRoom, HotelsService.findRoomForDeletion/softDeleteRoom, HotelBookingsService.deleteRoom with its controller (ROOM_HAS_BEEN_RESERVED), SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-08
+
+Prompt: Implement GET /api/hotels/:id/availability. Requirement: the system shall allow a hotel moderator to view each room's status for a chosen date range as Available, Booked (with reservation reference) or Blocked. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (statuses, range handling, room listing, validation, access), then HotelsService.listRoomNights, HotelBookingsService.viewAvailability, HotelAvailabilityController, GetAvailabilityQueryDto, the SCHEMA.md note and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-09
+
+Prompt: Implement PUT /api/hotels/:id/policies. Requirement: the system shall allow a hotel moderator to set the hotel's standard check-in and check-out times, shown on the hotel page and the booking summary. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (times stored and shown on the hotel page, idempotence, validation, access), then UpdateHotelPoliciesDto, HotelsService.updateHotelPolicies, the controller route, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-10
+
+Prompt: Implement PUT /api/hotels/:id/policies for cancellation tiers. Requirement: the system shall allow a hotel moderator to define cancellation tiers, each with a unique days-before-check-in threshold (integer >=0) and a refund percentage (0-100%), applied with the same selection rule as FLT-09. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (tier storage and ordering, replacement and versioning, parallel updates, validation, access), then CancellationTierDto and the extended UpdateHotelPoliciesDto, the atomic pipeline update in HotelsService.updateHotelPolicies (days stored as hours), Swagger text, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================

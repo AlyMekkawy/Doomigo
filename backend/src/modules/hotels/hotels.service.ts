@@ -31,6 +31,7 @@ import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
+import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto } from './dto/update-hotel.dto';
 import { AvailabilityStatus, RoomStatus } from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
@@ -105,6 +106,33 @@ export interface RoomAvailabilityUpdateResponse {
   repricedNights: number;
 }
 
+export interface ManagedRoomNight {
+  localDate: string;
+  status: AvailabilityStatus;
+  bookingId: Types.ObjectId | null;
+  blockedReason: string | null;
+}
+
+export interface ManagedRoomAvailability {
+  roomId: string;
+  roomNumber: string;
+  roomType: string;
+  nights: ManagedRoomNight[];
+}
+
+export interface RoomAvailabilityStatusResponse {
+  hotelId: string;
+  roomId: string;
+  startDate: string;
+  endDate: string;
+  status: 'BLOCKED' | 'AVAILABLE';
+  updatedNights: number;
+}
+
+export interface RoomForDeletion {
+  roomId: Types.ObjectId;
+}
+
 export interface RoomAvailabilityRangeResponse {
   hotelId: string;
   roomId: string;
@@ -113,6 +141,17 @@ export interface RoomAvailabilityRangeResponse {
   nightCount: number;
   priceMinor: number;
   currency: string;
+}
+
+export interface HotelPoliciesResponse {
+  hotelId: string;
+  checkInTime: string;
+  checkOutTime: string;
+  cancellationTiers:
+    | { daysBeforeCheckIn: number; refundPercent: number }[]
+    | null;
+  cancellationPolicyVersion: number | null;
+  updatedAt: Date;
 }
 
 export interface HotelStay {
@@ -149,6 +188,7 @@ interface StoredNight {
 type StoredRoom = Room & { _id: Types.ObjectId };
 
 const MONGO_DUPLICATE_KEY = 11000;
+const HOURS_PER_DAY = 24;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const validationFailed = (field: string, message: string) =>
@@ -212,6 +252,13 @@ const roomHasFutureBookings = (dates: string[]) =>
     statusCode: 409,
     code: 'ROOM_HAS_FUTURE_BOOKINGS',
     message: `This change overlaps reservations on: ${dates.join(', ')}`,
+  });
+
+export const roomHasBeenReserved = () =>
+  new ConflictException({
+    statusCode: 409,
+    code: 'ROOM_HAS_BEEN_RESERVED',
+    message: 'A room that has been reserved cannot be deleted',
   });
 
 const roomNumberTaken = () =>
@@ -289,6 +336,75 @@ export class HotelsService {
   ) {}
 
   // HTL-03: the room number is unique per hotel; the unique index settles races.
+  // HTL-09, HTL-10: existing bookings keep the policy they were snapshotted with.
+  async updateHotelPolicies(
+    hotelId: string,
+    moderatorUserId: string,
+    dto: UpdateHotelPoliciesDto,
+  ): Promise<HotelPoliciesResponse> {
+    const { checkInTime, checkOutTime, cancellationTiers } = dto;
+    if (
+      checkInTime === undefined &&
+      checkOutTime === undefined &&
+      cancellationTiers === undefined
+    ) {
+      throw validationFailed('body', 'At least one field to change is required');
+    }
+    await this.findManagedHotel(hotelId, moderatorUserId);
+
+    const set: Record<string, unknown> = {};
+    if (checkInTime !== undefined) set.checkInTime = checkInTime;
+    if (checkOutTime !== undefined) set.checkOutTime = checkOutTime;
+    if (cancellationTiers !== undefined) {
+      // The stored policy follows the shared refund rule (hours); the API speaks days.
+      // The version is incremented inside the update so parallel PUTs never reuse one.
+      set.cancellationPolicy = {
+        version: {
+          $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1],
+        },
+        updatedAt: '$$NOW',
+        refundable: cancellationTiers.length > 0,
+        tiers: [...cancellationTiers]
+          .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn)
+          .map((tier) => ({
+            minHoursBefore: tier.daysBeforeCheckIn * HOURS_PER_DAY,
+            refundPercent: tier.refundPercent,
+            flatFeeMinor: 0,
+          })),
+      };
+    }
+
+    const hotel = await this.hotelModel
+      .findOneAndUpdate({ _id: hotelId, isActive: true }, [{ $set: set }], {
+        new: true,
+        updatePipeline: true,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        checkInTime: string;
+        checkOutTime: string;
+        cancellationPolicy?: CancellationPolicy | null;
+        updatedAt: Date;
+      }>()
+      .exec();
+    if (!hotel) throw hotelNotFound();
+
+    const policy = hotel.cancellationPolicy ?? null;
+    return {
+      hotelId: hotel._id.toString(),
+      checkInTime: hotel.checkInTime,
+      checkOutTime: hotel.checkOutTime,
+      cancellationTiers: policy
+        ? policy.tiers.map((tier) => ({
+            daysBeforeCheckIn: tier.minHoursBefore / HOURS_PER_DAY,
+            refundPercent: tier.refundPercent,
+          }))
+        : null,
+      cancellationPolicyVersion: policy?.version ?? null,
+      updatedAt: hotel.updatedAt,
+    };
+  }
+
   async createRoom(
     hotelId: string,
     moderatorUserId: string,
@@ -392,17 +508,33 @@ export class HotelsService {
     moderatorUserId: string,
     dto: UpdateRoomDto,
   ): Promise<UpdatedRoomResponse> {
-    const { bedCount, maxOccupancy, basePriceMinor } = dto;
+    const { bedCount, maxOccupancy, basePriceMinor, status } = dto;
     if (
       bedCount === undefined &&
       maxOccupancy === undefined &&
-      basePriceMinor === undefined
+      basePriceMinor === undefined &&
+      status === undefined
     ) {
       throw validationFailed('body', 'At least one field to change is required');
+    }
+    if (
+      status !== undefined &&
+      (bedCount !== undefined ||
+        maxOccupancy !== undefined ||
+        basePriceMinor !== undefined)
+    ) {
+      throw validationFailed(
+        'status',
+        'Deactivate a room on its own, without other changes',
+      );
     }
 
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
     await this.findManagedRoom(hotelId, roomId);
+
+    if (status === RoomStatus.INACTIVE) {
+      return this.deactivateRoom(hotelId, roomId, hotel.timeZone);
+    }
 
     const changes: Partial<Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>> = {};
     if (bedCount !== undefined) changes.bedCount = bedCount;
@@ -441,19 +573,165 @@ export class HotelsService {
     return { ...toRoomResponse(room), repricedNights };
   }
 
-  // HTL-05: remove or reprice a range of nights. Nights with a reservation are never
+  // HTL-06: deactivation is refused while a night from today onward is held or booked.
+  private async deactivateRoom(
+    hotelId: string,
+    roomId: string,
+    timeZone: string,
+  ): Promise<UpdatedRoomResponse> {
+    await this.assertNoReservations(new Types.ObjectId(roomId), {
+      $gte: todayInZone(timeZone),
+    });
+
+    const room = await this.roomModel
+      .findOneAndUpdate(
+        { _id: roomId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
+        { $set: { status: RoomStatus.INACTIVE } },
+        { new: true },
+      )
+      .exec();
+    if (!room) throw roomNotFound();
+
+    return { ...toRoomResponse(room), repricedNights: 0 };
+  }
+
+  private async assertNoReservations(
+    roomId: Types.ObjectId,
+    localDate: { $gte: string; $lte?: string },
+  ): Promise<void> {
+    const reserved = await this.availabilityModel
+      .find({ roomId, localDate, status: { $in: RESERVED_NIGHT_STATUSES } })
+      .sort({ localDate: 1 })
+      .select({ localDate: 1 })
+      .lean<{ localDate: string }[]>()
+      .exec();
+    if (reserved.length > 0) {
+      throw roomHasFutureBookings(reserved.map((night) => night.localDate));
+    }
+  }
+
+  // HTL-08: every active room of the moderator's hotel with its stored nights in the range.
+  async listRoomNights(
+    hotelId: string,
+    moderatorUserId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<ManagedRoomAvailability[]> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+
+    const rooms = await this.roomModel
+      .find({ hotelId: hotel._id, status: RoomStatus.ACTIVE, deletedAt: null })
+      .select({ roomNumber: 1, roomType: 1 })
+      .lean<{ _id: Types.ObjectId; roomNumber: string; roomType: string }[]>()
+      .exec();
+    const nights = await this.availabilityModel
+      .find({
+        hotelId: hotel._id,
+        roomId: { $in: rooms.map((room) => room._id) },
+        localDate: { $gte: startDate, $lte: endDate },
+      })
+      .sort({ localDate: 1 })
+      .select({
+        roomId: 1,
+        localDate: 1,
+        status: 1,
+        bookingId: 1,
+        blockedReason: 1,
+      })
+      .lean<(ManagedRoomNight & { roomId: Types.ObjectId })[]>()
+      .exec();
+
+    return rooms
+      .sort((a, b) =>
+        a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }),
+      )
+      .map((room) => ({
+        roomId: room._id.toString(),
+        roomNumber: room.roomNumber,
+        roomType: room.roomType,
+        nights: nights
+          .filter((night) => night.roomId.equals(room._id))
+          .map(({ localDate, status, bookingId, blockedReason }) => ({
+            localDate,
+            status,
+            bookingId: bookingId ?? null,
+            blockedReason: blockedReason ?? null,
+          })),
+      }));
+  }
+
+  // HTL-06: the room's moderator checks, before the booking module looks for bookings.
+  async findRoomForDeletion(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+  ): Promise<RoomForDeletion> {
+    await this.findManagedHotel(hotelId, moderatorUserId);
+
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+    const room = await this.roomModel
+      .findOne({ _id: roomId, hotelId, deletedAt: null })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }>()
+      .exec();
+    if (!room) throw roomNotFound();
+
+    return { roomId: room._id };
+  }
+
+  // HTL-06: only a never-reserved room can go (the caller has checked its bookings).
+  async softDeleteRoom(
+    hotelId: string,
+    { roomId }: RoomForDeletion,
+  ): Promise<void> {
+    const reserved = await this.availabilityModel
+      .exists({
+        roomId,
+        $or: [
+          { status: { $in: RESERVED_NIGHT_STATUSES } },
+          { bookingId: { $ne: null } },
+        ],
+      })
+      .exec();
+    if (reserved) throw roomHasBeenReserved();
+
+    const room = await this.roomModel
+      .findOneAndUpdate(
+        { _id: roomId, hotelId, deletedAt: null },
+        { $set: { status: RoomStatus.INACTIVE, deletedAt: new Date() } },
+      )
+      .exec();
+    if (!room) throw roomNotFound();
+
+    await this.availabilityModel
+      .deleteMany({ roomId, status: { $in: EDITABLE_NIGHT_STATUSES } })
+      .exec();
+  }
+
+  // HTL-05, HTL-06: remove, reprice, block or unblock a range of nights. Nights with a
+  // reservation are never changed; removing or blocking over them is refused (409). Nights with a reservation are never
   // removed (409) and never repriced.
   async updateRoomAvailability(
     hotelId: string,
     roomId: string,
     moderatorUserId: string,
     dto: UpdateRoomAvailabilityDto,
-  ): Promise<RoomAvailabilityUpdateResponse> {
-    const { startDate, endDate, remove, priceMinor } = dto;
-    if ((remove === true) === (priceMinor !== undefined)) {
+  ): Promise<RoomAvailabilityUpdateResponse | RoomAvailabilityStatusResponse> {
+    const { startDate, endDate, remove, priceMinor, status, blockedReason } =
+      dto;
+    const actions = [remove, priceMinor, status].filter(
+      (value) => value !== undefined,
+    );
+    if (actions.length !== 1) {
       throw validationFailed(
         'remove',
-        'Send either remove: true or priceMinor, not both and not neither',
+        'Send exactly one of remove: true, priceMinor, or status',
+      );
+    }
+    if (blockedReason !== undefined && status !== 'BLOCKED') {
+      throw validationFailed(
+        'blockedReason',
+        'A reason is only allowed when blocking',
       );
     }
 
@@ -469,18 +747,43 @@ export class HotelsService {
       localDate: { $gte: startDate, $lte: endDate },
     };
 
+    if (status !== undefined) {
+      const blocking = status === 'BLOCKED';
+      if (blocking) await this.assertNoReservations(room._id, nights.localDate);
+
+      const result = await this.availabilityModel
+        .updateMany(
+          {
+            ...nights,
+            status: blocking
+              ? AvailabilityStatus.AVAILABLE
+              : AvailabilityStatus.BLOCKED,
+          },
+          {
+            $set: {
+              status: blocking
+                ? AvailabilityStatus.BLOCKED
+                : AvailabilityStatus.AVAILABLE,
+              blockedReason: blocking ? (blockedReason ?? null) : null,
+            },
+          },
+        )
+        .exec();
+
+      return {
+        hotelId: hotel._id.toString(),
+        roomId: room._id.toString(),
+        startDate,
+        endDate,
+        status,
+        updatedNights: result.modifiedCount,
+      };
+    }
+
     let removedNights = 0;
     let repricedNights = 0;
     if (remove === true) {
-      const reserved = await this.availabilityModel
-        .find({ ...nights, status: { $in: RESERVED_NIGHT_STATUSES } })
-        .sort({ localDate: 1 })
-        .select({ localDate: 1 })
-        .lean<{ localDate: string }[]>()
-        .exec();
-      if (reserved.length > 0) {
-        throw roomHasFutureBookings(reserved.map((night) => night.localDate));
-      }
+      await this.assertNoReservations(room._id, nights.localDate);
 
       // The status filter keeps a night that was held in the meantime.
       const result = await this.availabilityModel
