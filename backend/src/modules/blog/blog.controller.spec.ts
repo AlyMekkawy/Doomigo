@@ -1,11 +1,14 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
+import { BlogPostStatus } from './blog.enums';
 import { BlogController } from './blog.controller';
 import { BlogService } from './blog.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { UpdatePostDto } from './dto/update-post.dto';
 
 describe('BlogController', () => {
   let controller: BlogController;
@@ -14,7 +17,57 @@ describe('BlogController', () => {
     listMine: jest.fn(),
     listPublished: jest.fn(),
     getPublished: jest.fn(),
+    update: jest.fn(),
+    remove: jest.fn(),
   };
+
+  describe('edit and delete (BLG-04)', () => {
+    const user = { id: 'u1' } as AuthenticatedUser;
+
+    it('edits the post as the authenticated user', async () => {
+      const dto: UpdatePostDto = { title: 'New' };
+      blogService.update.mockResolvedValue({ id: 'p1', title: 'New' });
+
+      await expect(controller.update('p1', dto, user)).resolves.toEqual({
+        id: 'p1',
+        title: 'New',
+      });
+      expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
+    });
+
+    it('accepts an edit that only changes the status', async () => {
+      const dto: UpdatePostDto = { status: BlogPostStatus.PUBLISHED };
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      await controller.update('p1', dto, user);
+      expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
+    });
+
+    it('rejects an edit with no fields', () => {
+      let error: unknown;
+      try {
+        void controller.update('p1', {}, user);
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: {
+          body: ['Provide at least one of title, body, tags or status'],
+        },
+      });
+      expect(blogService.update).not.toHaveBeenCalled();
+    });
+
+    it('deletes the post as the authenticated user', async () => {
+      blogService.remove.mockResolvedValue(undefined);
+
+      await expect(controller.remove('p1', user)).resolves.toBeUndefined();
+      expect(blogService.remove).toHaveBeenCalledWith('u1', 'p1');
+    });
+  });
 
   beforeEach(async () => {
     jest.resetAllMocks();

@@ -237,6 +237,13 @@ How the output was used: Generated BlogService.getPublished, BlogController.getO
 ================================================
 
 Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-04 (depends on BLG-01)
+
+Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
+
+How the output was used: Generated the plan, UpdatePostDto (only the fields sent change, same rules as BLG-01), BlogService.update (publishedAt kept after the first publish, slug kept) and BlogService.remove (hard delete cascading to comments, likes and stored image files), the PATCH and DELETE /api/posts/:id routes, the MediaModule import, unit tests and a 25-case black-box e2e suite (blog-edit-delete.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-01
