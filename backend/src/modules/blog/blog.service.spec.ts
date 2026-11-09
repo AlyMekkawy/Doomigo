@@ -78,6 +78,9 @@ describe('BlogService', () => {
     countDocuments: jest.fn(),
     create: jest.fn(),
     deleteMany: jest.fn(),
+    findOne: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+    deleteOne: jest.fn(),
   };
   const likeModel = { deleteMany: jest.fn() };
   const storageService = { delete: jest.fn() };
@@ -829,7 +832,10 @@ describe('BlogService', () => {
           { postId },
           { session },
         );
-        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId }, { session });
+        expect(likeModel.deleteMany).toHaveBeenCalledWith(
+          { postId },
+          { session },
+        );
         expect(session.commitTransaction).toHaveBeenCalledTimes(1);
         expect(storageService.delete).toHaveBeenCalledWith('a.png');
         expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
@@ -926,7 +932,12 @@ describe('BlogService', () => {
 
       it('shows the author a post hidden by moderation, flagged as hidden', async () => {
         model.findById.mockReturnValue(
-          execOf(doc({ status: BlogPostStatus.PUBLISHED, moderation: { isHidden: true } })),
+          execOf(
+            doc({
+              status: BlogPostStatus.PUBLISHED,
+              moderation: { isHidden: true },
+            }),
+          ),
         );
 
         await expect(
@@ -953,6 +964,149 @@ describe('BlogService', () => {
           service.getMine(ownerId, postId.toHexString()),
         ).rejects.toBeInstanceOf(NotFoundException);
       });
+    });
+  });
+
+  describe('updateComment / deleteComment (BLG-07)', () => {
+    const me = new Types.ObjectId();
+    const other = new Types.ObjectId();
+    const commentId = new Types.ObjectId();
+    const postId = new Types.ObjectId();
+    const createdAt = new Date('2026-03-01');
+    const found = (value: unknown) => ({
+      lean: () => ({ exec: () => Promise.resolve(value) }),
+    });
+
+    const arrangeManage = ({
+      comment = { postId, authorUserId: me } as unknown,
+      post = { authorUserId: authorA } as unknown,
+      postAuthorStatus = AccountStatus.ACTIVE,
+    } = {}) => {
+      commentModel.findOne.mockReturnValue(found(comment));
+      model.findOne.mockReturnValue(found(post));
+      model.updateOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({}),
+      });
+      commentModel.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 1 }),
+      });
+      commentModel.findOneAndUpdate.mockReturnValue(
+        found({
+          _id: commentId,
+          body: 'New',
+          createdAt,
+          editedAt: new Date(),
+        }),
+      );
+      usersService.findPublicAuthorsByIds.mockImplementation((ids: string[]) =>
+        Promise.resolve(
+          new Map(
+            ids.map((id) => [
+              id,
+              id === me.toString()
+                ? { name: 'Me', status: AccountStatus.ACTIVE }
+                : { name: 'Jane', status: postAuthorStatus },
+            ]),
+          ),
+        ),
+      );
+    };
+    const edit = () =>
+      service.updateComment(commentId.toString(), me.toString(), {
+        body: 'New',
+      });
+    const remove = () =>
+      service.deleteComment(commentId.toString(), me.toString());
+
+    it('edits the own comment and sets editedAt', async () => {
+      arrangeManage();
+
+      const result = await edit();
+
+      const [filter, update, options] =
+        commentModel.findOneAndUpdate.mock.calls[0];
+      expect(filter._id).toBe(commentId.toString());
+      expect(filter.authorUserId.toString()).toBe(me.toString());
+      expect(update.$set.body).toBe('New');
+      expect(update.$set.editedAt).toBeInstanceOf(Date);
+      expect(options).toEqual({ new: true });
+      expect(result).toMatchObject({
+        id: commentId.toString(),
+        author: { id: me.toString(), name: 'Me' },
+        body: 'New',
+        createdAt,
+      });
+      expect(result.editedAt).toBeInstanceOf(Date);
+    });
+
+    it('throws NOT_FOUND for a malformed id and for an unknown or hidden comment', async () => {
+      await expect(
+        service.updateComment('nope', me.toString(), { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      arrangeManage({ comment: null });
+      await expect(edit()).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('throws NOT_FOUND when the post is not visible or its author is deactivated', async () => {
+      arrangeManage({ post: null });
+      await expect(edit()).rejects.toBeInstanceOf(NotFoundException);
+
+      arrangeManage({ postAuthorStatus: AccountStatus.DEACTIVATED });
+      await expect(edit()).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it("throws FORBIDDEN when editing someone else's comment", async () => {
+      arrangeManage({ comment: { postId, authorUserId: other } });
+
+      await expect(edit()).rejects.toBeInstanceOf(ForbiddenException);
+      expect(commentModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('deletes the own comment and decrements commentCount in one transaction', async () => {
+      arrangeManage();
+
+      await remove();
+
+      const [filter, options] = commentModel.deleteOne.mock.calls[0];
+      expect(filter._id).toBe(commentId.toString());
+      expect(options).toEqual({ session });
+      expect(model.updateOne).toHaveBeenCalledWith(
+        { _id: postId },
+        { $inc: { commentCount: -1 } },
+        { session },
+      );
+      expect(commentModel.deleteOne.mock.invocationCallOrder[0]).toBeLessThan(
+        model.updateOne.mock.invocationCallOrder[0],
+      );
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("throws FORBIDDEN when deleting someone else's comment and deletes nothing", async () => {
+      arrangeManage({ comment: { postId, authorUserId: other } });
+
+      await expect(remove()).rejects.toBeInstanceOf(ForbiddenException);
+      expect(commentModel.deleteOne).not.toHaveBeenCalled();
+      expect(model.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalled();
+    });
+
+    it('throws NOT_FOUND for a malformed id without opening a transaction', async () => {
+      await expect(
+        service.deleteComment('nope', me.toString()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(connection.startSession).not.toHaveBeenCalled();
+    });
+
+    it('leaves the counter alone when nothing was deleted', async () => {
+      arrangeManage();
+      commentModel.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
+      });
+
+      await expect(remove()).rejects.toBeInstanceOf(NotFoundException);
+      expect(model.updateOne).not.toHaveBeenCalled();
     });
   });
 });

@@ -4,6 +4,7 @@ import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { UsersModule } from '../users/users.module';
 import { BlogController } from './blog.controller';
+import { CommentsController } from './comments.controller';
 import { BlogService } from './blog.service';
 import { BlogPost, BlogPostSchema } from './schemas/blog-post.schema';
 import { Comment, CommentSchema } from './schemas/comment.schema';
@@ -22,7 +23,7 @@ import { Like, LikeSchema } from './schemas/like.schema';
     // StorageService: a deleted post's image files are removed too (BLG-04).
     MediaModule,
   ],
-  controllers: [BlogController],
+  controllers: [BlogController, CommentsController],
   providers: [BlogService],
   exports: [BlogService],
 })

@@ -24,7 +24,10 @@ const isProvided = (_object: object, value: unknown) => value !== undefined;
 
 // BLG-04: edit your own post. Only the fields sent change; the same rules as BLG-01 apply.
 export class UpdatePostDto {
-  @ApiPropertyOptional({ example: 'My first trip', maxLength: MAX_BLOG_TITLE_LENGTH })
+  @ApiPropertyOptional({
+    example: 'My first trip',
+    maxLength: MAX_BLOG_TITLE_LENGTH,
+  })
   @Transform(trim)
   @ValidateIf(isProvided)
   @IsString({ message: 'Title must be a string' })

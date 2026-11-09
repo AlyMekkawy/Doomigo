@@ -7,6 +7,7 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
 import {
+  ClientSession,
   Connection,
   Model,
   QueryFilter,
@@ -25,6 +26,7 @@ import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreateCommentDto } from './dto/create-comment.dto';
+import { UpdateCommentDto } from './dto/update-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import type { UpdatePostDto } from './dto/update-post.dto';
@@ -160,6 +162,20 @@ const postNotFound = () =>
   });
 
 // BLG-04: the post exists, but belongs to someone else.
+const commentNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Comment not found',
+  });
+
+const commentForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'You can only change your own comments',
+  });
+
 const postForbidden = () =>
   new ForbiddenException({
     statusCode: HttpStatus.FORBIDDEN,
@@ -567,7 +583,9 @@ export class BlogService {
       await this.commentModel
         .deleteMany({ postId: existing._id }, { session })
         .exec();
-      await this.likeModel.deleteMany({ postId: existing._id }, { session }).exec();
+      await this.likeModel
+        .deleteMany({ postId: existing._id }, { session })
+        .exec();
     });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
@@ -592,6 +610,110 @@ export class BlogService {
     if (!post) throw postNotFound();
     if (post.authorUserId.toString() !== authorId) throw postForbidden();
     return post;
+  }
+
+  // BLG-07: the comment must exist and not be hidden, its post must be visible (PUBLISHED, not
+  // hidden, author active), and the caller must be the comment's author. 404 is checked before 403.
+  private async findManageableComment(
+    commentId: string,
+    userId: string,
+    session?: ClientSession,
+  ): Promise<{ postId: Types.ObjectId }> {
+    if (!isValidObjectId(commentId)) throw commentNotFound();
+
+    const comment = await this.commentModel
+      .findOne(
+        { _id: commentId, 'moderation.isHidden': false },
+        { postId: 1, authorUserId: 1 },
+        { session },
+      )
+      .lean<{ postId: Types.ObjectId; authorUserId: Types.ObjectId }>()
+      .exec();
+    if (!comment) throw commentNotFound();
+
+    const post = await this.postModel
+      .findOne(
+        {
+          _id: comment.postId,
+          status: BlogPostStatus.PUBLISHED,
+          'moderation.isHidden': false,
+        },
+        { authorUserId: 1 },
+        { session },
+      )
+      .lean<{ authorUserId: Types.ObjectId }>()
+      .exec();
+    if (!post) throw commentNotFound();
+
+    const postAuthorId = post.authorUserId.toString();
+    const postAuthor = (
+      await this.usersService.findPublicAuthorsByIds([postAuthorId])
+    ).get(postAuthorId);
+    if (!postAuthor || postAuthor.status === AccountStatus.DEACTIVATED) {
+      throw commentNotFound();
+    }
+
+    if (comment.authorUserId.toString() !== userId) throw commentForbidden();
+    return { postId: comment.postId };
+  }
+
+  // BLG-07: only the author edits; editedAt is set.
+  async updateComment(
+    commentId: string,
+    userId: string,
+    dto: UpdateCommentDto,
+  ): Promise<PostCommentItem> {
+    await this.findManageableComment(commentId, userId);
+
+    const updated = await this.commentModel
+      .findOneAndUpdate(
+        {
+          _id: commentId,
+          authorUserId: new Types.ObjectId(userId),
+          'moderation.isHidden': false,
+        },
+        { $set: { body: dto.body, editedAt: new Date() } },
+        { new: true },
+      )
+      .lean<StoredComment>()
+      .exec();
+    if (!updated) throw commentNotFound();
+
+    const author = (
+      await this.usersService.findPublicAuthorsByIds([userId])
+    ).get(userId);
+    return {
+      id: updated._id.toString(),
+      author: { id: userId, name: author?.name ?? DELETED_USER_NAME },
+      body: updated.body,
+      createdAt: updated.createdAt,
+      editedAt: updated.editedAt ?? null,
+    };
+  }
+
+  // BLG-07: only the author deletes (hard delete); commentCount drops in the same transaction.
+  async deleteComment(commentId: string, userId: string): Promise<void> {
+    if (!isValidObjectId(commentId)) throw commentNotFound();
+
+    await withTransaction(this.connection, async (session) => {
+      const { postId } = await this.findManageableComment(
+        commentId,
+        userId,
+        session,
+      );
+      const deleted = await this.commentModel
+        .deleteOne(
+          { _id: commentId, authorUserId: new Types.ObjectId(userId) },
+          { session },
+        )
+        .exec();
+      if (deleted.deletedCount === 0) throw commentNotFound();
+
+      // Last write of the transaction, as in addComment.
+      await this.postModel
+        .updateOne({ _id: postId }, { $inc: { commentCount: -1 } }, { session })
+        .exec();
+    });
   }
 
   private toView(post: BlogPostDocument): BlogPostView {
