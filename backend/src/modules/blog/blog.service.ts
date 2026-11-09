@@ -603,19 +603,23 @@ export class BlogService {
 
     // The post and its comments and likes go together or not at all (SCHEMA §10.1), so a
     // comment added while the post is being deleted cannot be left behind.
-    await withTransaction(this.connection, async (session) => {
-      const result = await this.postModel
-        .deleteOne(
+    // The files to delete come from the document actually deleted, not from the earlier
+    // ownership read, so an image attached in between (BLG-10) is not left on disk.
+    const deleted = await withTransaction(this.connection, async (session) => {
+      const post = await this.postModel
+        .findOneAndDelete(
           { _id: existing._id, authorUserId: existing.authorUserId },
-          { session },
+          { session, projection: { 'images.storageKey': 1 } },
         )
+        .lean<{ images?: { storageKey: string }[] }>()
         .exec();
-      if (result.deletedCount === 0) throw postNotFound();
+      if (!post) throw postNotFound();
 
       await this.commentModel
         .deleteMany({ postId: existing._id }, { session })
         .exec();
       await this.likeModel.deleteMany({ postId: existing._id }, { session }).exec();
+      return post;
     });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
@@ -623,7 +627,7 @@ export class BlogService {
 
     // Best effort: a storage failure must not undo or fail an already-committed delete.
     await Promise.allSettled(
-      (existing.images ?? []).map((image) =>
+      (deleted.images ?? []).map((image) =>
         this.storageService.delete(image.storageKey),
       ),
     );
