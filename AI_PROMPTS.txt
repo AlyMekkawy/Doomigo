@@ -237,6 +237,56 @@ How the output was used: Generated BlogService.getPublished, BlogController.getO
 ================================================
 
 Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-07
+
+Prompt: ITN-07: a user deletes a day after confirmation; the remaining days are renumbered and their dates and budget totals recalculated. Plan first (transport costs to or from a city left without any day are removed in the same update), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.removeDay (owner-scoped, 404 for unknown days, one $pull of the day and any orphaned transport costs, returning the renumbered itinerary) and the DELETE /api/itineraries/:id/days/:dayId route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-08
+
+Prompt: ITN-08: a user moves a day to a new position, with days renumbered and dates and groupings recalculated. Compare sending the full ordered list of day ids with sending one dayId and a position; chosen: the full list, as SCHEMA.md specifies. Implement test-first.
+
+How the output was used: Generated the comparison, unit and black-box e2e tests, ReorderItineraryDaysDto, ItinerariesService.reorderDays (one pipeline update that reorders the stored days and only applies if the list is exactly the current set of days; 400 otherwise, 404 for other users) and the PATCH /api/itineraries/:id/days/reorder route, declared before the day edit route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-09
+
+Prompt: ITN-09: each itinerary day must have a city, and consecutive days in the same city are shown as a group with the group's day count and budget subtotal. Budget entries can be in different currencies and FX conversion (ITN-14/18) is not built yet, so the subtotal is one amount per currency; a converted total can be added once the team agrees on the FX integration. Implement test-first.
+
+How the output was used: Generated the plan and tests, and extended the computed cityGroups in ItinerariesService with dayCount and budgetSubtotals (summed per currency from the group's days' budget entries, transport costs excluded); updated the existing group assertions and added unit and black-box e2e tests, including reorder and delete recalculating groups and days requiring a city. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-10
+
+Prompt: ITN-10: a user adds, edits and deletes activities for an itinerary day, with name, description, optional time and optional cost. Plan first (add an optional cost { amountMinor, currency } to the Activity schema and count it in city-group budget subtotals; keep the schema's "title" field for the name; routes from the API catalog), then implement test-first.
+
+How the output was used: Generated the plan, the Activity cost subdocument and SCHEMA.md update, unit and black-box e2e tests, the activity DTOs, ItinerariesService.addActivity (atomic 30-per-day cap via $elemMatch), updateActivity (arrayFilters, null clears optional fields) and removeActivity (all owner-scoped, 404 otherwise), the POST /api/itineraries/:id/days/:dayId/activities route and an ActivitiesController for PATCH/DELETE /api/activities/:id. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-12, GEN-08
+
+Prompt: ITN-12: a user attaches images to and removes images from an activity under the shared media-upload rule GEN-08 (JPG or PNG, up to 5 MB each, up to 5 images per activity, stored on the server and served by URL; uploads outside these limits are rejected). Plan first (reuse the GEN-08 ImageUploadService, @ImageUpload() and StorageService; deleting an activity, day or itinerary also deletes its image files), then implement test-first.
+
+How the output was used: Generated the plan, unit and black-box e2e tests (real PNG/JPEG bytes in a temporary upload folder), ItinerariesService.addActivityImage (GEN-08 checks, atomic 5-image cap, the saved file deleted if it cannot be attached) and removeActivityImage (file deleted with the image), file clean-up in the existing activity, day and itinerary deletes, and the POST /api/activities/:id/images and DELETE /api/activities/:id/images/:imageId routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-08
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-05 (depends on BLG-01)

@@ -31,7 +31,9 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
+import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
@@ -91,7 +93,7 @@ export class ItinerariesController {
   @ApiOperation({ summary: 'Open one of your itineraries (ITN-03)' })
   @ApiOkResponse({
     description:
-      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay }.',
+      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency used by those days\' budget entries and activity costs (transport costs are not included).',
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Other users' public itineraries are opened through the public routes.`,
@@ -167,6 +169,50 @@ export class ItinerariesController {
     return this.itinerariesService.addDay(current.id, id, dto);
   }
 
+  @Post(':id/days/:dayId/activities')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Add an activity to a day (ITN-10)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary. The activity is { id, title (its name), description, attractionId, startTime, cost, images }; its cost also counts in the city group\'s budgetSubtotals.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.title (missing, blank or over 100 characters), details.description (over 2000 characters), details.startTime (not HH:mm), cost not { amountMinor: whole number from 0 to 1000000000000, currency: a supported 3-letter code (details["cost.currency"]) }, or details.activities (the day already has 30 activities).',
+  })
+  @ApiNotFoundResponse({ description: `${NOT_FOUND} Also returned for an unknown or malformed day id.` })
+  addActivity(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body() dto: CreateActivityDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addActivity(current.id, id, dayId, dto);
+  }
+
+  // Declared before ':id/days/:dayId' so that "reorder" is not taken as a day id.
+  @Patch(':id/days/reorder')
+  @ApiOperation({
+    summary: 'Move days to new positions (ITN-08)',
+    description:
+      'Send every day id once, in the new order; to move one day, send the list with that day in its new place. Days are renumbered, re-dated and regrouped.',
+  })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary, as GET /api/itineraries/:id does, in the new order.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: details.dayIds when the list is missing, empty, longer than 60, contains a malformed or repeated id, or is not exactly the itinerary's current days (for example a day was added or deleted in the meantime).",
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  reorderDays(
+    @Param('id') id: string,
+    @Body() dto: ReorderItineraryDaysDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.reorderDays(current.id, id, dto);
+  }
+
   @Patch(':id/days/:dayId')
   @ApiOperation({ summary: "Edit a day's city or notes (ITN-05)" })
   @ApiOkResponse({
@@ -194,5 +240,25 @@ export class ItinerariesController {
       });
     }
     return this.itinerariesService.updateDay(current.id, id, dayId, dto);
+  }
+
+  @Delete(':id/days/:dayId')
+  @ApiOperation({
+    summary: 'Delete a day (ITN-07)',
+    description:
+      'Permanent; the frontend asks the user to confirm first. The remaining days are renumbered and re-dated, and the day\'s budget entries go with it. Transport costs to or from a city that no longer has any day are removed too.',
+  })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary, as GET /api/itineraries/:id does, with the remaining days renumbered.',
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned for an unknown or malformed day id.`,
+  })
+  removeDay(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.removeDay(current.id, id, dayId);
   }
 }

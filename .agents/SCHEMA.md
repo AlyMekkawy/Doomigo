@@ -767,7 +767,7 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 
 Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no recalculation writes. `PATCH /days/reorder` takes the complete ordered list of `dayId`s; it must be a permutation of the existing ids.
 
-**`Activity`** (keeps `_id`): `title` (✓) · `description` · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `images: Image[]`
+**`Activity`** (keeps `_id`): `title` (✓; the activity's name; max `MAX_ACTIVITY_TITLE_LENGTH` (100)) · `description` (max `MAX_ACTIVITY_DESCRIPTION_LENGTH` (2000)) · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `cost` (`{ amountMinor, currency }` \| null, `_id: false`; ITN-10 optional cost, counted in city-group budget subtotals; `amountMinor` integer 0 – `MAX_AMOUNT_MINOR` (10^12), `currency` must be supported (GEN-12)) · `images: Image[]`
 
 **`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
 
