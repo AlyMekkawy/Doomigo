@@ -6,7 +6,12 @@ import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
 import { findSetCookie } from './utils/cookies';
-import { TEST_JWT_SECRET, TestApp, createTestApp, insertUser } from './utils/test-app';
+import {
+  TEST_JWT_SECRET,
+  TestApp,
+  createTestApp,
+  insertUser,
+} from './utils/test-app';
 
 jest.setTimeout(120_000);
 
@@ -97,7 +102,10 @@ describe('POST /api/auth/login (e2e)', () => {
         ...extra,
       });
 
-      const res = await login({ email: 'user@example.com', password: PASSWORD });
+      const res = await login({
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
@@ -119,7 +127,10 @@ describe('POST /api/auth/login (e2e)', () => {
         tokenVersion: 3,
       });
 
-      const res = await login({ email: 'user@example.com', password: PASSWORD });
+      const res = await login({
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       expect(res.status).toBe(200);
       const cookie = findSetCookie(res, 'access_token');
@@ -144,9 +155,15 @@ describe('POST /api/auth/login (e2e)', () => {
     });
 
     it('matches the email case- and whitespace-insensitively', async () => {
-      await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
-      const res = await login({ email: '  USER@Example.com ', password: PASSWORD });
+      const res = await login({
+        email: '  USER@Example.com ',
+        password: PASSWORD,
+      });
       expect(res.status).toBe(200);
     });
 
@@ -161,7 +178,10 @@ describe('POST /api/auth/login (e2e)', () => {
         });
       expect(reg.status).toBe(201);
 
-      const res = await login({ email: 'jane@example.com', password: PASSWORD });
+      const res = await login({
+        email: 'jane@example.com',
+        password: PASSWORD,
+      });
       expect(res.status).toBe(200);
       expect(res.body.role).toBe('TRAVELER');
     });
@@ -169,11 +189,23 @@ describe('POST /api/auth/login (e2e)', () => {
 
   describe('generic failures', () => {
     it('returns the same generic 401 for a wrong password, unknown email and malformed email', async () => {
-      await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
-      const wrongPassword = await login({ email: 'user@example.com', password: WRONG });
-      const unknownEmail = await login({ email: 'nobody@example.com', password: PASSWORD });
-      const malformed = await login({ email: 'not-an-email', password: PASSWORD });
+      const wrongPassword = await login({
+        email: 'user@example.com',
+        password: WRONG,
+      });
+      const unknownEmail = await login({
+        email: 'nobody@example.com',
+        password: PASSWORD,
+      });
+      const malformed = await login({
+        email: 'not-an-email',
+        password: PASSWORD,
+      });
 
       for (const res of [wrongPassword, unknownEmail, malformed]) {
         expectGeneric401(res);
@@ -201,7 +233,10 @@ describe('POST /api/auth/login (e2e)', () => {
         status: 'SUSPENDED',
       });
 
-      const res = await login({ email: 'user@example.com', password: PASSWORD });
+      const res = await login({
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       expect(res.status).toBe(403);
       expect(res.body.code).toBe('ACCOUNT_SUSPENDED');
@@ -216,7 +251,9 @@ describe('POST /api/auth/login (e2e)', () => {
         status: 'SUSPENDED',
       });
 
-      expectGeneric401(await login({ email: 'user@example.com', password: WRONG }));
+      expectGeneric401(
+        await login({ email: 'user@example.com', password: WRONG }),
+      );
     });
 
     it('treats a deactivated account as invalid credentials', async () => {
@@ -227,38 +264,58 @@ describe('POST /api/auth/login (e2e)', () => {
         deactivatedAt: new Date(),
       });
 
-      expectGeneric401(await login({ email: 'user@example.com', password: PASSWORD }));
+      expectGeneric401(
+        await login({ email: 'user@example.com', password: PASSWORD }),
+      );
     });
   });
 
   describe('lockout', () => {
     it('resets the failure counter after a successful login', async () => {
-      await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       expect(await fail('user@example.com', 4)).toEqual([401, 401, 401, 401]);
-      expect((await login({ email: 'user@example.com', password: PASSWORD })).status).toBe(200);
+      expect(
+        (await login({ email: 'user@example.com', password: PASSWORD })).status,
+      ).toBe(200);
 
       // Without the reset, the next failure would be the 5th and lock the account.
       expect(await fail('user@example.com', 4)).toEqual([401, 401, 401, 401]);
-      expect((await login({ email: 'user@example.com', password: PASSWORD })).status).toBe(200);
+      expect(
+        (await login({ email: 'user@example.com', password: PASSWORD })).status,
+      ).toBe(200);
     });
 
     it('locks the account on the 5th consecutive failure and shows a lockout message', async () => {
-      await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       expect(await fail('user@example.com', 4)).toEqual([401, 401, 401, 401]);
       expectLocked(await login({ email: 'user@example.com', password: WRONG }));
     });
 
     it('rejects even the correct password while locked', async () => {
-      await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
       await fail('user@example.com', 5);
 
-      expectLocked(await login({ email: 'user@example.com', password: PASSWORD }));
+      expectLocked(
+        await login({ email: 'user@example.com', password: PASSWORD }),
+      );
     });
 
     it('locks for 15 minutes', async () => {
-      const id = await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      const id = await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
       const before = Date.now();
       await fail('user@example.com', 5);
       const after = Date.now();
@@ -270,19 +327,30 @@ describe('POST /api/auth/login (e2e)', () => {
     });
 
     it('allows login again once the lock has expired', async () => {
-      const id = await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      const id = await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
       await fail('user@example.com', 5);
 
       // Simulate 15 minutes passing.
       await connection
         .collection('users')
-        .updateOne({ _id: id }, { $set: { lockedUntil: new Date(Date.now() - 1000) } });
+        .updateOne(
+          { _id: id },
+          { $set: { lockedUntil: new Date(Date.now() - 1000) } },
+        );
 
-      expect((await login({ email: 'user@example.com', password: PASSWORD })).status).toBe(200);
+      expect(
+        (await login({ email: 'user@example.com', password: PASSWORD })).status,
+      ).toBe(200);
     });
 
     it('locks exactly once under parallel failed attempts', async () => {
-      const id = await insertUser(connection, { email: 'user@example.com', password: PASSWORD });
+      const id = await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
 
       const results = await Promise.all(
         Array.from({ length: 10 }, () =>
@@ -293,10 +361,76 @@ describe('POST /api/auth/login (e2e)', () => {
       expect(statuses.filter((s) => s === 401)).toHaveLength(4);
       expect(statuses.filter((s) => s === 423)).toHaveLength(6);
 
-      expectLocked(await login({ email: 'user@example.com', password: PASSWORD }));
+      expectLocked(
+        await login({ email: 'user@example.com', password: PASSWORD }),
+      );
       const doc = await userDoc(id);
       expect(doc!.failedLoginAttempts).toBe(0);
       expect(doc!.lockedUntil).toBeInstanceOf(Date);
+    });
+
+    it('checks at most 5 passwords when a burst of guesses includes the correct one', async () => {
+      await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
+
+      const guesses = [
+        ...Array.from({ length: 12 }, () => WRONG),
+        PASSWORD,
+        ...Array.from({ length: 12 }, () => WRONG),
+      ];
+      const statuses = (
+        await Promise.all(
+          guesses.map((password) =>
+            login({ email: 'user@example.com', password }),
+          ),
+        )
+      ).map((r) => r.status);
+
+      // Every answer other than 423 comes from a password that was actually checked.
+      const checked = statuses.filter((s) => s !== 423);
+      expect(checked.length).toBeLessThanOrEqual(5);
+      expect(statuses.filter((s) => s === 423).length).toBeGreaterThanOrEqual(
+        20,
+      );
+      // Afterwards the account is locked, even for the correct password.
+      expectLocked(
+        await login({ email: 'user@example.com', password: PASSWORD }),
+      );
+    });
+
+    it('locks instead of checking the password once every attempt is taken', async () => {
+      const id = await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+      });
+      // Five checks counted but not yet resolved (e.g. still running in parallel).
+      await connection
+        .collection('users')
+        .updateOne({ _id: id }, { $set: { failedLoginAttempts: 5 } });
+
+      expectLocked(
+        await login({ email: 'user@example.com', password: PASSWORD }),
+      );
+      const doc = await userDoc(id);
+      expect(doc!.lockedUntil).toBeInstanceOf(Date);
+      expect(doc!.failedLoginAttempts).toBe(0);
+    });
+
+    it('does not mark a login for a suspended account with the correct password', async () => {
+      const id = await insertUser(connection, {
+        email: 'user@example.com',
+        password: PASSWORD,
+        status: 'SUSPENDED',
+      });
+
+      expect(
+        (await login({ email: 'user@example.com', password: PASSWORD })).status,
+      ).toBe(403);
+      const doc = await userDoc(id);
+      expect(doc!.lastLoginAt ?? null).toBeNull();
+      expect(doc!.failedLoginAttempts).toBe(0);
     });
   });
 });

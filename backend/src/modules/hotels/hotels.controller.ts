@@ -241,7 +241,7 @@ export class HotelsController {
   })
   @ApiOkResponse({
     description:
-      'Send exactly one of remove: true, priceMinor, or status. remove/priceMinor return { hotelId, roomId, startDate, endDate, removedNights, repricedNights }; status BLOCKED (optional blockedReason) or AVAILABLE (unblock) returns { hotelId, roomId, startDate, endDate, status, updatedNights }. Both end dates are included; dates with no availability are ignored; held and booked nights are never repriced, blocked or unblocked.',
+      'Send exactly one of remove: true, priceMinor, or status. remove/priceMinor return { hotelId, roomId, startDate, endDate, removedNights, repricedNights }; status BLOCKED (optional blockedReason) or AVAILABLE (unblock) returns { hotelId, roomId, startDate, endDate, status, updatedNights }. Both end dates are included; dates with no availability are ignored; held and booked nights are never repriced, blocked or unblocked; blocking already BLOCKED nights replaces their reason. Removing or blocking a range that contains a held or booked night returns 409 ROOM_HAS_FUTURE_BOOKINGS and changes nothing.',
   })
   @ApiBadRequestResponse({
     description:

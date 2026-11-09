@@ -4,19 +4,32 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
-import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+import {
+  Connection,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import type {
   Paginated,
   PaginationQueryDto,
 } from '../../common/dto/pagination-query.dto';
+import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
+import { Visibility } from '../itineraries/itineraries.enums';
+import {
+  ItinerariesService,
+  itineraryNotFound,
+} from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
-import { UsersService } from '../users/users.service';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
+import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import type { UpdatePostDto } from './dto/update-post.dto';
@@ -27,7 +40,8 @@ import { Like, LikeDocument } from './schemas/like.schema';
 const MAX_SLUG_ATTEMPTS = 5;
 
 // ACC-12: comments by a deactivated (or missing) account are shown under this name, with no id.
-export const DELETED_USER_NAME = 'Deleted user';
+// Shared with hotel reviews, so it lives in the users module.
+export { DELETED_USER_NAME };
 
 export interface PostListItem {
   id: string;
@@ -61,6 +75,9 @@ export interface PostDetail {
   images: { url: string }[];
   likeCount: number;
   commentCount: number;
+  // BLG-13: the linked itinerary, only while it is PUBLIC (ITN-20) and its owner is not
+  // deactivated (ACC-12); otherwise null.
+  itinerary: { id: string; title: string } | null;
   // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
   comments: Paginated<PostCommentItem>;
 }
@@ -76,6 +93,10 @@ export interface BlogPostView {
   tags: string[];
   likeCount: number;
   commentCount: number;
+  // GEN-10: hidden by moderation; the post then shows only to its author (and admins).
+  isHidden: boolean;
+  // BLG-13: the id the author linked, whatever its current visibility.
+  itineraryId: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -113,6 +134,8 @@ export interface MyPostListItem {
   createdAt: Date;
   likeCount: number;
   commentCount: number;
+  // GEN-10: hidden by moderation, so it doesn't show publicly.
+  isHidden: boolean;
 }
 
 interface StoredPost {
@@ -129,6 +152,7 @@ interface StoredPost {
 
 interface StoredPostDetail extends StoredPost {
   body: string;
+  itineraryId?: Types.ObjectId | null;
 }
 
 interface StoredComment {
@@ -170,6 +194,7 @@ interface StoredMyPost {
   createdAt: Date;
   likeCount: number;
   commentCount: number;
+  moderation?: { isHidden?: boolean };
 }
 
 @Injectable()
@@ -183,6 +208,8 @@ export class BlogService {
     private readonly likeModel: Model<LikeDocument>,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
+    @InjectConnection() private readonly connection: Connection,
+    private readonly itinerariesService: ItinerariesService,
   ) {}
 
   // BLG-01: the author always comes from the authenticated user.
@@ -243,6 +270,7 @@ export class BlogService {
           createdAt: 1,
           likeCount: 1,
           commentCount: 1,
+          'moderation.isHidden': 1,
         })
         .lean<StoredMyPost[]>()
         .exec(),
@@ -259,11 +287,23 @@ export class BlogService {
         createdAt: post.createdAt,
         likeCount: post.likeCount,
         commentCount: post.commentCount,
+        isHidden: post.moderation?.isHidden ?? false,
       })),
       page,
       limit,
       total,
     };
+  }
+
+  // BLG-04: the author opens one of their own posts to edit it, drafts and posts hidden by
+  // moderation included (GEN-10: hidden content stays visible to its author).
+  // Unknown or malformed id -> 404; someone else's post -> 403.
+  async getMine(authorId: string, id: string): Promise<BlogPostView> {
+    if (!isValidObjectId(id)) throw postNotFound();
+    const post = await this.postModel.findById(id).exec();
+    if (!post) throw postNotFound();
+    if (post.authorUserId.toString() !== authorId) throw postForbidden();
+    return this.toView(post);
   }
 
   // BLG-02 public list: only PUBLISHED, not hidden posts by active authors, newest first,
@@ -353,6 +393,7 @@ export class BlogService {
         'images.url': 1,
         likeCount: 1,
         commentCount: 1,
+        itineraryId: 1,
       })
       .lean<StoredPostDetail>()
       .exec();
@@ -370,7 +411,7 @@ export class BlogService {
     const page = query.page ?? 1;
     const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
     const commentFilter = { postId: post._id, 'moderation.isHidden': false };
-    const [comments, commentTotal] = await Promise.all([
+    const [comments, commentTotal, linked] = await Promise.all([
       this.commentModel
         .find(commentFilter)
         .sort({ createdAt: 1, _id: 1 })
@@ -380,11 +421,26 @@ export class BlogService {
         .lean<StoredComment[]>()
         .exec(),
       this.commentModel.countDocuments(commentFilter).exec(),
+      post.itineraryId
+        ? this.itinerariesService.findLinkSummary(post.itineraryId.toString())
+        : Promise.resolve(null),
     ]);
 
-    const commenters = await this.usersService.findPublicAuthorsByIds(
-      comments.map((comment) => comment.authorUserId.toString()),
-    );
+    // One user lookup covers the commenters and the linked itinerary's owner.
+    const commenters = await this.usersService.findPublicAuthorsByIds([
+      ...comments.map((comment) => comment.authorUserId.toString()),
+      ...(linked ? [linked.ownerUserId] : []),
+    ]);
+    // BLG-13: checked on every read, so making the itinerary Private (ITN-20) or deactivating
+    // its owner (ACC-12) removes it from the post page at once. A deleted itinerary shows null.
+    const linkedOwner = linked ? commenters.get(linked.ownerUserId) : undefined;
+    const itinerary =
+      linked &&
+      linked.visibility === Visibility.PUBLIC &&
+      linkedOwner &&
+      linkedOwner.status !== AccountStatus.DEACTIVATED
+        ? { id: linked.id, title: linked.title }
+        : null;
     const commentAuthor = (userId: string): PostCommentItem['author'] => {
       const user = commenters.get(userId);
       return user && user.status !== AccountStatus.DEACTIVATED
@@ -403,6 +459,7 @@ export class BlogService {
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      itinerary,
       comments: {
         items: comments.map((comment): PostCommentItem => ({
           id: comment._id.toString(),
@@ -418,6 +475,70 @@ export class BlogService {
     };
   }
 
+  // BLG-05: a registered user comments on a post that is publicly visible (published, not
+  // hidden, author not deactivated per ACC-12). The comment insert and the commentCount
+  // $inc share one transaction (SCHEMA §10.1); a 404 thrown inside rolls the $inc back.
+  async addComment(
+    postId: string,
+    userId: string,
+    dto: CreateCommentDto,
+  ): Promise<PostCommentItem> {
+    if (!isValidObjectId(postId)) throw postNotFound();
+
+    return withTransaction(this.connection, async (session) => {
+      const visible = {
+        _id: postId,
+        status: BlogPostStatus.PUBLISHED,
+        'moderation.isHidden': false,
+      };
+      const post = await this.postModel
+        .findOne(visible, { authorUserId: 1 }, { session })
+        .lean<{ _id: Types.ObjectId; authorUserId: Types.ObjectId }>()
+        .exec();
+      if (!post) throw postNotFound();
+
+      const postAuthorId = post.authorUserId.toString();
+      const users = await this.usersService.findPublicAuthorsByIds([
+        postAuthorId,
+        userId,
+      ]);
+      const postAuthor = users.get(postAuthorId);
+      if (!postAuthor || postAuthor.status === AccountStatus.DEACTIVATED) {
+        throw postNotFound();
+      }
+
+      const [comment] = await this.commentModel.create(
+        [
+          {
+            postId: post._id,
+            authorUserId: new Types.ObjectId(userId),
+            body: dto.body,
+          },
+        ],
+        { session },
+      );
+
+      // Last write of the transaction: the post document is locked for the shortest time,
+      // which keeps write conflicts between concurrent commenters rare. The filter is
+      // repeated so a post unpublished or hidden meanwhile aborts the whole transaction.
+      const counted = await this.postModel
+        .updateOne(visible, { $inc: { commentCount: 1 } }, { session })
+        .exec();
+      if (counted.matchedCount === 0) throw postNotFound();
+
+      return {
+        id: comment.id as string,
+        author: {
+          id: userId,
+          name: users.get(userId)?.name ?? DELETED_USER_NAME,
+        },
+        body: comment.body,
+        createdAt: (comment as unknown as { createdAt: Date }).createdAt,
+        editedAt: comment.editedAt ?? null,
+      };
+    });
+  }
+
   // BLG-04: only the fields sent change. The slug is kept so existing links still work.
   // publishedAt follows SCHEMA §9.1: set on the first publish, never changed afterwards
   // (unpublishing to DRAFT and republishing keep it). A hidden post stays hidden.
@@ -429,11 +550,19 @@ export class BlogService {
     const existing = await this.findOwned(authorId, id);
 
     const fields: Partial<
-      Pick<BlogPost, 'title' | 'body' | 'tags' | 'status' | 'publishedAt'>
+      Pick<
+        BlogPost,
+        'title' | 'body' | 'tags' | 'status' | 'publishedAt' | 'itineraryId'
+      >
     > = {};
     if (dto.title !== undefined) fields.title = dto.title;
     if (dto.body !== undefined) fields.body = dto.body;
     if (dto.tags !== undefined) fields.tags = dto.tags;
+    if (dto.itineraryId === null) fields.itineraryId = null;
+    if (typeof dto.itineraryId === 'string') {
+      await this.assertLinkable(authorId, dto.itineraryId);
+      fields.itineraryId = new Types.ObjectId(dto.itineraryId);
+    }
     if (dto.status !== undefined) {
       fields.status = dto.status;
       fields.publishedAt = resolvePublishedAt(
@@ -461,15 +590,22 @@ export class BlogService {
   async remove(authorId: string, id: string): Promise<void> {
     const existing = await this.findOwned(authorId, id);
 
-    const result = await this.postModel
-      .deleteOne({ _id: existing._id, authorUserId: existing.authorUserId })
-      .exec();
-    if (result.deletedCount === 0) throw postNotFound();
+    // The post and its comments and likes go together or not at all (SCHEMA §10.1), so a
+    // comment added while the post is being deleted cannot be left behind.
+    await withTransaction(this.connection, async (session) => {
+      const result = await this.postModel
+        .deleteOne(
+          { _id: existing._id, authorUserId: existing.authorUserId },
+          { session },
+        )
+        .exec();
+      if (result.deletedCount === 0) throw postNotFound();
 
-    await Promise.all([
-      this.commentModel.deleteMany({ postId: existing._id }).exec(),
-      this.likeModel.deleteMany({ postId: existing._id }).exec(),
-    ]);
+      await this.commentModel
+        .deleteMany({ postId: existing._id }, { session })
+        .exec();
+      await this.likeModel.deleteMany({ postId: existing._id }, { session }).exec();
+    });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
     // created yet.
@@ -480,6 +616,27 @@ export class BlogService {
         this.storageService.delete(image.storageKey),
       ),
     );
+  }
+
+  // BLG-13 (bonus): an author can link one of their own itineraries (private ones included),
+  // or a PUBLIC one whose owner is not deactivated (ITN-20, ACC-12). Anything else, including
+  // someone else's private itinerary, is the same 404 as a missing one, so its existence is
+  // not revealed (ACC-11). What readers see is re-checked on every read (getPublished).
+  private async assertLinkable(
+    authorId: string,
+    itineraryId: string,
+  ): Promise<void> {
+    const linked = await this.itinerariesService.findLinkSummary(itineraryId);
+    if (!linked) throw itineraryNotFound();
+    if (linked.ownerUserId === authorId) return;
+    if (linked.visibility !== Visibility.PUBLIC) throw itineraryNotFound();
+
+    const owner = (
+      await this.usersService.findPublicAuthorsByIds([linked.ownerUserId])
+    ).get(linked.ownerUserId);
+    if (!owner || owner.status === AccountStatus.DEACTIVATED) {
+      throw itineraryNotFound();
+    }
   }
 
   // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.
@@ -507,6 +664,8 @@ export class BlogService {
       tags: post.tags,
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      isHidden: post.moderation?.isHidden ?? false,
+      itineraryId: post.itineraryId?.toString() ?? null,
       createdAt: (post as unknown as { createdAt?: Date }).createdAt,
       updatedAt: (post as unknown as { updatedAt?: Date }).updatedAt,
     };

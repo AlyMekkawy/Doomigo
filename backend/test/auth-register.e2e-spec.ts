@@ -88,6 +88,14 @@ describe('POST /api/auth/register (e2e)', () => {
       const res = await register({ ...validPayload(), password: 'abcdefg1' });
       expect(res.status).toBe(201);
     });
+
+    it('accepts a password of exactly 72 bytes', async () => {
+      const res = await register({
+        ...validPayload(),
+        password: `a1${'b'.repeat(70)}`,
+      });
+      expect(res.status).toBe(201);
+    });
   });
 
   describe('email', () => {
@@ -135,6 +143,9 @@ describe('POST /api/auth/register (e2e)', () => {
       ['without a digit', 'abcdefgh'],
       ['without a letter', '12345678'],
       ['empty', ''],
+      // bcrypt would silently ignore everything after 72 bytes.
+      ['longer than 72 bytes', `a1${'b'.repeat(71)}`],
+      ['over 72 bytes in UTF-8 (multi-byte characters)', `a1${'é'.repeat(36)}`],
     ])('rejects a password %s', async (_label, password) => {
       const res = await register({ ...validPayload(), password });
       expectValidationError(res, 'password');
@@ -203,7 +214,10 @@ describe('POST /api/auth/register (e2e)', () => {
     });
 
     it('does not persist anything when a registration is rejected', async () => {
-      const rejected = await register({ ...validPayload(), password: 'nodigits' });
+      const rejected = await register({
+        ...validPayload(),
+        password: 'nodigits',
+      });
       expect(rejected.status).toBe(400);
 
       const res = await register(validPayload());

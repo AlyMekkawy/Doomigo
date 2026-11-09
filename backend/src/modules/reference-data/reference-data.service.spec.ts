@@ -63,7 +63,11 @@ const DXB_VIEW = {
 describe('ReferenceDataService', () => {
   let service: ReferenceDataService;
   const cityModel = { findById: jest.fn(), find: jest.fn() };
-  const countryModel = { find: jest.fn() };
+  const countryModel = {
+    find: jest.fn(),
+    distinct: jest.fn(),
+    exists: jest.fn(),
+  };
   const airportModel = { find: jest.fn(), findById: jest.fn() };
 
   // The airport query, then one city and one country lookup for the names.
@@ -299,6 +303,64 @@ describe('ReferenceDataService', () => {
         service.validateAirportsExist({ originAirportId: '' }),
       ).rejects.toThrow(BadRequestException);
       expect(airportModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('supported currencies (GEN-12, ACC-09)', () => {
+    it("lists the countries' currencies plus the booking currency, sorted and unique", async () => {
+      countryModel.distinct.mockReturnValue(chainOf(['EGP', 'AED', 'USD']));
+
+      await expect(service.findSupportedCurrencies()).resolves.toEqual([
+        'AED',
+        'EGP',
+        'USD',
+      ]);
+      expect(countryModel.distinct).toHaveBeenCalledWith('currency');
+    });
+
+    it('always includes the booking currency, even with no countries seeded', async () => {
+      countryModel.distinct.mockReturnValue(chainOf([]));
+
+      await expect(service.findSupportedCurrencies()).resolves.toEqual(['USD']);
+    });
+
+    it("accepts a seeded country's currency and the booking currency, nothing else", async () => {
+      countryModel.exists.mockReturnValueOnce(chainOf({ _id: 'EG' }));
+      await expect(service.isSupportedCurrency('EGP')).resolves.toBe(true);
+
+      await expect(service.isSupportedCurrency('USD')).resolves.toBe(true);
+      expect(countryModel.exists).toHaveBeenCalledTimes(1);
+
+      countryModel.exists.mockReturnValueOnce(chainOf(null));
+      await expect(service.isSupportedCurrency('ZZZ')).resolves.toBe(false);
+    });
+  });
+
+  describe('findCitiesByIds (ITN-01)', () => {
+    it('looks every city up once and keys the result by id', async () => {
+      cityModel.find.mockReturnValue(
+        chainOf([
+          { _id: 'cairo', countryCode: 'EG', timeZone: 'Africa/Cairo' },
+          { _id: 'dubai', countryCode: 'AE' },
+        ]),
+      );
+
+      const cities = await service.findCitiesByIds(['cairo', 'dubai', 'cairo']);
+
+      expect(cityModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['cairo', 'dubai'] },
+      });
+      expect(cities.get('cairo')).toEqual({
+        id: 'cairo',
+        countryCode: 'EG',
+        timeZone: 'Africa/Cairo',
+      });
+      expect(cities.get('dubai')?.timeZone).toBeNull();
+    });
+
+    it('skips the query for an empty list', async () => {
+      await expect(service.findCitiesByIds([])).resolves.toEqual(new Map());
+      expect(cityModel.find).not.toHaveBeenCalled();
     });
   });
 

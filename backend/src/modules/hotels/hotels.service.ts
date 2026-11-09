@@ -5,9 +5,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import {
+  ClientSession,
+  Connection,
+  Model,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
+import { withTransaction } from '../../common/database/with-transaction';
 import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import { detectImageType } from '../../common/media/detect-image-type';
@@ -333,10 +340,13 @@ export class HotelsService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly storageService: StorageService,
     private readonly usersService: UsersService,
+    @InjectConnection() private readonly connection: Connection,
   ) {}
 
-  // HTL-03: the room number is unique per hotel; the unique index settles races.
   // HTL-09, HTL-10: existing bookings keep the policy they were snapshotted with.
+  // TODO(SCHEMA cancellation-policy SERVICE-RULE): write AuditLog POLICY_UPDATED on every PUT.
+  // AuditService lives in AdministrationModule, which already imports HotelsModule, so the
+  // dependency direction needs a reviewed decision first (ARCHITECTURE.md §2, §5).
   async updateHotelPolicies(
     hotelId: string,
     moderatorUserId: string,
@@ -358,19 +368,30 @@ export class HotelsService {
     if (cancellationTiers !== undefined) {
       // The stored policy follows the shared refund rule (hours); the API speaks days.
       // The version is incremented inside the update so parallel PUTs never reuse one.
+      // $mergeObjects builds a new object, so the old policy is replaced as a whole (an
+      // object literal in a pipeline $set would be merged into it, keeping a stale
+      // description). $literal keeps the moderator's values from being read as expressions.
       set.cancellationPolicy = {
-        version: {
-          $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1],
-        },
-        updatedAt: '$$NOW',
-        refundable: cancellationTiers.length > 0,
-        tiers: [...cancellationTiers]
-          .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn)
-          .map((tier) => ({
-            minHoursBefore: tier.daysBeforeCheckIn * HOURS_PER_DAY,
-            refundPercent: tier.refundPercent,
-            flatFeeMinor: 0,
-          })),
+        $mergeObjects: [
+          {
+            $literal: {
+              refundable: cancellationTiers.length > 0,
+              tiers: [...cancellationTiers]
+                .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn)
+                .map((tier) => ({
+                  minHoursBefore: tier.daysBeforeCheckIn * HOURS_PER_DAY,
+                  refundPercent: tier.refundPercent,
+                  flatFeeMinor: 0,
+                })),
+            },
+          },
+          {
+            version: {
+              $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1],
+            },
+            updatedAt: '$$NOW',
+          },
+        ],
       };
     }
 
@@ -405,6 +426,7 @@ export class HotelsService {
     };
   }
 
+  // HTL-03: the room number is unique per hotel; the unique index settles races.
   async createRoom(
     hotelId: string,
     moderatorUserId: string,
@@ -574,40 +596,67 @@ export class HotelsService {
   }
 
   // HTL-06: deactivation is refused while a night from today onward is held or booked.
+  // One transaction checks for reservations, marks the room INACTIVE and writes its
+  // AVAILABLE nights from today. A hold flips AVAILABLE nights to HELD in its own
+  // transaction (SCHEMA.md §7.1), so a hold racing this one writes the same nights and one
+  // of the two retries and sees the other's result: never an inactive room with a reservation.
   private async deactivateRoom(
     hotelId: string,
     roomId: string,
     timeZone: string,
   ): Promise<UpdatedRoomResponse> {
-    await this.assertNoReservations(new Types.ObjectId(roomId), {
-      $gte: todayInZone(timeZone),
-    });
+    const roomObjectId = new Types.ObjectId(roomId);
+    const fromToday = { $gte: todayInZone(timeZone) };
 
-    const room = await this.roomModel
-      .findOneAndUpdate(
-        { _id: roomId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
-        { $set: { status: RoomStatus.INACTIVE } },
-        { new: true },
-      )
-      .exec();
-    if (!room) throw roomNotFound();
+    const room = await withTransaction(this.connection, async (session) => {
+      await this.assertNoReservations(roomObjectId, fromToday, session);
+      const updated = await this.roomModel
+        .findOneAndUpdate(
+          { _id: roomObjectId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
+          { $set: { status: RoomStatus.INACTIVE } },
+          { new: true, session },
+        )
+        .exec();
+      if (!updated) throw roomNotFound();
+      await this.lockAvailableNights(roomObjectId, fromToday, session);
+      return updated;
+    });
 
     return { ...toRoomResponse(room), repricedNights: 0 };
   }
 
+  // 409 ROOM_HAS_FUTURE_BOOKINGS listing the HELD or BOOKED nights in the range.
   private async assertNoReservations(
     roomId: Types.ObjectId,
     localDate: { $gte: string; $lte?: string },
+    session?: ClientSession,
   ): Promise<void> {
     const reserved = await this.availabilityModel
       .find({ roomId, localDate, status: { $in: RESERVED_NIGHT_STATUSES } })
       .sort({ localDate: 1 })
       .select({ localDate: 1 })
+      .session(session ?? null)
       .lean<{ localDate: string }[]>()
       .exec();
     if (reserved.length > 0) {
       throw roomHasFutureBookings(reserved.map((night) => night.localDate));
     }
+  }
+
+  // Writes the room's AVAILABLE nights in the range inside `session` without changing them,
+  // so a concurrent transaction that holds one of them conflicts with this one.
+  private async lockAvailableNights(
+    roomId: Types.ObjectId,
+    localDate: { $gte: string; $lte?: string },
+    session: ClientSession,
+  ): Promise<void> {
+    await this.availabilityModel
+      .updateMany(
+        { roomId, localDate, status: AvailabilityStatus.AVAILABLE },
+        { $currentDate: { updatedAt: true } },
+        { session, timestamps: false },
+      )
+      .exec();
   }
 
   // HTL-08: every active room of the moderator's hotel with its stored nights in the range.
@@ -641,6 +690,20 @@ export class HotelsService {
       .lean<(ManagedRoomNight & { roomId: Types.ObjectId })[]>()
       .exec();
 
+    // Grouped once, so the work grows with rooms + nights, not rooms × nights.
+    const nightsByRoom = new Map<string, ManagedRoomNight[]>();
+    for (const { roomId, localDate, status, bookingId, blockedReason } of nights) {
+      const key = roomId.toString();
+      const list = nightsByRoom.get(key) ?? [];
+      list.push({
+        localDate,
+        status,
+        bookingId: bookingId ?? null,
+        blockedReason: blockedReason ?? null,
+      });
+      nightsByRoom.set(key, list);
+    }
+
     return rooms
       .sort((a, b) =>
         a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }),
@@ -649,14 +712,7 @@ export class HotelsService {
         roomId: room._id.toString(),
         roomNumber: room.roomNumber,
         roomType: room.roomType,
-        nights: nights
-          .filter((night) => night.roomId.equals(room._id))
-          .map(({ localDate, status, bookingId, blockedReason }) => ({
-            localDate,
-            status,
-            bookingId: bookingId ?? null,
-            blockedReason: blockedReason ?? null,
-          })),
+        nights: nightsByRoom.get(room._id.toString()) ?? [],
       }));
   }
 
@@ -679,38 +735,49 @@ export class HotelsService {
     return { roomId: room._id };
   }
 
-  // HTL-06: only a never-reserved room can go (the caller has checked its bookings).
+  // HTL-06: only a never-reserved room can go (the caller has checked its bookings). One
+  // transaction checks the nights, soft-deletes the room and deletes its open nights.
+  // Deleting those nights is also what makes a concurrent hold on any of them conflict with
+  // this transaction (see deactivateRoom), so a room is never deleted under a new reservation.
   async softDeleteRoom(
     hotelId: string,
     { roomId }: RoomForDeletion,
   ): Promise<void> {
-    const reserved = await this.availabilityModel
-      .exists({
-        roomId,
-        $or: [
-          { status: { $in: RESERVED_NIGHT_STATUSES } },
-          { bookingId: { $ne: null } },
-        ],
-      })
-      .exec();
-    if (reserved) throw roomHasBeenReserved();
+    await withTransaction(this.connection, async (session) => {
+      const reserved = await this.availabilityModel
+        .exists({
+          roomId,
+          $or: [
+            { status: { $in: RESERVED_NIGHT_STATUSES } },
+            { bookingId: { $ne: null } },
+          ],
+        })
+        .session(session)
+        .exec();
+      if (reserved) throw roomHasBeenReserved();
 
-    const room = await this.roomModel
-      .findOneAndUpdate(
-        { _id: roomId, hotelId, deletedAt: null },
-        { $set: { status: RoomStatus.INACTIVE, deletedAt: new Date() } },
-      )
-      .exec();
-    if (!room) throw roomNotFound();
+      const room = await this.roomModel
+        .findOneAndUpdate(
+          { _id: roomId, hotelId, deletedAt: null },
+          { $set: { status: RoomStatus.INACTIVE, deletedAt: new Date() } },
+          { session },
+        )
+        .exec();
+      if (!room) throw roomNotFound();
 
-    await this.availabilityModel
-      .deleteMany({ roomId, status: { $in: EDITABLE_NIGHT_STATUSES } })
-      .exec();
+      await this.availabilityModel
+        .deleteMany(
+          { roomId, status: { $in: EDITABLE_NIGHT_STATUSES } },
+          { session },
+        )
+        .exec();
+    });
   }
 
   // HTL-05, HTL-06: remove, reprice, block or unblock a range of nights. Nights with a
-  // reservation are never changed; removing or blocking over them is refused (409). Nights with a reservation are never
-  // removed (409) and never repriced.
+  // reservation are never changed. Removing or blocking a range that contains one is refused
+  // (409) and changes nothing: the check and the write share one transaction, and the write
+  // covers every AVAILABLE night, so a hold arriving meanwhile conflicts with it.
   async updateRoomAvailability(
     hotelId: string,
     roomId: string,
@@ -748,27 +815,39 @@ export class HotelsService {
     };
 
     if (status !== undefined) {
-      const blocking = status === 'BLOCKED';
-      if (blocking) await this.assertNoReservations(room._id, nights.localDate);
-
-      const result = await this.availabilityModel
-        .updateMany(
-          {
-            ...nights,
-            status: blocking
-              ? AvailabilityStatus.AVAILABLE
-              : AvailabilityStatus.BLOCKED,
-          },
-          {
-            $set: {
-              status: blocking
-                ? AvailabilityStatus.BLOCKED
-                : AvailabilityStatus.AVAILABLE,
-              blockedReason: blocking ? (blockedReason ?? null) : null,
-            },
-          },
-        )
-        .exec();
+      // Blocking also re-blocks already BLOCKED nights, so a new reason replaces the old one.
+      // Unblocking touches only BLOCKED nights and needs no reservation check.
+      const updatedNights =
+        status === 'BLOCKED'
+          ? await withTransaction(this.connection, async (session) => {
+              await this.assertNoReservations(room._id, nights.localDate, session);
+              const result = await this.availabilityModel
+                .updateMany(
+                  { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
+                  {
+                    $set: {
+                      status: AvailabilityStatus.BLOCKED,
+                      blockedReason: blockedReason ?? null,
+                    },
+                  },
+                  { session },
+                )
+                .exec();
+              return result.modifiedCount;
+            })
+          : (
+              await this.availabilityModel
+                .updateMany(
+                  { ...nights, status: AvailabilityStatus.BLOCKED },
+                  {
+                    $set: {
+                      status: AvailabilityStatus.AVAILABLE,
+                      blockedReason: null,
+                    },
+                  },
+                )
+                .exec()
+            ).modifiedCount;
 
       return {
         hotelId: hotel._id.toString(),
@@ -776,20 +855,23 @@ export class HotelsService {
         startDate,
         endDate,
         status,
-        updatedNights: result.modifiedCount,
+        updatedNights,
       };
     }
 
     let removedNights = 0;
     let repricedNights = 0;
     if (remove === true) {
-      await this.assertNoReservations(room._id, nights.localDate);
-
-      // The status filter keeps a night that was held in the meantime.
-      const result = await this.availabilityModel
-        .deleteMany({ ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } })
-        .exec();
-      removedNights = result.deletedCount;
+      removedNights = await withTransaction(this.connection, async (session) => {
+        await this.assertNoReservations(room._id, nights.localDate, session);
+        const result = await this.availabilityModel
+          .deleteMany(
+            { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
+            { session },
+          )
+          .exec();
+        return result.deletedCount;
+      });
     } else {
       const result = await this.availabilityModel
         .updateMany(

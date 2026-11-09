@@ -32,15 +32,37 @@ describe('AuditService', () => {
       ip: '127.0.0.1',
     });
 
-    expect(model.create).toHaveBeenCalledWith({
-      actorUserId: actor,
-      actorRole: AuditActorRole.ADMIN,
-      action: AuditAction.ADMIN_PASSWORD_RESET,
-      targetType: 'USER',
-      targetId: target,
-      metadata: { targetRole: 'TRAVELER' },
-      ip: '127.0.0.1',
-    });
+    expect(model.create).toHaveBeenCalledWith(
+      [
+        {
+          actorUserId: actor,
+          actorRole: AuditActorRole.ADMIN,
+          action: AuditAction.ADMIN_PASSWORD_RESET,
+          targetType: 'USER',
+          targetId: target,
+          metadata: { targetRole: 'TRAVELER' },
+          ip: '127.0.0.1',
+        },
+      ],
+      { session: undefined },
+    );
+  });
+
+  it("writes inside the caller's transaction when given one (GEN-07)", async () => {
+    const session = { id: 'txn' };
+
+    await service.record(
+      {
+        actorUserId: null,
+        actorRole: AuditActorRole.SYSTEM,
+        action: AuditAction.LATE_PAYMENT_AUTO_REFUND,
+        targetType: 'PAYMENT',
+        targetId: null,
+      },
+      session as never,
+    );
+
+    expect(model.create).toHaveBeenCalledWith(expect.any(Array), { session });
   });
 
   it('records system actions without an actor', async () => {
@@ -53,7 +75,8 @@ describe('AuditService', () => {
     });
 
     expect(model.create).toHaveBeenCalledWith(
-      expect.objectContaining({ actorUserId: null, targetId: null, ip: null }),
+      [expect.objectContaining({ actorUserId: null, targetId: null, ip: null })],
+      { session: undefined },
     );
   });
 });

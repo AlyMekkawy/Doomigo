@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsMongoId,
   IsNotEmpty,
   IsString,
   MaxLength,
@@ -72,4 +73,16 @@ export class UpdatePostDto {
   @ValidateIf(isProvided)
   @IsEnum(BlogPostStatus, { message: 'Status must be DRAFT or PUBLISHED' })
   status?: BlogPostStatus;
+
+  // BLG-13 (bonus): unlike the fields above, null is meaningful here: it detaches the itinerary.
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '6650f1c2a1b2c3d4e5f60718',
+    description:
+      'Attach an itinerary to the post (BLG-13): any PUBLIC itinerary whose owner is active, or one of your own. null detaches it.',
+  })
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @IsMongoId({ message: 'itineraryId must be a valid id' })
+  itineraryId?: string | null;
 }

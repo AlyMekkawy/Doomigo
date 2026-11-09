@@ -124,6 +124,63 @@ describe('GET /api/posts/mine (e2e)', () => {
       status: 'PUBLISHED',
       likeCount: 3,
       commentCount: 1,
+      isHidden: false,
+    });
+    // GEN-10: the author can see why a post isn't public.
+    expect(res.body.items[0]).toMatchObject({ title: 'Hidden', isHidden: true });
+  });
+
+  describe('GET /api/posts/mine/:id (BLG-04)', () => {
+    const idOf = async (title: string) =>
+      (await connection.collection('blog_posts').findOne({ title }))!._id.toString();
+    const one = (id: string, c = cookie) => {
+      const req = http().get(`/api/posts/mine/${id}`);
+      return c ? req.set('Cookie', c) : req;
+    };
+
+    it('opens your own draft with its full body, so it can be edited', async () => {
+      const res = await one(await idOf('Draft'));
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        title: 'Draft',
+        body: 'secret body text',
+        status: 'DRAFT',
+        publishedAt: null,
+        isHidden: false,
+        authorUserId: jane.toString(),
+      });
+      // The public post page still doesn't show it.
+      expect((await http().get(`/api/posts/${await idOf('Draft')}`)).status).toBe(404);
+    });
+
+    it('opens your own post hidden by moderation, flagged as hidden (GEN-10)', async () => {
+      const res = await one(await idOf('Hidden'));
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ title: 'Hidden', isHidden: true });
+    });
+
+    it("returns 403 for someone else's post", async () => {
+      const res = await one(await idOf('Not mine'));
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('FORBIDDEN');
+      expect(JSON.stringify(res.body)).not.toContain('secret body text');
+    });
+
+    it.each([
+      ['an unknown id', new Types.ObjectId().toString()],
+      ['a malformed id', 'not-an-id'],
+    ])('returns 404 for %s', async (_name, id) => {
+      const res = await one(id);
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('NOT_FOUND');
+    });
+
+    it('requires a session', async () => {
+      expect((await one(await idOf('Draft'), '')).status).toBe(401);
     });
   });
 

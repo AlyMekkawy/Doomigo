@@ -22,7 +22,8 @@ export const AVAILABILITY_STATUSES = ['BLOCKED', 'AVAILABLE'] as const;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-const IsCalendarDate = () =>
+// Exported for the HTL-08 availability view, which takes the same date range.
+export const IsCalendarDate = () =>
   ValidateBy({
     name: 'isCalendarDate',
     validator: {
@@ -33,7 +34,7 @@ const IsCalendarDate = () =>
     },
   });
 
-const IsWithinRange = () =>
+export const IsWithinRange = () =>
   ValidateBy({
     name: 'isWithinRange',
     validator: {

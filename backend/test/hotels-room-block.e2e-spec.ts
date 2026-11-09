@@ -286,17 +286,26 @@ describe('PATCH /api/hotels/:id/rooms/:roomId/availability block and unblock (e2
       expect(res.body.updatedNights).toBe(3);
     });
 
-    it('does not count nights that are already blocked', async () => {
+    it('re-blocking replaces the reason of nights already blocked', async () => {
       await block(3, 4, 'first');
       const res = await block(3, 5, 'second');
+      expect(res.status).toBe(200);
+      expect(res.body.updatedNights).toBe(3);
+      for (const date of nightDates(3, 5)) {
+        expect(
+          (
+            await connection
+              .collection('room_availabilities')
+              .findOne({ roomId, localDate: date })
+          )?.blockedReason,
+        ).toBe('second');
+      }
+    });
+
+    it('does not count nights that are already blocked with the same reason', async () => {
+      await block(3, 4, 'first');
+      const res = await block(3, 5, 'first');
       expect(res.body.updatedNights).toBe(1);
-      expect(
-        (
-          await connection
-            .collection('room_availabilities')
-            .findOne({ roomId, localDate: day(3) })
-        )?.blockedReason,
-      ).toBe('first');
     });
 
     it("leaves other rooms' nights alone", async () => {

@@ -149,6 +149,37 @@ describe('PUT /api/hotels/:id/policies cancellation tiers (e2e)', () => {
       ]);
     });
 
+    it('replaces the stored policy as a whole, so an old description does not survive', async () => {
+      await connection.collection('hotels').updateOne(
+        { _id: hotelId },
+        {
+          $set: {
+            cancellationPolicy: {
+              version: 4,
+              updatedAt: new Date(),
+              refundable: true,
+              tiers: [{ minHoursBefore: 48, refundPercent: 100, flatFeeMinor: 0 }],
+              description: '100% refund up to 48 hours before check-in',
+            },
+          },
+        },
+      );
+
+      const res = await put(tiers());
+
+      expect(res.status).toBe(200);
+      expect(res.body.cancellationPolicyVersion).toBe(5);
+      const stored = await policy();
+      expect(stored).toEqual({
+        version: 5,
+        updatedAt: expect.any(Date),
+        refundable: false,
+        tiers: [],
+      });
+      const page = await http().get(`/api/hotels/${hotelId.toString()}`);
+      expect(page.body.cancellationPolicy.description).toBeUndefined();
+    });
+
     it('accepts boundary values 0 and 100', async () => {
       expect((await put(tiers([0, 0], [30, 100]))).status).toBe(200);
     });

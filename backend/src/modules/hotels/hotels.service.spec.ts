@@ -1,4 +1,4 @@
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -17,6 +17,7 @@ import { Room } from './schemas/room.schema';
 const queryChain = (result: unknown) => ({
   sort: jest.fn().mockReturnThis(),
   select: jest.fn().mockReturnThis(),
+  session: jest.fn().mockReturnThis(),
   lean: jest.fn().mockReturnThis(),
   exec: jest.fn().mockResolvedValue(result),
 });
@@ -47,9 +48,20 @@ describe('HotelsService', () => {
   };
   const referenceDataService = { findCityById: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
+  // withTransaction (SCHEMA.md §10.1) runs the callback once and commits.
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HotelsService,
@@ -59,6 +71,7 @@ describe('HotelsService', () => {
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: StorageService, useValue: storageService },
         { provide: UsersService, useValue: usersService },
+        { provide: getConnectionToken(), useValue: connection },
       ],
     }).compile();
 
@@ -903,6 +916,10 @@ describe('HotelsService', () => {
       expect(filter.status.$in).toEqual([AvailabilityStatus.AVAILABLE, AvailabilityStatus.BLOCKED]);
       expect(filter.localDate).toEqual({ $gte: range.startDate, $lte: range.endDate });
       expect(result).toEqual({ hotelId, roomId, ...range, removedNights: 3, repricedNights: 0 });
+      // The check and the delete share one transaction, so a hold meanwhile conflicts with it.
+      expect(connection.startSession).toHaveBeenCalledTimes(1);
+      expect(availabilityModel.deleteMany.mock.calls[0][1]).toEqual({ session });
+      expect(session.commitTransaction).toHaveBeenCalled();
     });
 
     it('refuses to remove a range with held or booked nights and deletes nothing', async () => {
@@ -984,6 +1001,7 @@ describe('HotelsService', () => {
     const moderatorId = new Types.ObjectId().toString();
     const range = { startDate: '2099-01-10', endDate: '2099-01-12' };
     const execResolving = (value: unknown) => ({
+      session: jest.fn().mockReturnThis(),
       exec: jest.fn().mockResolvedValue(value),
     });
     const EDITABLE = [AvailabilityStatus.AVAILABLE, AvailabilityStatus.BLOCKED];
@@ -1011,7 +1029,7 @@ describe('HotelsService', () => {
     });
 
     describe('blocking and unblocking a range', () => {
-      it('blocks only available nights, with the reason, after checking reservations', async () => {
+      it('blocks available nights (and re-blocks blocked ones, so a new reason replaces the old) in one transaction after checking reservations', async () => {
         const result = await service.updateRoomAvailability(
           hotelId,
           roomId,
@@ -1023,16 +1041,19 @@ describe('HotelsService', () => {
           },
         );
 
-        const [filter, update] = availabilityModel.updateMany.mock.calls[0] as [
-          { status: AvailabilityStatus },
+        const [filter, update, options] = availabilityModel.updateMany.mock.calls[0] as [
+          { status: { $in: AvailabilityStatus[] } },
           { $set: Record<string, unknown> },
+          unknown,
         ];
-        expect(filter.status).toBe(AvailabilityStatus.AVAILABLE);
+        expect(filter.status).toEqual({ $in: EDITABLE });
         expect(update.$set).toEqual({
           status: AvailabilityStatus.BLOCKED,
           blockedReason: 'Renovation',
         });
+        expect(options).toEqual({ session });
         expect(availabilityModel.find).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).toHaveBeenCalled();
         expect(result).toEqual({
           hotelId,
           roomId,
@@ -1076,6 +1097,7 @@ describe('HotelsService', () => {
           },
         });
         expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+        expect(session.commitTransaction).not.toHaveBeenCalled();
       });
 
       it('unblocks only blocked nights and clears the reason without a reservation check', async () => {
@@ -1147,6 +1169,7 @@ describe('HotelsService', () => {
             localDate: { $gte: string };
             status: { $in: AvailabilityStatus[] };
           },
+          unknown?,
         ];
         expect(filter.localDate.$gte).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(filter.status.$in).toEqual([
@@ -1157,6 +1180,19 @@ describe('HotelsService', () => {
         expect(roomModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
           $set: { status: RoomStatus.INACTIVE },
         });
+        expect(roomModel.findOneAndUpdate.mock.calls[0][2]).toEqual({ new: true, session });
+        // Writing the AVAILABLE nights from today makes a racing hold conflict with this one.
+        const [lockFilter, lockUpdate, lockOptions] = availabilityModel.updateMany.mock
+          .calls[0] as [
+          { roomId: Types.ObjectId; localDate: { $gte: string }; status: AvailabilityStatus },
+          unknown,
+          unknown,
+        ];
+        expect(lockFilter.roomId).toEqual(roomObjectId);
+        expect(lockFilter.localDate).toEqual(filter.localDate);
+        expect(lockFilter.status).toBe(AvailabilityStatus.AVAILABLE);
+        expect(lockUpdate).toEqual({ $currentDate: { updatedAt: true } });
+        expect(lockOptions).toEqual({ session, timestamps: false });
         expect(room).toEqual(
           expect.objectContaining({
             id: roomId,
@@ -1179,6 +1215,7 @@ describe('HotelsService', () => {
           response: { statusCode: 409, code: 'ROOM_HAS_FUTURE_BOOKINGS' },
         });
         expect(roomModel.findOneAndUpdate).not.toHaveBeenCalled();
+        expect(availabilityModel.updateMany).not.toHaveBeenCalled();
       });
 
       it('must be sent without other changes', async () => {
@@ -1246,10 +1283,12 @@ describe('HotelsService', () => {
         expect(filter).toEqual({ _id: roomObjectId, hotelId, deletedAt: null });
         expect(update.$set.status).toBe(RoomStatus.INACTIVE);
         expect(update.$set.deletedAt).toBeInstanceOf(Date);
-        expect(availabilityModel.deleteMany).toHaveBeenCalledWith({
-          roomId: roomObjectId,
-          status: { $in: EDITABLE },
-        });
+        expect(availabilityModel.deleteMany).toHaveBeenCalledWith(
+          { roomId: roomObjectId, status: { $in: EDITABLE } },
+          { session },
+        );
+        expect(roomModel.findOneAndUpdate.mock.calls[0][2]).toEqual({ session });
+        expect(session.commitTransaction).toHaveBeenCalled();
       });
 
       it('refuses a room that has held or booked nights or a booking link', async () => {
@@ -1473,13 +1512,23 @@ describe('HotelsService', () => {
         [{ $set: Record<string, unknown> }],
       ];
       expect(Object.keys(pipeline[0].$set)).toEqual(['cancellationPolicy']);
+      // A new object replaces the stored policy (no stale description survives), and the
+      // moderator's values are literals, never expressions.
       expect(pipeline[0].$set.cancellationPolicy).toEqual({
-        version: { $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1] },
-        updatedAt: '$$NOW',
-        refundable: true,
-        tiers: [
-          { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
-          { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+        $mergeObjects: [
+          {
+            $literal: {
+              refundable: true,
+              tiers: [
+                { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
+                { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+              ],
+            },
+          },
+          {
+            version: { $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1] },
+            updatedAt: '$$NOW',
+          },
         ],
       });
       expect(result.cancellationTiers).toEqual([
@@ -1499,13 +1548,15 @@ describe('HotelsService', () => {
         [
           {
             $set: {
-              cancellationPolicy: { refundable: boolean; tiers: unknown[] };
+              cancellationPolicy: {
+                $mergeObjects: [{ $literal: { refundable: boolean; tiers: unknown[] } }, unknown];
+              };
             };
           },
         ],
       ];
-      expect(pipeline[0].$set.cancellationPolicy.refundable).toBe(false);
-      expect(pipeline[0].$set.cancellationPolicy.tiers).toEqual([]);
+      const [stored] = pipeline[0].$set.cancellationPolicy.$mergeObjects;
+      expect(stored.$literal).toEqual({ refundable: false, tiers: [] });
     });
 
     it('leaves the policy out of the update when only the times are sent', async () => {

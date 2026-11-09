@@ -21,6 +21,7 @@ import { unauthenticated } from '../auth/auth.errors';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import type { UserProfileView } from './users.service';
 import { UsersService } from './users.service';
@@ -28,7 +29,10 @@ import { UsersService } from './users.service';
 @ApiTags('users')
 @Controller('users')
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly referenceDataService: ReferenceDataService,
+  ) {}
 
   @Patch('me')
   @UseGuards(JwtAuthGuard)
@@ -41,7 +45,7 @@ export class UsersController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: provide at least one of name, phone or displayCurrency and ensure every supplied field is valid.',
+      'VALIDATION_FAILED: provide at least one of name, phone or displayCurrency and ensure every supplied field is valid; displayCurrency must be one of GET /api/currencies.',
   })
   @ApiUnauthorizedResponse({
     description:
@@ -62,6 +66,23 @@ export class UsersController {
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
         details: { body: [message] },
+      });
+    }
+
+    // ACC-09: only a supported currency (GEN-12, GET /api/currencies); nothing is saved otherwise.
+    if (
+      dto.displayCurrency !== undefined &&
+      !(await this.referenceDataService.isSupportedCurrency(dto.displayCurrency))
+    ) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          displayCurrency: [
+            'Display currency must be one of the supported currencies',
+          ],
+        },
       });
     }
 

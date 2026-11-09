@@ -30,6 +30,7 @@ import type { Paginated } from '../../common/dto/pagination-query.dto';
 import {
   ACCESS_COOKIE_NAME,
   MAX_BLOG_BODY_LENGTH,
+  MAX_COMMENT_BODY_LENGTH,
   MAX_BLOG_TITLE_LENGTH,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_POST,
@@ -40,10 +41,12 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
   BlogPostView,
   MyPostListItem,
+  PostCommentItem,
   PostDetail,
   PostListItem,
 } from './blog.service';
 import { BlogService } from './blog.service';
+import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { UpdatePostDto } from './dto/update-post.dto';
@@ -62,7 +65,7 @@ export class BlogController {
   })
   @ApiCreatedResponse({
     description:
-      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
   })
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: title or body missing or too long (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field (images are added with BLG-10).`,
@@ -87,7 +90,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount }], page, limit, total }. publishedAt is null for drafts.',
+      'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount, isHidden }], page, limit, total }. publishedAt is null for drafts; isHidden is true when moderation hid the post.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit.',
@@ -100,6 +103,32 @@ export class BlogController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<Paginated<MyPostListItem>> {
     return this.blogService.listMine(user.id, query);
+  }
+
+  // BLG-04: the author loads one of their own posts (draft or hidden too) to edit it.
+  @Get('mine/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Open one of your own posts, including drafts and hidden posts, to edit it (BLG-04)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }, as POST /api/posts does.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  mineOne(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogService.getMine(user.id, id);
   }
 
   // Public (BLG-02): guests and registered users can browse published posts.
@@ -127,7 +156,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12).',
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
@@ -147,16 +176,17 @@ export class BlogController {
   @UseGuards(JwtAuthGuard)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
-    summary: 'Edit your own post: title, body, tags or status (BLG-04)',
+    summary:
+      'Edit your own post: title, body, tags, status or linked itinerary (BLG-04, BLG-13)',
     description:
-      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept.',
+      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept. itineraryId links an itinerary (bonus BLG-13): one of your own, or a PUBLIC one whose owner is active; null unlinks it.',
   })
   @ApiOkResponse({
     description:
-      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }.',
+      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field.`,
+    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, an itineraryId that is not an id or null, or an unknown field.`,
   })
   @ApiUnauthorizedResponse({
     description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
@@ -164,7 +194,10 @@ export class BlogController {
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: the post belongs to another user.',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else\'s private one, or its owner is deactivated).',
+  })
   update(
     @Param('id') id: string,
     @Body() dto: UpdatePostDto,
@@ -174,14 +207,17 @@ export class BlogController {
       dto.title === undefined &&
       dto.body === undefined &&
       dto.tags === undefined &&
-      dto.status === undefined
+      dto.status === undefined &&
+      dto.itineraryId === undefined
     ) {
       throw new BadRequestException({
         statusCode: HttpStatus.BAD_REQUEST,
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
         details: {
-          body: ['Provide at least one of title, body, tags or status'],
+          body: [
+            'Provide at least one of title, body, tags, status or itineraryId',
+          ],
         },
       });
     }
@@ -210,5 +246,33 @@ export class BlogController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<void> {
     return this.blogService.remove(current.id, id);
+  }
+
+  // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.
+  @Post(':id/comments')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Comment on a published post (BLG-05)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns { id, author: { id, name }, body, createdAt, editedAt: null }. The body is stored trimmed and the post commentCount goes up by one in the same transaction.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: body missing, not a string, empty or whitespace only, over ${MAX_COMMENT_BODY_LENGTH} characters, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  addComment(
+    @Param('id') id: string,
+    @Body() dto: CreateCommentDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<PostCommentItem> {
+    return this.blogService.addComment(id, current.id, dto);
   }
 }

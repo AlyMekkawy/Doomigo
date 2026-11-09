@@ -82,6 +82,11 @@ export class BlogPost {
   })
   commentCount: number;
 
+  // BLG-13 (bonus): itinerary linked by the author, set through PATCH /api/posts/:id.
+  // Rules: SCHEMA.md §9.1, enforced in BlogService.
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Itinerary', default: null })
+  itineraryId: Types.ObjectId | null;
+
   @Prop({ type: ModerationSchema, required: true, default: () => ({}) })
   moderation: Moderation;
 }

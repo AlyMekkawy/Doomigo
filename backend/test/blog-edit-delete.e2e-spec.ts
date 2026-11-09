@@ -162,10 +162,31 @@ describe('PATCH / DELETE /api/posts/:id (e2e, BLG-04)', () => {
       const res = await patch(post.id, { title: 'Edited while hidden' });
 
       expect(res.status).toBe(200);
+      expect(res.body.isHidden).toBe(true);
       expect((await storedPost(post.id))?.moderation).toMatchObject({
         isHidden: true,
       });
       expect(await publicIds()).not.toContain(post.id);
+    });
+
+    it("returns 403 for someone else's hidden post and changes nothing", async () => {
+      const post = await createPost({ status: 'PUBLISHED' });
+      await connection
+        .collection('blog_posts')
+        .updateOne(
+          { _id: new Types.ObjectId(post.id) },
+          { $set: { 'moderation.isHidden': true } },
+        );
+
+      const edit = await patch(post.id, { status: 'DRAFT' }, otherCookie);
+      const remove = await del(post.id, otherCookie);
+
+      expect(edit.status).toBe(403);
+      expect(remove.status).toBe(403);
+      expect(await storedPost(post.id)).toMatchObject({
+        title: 'Original title',
+        status: 'PUBLISHED',
+      });
     });
 
     it.each([

@@ -4,12 +4,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Role } from '../../common/enums/shared.enums';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
 describe('UsersController', () => {
   let controller: UsersController;
   const usersService = { updateProfile: jest.fn() };
+  const referenceDataService = { isSupportedCurrency: jest.fn() };
   const currentUser: AuthenticatedUser = {
     id: '507f1f77bcf86cd799439011',
     role: Role.TRAVELER,
@@ -18,9 +20,13 @@ describe('UsersController', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    referenceDataService.isSupportedCurrency.mockResolvedValue(true);
     const builder = Test.createTestingModule({
       controllers: [UsersController],
-      providers: [{ provide: UsersService, useValue: usersService }],
+      providers: [
+        { provide: UsersService, useValue: usersService },
+        { provide: ReferenceDataService, useValue: referenceDataService },
+      ],
     });
     builder
       .overrideGuard(JwtAuthGuard)
@@ -64,6 +70,32 @@ describe('UsersController', () => {
       }),
     );
     expect(usersService.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unsupported display currency on its field and saves nothing (ACC-09)', async () => {
+    referenceDataService.isSupportedCurrency.mockResolvedValue(false);
+
+    const error = await controller
+      .updateMe({ name: 'Jane', displayCurrency: 'ZZZ' }, currentUser)
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(error.getResponse()).toEqual(
+      expect.objectContaining({
+        code: 'VALIDATION_FAILED',
+        details: { displayCurrency: [expect.any(String)] },
+      }),
+    );
+    expect(referenceDataService.isSupportedCurrency).toHaveBeenCalledWith('ZZZ');
+    expect(usersService.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('does not look up currencies when none is sent', async () => {
+    usersService.updateProfile.mockResolvedValue({ id: currentUser.id });
+
+    await controller.updateMe({ name: 'Jane' }, currentUser);
+
+    expect(referenceDataService.isSupportedCurrency).not.toHaveBeenCalled();
   });
 
   it('returns UNAUTHENTICATED if the account disappears during the update', async () => {

@@ -68,6 +68,13 @@ const airlineCodeTaken = (code: string) => {
   });
 };
 
+const airlineLogoChanged = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'AIRLINE_LOGO_CHANGED',
+    message: "The airline's logo changed during this request; please try again",
+  });
+
 const notAssignedAirline = () =>
   new ForbiddenException({
     statusCode: HttpStatus.FORBIDDEN,
@@ -186,11 +193,14 @@ export class FlightsService {
     }
 
     const logo = logoFile ? await this.storeLogo(logoFile) : null;
+    // A logo replacement only applies if the logo is still the one read above. Otherwise two
+    // parallel replacements would both delete the same old file and leave one new file behind.
+    const sameLogo = logo ? { 'logo._id': airline.logo?._id ?? null } : {};
     let updated: AirlineDocument | null;
     try {
       updated = await this.airlineModel
         .findOneAndUpdate(
-          { _id: id, isActive: true },
+          { _id: id, isActive: true, ...sameLogo },
           { $set: { ...changes, ...(logo && { logo }) } },
           { returnDocument: 'after', runValidators: true },
         )
@@ -202,7 +212,10 @@ export class FlightsService {
     }
     if (!updated) {
       if (logo) await this.deleteStoredFile(logo.storageKey);
-      throw airlineNotFound();
+      const stillActive = logo
+        ? await this.airlineModel.exists({ _id: id, isActive: true }).exec()
+        : null;
+      throw stillActive ? airlineLogoChanged() : airlineNotFound();
     }
 
     if (logo && airline.logo) {

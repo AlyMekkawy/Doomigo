@@ -355,6 +355,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Response: `{ id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }` (no `storageKey`; policies are returned by their own endpoints).
 - The logo follows GEN-08 (JPG/PNG by content, 5 MB); errors name the `logo` field.
 - A code used by another airline → 409 `AIRLINE_CODE_TAKEN` (error code added for FLT-01; also returned when two requests race for one code).
+- A logo replacement applies only if the logo is still the one the request started from; when a parallel request replaced it first → 409 `AIRLINE_LOGO_CHANGED` (retry), and this request's uploaded file is deleted.
 
 ### 4.2 `flights` — `Flight` (cabin inventory embedded)
 | Field | Type | Req | Default | Notes |
@@ -630,6 +631,7 @@ State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED
 **`POST /api/hotel-bookings` (HTL-16, HTL-18).** One **transaction**:
 1. `updateMany({ roomId: { $in: roomIds }, localDate: { $in: nights }, status: 'AVAILABLE' }, { $set: { status: 'HELD', bookingId, heldUntil } })`.
 2. If `modifiedCount !== rooms × nights`, abort and return 409 `ROOMS_UNAVAILABLE`.
+2a. Read the rooms in the same transaction; unless every one is `ACTIVE` with `deletedAt = null`, abort and return 409 `ROOMS_UNAVAILABLE` (HTL-06). Room deactivation, room deletion and the availability block/remove PATCH write the room's AVAILABLE nights in their own transaction, so with this check a hold racing any of them always loses or wins cleanly.
 3. Read the held rows to build the `nights` prices.
 4. Insert the booking.
 
@@ -769,7 +771,7 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 
 Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no recalculation writes. `PATCH /days/reorder` takes the complete ordered list of `dayId`s; it must be a permutation of the existing ids.
 
-**`Activity`** (keeps `_id`): `title` (✓) · `description` · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `images: Image[]`
+**`Activity`** (keeps `_id`): `title` (✓; the activity's name; max `MAX_ACTIVITY_TITLE_LENGTH` (100)) · `description` (max `MAX_ACTIVITY_DESCRIPTION_LENGTH` (2000)) · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `cost` (`{ amountMinor, currency }` \| null, `_id: false`; ITN-10 optional cost, counted in city-group budget subtotals; `amountMinor` integer 0 – `MAX_AMOUNT_MINOR` (10^12), `currency` must be supported (GEN-12)) · `images: Image[]`
 
 **`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
 
@@ -824,11 +826,13 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
+| `itineraryId` | ObjectId(Itinerary) \| null | | null | bonus BLG-13; see below |
 | `moderation` | Moderation | ✓ | | |
 
 - Public visibility: `status = PUBLISHED` and not hidden. Drafts are visible only to their author.
 - Deleting a post (by the author or an admin) deletes its comments and likes and resolves its open reports. An admin delete also writes AuditLog `CONTENT_DELETED` with an excerpt in the metadata.
-- Attaching an itinerary (BLG-13) is a bonus and is **not implemented**.
+- Linking an itinerary (BLG-13) is a bonus, outside `requirements.md`. The author sets `itineraryId` through `PATCH /api/posts/:id` (BLG-04 ownership: non-author 403); `null` unlinks it. Linkable: one of the author's own itineraries (private included), or a PUBLIC one whose owner is not DEACTIVATED. Anything else is 404 `NOT_FOUND`, the same as a missing itinerary (ACC-11).
+- The public post page returns `itinerary: { id, title }` only while the itinerary is PUBLIC and its owner is not DEACTIVATED (ITN-20, ACC-12), checked on every read; otherwise `null`. The stored link is kept, so it reappears if the itinerary becomes public again. A deleted itinerary also shows `null`.
 
 **Indexes**
 - `{ slug: 1 }` unique
@@ -862,7 +866,7 @@ Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
 
-Every transaction is wrapped in a helper that retries on `TransientTransactionError` and `UnknownTransactionCommitResult`, up to 3 times.
+Every transaction is wrapped in `withTransaction` (`src/common/database/with-transaction.ts`), which retries on `TransientTransactionError` (whole transaction) and `UnknownTransactionCommitResult` (commit only) with jittered exponential backoff until `TRANSACTION_RETRY_DEADLINE_MS` (2 s) has passed. A fixed cap of 3 retries let concurrent writers to the same document (e.g. a post's `commentCount`) fail with a `WriteConflict` (BLG-05).
 
 ### 10.2 Deletion policy
 | Entity | Policy |
