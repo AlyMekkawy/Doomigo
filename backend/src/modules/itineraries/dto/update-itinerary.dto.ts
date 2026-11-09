@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayNotEmpty,
   IsArray,
   IsEnum,
@@ -10,7 +11,10 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { MAX_ITINERARY_TITLE_LENGTH } from '../../../config/business.constants';
+import {
+  MAX_ITINERARY_COUNTRIES,
+  MAX_ITINERARY_TITLE_LENGTH,
+} from '../../../config/business.constants';
 import { Visibility } from '../itineraries.enums';
 import {
   IsCalendarDate,
@@ -40,6 +44,9 @@ export class UpdateItineraryDto {
   @ValidateIf(isProvided)
   @IsArray({ message: 'Countries must be a list' })
   @ArrayNotEmpty({ message: 'Select at least one country' })
+  @ArrayMaxSize(MAX_ITINERARY_COUNTRIES, {
+    message: `Select at most ${MAX_ITINERARY_COUNTRIES} countries`,
+  })
   @IsString({ each: true, message: 'Each country must be a country code' })
   @IsNotEmpty({ each: true, message: 'Country codes cannot be blank' })
   countryIds?: string[];

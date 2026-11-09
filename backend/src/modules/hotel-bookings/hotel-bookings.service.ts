@@ -4,9 +4,12 @@ import { Model, QueryFilter, Types } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
-import { HotelsService } from '../hotels/hotels.service';
+import { AvailabilityStatus } from '../hotels/hotels.enums';
+import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
-import { UsersService } from '../users/users.service';
+import { AccountStatus } from '../users/users.enums';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
+import { GetAvailabilityQueryDto } from './dto/get-availability-query.dto';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 import { Review } from './schemas/review.schema';
@@ -15,7 +18,8 @@ export interface HotelReviewResponse {
   id: string;
   rating: number;
   text: string;
-  authorName: string | null;
+  // ACC-12: "Deleted user" when the reviewer's account is deactivated.
+  authorName: string;
   createdAt: Date;
   editedAt: Date | null;
 }
@@ -65,6 +69,27 @@ interface StoredAdminHotelBooking {
   createdAt: Date;
 }
 
+export type ViewedNightStatus = 'AVAILABLE' | 'BOOKED' | 'BLOCKED';
+
+export interface ViewedNight {
+  localDate: string;
+  status: ViewedNightStatus;
+  reservationReference: string | null;
+  blockedReason: string | null;
+}
+
+export interface HotelAvailabilityView {
+  hotelId: string;
+  startDate: string;
+  endDate: string;
+  rooms: {
+    roomId: string;
+    roomNumber: string;
+    roomType: string;
+    nights: ViewedNight[];
+  }[];
+}
+
 @Injectable()
 export class HotelBookingsService {
   constructor(
@@ -87,6 +112,83 @@ export class HotelBookingsService {
     const reviews = await this.listVisibleReviews(id, page, limit);
 
     return { ...hotel, reviews };
+  }
+
+  // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms.
+  async viewAvailability(
+    hotelId: string,
+    moderatorUserId: string,
+    { startDate, endDate }: GetAvailabilityQueryDto,
+  ): Promise<HotelAvailabilityView> {
+    const rooms = await this.hotelsService.listRoomNights(
+      hotelId,
+      moderatorUserId,
+      startDate,
+      endDate,
+    );
+
+    const bookingIds = rooms.flatMap((room) =>
+      room.nights.flatMap((night) => (night.bookingId ? [night.bookingId] : [])),
+    );
+    const bookings = bookingIds.length
+      ? await this.hotelBookingModel
+          .find({ _id: { $in: bookingIds } })
+          .select({ bookingReference: 1 })
+          .lean<{ _id: Types.ObjectId; bookingReference?: string | null }[]>()
+          .exec()
+      : [];
+    const references = new Map(
+      bookings.map((booking) => [
+        booking._id.toString(),
+        booking.bookingReference ?? null,
+      ]),
+    );
+
+    return {
+      hotelId,
+      startDate,
+      endDate,
+      rooms: rooms.map((room) => ({
+        roomId: room.roomId,
+        roomNumber: room.roomNumber,
+        roomType: room.roomType,
+        nights: room.nights.map((night): ViewedNight => {
+          const reserved =
+            night.status === AvailabilityStatus.BOOKED ||
+            night.status === AvailabilityStatus.HELD;
+          const blocked = night.status === AvailabilityStatus.BLOCKED;
+          return {
+            localDate: night.localDate,
+            status: reserved ? 'BOOKED' : blocked ? 'BLOCKED' : 'AVAILABLE',
+            reservationReference:
+              reserved && night.bookingId
+                ? (references.get(night.bookingId.toString()) ?? null)
+                : null,
+            blockedReason: blocked ? night.blockedReason : null,
+          };
+        }),
+      })),
+    };
+  }
+
+  // HTL-06: a room that has ever been booked, in any status, can only be deactivated.
+  async deleteRoom(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+  ): Promise<void> {
+    const room = await this.hotelsService.findRoomForDeletion(
+      hotelId,
+      roomId,
+      moderatorUserId,
+    );
+
+    const booked = await this.hotelBookingModel
+      .exists({ 'rooms.roomId': room.roomId })
+      .exec();
+    if (booked) throw roomHasBeenReserved();
+
+    await this.hotelsService.softDeleteRoom(hotelId, room);
   }
 
   private async listVisibleReviews(
@@ -114,16 +216,23 @@ export class HotelBookingsService {
       this.reviewModel.countDocuments(filter).exec(),
     ]);
 
-    const authors = await this.usersService.findSummariesByIds(
+    const authors = await this.usersService.findPublicAuthorsByIds(
       rows.map((row) => row.authorUserId.toString()),
     );
+    // ACC-12: a deactivated (or missing) reviewer is shown as "Deleted user".
+    const authorName = (userId: string) => {
+      const author = authors.get(userId);
+      return author && author.status !== AccountStatus.DEACTIVATED
+        ? author.name
+        : DELETED_USER_NAME;
+    };
 
     return {
       items: rows.map((row) => ({
         id: row._id.toString(),
         rating: row.rating,
         text: row.text,
-        authorName: authors.get(row.authorUserId.toString())?.name ?? null,
+        authorName: authorName(row.authorUserId.toString()),
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,
       })),

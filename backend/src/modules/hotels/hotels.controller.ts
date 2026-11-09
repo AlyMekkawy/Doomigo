@@ -4,6 +4,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -36,9 +37,23 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
+import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
+import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
+import { UpdateRoomDto } from './dto/update-room.dto';
+import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto, UpdateHotelRequestBody } from './dto/update-hotel.dto';
 import { HotelsService } from './hotels.service';
-import type { HotelPhotoFile, HotelResponse } from './hotels.service';
+import type {
+  CreatedRoomResponse,
+  HotelPhotoFile,
+  HotelPoliciesResponse,
+  HotelResponse,
+  RoomAvailabilityRangeResponse,
+  RoomAvailabilityStatusResponse,
+  RoomAvailabilityUpdateResponse,
+  UpdatedRoomResponse,
+} from './hotels.service';
 
 // GEN-08: photos come in the "photos" form field, parsed by the shared media pipeline.
 const PHOTOS_FIELD = 'photos';
@@ -112,5 +127,182 @@ export class HotelsController {
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
     return this.hotelsService.updateHotel(id, moderator.id, dto, photos ?? []);
+  }
+
+  @Put(':id/policies')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary:
+      "Set the hotel's check-in and check-out times (HTL-09) and cancellation tiers (HTL-10)",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { hotelId, checkInTime, checkOutTime, cancellationTiers: [{ daysBeforeCheckIn, refundPercent }] | null, cancellationPolicyVersion, updatedAt }. Send the two times together, cancellationTiers, or both; only what is sent changes. Tiers replace the whole policy and bump its version; the tier with the largest daysBeforeCheckIn not above the days remaining applies, none means no refund. Existing bookings keep the policy they were made with.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: nothing to change, only one of checkInTime and checkOutTime, a time not in HH:mm, or tiers with a duplicate, negative or fractional daysBeforeCheckIn or a refundPercent outside 0-100; nothing is changed.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's assigned hotel is inactive.",
+  })
+  updatePolicies(
+    @Param('id') id: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateHotelPoliciesDto,
+  ): Promise<HotelPoliciesResponse> {
+    return this.hotelsService.updateHotelPolicies(id, moderator.id, dto);
+  }
+
+  @Post(':id/rooms')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({ summary: 'Add a room to the moderator-assigned hotel (HTL-03)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the room: { id, hotelId, roomNumber, roomType, bedCount, maxOccupancy, basePriceMinor, currency, status, createdAt, updatedAt }. The currency is always the booking currency; the room starts ACTIVE.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: missing or invalid field; bedCount and maxOccupancy must be integers of at least 1, basePriceMinor an integer greater than 0.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's assigned hotel is inactive.",
+  })
+  @ApiConflictResponse({
+    description: 'ROOM_NUMBER_TAKEN: the room number is already used in this hotel.',
+  })
+  createRoom(
+    @Param('id') id: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: CreateRoomDto,
+  ): Promise<CreatedRoomResponse> {
+    return this.hotelsService.createRoom(id, moderator.id, dto);
+  }
+
+  @Patch(':id/rooms/:roomId')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary:
+      "Edit a room's beds, occupancy and price (HTL-05), or deactivate it (HTL-06)",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns the room with repricedNights. A price change applies to nights from today onward that are not held or booked; existing reservations keep their price. status: INACTIVE (sent alone) deactivates the room: it is excluded from search and can no longer be edited.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: no field sent, an invalid value, a field that cannot be edited, or status sent together with other fields.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'ROOM_HAS_FUTURE_BOOKINGS: a room being deactivated has held or booked nights from today onward; nothing is changed.',
+  })
+  updateRoom(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateRoomDto,
+  ): Promise<UpdatedRoomResponse> {
+    return this.hotelsService.updateRoom(id, roomId, moderator.id, dto);
+  }
+
+  @Patch(':id/rooms/:roomId/availability')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary:
+      "Remove, reprice (HTL-05), block or unblock (HTL-06) a room's availability for a date range",
+  })
+  @ApiOkResponse({
+    description:
+      'Send exactly one of remove: true, priceMinor, or status. remove/priceMinor return { hotelId, roomId, startDate, endDate, removedNights, repricedNights }; status BLOCKED (optional blockedReason) or AVAILABLE (unblock) returns { hotelId, roomId, startDate, endDate, status, updatedNights }. Both end dates are included; dates with no availability are ignored; held and booked nights are never repriced, blocked or unblocked; blocking already BLOCKED nights replaces their reason. Removing or blocking a range that contains a held or booked night returns 409 ROOM_HAS_FUTURE_BOOKINGS and changes nothing.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: invalid dates, startDate in the past, more than 366 nights, not exactly one of remove, priceMinor and status, or a reason when not blocking.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'ROOM_HAS_FUTURE_BOOKINGS: the range to remove or block contains held or booked nights; nothing is changed.',
+  })
+  updateRoomAvailability(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: UpdateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityUpdateResponse | RoomAvailabilityStatusResponse> {
+    return this.hotelsService.updateRoomAvailability(id, roomId, moderator.id, dto);
+  }
+
+  @Post(':id/rooms/:roomId/availability')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary: 'Define a non-overlapping date range when a room is bookable (HTL-04)',
+  })
+  @ApiCreatedResponse({
+    description:
+      "Returns { hotelId, roomId, startDate, endDate, nightCount, priceMinor, currency }. Every night, endDate included, becomes bookable at the room's base price.",
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: invalid dates, endDate before startDate, startDate in the past, or more than 366 nights.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel, inactive or deleted.",
+  })
+  @ApiConflictResponse({
+    description:
+      'AVAILABILITY_OVERLAP: a night in the range is already defined for this room; nothing is changed.',
+  })
+  createRoomAvailability(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+    @Body() dto: CreateRoomAvailabilityDto,
+  ): Promise<RoomAvailabilityRangeResponse> {
+    return this.hotelsService.createRoomAvailability(id, roomId, moderator.id, dto);
   }
 }

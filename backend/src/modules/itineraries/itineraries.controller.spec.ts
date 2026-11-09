@@ -16,6 +16,9 @@ describe('ItinerariesController', () => {
     getById: jest.fn(),
     addDay: jest.fn(),
     updateDay: jest.fn(),
+    removeDay: jest.fn(),
+    reorderDays: jest.fn(),
+    addActivity: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -132,5 +135,31 @@ describe('ItinerariesController', () => {
       }),
     );
     expect(itinerariesService.updateDay).not.toHaveBeenCalled();
+  });
+
+  it('deletes a day for the signed-in user (ITN-07)', async () => {
+    const detail = { id: 'itinerary-id' };
+    itinerariesService.removeDay.mockResolvedValue(detail);
+
+    await expect(controller.removeDay('itinerary-id', 'day-id', user)).resolves.toBe(detail);
+    expect(itinerariesService.removeDay).toHaveBeenCalledWith('user-id', 'itinerary-id', 'day-id');
+  });
+
+  it('reorders days for the signed-in user (ITN-08)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const dto = { dayIds: ['b', 'a'] };
+    itinerariesService.reorderDays.mockResolvedValue(detail);
+
+    await expect(controller.reorderDays('itinerary-id', dto, user)).resolves.toBe(detail);
+    expect(itinerariesService.reorderDays).toHaveBeenCalledWith('user-id', 'itinerary-id', dto);
+  });
+
+  it('adds an activity to a day for the signed-in user (ITN-10)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const dto = { title: 'Giza Pyramids' };
+    itinerariesService.addActivity.mockResolvedValue(detail);
+
+    await expect(controller.addActivity('itinerary-id', 'day-id', dto, user)).resolves.toBe(detail);
+    expect(itinerariesService.addActivity).toHaveBeenCalledWith('user-id', 'itinerary-id', 'day-id', dto);
   });
 });

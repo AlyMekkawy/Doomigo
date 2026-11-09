@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { ReferenceDataModule } from '../reference-data/reference-data.module';
+import { ActivitiesController } from './activities.controller';
 import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
 import { PublicItinerariesController } from './public-itineraries.controller';
@@ -13,16 +14,21 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
 @Module({
   imports: [
     AuthModule,
-    // ITN-21: StorageService.copy for images in cloned itineraries.
-    MediaModule,
     ReferenceDataModule,
+    MediaModule,
     MongooseModule.forFeature([
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),
   ],
   // The public controller is listed first so its /itineraries/public/* routes are
   // registered before the owner-only /itineraries/:id routes.
-  controllers: [PublicItinerariesController, ItinerariesController],
+  controllers: [
+    PublicItinerariesController,
+    ItinerariesController,
+    ActivitiesController,
+  ],
   providers: [ItinerariesService, PublicItinerariesService],
+  // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
+  exports: [ItinerariesService],
 })
 export class ItinerariesModule {}

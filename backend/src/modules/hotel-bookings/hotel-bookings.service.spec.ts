@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
@@ -26,9 +27,10 @@ describe('HotelBookingsService', () => {
   const hotelsService = {
     getDetails: jest.fn(),
     findRoomForDeletion: jest.fn(),
+    listRoomNights: jest.fn(),
     softDeleteRoom: jest.fn(),
   };
-  const usersService = { findSummariesByIds: jest.fn() };
+  const usersService = { findPublicAuthorsByIds: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -109,7 +111,7 @@ describe('HotelBookingsService', () => {
       hotelsService.getDetails.mockResolvedValue({ id: hotelId });
       reviewModel.find.mockReturnValue(chain([]));
       reviewModel.countDocuments.mockReturnValue(chain(0));
-      usersService.findSummariesByIds.mockResolvedValue(new Map());
+      usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
     });
 
     it('asks for rooms only when both dates are present', async () => {
@@ -159,16 +161,171 @@ describe('HotelBookingsService', () => {
         ]),
       );
       reviewModel.countDocuments.mockReturnValue(chain(2));
-      usersService.findSummariesByIds.mockResolvedValue(
-        new Map([[known.toString(), { name: 'Jane', email: 'jane@example.com' }]]),
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([[known.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }]]),
       );
 
       const { reviews } = await service.getHotelDetails(hotelId, query);
 
       expect(reviews.items).toEqual([
         { ...base, id: firstId.toString(), authorName: 'Jane', editedAt: null },
-        { ...base, id: secondId.toString(), authorName: null, editedAt: createdAt },
+        {
+          ...base,
+          id: secondId.toString(),
+          authorName: 'Deleted user',
+          editedAt: createdAt,
+        },
       ]);
+    });
+
+    it('shows a deactivated reviewer as "Deleted user", never their name (ACC-12)', async () => {
+      const deactivated = new Types.ObjectId();
+      reviewModel.find.mockReturnValue(
+        chain([
+          {
+            _id: new Types.ObjectId(),
+            authorUserId: deactivated,
+            rating: 4,
+            text: 'Fine',
+            createdAt: new Date('2026-01-02T00:00:00Z'),
+          },
+        ]),
+      );
+      reviewModel.countDocuments.mockReturnValue(chain(1));
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [deactivated.toString(), { name: 'Gone User', status: AccountStatus.DEACTIVATED }],
+        ]),
+      );
+
+      const { reviews } = await service.getHotelDetails(hotelId, query);
+
+      expect(reviews.items[0].authorName).toBe('Deleted user');
+      expect(JSON.stringify(reviews)).not.toContain('Gone User');
+    });
+  });
+
+  describe('deleteRoom (HTL-06)', () => {
+    const room = { roomId: new Types.ObjectId() };
+    const execResolving = (value: unknown) => ({ exec: jest.fn().mockResolvedValue(value) });
+
+    beforeEach(() => {
+      hotelsService.findRoomForDeletion.mockResolvedValue(room);
+      hotelsService.softDeleteRoom.mockResolvedValue(undefined);
+      model.exists.mockReturnValue(execResolving(null));
+    });
+
+    it('deletes a room with no booking in any status', async () => {
+      await service.deleteRoom('hotel-id', 'room-id', 'user-id');
+
+      expect(hotelsService.findRoomForDeletion).toHaveBeenCalledWith('hotel-id', 'room-id', 'user-id');
+      expect(model.exists).toHaveBeenCalledWith({ 'rooms.roomId': room.roomId });
+      expect(hotelsService.softDeleteRoom).toHaveBeenCalledWith('hotel-id', room);
+    });
+
+    it('refuses a room that has ever been booked and deletes nothing', async () => {
+      model.exists.mockReturnValue(execResolving({ _id: new Types.ObjectId() }));
+
+      await expect(service.deleteRoom('hotel-id', 'room-id', 'user-id')).rejects.toMatchObject({
+        response: { statusCode: 409, code: 'ROOM_HAS_BEEN_RESERVED' },
+      });
+      expect(hotelsService.softDeleteRoom).not.toHaveBeenCalled();
+    });
+
+    it("stops at the moderator check before looking at bookings", async () => {
+      const denied = new Error('forbidden');
+      hotelsService.findRoomForDeletion.mockRejectedValue(denied);
+
+      await expect(service.deleteRoom('hotel-id', 'room-id', 'user-id')).rejects.toBe(denied);
+      expect(model.exists).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('viewAvailability (HTL-08)', () => {
+    const query = { startDate: '2099-01-01', endDate: '2099-01-04' };
+    const confirmed = new Types.ObjectId();
+    const pending = new Types.ObjectId();
+    const night = (localDate: string, status: string, bookingId: Types.ObjectId | null = null, blockedReason: string | null = null) => ({
+      localDate,
+      status,
+      bookingId,
+      blockedReason,
+    });
+
+    it('maps the stored statuses and attaches the reservation reference', async () => {
+      hotelsService.listRoomNights.mockResolvedValue([
+        {
+          roomId: 'room-1',
+          roomNumber: '101',
+          roomType: 'DOUBLE',
+          nights: [
+            night('2099-01-01', 'AVAILABLE'),
+            night('2099-01-02', 'BOOKED', confirmed),
+            night('2099-01-03', 'HELD', pending),
+            night('2099-01-04', 'BLOCKED', null, 'Renovation'),
+          ],
+        },
+        { roomId: 'room-2', roomNumber: '102', roomType: 'SUITE', nights: [] },
+      ]);
+      model.find.mockReturnValue(
+        chain([
+          { _id: confirmed, bookingReference: 'ABC123' },
+          { _id: pending, bookingReference: null },
+        ]),
+      );
+
+      const view = await service.viewAvailability('hotel-id', 'user-id', query);
+
+      expect(hotelsService.listRoomNights).toHaveBeenCalledWith('hotel-id', 'user-id', '2099-01-01', '2099-01-04');
+      expect(model.find).toHaveBeenCalledWith({ _id: { $in: [confirmed, pending] } });
+      expect(view).toEqual({
+        hotelId: 'hotel-id',
+        ...query,
+        rooms: [
+          {
+            roomId: 'room-1',
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            nights: [
+              { localDate: '2099-01-01', status: 'AVAILABLE', reservationReference: null, blockedReason: null },
+              { localDate: '2099-01-02', status: 'BOOKED', reservationReference: 'ABC123', blockedReason: null },
+              { localDate: '2099-01-03', status: 'BOOKED', reservationReference: null, blockedReason: null },
+              { localDate: '2099-01-04', status: 'BLOCKED', reservationReference: null, blockedReason: 'Renovation' },
+            ],
+          },
+          { roomId: 'room-2', roomNumber: '102', roomType: 'SUITE', nights: [] },
+        ],
+      });
+    });
+
+    it('does not query bookings when no night is reserved', async () => {
+      hotelsService.listRoomNights.mockResolvedValue([
+        { roomId: 'room-1', roomNumber: '101', roomType: 'DOUBLE', nights: [night('2099-01-01', 'AVAILABLE')] },
+      ]);
+
+      await service.viewAvailability('hotel-id', 'user-id', query);
+
+      expect(model.find).not.toHaveBeenCalled();
+    });
+
+    it('shows a null reference when the booking cannot be found', async () => {
+      hotelsService.listRoomNights.mockResolvedValue([
+        { roomId: 'room-1', roomNumber: '101', roomType: 'DOUBLE', nights: [night('2099-01-02', 'BOOKED', confirmed)] },
+      ]);
+      model.find.mockReturnValue(chain([]));
+
+      const view = await service.viewAvailability('hotel-id', 'user-id', query);
+
+      expect(view.rooms[0].nights[0]).toEqual(
+        expect.objectContaining({ status: 'BOOKED', reservationReference: null }),
+      );
+    });
+
+    it('passes moderator errors through', async () => {
+      const denied = new Error('forbidden');
+      hotelsService.listRoomNights.mockRejectedValue(denied);
+
+      await expect(service.viewAvailability('hotel-id', 'user-id', query)).rejects.toBe(denied);
     });
   });
 });

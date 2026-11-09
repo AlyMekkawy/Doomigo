@@ -368,7 +368,9 @@ describe('Admin account suspension (e2e)', () => {
       ).toBe(200);
 
       const entries = await auditEntries();
-      expect(entries.map((e) => e.action).sort()).toEqual([
+      expect(
+        entries.map((e) => e.action as string).sort((a, b) => a.localeCompare(b)),
+      ).toEqual([
         'ACCOUNT_REACTIVATED',
         'ACCOUNT_SUSPENDED',
       ]);
