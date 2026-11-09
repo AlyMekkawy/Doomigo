@@ -88,10 +88,10 @@ Refund rule:
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
-| `MAX_ITINERARY_DAYS` | 90 | [VERIFY-11] |
+| `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
-| `MAX_TAGS_PER_POST` | 10 | |
+| `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
@@ -734,14 +734,14 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `ownerUserId` | ObjectId(User) | ✓ | | |
-| `title` | string | ✓ | | max 150 |
+| `title` | string | ✓ | | max 100 (ITN-01) |
 | `description` | string | | | max 5000 |
 | `countryIds` | ObjectId(Country)[] | ✓ | | ≥1 |
 | `startDate` | `YYYY-MM-DD` | ✓ | | a string, **not** a `Date` |
 | `visibility` | enum `PRIVATE \| PUBLIC` | ✓ | `PRIVATE` | |
 | `publishedAt` | Date \| null | | null | set when it first becomes PUBLIC |
 | `displayCurrency` | string | ✓ | `BOOKING_CURRENCY` | |
-| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS`; **array position is the order** |
+| `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
 
@@ -804,7 +804,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `body` | string | ✓ | | max 50 000 |
 | `status` | enum `DRAFT \| PUBLISHED` | ✓ | `DRAFT` | |
 | `publishedAt` | Date \| null | | null | set on the first publish |
-| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST`, each ≤ 30 chars |
+| `tags` | string[] | | `[]` | trimmed, lowercased, de-duplicated, ≤ `MAX_TAGS_PER_POST` (5), each ≤ 30 chars |
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
@@ -822,7 +822,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - `{ title: 'text', body: 'text', tags: 'text' }`
 
 ### 9.2 `comments` — `Comment`
-`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 2000) · `moderation` (✓) · `editedAt` (Date \| null)
+`postId` (ObjectId(BlogPost), ✓; the post must be PUBLISHED and visible) · `authorUserId` (✓) · `body` (✓, max 500) · `moderation` (✓) · `editedAt` (Date \| null)
 Only the author may edit their comment. The author or an admin may delete it.
 Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 
@@ -851,7 +851,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 ### 10.2 Deletion policy
 | Entity | Policy |
 |---|---|
-| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts and comments stay with the author displayed as "Deactivated user" **[VERIFY-13]** |
+| User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts stay stored but are hidden from public reads (post list, post page) while the author is deactivated; their comments and reviews stay visible with the author shown as "Deleted user" and no id (ACC-12) **[VERIFY-13]** |
 | Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
 | Room | soft delete (§6.2) |
 | Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
@@ -883,7 +883,7 @@ Every transaction is wrapped in a helper that retries on `TransientTransactionEr
 | 8   | Password rules                                                                   |
 | 9   | Maximum passengers per booking                                                   |
 | 10  | Whether infants occupy seats                                                     |
-| 11  | Maximum itinerary days                                                           |
+| 11  | Maximum itinerary days — **resolved**: 60 (ITN-05)                               |
 | 12  | Profile fields (ACC-09)                                                          |
 | 13  | Whether a deactivated email can be reused; content display after deactivation    |
 | 14  | Reportable content types and reasons                                             |
