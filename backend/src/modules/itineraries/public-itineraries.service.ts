@@ -1,10 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
+import { StorageService } from '../../common/media/storage.service';
+import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { Visibility } from './itineraries.enums';
+import { toDetail } from './itineraries.service';
+import type { ItineraryDetail } from './itineraries.service';
 import { Itinerary } from './schemas/itinerary.schema';
 
 // ITN-20: one row of the public search. Only what a stranger may see: no owner email,
@@ -19,6 +28,22 @@ export interface PublicItinerarySummary {
   author: { id: string; name: string };
 }
 
+// ITN-21: the read-only public view. toDetail never includes ownerUserId or storageKey.
+export type PublicItineraryDetail = ItineraryDetail & {
+  author: { id: string; name: string };
+};
+
+// ITN-20 / ITN-21 search options; all filters are optional and combined with AND.
+export interface PublicSearchOptions {
+  page: number;
+  limit: number;
+  q?: string;
+  minDays?: number;
+  maxDays?: number;
+  countryId?: string;
+  cityId?: string;
+}
+
 interface StoredPublicSummary {
   _id: Types.ObjectId;
   ownerUserId: Types.ObjectId;
@@ -29,35 +54,72 @@ interface StoredPublicSummary {
   publishedAt: Date | null;
 }
 
+// The stored document shape toDetail reads.
+type StoredDetail = Parameters<typeof toDetail>[0];
+
 // Same fallback as the blog lists, for an author record that no longer exists.
 const UNKNOWN_AUTHOR_NAME = 'Deleted user';
 
-// Public (guest) reads of itineraries. Kept apart from ItinerariesService, whose
-// routes are all owner-only.
+const itineraryNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Itinerary not found',
+  });
+
+const cannotCloneOwn = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'You cannot clone your own itinerary',
+  });
+
+// ITN-21: the keyword is matched literally. Every regex metacharacter is escaped, so
+// input such as "(a+)+$" or ".*" cannot act as a pattern.
+export const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Public (guest) reads of itineraries, and cloning them. Kept apart from
+// ItinerariesService, whose routes are all owner-only.
 @Injectable()
 export class PublicItinerariesService {
   constructor(
     @InjectModel(Itinerary.name)
     private readonly itineraryModel: Model<Itinerary>,
     private readonly usersService: UsersService,
+    private readonly storageService: StorageService,
   ) {}
 
   // ITN-20: PUBLIC itineraries, most recently published first. Read live on every call,
   // so one set back to PRIVATE drops out at once. ACC-12: itineraries of deactivated
   // owners are left out of the page and the total, as in the blog's public list.
+  // ITN-21: optional keyword (title, case-insensitive, literal), day-count range,
+  // country and city filters.
   async search({
     page,
     limit,
-  }: {
-    page: number;
-    limit: number;
-  }): Promise<Paginated<PublicItinerarySummary>> {
+    q,
+    minDays,
+    maxDays,
+    countryId,
+    cityId,
+  }: PublicSearchOptions): Promise<Paginated<PublicItinerarySummary>> {
     const deactivatedIds = await this.usersService.findDeactivatedUserIds();
     // aggregate does not cast, so the filter uses the stored types directly.
-    const filter = {
+    const filter: Record<string, unknown> = {
       visibility: Visibility.PUBLIC,
       ownerUserId: { $nin: deactivatedIds },
     };
+    if (q !== undefined) {
+      filter.title = { $regex: escapeRegex(q), $options: 'i' };
+    }
+    // At least minDays days: the day at index minDays - 1 exists.
+    if (minDays !== undefined)
+      filter[`days.${minDays - 1}`] = { $exists: true };
+    // At most maxDays days: there is no day at index maxDays.
+    if (maxDays !== undefined) filter[`days.${maxDays}`] = { $exists: false };
+    if (countryId !== undefined) filter.countryIds = countryId;
+    if (cityId !== undefined) filter['days.cityId'] = cityId;
 
     const [rows, total] = await Promise.all([
       this.itineraryModel
@@ -106,5 +168,128 @@ export class PublicItinerariesService {
       limit,
       total,
     };
+  }
+
+  // ITN-21: read-only view with author, days, activities and budget entries.
+  async getPublic(id: string): Promise<PublicItineraryDetail> {
+    const { itinerary, author } = await this.findPublicOrThrow(id);
+    return {
+      ...toDetail(itinerary),
+      author: { id: itinerary.ownerUserId.toString(), name: author.name },
+    };
+  }
+
+  // ITN-21: a registered user copies someone else's PUBLIC itinerary. The copy is
+  // PRIVATE, owned by the caller, credits the source in clonedFrom, and shares nothing
+  // with the source: every subdocument gets a new _id and every image file is copied.
+  async clone(callerId: string, id: string): Promise<ItineraryDetail> {
+    const { itinerary, author } = await this.findPublicOrThrow(id);
+    // SCHEMA.md §8: only itineraries owned by someone else.
+    if (itinerary.ownerUserId.toString() === callerId) throw cannotCloneOwn();
+
+    const now = new Date();
+    // Files copied so far, deleted again if the clone cannot be saved.
+    const copiedKeys: string[] = [];
+    try {
+      const days = [];
+      for (const day of itinerary.days ?? []) {
+        const activities = [];
+        for (const activity of day.activities ?? []) {
+          const images = [];
+          for (const image of activity.images ?? []) {
+            const copy = await this.storageService.copy(image.storageKey);
+            copiedKeys.push(copy.storageKey);
+            images.push({
+              _id: new Types.ObjectId(),
+              url: copy.url,
+              storageKey: copy.storageKey,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+              uploadedAt: now,
+            });
+          }
+          activities.push({
+            _id: new Types.ObjectId(),
+            title: activity.title,
+            description: activity.description,
+            attractionId: activity.attractionId ?? null,
+            startTime: activity.startTime ?? null,
+            images,
+          });
+        }
+        days.push({
+          _id: new Types.ObjectId(),
+          cityId: day.cityId,
+          notes: day.notes,
+          activities,
+          budgetEntries: (day.budgetEntries ?? []).map((entry) => ({
+            _id: new Types.ObjectId(),
+            category: entry.category,
+            description: entry.description,
+            amountMinor: entry.amountMinor,
+            currency: entry.currency,
+          })),
+        });
+      }
+
+      // One create, so the schema validators (day limit, transport cities) run on the copy.
+      const created = await this.itineraryModel.create({
+        ownerUserId: new Types.ObjectId(callerId),
+        title: itinerary.title,
+        description: itinerary.description,
+        countryIds: itinerary.countryIds,
+        startDate: itinerary.startDate,
+        visibility: Visibility.PRIVATE,
+        publishedAt: null,
+        displayCurrency: itinerary.displayCurrency,
+        days,
+        transportCosts: (itinerary.transportCosts ?? []).map((cost) => ({
+          _id: new Types.ObjectId(),
+          fromCityId: cost.fromCityId,
+          toCityId: cost.toCityId,
+          mode: cost.mode,
+          description: cost.description,
+          amountMinor: cost.amountMinor,
+          currency: cost.currency,
+        })),
+        // A snapshot, so the credit survives edits to or deletion of the source.
+        clonedFrom: {
+          itineraryId: itinerary._id,
+          authorUserId: itinerary.ownerUserId,
+          authorName: author.name,
+          title: itinerary.title,
+          clonedAt: now,
+        },
+      });
+      return toDetail(created.toObject() as unknown as StoredDetail);
+    } catch (error) {
+      await Promise.allSettled(
+        copiedKeys.map((key) => this.storageService.delete(key)),
+      );
+      throw error;
+    }
+  }
+
+  // PUBLIC and owned by a user who is not deactivated (ACC-12); anything else is 404,
+  // so a private itinerary's existence is not revealed.
+  private async findPublicOrThrow(id: string): Promise<{
+    itinerary: StoredDetail;
+    author: { name: string };
+  }> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, visibility: Visibility.PUBLIC })
+      .lean<StoredDetail>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+
+    const ownerId = itinerary.ownerUserId.toString();
+    const author = (
+      await this.usersService.findPublicAuthorsByIds([ownerId])
+    ).get(ownerId);
+    if (!author || author.status === AccountStatus.DEACTIVATED) {
+      throw itineraryNotFound();
+    }
+    return { itinerary, author };
   }
 }

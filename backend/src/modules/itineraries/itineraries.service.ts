@@ -276,7 +276,7 @@ const toClonedFromView = (source: ClonedFrom): ClonedFromView => ({
   clonedAt: source.clonedAt,
 });
 
-const toDetail = (itinerary: StoredDetail): ItineraryDetail => {
+export const toDetail = (itinerary: StoredDetail): ItineraryDetail => {
   const days = (itinerary.days ?? []).map((day, index) =>
     toDayView(day, index, itinerary.startDate),
   );

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { Injectable } from '@nestjs/common';
@@ -35,6 +36,23 @@ export class StorageService {
     // "wx" fails instead of overwriting if the file somehow already exists.
     await writeFile(join(this.uploadDir, storageKey), buffer, { flag: 'wx' });
     return { url: `${PUBLIC_UPLOAD_PATH}/${storageKey}`, storageKey };
+  }
+
+  // ITN-21: copies a stored file under a new key (same extension), so the copy survives
+  // deletion of the original. Same key check as delete(), so "../" paths are rejected.
+  async copy(storageKey: string): Promise<{ url: string; storageKey: string }> {
+    if (!STORAGE_KEY_REGEX.test(storageKey)) {
+      throw new Error(`Invalid storage key: ${JSON.stringify(storageKey)}`);
+    }
+    const extension = storageKey.slice(storageKey.lastIndexOf('.'));
+    const copyKey = `${randomUUID()}${extension}`;
+    // COPYFILE_EXCL fails instead of overwriting if the target somehow already exists.
+    await copyFile(
+      join(this.uploadDir, storageKey),
+      join(this.uploadDir, copyKey),
+      constants.COPYFILE_EXCL,
+    );
+    return { url: `${PUBLIC_UPLOAD_PATH}/${copyKey}`, storageKey: copyKey };
   }
 
   async delete(storageKey: string): Promise<void> {

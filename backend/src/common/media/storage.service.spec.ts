@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -97,5 +97,84 @@ describe('StorageService (GEN-08)', () => {
     'uploads/123e4567-e89b-42d3-a456-426614174000.png',
   ])('rejects the invalid key %j', async (key) => {
     await expect(storage.delete(key)).rejects.toThrow('Invalid storage key');
+  });
+  describe('copy (ITN-21)', () => {
+    it('copies a file under a new key with the same extension and bytes', async () => {
+      const original = await storage.save(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        ImageMimeType.PNG,
+      );
+
+      const copy = await storage.copy(original.storageKey);
+
+      expect(copy.storageKey).toMatch(new RegExp(`^${UUID}\\.png$`));
+      expect(copy.storageKey).not.toBe(original.storageKey);
+      expect(copy.url).toBe(`/uploads/${copy.storageKey}`);
+      expect(await readFile(join(uploadDir, copy.storageKey))).toEqual(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      );
+      expect(await readFile(join(uploadDir, original.storageKey))).toEqual(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      );
+    });
+
+    it('keeps a .jpg extension', async () => {
+      const original = await storage.save(
+        Buffer.from([0xff, 0xd8, 0xff]),
+        ImageMimeType.JPEG,
+      );
+
+      expect((await storage.copy(original.storageKey)).storageKey).toMatch(
+        new RegExp(`^${UUID}\\.jpg$`),
+      );
+    });
+
+    it('keeps the copy when the original is deleted', async () => {
+      const original = await storage.save(
+        Buffer.from([0xff, 0xd8, 0xff]),
+        ImageMimeType.JPEG,
+      );
+      const copy = await storage.copy(original.storageKey);
+
+      await storage.delete(original.storageKey);
+
+      expect(existsSync(join(uploadDir, original.storageKey))).toBe(false);
+      expect(existsSync(join(uploadDir, copy.storageKey))).toBe(true);
+    });
+
+    it('rejects when the source file does not exist', async () => {
+      await storage.save(Buffer.from([0xff, 0xd8, 0xff]), ImageMimeType.JPEG);
+
+      await expect(
+        storage.copy('123e4567-e89b-42d3-a456-426614174000.png'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('does not read or write outside the upload directory', async () => {
+      await storage.save(Buffer.from([0xff, 0xd8, 0xff]), ImageMimeType.JPEG);
+      const outside = join(rootDir, 'secret.png');
+      await writeFile(outside, 'secret');
+
+      await expect(storage.copy('../secret.png')).rejects.toThrow(
+        'Invalid storage key',
+      );
+      expect(await readdir(rootDir)).toEqual(
+        expect.arrayContaining(['secret.png', 'uploads']),
+      );
+      expect(await readdir(rootDir)).toHaveLength(2);
+      expect(await readdir(uploadDir)).toHaveLength(1);
+    });
+
+    it.each([
+      '',
+      'evil.png',
+      '/etc/passwd',
+      '..\\evil.png',
+      '../123e4567-e89b-42d3-a456-426614174000.png',
+      '123e4567-e89b-42d3-a456-426614174000.png/../x',
+      '123e4567-e89b-42d3-a456-426614174000.gif',
+    ])('rejects the invalid key %j', async (key) => {
+      await expect(storage.copy(key)).rejects.toThrow('Invalid storage key');
+    });
   });
 });
