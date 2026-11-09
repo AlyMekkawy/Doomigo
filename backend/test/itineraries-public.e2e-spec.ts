@@ -462,8 +462,8 @@ describe('Public itineraries ITN-21 (e2e)', () => {
         .delete(`/api/itineraries/${sourceId}`)
         .set('Cookie', author.cookie);
       expect(deleted.status).toBe(204);
-      // What deleting an activity image will do (SCHEMA.md): remove the original file.
-      await rm(join(uploadDir, IMAGE_KEY));
+      // Deleting the itinerary removes its image files (SCHEMA.md); the clone has its own copy.
+      expect(existsSync(join(uploadDir, IMAGE_KEY))).toBe(false);
 
       const copy = await http()
         .get(`/api/itineraries/${res.body.id}`)
