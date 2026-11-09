@@ -16,13 +16,10 @@ describe('ReferenceDataController', () => {
   };
 
   const sampleAirport: AirportReference = {
-    id: 'CAI',
     iataCode: 'CAI',
     name: 'Cairo International Airport',
-    cityId: 'cairo',
-    countryCode: 'EG',
-    city: 'cairo',
-    country: 'EG',
+    city: { id: 'cairo', name: 'Cairo' },
+    country: { code: 'EG', name: 'Egypt' },
     timeZone: 'Africa/Cairo',
   };
 

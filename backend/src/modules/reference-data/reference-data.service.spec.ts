@@ -5,59 +5,94 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ReferenceDataService } from './reference-data.service';
 import { Airport } from './schemas/airport.schema';
 import { City } from './schemas/city.schema';
+import { Country } from './schemas/country.schema';
+
+type Chain = {
+  sort: jest.Mock;
+  select: jest.Mock;
+  lean: jest.Mock;
+  exec: jest.Mock;
+};
+
+const chainOf = (result: unknown): Chain => {
+  const chain = {} as Chain;
+  chain.sort = jest.fn(() => chain);
+  chain.select = jest.fn(() => chain);
+  chain.lean = jest.fn(() => chain);
+  chain.exec = jest.fn().mockResolvedValue(result);
+  return chain;
+};
+
+const CAI = {
+  _id: 'CAI',
+  name: 'Cairo International Airport',
+  cityId: 'cairo',
+  countryCode: 'EG',
+  timeZone: 'Africa/Cairo',
+};
+const DXB = {
+  _id: 'DXB',
+  name: 'Dubai International Airport',
+  cityId: 'dubai',
+  countryCode: 'AE',
+  timeZone: 'Asia/Dubai',
+};
+const CITIES = [
+  { _id: 'cairo', name: 'Cairo' },
+  { _id: 'dubai', name: 'Dubai' },
+];
+const COUNTRIES = [
+  { _id: 'EG', name: 'Egypt' },
+  { _id: 'AE', name: 'United Arab Emirates' },
+];
+const CAI_VIEW = {
+  iataCode: 'CAI',
+  name: 'Cairo International Airport',
+  city: { id: 'cairo', name: 'Cairo' },
+  country: { code: 'EG', name: 'Egypt' },
+  timeZone: 'Africa/Cairo',
+};
+const DXB_VIEW = {
+  iataCode: 'DXB',
+  name: 'Dubai International Airport',
+  city: { id: 'dubai', name: 'Dubai' },
+  country: { code: 'AE', name: 'United Arab Emirates' },
+  timeZone: 'Asia/Dubai',
+};
 
 describe('ReferenceDataService', () => {
   let service: ReferenceDataService;
-  const cityExec = jest.fn();
-  const airportFindExec = jest.fn();
-  const airportFindByIdExec = jest.fn();
+  const cityModel = { findById: jest.fn(), find: jest.fn() };
+  const countryModel = { find: jest.fn() };
+  const airportModel = { find: jest.fn(), findById: jest.fn() };
 
-  const cityModel = { findById: jest.fn() };
-  const airportModel = {
-    find: jest.fn(),
-    findById: jest.fn(),
+  // The airport query, then one city and one country lookup for the names.
+  const arrangeAirports = (airports: unknown[]) => {
+    airportModel.find.mockReturnValue(chainOf(airports));
+    cityModel.find.mockReturnValue(chainOf(CITIES));
+    countryModel.find.mockReturnValue(chainOf(COUNTRIES));
   };
 
-  const sampleAirport = {
-    _id: 'CAI',
-    name: 'Cairo International Airport',
-    cityId: 'cairo',
-    countryCode: 'EG',
-    timeZone: 'Africa/Cairo',
-  };
-
-  const sampleAirport2 = {
-    _id: 'DXB',
-    name: 'Dubai International Airport',
-    cityId: 'dubai',
-    countryCode: 'AE',
-    timeZone: 'Asia/Dubai',
+  const responseOf = async (promise: Promise<unknown>) => {
+    try {
+      await promise;
+    } catch (error) {
+      return (error as BadRequestException).getResponse() as Record<
+        string,
+        unknown
+      >;
+    }
+    throw new Error('expected the call to fail');
   };
 
   beforeEach(async () => {
     jest.resetAllMocks();
 
-    cityModel.findById.mockReturnValue({
-      select: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockReturnThis(),
-      exec: cityExec,
-    });
-
-    airportModel.find.mockReturnValue({
-      sort: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockReturnThis(),
-      exec: airportFindExec,
-    });
-
-    airportModel.findById.mockReturnValue({
-      lean: jest.fn().mockReturnThis(),
-      exec: airportFindByIdExec,
-    });
-
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReferenceDataService,
         { provide: getModelToken(City.name), useValue: cityModel },
+        { provide: getModelToken(Country.name), useValue: countryModel },
         { provide: getModelToken(Airport.name), useValue: airportModel },
       ],
     }).compile();
@@ -67,11 +102,9 @@ describe('ReferenceDataService', () => {
 
   describe('findCityById', () => {
     it('maps a city to its reference fields', async () => {
-      cityExec.mockResolvedValue({
-        _id: 'cairo',
-        countryCode: 'EG',
-        timeZone: 'Africa/Cairo',
-      });
+      cityModel.findById.mockReturnValue(
+        chainOf({ _id: 'cairo', countryCode: 'EG', timeZone: 'Africa/Cairo' }),
+      );
 
       await expect(service.findCityById('cairo')).resolves.toEqual({
         id: 'cairo',
@@ -82,7 +115,9 @@ describe('ReferenceDataService', () => {
     });
 
     it('reports a missing time zone as null', async () => {
-      cityExec.mockResolvedValue({ _id: 'cairo', countryCode: 'EG' });
+      cityModel.findById.mockReturnValue(
+        chainOf({ _id: 'cairo', countryCode: 'EG' }),
+      );
 
       const city = await service.findCityById('cairo');
 
@@ -90,173 +125,207 @@ describe('ReferenceDataService', () => {
     });
 
     it('returns null for an unknown city', async () => {
-      cityExec.mockResolvedValue(null);
+      cityModel.findById.mockReturnValue(chainOf(null));
 
       await expect(service.findCityById('atlantis')).resolves.toBeNull();
     });
   });
 
   describe('findAllAirports (FLT-02)', () => {
-    it('returns the predefined list of airports sorted by name ascending', async () => {
-      airportFindExec.mockResolvedValue([sampleAirport, sampleAirport2]);
+    it('returns every airport by name with its city and country names', async () => {
+      arrangeAirports([CAI, DXB]);
 
       const result = await service.findAllAirports();
 
       expect(airportModel.find).toHaveBeenCalledWith({});
-      expect(result).toEqual([
-        {
-          id: 'CAI',
-          iataCode: 'CAI',
-          name: 'Cairo International Airport',
-          cityId: 'cairo',
-          countryCode: 'EG',
-          city: 'cairo',
-          country: 'EG',
-          timeZone: 'Africa/Cairo',
-        },
-        {
-          id: 'DXB',
-          iataCode: 'DXB',
-          name: 'Dubai International Airport',
-          cityId: 'dubai',
-          countryCode: 'AE',
-          city: 'dubai',
-          country: 'AE',
-          timeZone: 'Asia/Dubai',
-        },
-      ]);
+      const query = airportModel.find.mock.results[0].value as Chain;
+      expect(query.sort).toHaveBeenCalledWith({ name: 1, _id: 1 });
+      expect(cityModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['cairo', 'dubai'] },
+      });
+      expect(countryModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['EG', 'AE'] },
+      });
+      expect(result).toEqual([CAI_VIEW, DXB_VIEW]);
     });
 
-    it('applies query filters for q, countryCode, and cityId', async () => {
-      airportFindExec.mockResolvedValue([sampleAirport]);
+    it('passes the country and city filters through and matches q on code or name', async () => {
+      arrangeAirports([CAI]);
 
-      const result = await service.findAllAirports({
+      await service.findAllAirports({
         q: 'cai',
-        countryCode: 'eg',
-        cityId: 'CAIRO',
+        countryCode: 'EG',
+        cityId: 'cairo',
       });
 
-      expect(airportModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({
-          countryCode: 'EG',
-          cityId: 'cairo',
-          $or: [
-            { _id: expect.any(RegExp) },
-            { name: expect.any(RegExp) },
-          ],
-        }),
-      );
-      expect(result).toHaveLength(1);
-      expect(result[0].iataCode).toBe('CAI');
+      const filter = airportModel.find.mock.calls[0][0] as {
+        countryCode: string;
+        cityId: string;
+        $or: [{ _id: RegExp }, { name: RegExp }];
+      };
+      expect(filter.countryCode).toBe('EG');
+      expect(filter.cityId).toBe('cairo');
+      expect(filter.$or[0]._id.test('CAI')).toBe(true);
+      expect(filter.$or[1].name.test('Cairo International')).toBe(true);
     });
 
-    it('handles query with special regex characters safely in q', async () => {
-      airportFindExec.mockResolvedValue([]);
+    it('treats regex characters in q as plain text', async () => {
+      arrangeAirports([]);
 
       await service.findAllAirports({ q: 'a(b[c' });
 
-      expect(airportModel.find).toHaveBeenCalledWith(
-        expect.objectContaining({
-          $or: [
-            { _id: expect.any(RegExp) },
-            { name: expect.any(RegExp) },
-          ],
-        }),
-      );
+      const filter = airportModel.find.mock.calls[0][0] as {
+        $or: [{ _id: RegExp }];
+      };
+      expect(filter.$or[0]._id.test('xa(b[cx')).toBe(true);
+      expect(filter.$or[0]._id.test('abc')).toBe(false);
+    });
+
+    it('skips the name lookups when nothing matches', async () => {
+      arrangeAirports([]);
+
+      await expect(service.findAllAirports({ q: 'zzz' })).resolves.toEqual([]);
+      expect(cityModel.find).not.toHaveBeenCalled();
+      expect(countryModel.find).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the ids when a city or country row is missing', async () => {
+      airportModel.find.mockReturnValue(chainOf([CAI]));
+      cityModel.find.mockReturnValue(chainOf([]));
+      countryModel.find.mockReturnValue(chainOf([]));
+
+      const [airport] = await service.findAllAirports();
+
+      expect(airport.city).toEqual({ id: 'cairo', name: 'cairo' });
+      expect(airport.country).toEqual({ code: 'EG', name: 'EG' });
     });
   });
 
-  describe('findAirportById / findAirportByIataCode (FLT-02)', () => {
-    it('normalizes IATA code to uppercase and returns the airport', async () => {
-      airportFindByIdExec.mockResolvedValue(sampleAirport);
+  describe('findAirportById (FLT-02)', () => {
+    it('looks the code up case-insensitively', async () => {
+      airportModel.findById.mockReturnValue(chainOf(CAI));
+      cityModel.find.mockReturnValue(chainOf(CITIES));
+      countryModel.find.mockReturnValue(chainOf(COUNTRIES));
 
-      const result = await service.findAirportById('  cai  ');
-
+      await expect(service.findAirportById('  cai ')).resolves.toEqual(
+        CAI_VIEW,
+      );
       expect(airportModel.findById).toHaveBeenCalledWith('CAI');
-      expect(result).toEqual({
-        id: 'CAI',
-        iataCode: 'CAI',
-        name: 'Cairo International Airport',
-        cityId: 'cairo',
-        countryCode: 'EG',
-        city: 'cairo',
-        country: 'EG',
-        timeZone: 'Africa/Cairo',
-      });
     });
 
-    it('delegates findAirportByIataCode to findAirportById', async () => {
-      airportFindByIdExec.mockResolvedValue(sampleAirport);
+    it('returns 404 NOT_FOUND for an unknown code', async () => {
+      airportModel.findById.mockReturnValue(chainOf(null));
 
-      const result = await service.findAirportByIataCode('CAI');
-      expect(result.id).toBe('CAI');
-    });
+      const promise = service.findAirportById('XYZ');
 
-    it('throws 404 NOT_FOUND when airport is not found', async () => {
-      airportFindByIdExec.mockResolvedValue(null);
-
-      await expect(service.findAirportById('XYZ')).rejects.toThrow(
-        NotFoundException,
-      );
-
-      try {
-        await service.findAirportById('XYZ');
-      } catch (err) {
-        expect(err).toBeInstanceOf(NotFoundException);
-        const response = (err as NotFoundException).getResponse() as Record<
-          string,
-          unknown
-        >;
-        expect(response.statusCode).toBe(404);
-        expect(response.code).toBe('NOT_FOUND');
-        expect(response.message).toBe('Airport not found');
-      }
-    });
-
-    it('throws 404 NOT_FOUND when empty code is passed', async () => {
-      await expect(service.findAirportById('   ')).rejects.toThrow(
-        NotFoundException,
+      await expect(promise).rejects.toThrow(NotFoundException);
+      await expect(responseOf(service.findAirportById('XYZ'))).resolves.toEqual(
+        {
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: 'Airport not found',
+        },
       );
     });
+
+    it.each(['', '   ', 'CAIRO', 'C1'])(
+      'returns 404 for the malformed code %p without querying',
+      async (code) => {
+        await expect(service.findAirportById(code)).rejects.toThrow(
+          NotFoundException,
+        );
+        expect(airportModel.findById).not.toHaveBeenCalled();
+      },
+    );
   });
 
-  describe('validateAirportsExist (FLT-02 helper for FLT-03 & FLT-11)', () => {
-    it('returns empty array when input is empty', async () => {
-      await expect(service.validateAirportsExist([])).resolves.toEqual([]);
-      expect(airportModel.find).not.toHaveBeenCalled();
-    });
+  describe('validateAirportsExist (FLT-02 rule for FLT-03 and FLT-11)', () => {
+    it('returns the airports under the request field names', async () => {
+      arrangeAirports([CAI, DXB]);
 
-    it('returns mapped airports when all IATA codes exist', async () => {
-      airportFindExec.mockResolvedValue([sampleAirport, sampleAirport2]);
-
-      const result = await service.validateAirportsExist(['cai', 'DXB']);
+      const result = await service.validateAirportsExist({
+        originAirportId: 'cai',
+        destinationAirportId: 'DXB',
+      });
 
       expect(airportModel.find).toHaveBeenCalledWith({
         _id: { $in: ['CAI', 'DXB'] },
       });
-      expect(result).toHaveLength(2);
-      expect(result.map((a) => a.iataCode)).toEqual(['CAI', 'DXB']);
+      expect(result).toEqual({
+        originAirportId: CAI_VIEW,
+        destinationAirportId: DXB_VIEW,
+      });
     });
 
-    it('throws BadRequestException (INVALID_AIRPORT) when any IATA code is missing', async () => {
-      airportFindExec.mockResolvedValue([sampleAirport]);
+    it('looks a repeated code up once', async () => {
+      arrangeAirports([CAI]);
 
+      await service.validateAirportsExist({ a: 'CAI', b: 'cai' });
+
+      expect(airportModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['CAI'] },
+      });
+    });
+
+    it('rejects unknown or malformed codes with 400 VALIDATION_FAILED on their own fields', async () => {
+      arrangeAirports([CAI]);
+
+      const response = await responseOf(
+        service.validateAirportsExist({
+          originAirportId: 'CAI',
+          destinationAirportId: 'ZZZ',
+          stopoverAirportId: 'not-a-code',
+        }),
+      );
+
+      expect(response).toEqual({
+        statusCode: 400,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          destinationAirportId: [
+            'Airport is not in the predefined airport list',
+          ],
+          stopoverAirportId: ['Airport is not in the predefined airport list'],
+        },
+      });
+      expect(airportModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['CAI', 'ZZZ'] },
+      });
+    });
+
+    it('does not query when no code is well-formed', async () => {
       await expect(
-        service.validateAirportsExist(['CAI', 'UNKNOWN']),
+        service.validateAirportsExist({ originAirportId: '' }),
       ).rejects.toThrow(BadRequestException);
+      expect(airportModel.find).not.toHaveBeenCalled();
+    });
+  });
 
-      try {
-        await service.validateAirportsExist(['CAI', 'UNKNOWN']);
-      } catch (err) {
-        expect(err).toBeInstanceOf(BadRequestException);
-        const response = (err as BadRequestException).getResponse() as Record<
-          string,
-          unknown
-        >;
-        expect(response.statusCode).toBe(400);
-        expect(response.code).toBe('INVALID_AIRPORT');
-        expect(response.message).toContain('UNKNOWN');
-      }
+  describe('findExistingCountryIds (ITN-01)', () => {
+    it('looks up each code once and returns the ones that exist', async () => {
+      countryModel.find.mockReturnValue(
+        chainOf([{ _id: 'EG' }, { _id: 'AE' }]),
+      );
+
+      const found = await service.findExistingCountryIds([
+        'EG',
+        'EG',
+        'AE',
+        'ZZ',
+      ]);
+
+      expect(countryModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['EG', 'AE', 'ZZ'] },
+      });
+      expect(found).toEqual(new Set(['EG', 'AE']));
+    });
+
+    it('skips the query for an empty list', async () => {
+      await expect(service.findExistingCountryIds([])).resolves.toEqual(
+        new Set(),
+      );
+      expect(countryModel.find).not.toHaveBeenCalled();
     });
   });
 });

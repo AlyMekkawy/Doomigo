@@ -35,11 +35,27 @@ describe('ListAirportsQueryDto (FLT-02)', () => {
     expect(dto.cityId).toBe('cairo');
   });
 
-  it('rejects values that exceed max length', async () => {
+  it.each(['EGY', 'E', 'E1', ''])(
+    'rejects the country code %p (2 letters required)',
+    async (countryCode) => {
+      const { fields } = await parse({ countryCode });
+
+      expect(fields).toEqual(['countryCode']);
+    },
+  );
+
+  it('rejects a q or cityId over 100 characters', async () => {
     const { fields } = await parse({
-      countryCode: 'TOOLONGAIRPORTCODE',
+      q: 'a'.repeat(101),
+      cityId: 'b'.repeat(101),
     });
 
-    expect(fields).toContain('countryCode');
+    expect(fields.sort()).toEqual(['cityId', 'q']);
+  });
+
+  it('rejects an unknown query parameter', async () => {
+    const { fields } = await parse({ sort: 'name' });
+
+    expect(fields).toEqual(['sort']);
   });
 });

@@ -1,7 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
+// FLT-02 filters; values are normalised here, so the service uses them as they are.
 export class ListAirportsQueryDto {
   @ApiPropertyOptional({
     description:
@@ -17,7 +18,8 @@ export class ListAirportsQueryDto {
   q?: string;
 
   @ApiPropertyOptional({
-    description: 'Filter airports by exact 2-letter country code (e.g. EG, US, GB)',
+    description:
+      'Filter airports by exact 2-letter country code (e.g. EG, US, GB)',
     example: 'EG',
   })
   @IsOptional()
@@ -25,11 +27,14 @@ export class ListAirportsQueryDto {
     typeof value === 'string' ? value.trim().toUpperCase() : value,
   )
   @IsString()
-  @MaxLength(10)
+  @Matches(/^[A-Z]{2}$/, {
+    message: 'countryCode must be a 2-letter country code',
+  })
   countryCode?: string;
 
   @ApiPropertyOptional({
-    description: 'Filter airports by referenced city ID (e.g. cairo, london, new_york)',
+    description:
+      'Filter airports by referenced city ID (e.g. cairo, london, new_york)',
     example: 'cairo',
   })
   @IsOptional()

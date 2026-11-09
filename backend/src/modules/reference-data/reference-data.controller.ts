@@ -1,5 +1,6 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -27,8 +28,12 @@ export class ReferenceDataController {
   })
   @ApiOkResponse({
     description:
-      'Array of predefined airports matching the filter, or all airports if no filter is provided.',
+      'Array of airports sorted by name: [{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]. Not paginated: the predefined list is shorter than one page (GEN-05).',
     type: [AirportResponseDto],
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: countryCode not 2 letters, q or cityId over 100 characters, or an unknown parameter.',
   })
   findAll(@Query() query: ListAirportsQueryDto): Promise<AirportReference[]> {
     return this.referenceDataService.findAllAirports(query);
@@ -46,7 +51,8 @@ export class ReferenceDataController {
     example: 'CAI',
   })
   @ApiOkResponse({
-    description: 'Predefined airport reference matching the specified IATA code.',
+    description:
+      'Predefined airport reference matching the specified IATA code.',
     type: AirportResponseDto,
   })
   @ApiNotFoundResponse({
