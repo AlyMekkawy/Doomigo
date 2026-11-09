@@ -348,6 +348,14 @@ Indexes: `{ cityId: 1, name: 1 }`
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
+**API (FLT-01)**
+- `POST /api/airlines` (admin): JSON or multipart `{ name, code, description?, logo? }`; the code is stored uppercase.
+- `GET /api/airlines/:id` (public): unknown, malformed or inactive → 404 `NOT_FOUND`.
+- `PATCH /api/airlines/:id` (the airline moderator assigned to this airline; others 403): any of `name`, `code`, `description`, `logo`; nothing sent → 400. A new logo replaces the old one, whose file is deleted only after the update succeeds.
+- Response: `{ id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }` (no `storageKey`; policies are returned by their own endpoints).
+- The logo follows GEN-08 (JPG/PNG by content, 5 MB); errors name the `logo` field.
+- A code used by another airline → 409 `AIRLINE_CODE_TAKEN` (error code added for FLT-01; also returned when two requests race for one code).
+
 ### 4.2 `flights` — `Flight` (cabin inventory embedded)
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
