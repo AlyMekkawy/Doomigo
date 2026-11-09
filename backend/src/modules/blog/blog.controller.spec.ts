@@ -45,6 +45,18 @@ describe('BlogController', () => {
       expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
     });
 
+    it('accepts an edit that only links or unlinks an itinerary (BLG-13)', async () => {
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      for (const dto of [
+        { itineraryId: '6650f1c2a1b2c3d4e5f60718' },
+        { itineraryId: null },
+      ] as UpdatePostDto[]) {
+        await controller.update('p1', dto, user);
+        expect(blogService.update).toHaveBeenLastCalledWith('u1', 'p1', dto);
+      }
+    });
+
     it('rejects an edit with no fields', () => {
       let error: unknown;
       try {
@@ -57,7 +69,9 @@ describe('BlogController', () => {
       expect((error as BadRequestException).getResponse()).toMatchObject({
         code: 'VALIDATION_FAILED',
         details: {
-          body: ['Provide at least one of title, body, tags or status'],
+          body: [
+            'Provide at least one of title, body, tags, status or itineraryId',
+          ],
         },
       });
       expect(blogService.update).not.toHaveBeenCalled();

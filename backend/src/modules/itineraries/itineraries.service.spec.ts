@@ -36,6 +36,7 @@ describe('ItinerariesService', () => {
     aggregate: jest.fn(),
     countDocuments: jest.fn(),
     findOne: jest.fn(),
+    findById: jest.fn(),
     exists: jest.fn(),
   };
   const referenceDataService = {
@@ -270,8 +271,40 @@ describe('ItinerariesService', () => {
     });
   });
 
+  describe('findLinkSummary (BLG-13)', () => {
+    it('returns id, owner, title and visibility, whatever the visibility', async () => {
+      const chain = queryChain(
+        stored({ ownerUserId: new Types.ObjectId(OWNER_ID) }),
+      );
+      model.findById.mockReturnValue(chain);
+
+      await expect(service.findLinkSummary(ITINERARY_ID)).resolves.toEqual({
+        id: ITINERARY_ID,
+        ownerUserId: OWNER_ID,
+        title: 'Cairo trip',
+        visibility: Visibility.PRIVATE,
+      });
+      expect(model.findById).toHaveBeenCalledWith(ITINERARY_ID);
+      expect(chain.select).toHaveBeenCalledWith({
+        ownerUserId: 1,
+        title: 1,
+        visibility: 1,
+      });
+    });
+
+    it('returns null for an unknown itinerary', async () => {
+      model.findById.mockReturnValue(queryChain(null));
+      await expect(service.findLinkSummary(ITINERARY_ID)).resolves.toBeNull();
+    });
+
+    it('returns null for a malformed id without querying', async () => {
+      await expect(service.findLinkSummary('bad')).resolves.toBeNull();
+      expect(model.findById).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getById (ITN-03)', () => {
-    const findOneReturns = (doc: unknown) =>
+    const findOneReturns =(doc: unknown) =>
       model.findOne.mockReturnValue({
         lean: jest.fn().mockReturnThis(),
         exec: jest.fn().mockResolvedValue(doc),

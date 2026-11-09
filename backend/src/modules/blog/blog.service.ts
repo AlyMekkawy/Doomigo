@@ -21,6 +21,11 @@ import type {
 import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
+import { Visibility } from '../itineraries/itineraries.enums';
+import {
+  ItinerariesService,
+  itineraryNotFound,
+} from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
@@ -70,6 +75,9 @@ export interface PostDetail {
   images: { url: string }[];
   likeCount: number;
   commentCount: number;
+  // BLG-13: the linked itinerary, only while it is PUBLIC (ITN-20) and its owner is not
+  // deactivated (ACC-12); otherwise null.
+  itinerary: { id: string; title: string } | null;
   // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
   comments: Paginated<PostCommentItem>;
 }
@@ -87,6 +95,8 @@ export interface BlogPostView {
   commentCount: number;
   // GEN-10: hidden by moderation; the post then shows only to its author (and admins).
   isHidden: boolean;
+  // BLG-13: the id the author linked, whatever its current visibility.
+  itineraryId: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -142,6 +152,7 @@ interface StoredPost {
 
 interface StoredPostDetail extends StoredPost {
   body: string;
+  itineraryId?: Types.ObjectId | null;
 }
 
 interface StoredComment {
@@ -198,6 +209,7 @@ export class BlogService {
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
     @InjectConnection() private readonly connection: Connection,
+    private readonly itinerariesService: ItinerariesService,
   ) {}
 
   // BLG-01: the author always comes from the authenticated user.
@@ -381,6 +393,7 @@ export class BlogService {
         'images.url': 1,
         likeCount: 1,
         commentCount: 1,
+        itineraryId: 1,
       })
       .lean<StoredPostDetail>()
       .exec();
@@ -398,7 +411,7 @@ export class BlogService {
     const page = query.page ?? 1;
     const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
     const commentFilter = { postId: post._id, 'moderation.isHidden': false };
-    const [comments, commentTotal] = await Promise.all([
+    const [comments, commentTotal, linked] = await Promise.all([
       this.commentModel
         .find(commentFilter)
         .sort({ createdAt: 1, _id: 1 })
@@ -408,11 +421,26 @@ export class BlogService {
         .lean<StoredComment[]>()
         .exec(),
       this.commentModel.countDocuments(commentFilter).exec(),
+      post.itineraryId
+        ? this.itinerariesService.findLinkSummary(post.itineraryId.toString())
+        : Promise.resolve(null),
     ]);
 
-    const commenters = await this.usersService.findPublicAuthorsByIds(
-      comments.map((comment) => comment.authorUserId.toString()),
-    );
+    // One user lookup covers the commenters and the linked itinerary's owner.
+    const commenters = await this.usersService.findPublicAuthorsByIds([
+      ...comments.map((comment) => comment.authorUserId.toString()),
+      ...(linked ? [linked.ownerUserId] : []),
+    ]);
+    // BLG-13: checked on every read, so making the itinerary Private (ITN-20) or deactivating
+    // its owner (ACC-12) removes it from the post page at once. A deleted itinerary shows null.
+    const linkedOwner = linked ? commenters.get(linked.ownerUserId) : undefined;
+    const itinerary =
+      linked &&
+      linked.visibility === Visibility.PUBLIC &&
+      linkedOwner &&
+      linkedOwner.status !== AccountStatus.DEACTIVATED
+        ? { id: linked.id, title: linked.title }
+        : null;
     const commentAuthor = (userId: string): PostCommentItem['author'] => {
       const user = commenters.get(userId);
       return user && user.status !== AccountStatus.DEACTIVATED
@@ -431,6 +459,7 @@ export class BlogService {
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      itinerary,
       comments: {
         items: comments.map((comment): PostCommentItem => ({
           id: comment._id.toString(),
@@ -521,11 +550,19 @@ export class BlogService {
     const existing = await this.findOwned(authorId, id);
 
     const fields: Partial<
-      Pick<BlogPost, 'title' | 'body' | 'tags' | 'status' | 'publishedAt'>
+      Pick<
+        BlogPost,
+        'title' | 'body' | 'tags' | 'status' | 'publishedAt' | 'itineraryId'
+      >
     > = {};
     if (dto.title !== undefined) fields.title = dto.title;
     if (dto.body !== undefined) fields.body = dto.body;
     if (dto.tags !== undefined) fields.tags = dto.tags;
+    if (dto.itineraryId === null) fields.itineraryId = null;
+    if (typeof dto.itineraryId === 'string') {
+      await this.assertLinkable(authorId, dto.itineraryId);
+      fields.itineraryId = new Types.ObjectId(dto.itineraryId);
+    }
     if (dto.status !== undefined) {
       fields.status = dto.status;
       fields.publishedAt = resolvePublishedAt(
@@ -581,6 +618,27 @@ export class BlogService {
     );
   }
 
+  // BLG-13 (bonus): an author can link one of their own itineraries (private ones included),
+  // or a PUBLIC one whose owner is not deactivated (ITN-20, ACC-12). Anything else, including
+  // someone else's private itinerary, is the same 404 as a missing one, so its existence is
+  // not revealed (ACC-11). What readers see is re-checked on every read (getPublished).
+  private async assertLinkable(
+    authorId: string,
+    itineraryId: string,
+  ): Promise<void> {
+    const linked = await this.itinerariesService.findLinkSummary(itineraryId);
+    if (!linked) throw itineraryNotFound();
+    if (linked.ownerUserId === authorId) return;
+    if (linked.visibility !== Visibility.PUBLIC) throw itineraryNotFound();
+
+    const owner = (
+      await this.usersService.findPublicAuthorsByIds([linked.ownerUserId])
+    ).get(linked.ownerUserId);
+    if (!owner || owner.status === AccountStatus.DEACTIVATED) {
+      throw itineraryNotFound();
+    }
+  }
+
   // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.
   private async findOwned(authorId: string, id: string): Promise<OwnedPost> {
     if (!isValidObjectId(id)) throw postNotFound();
@@ -607,6 +665,7 @@ export class BlogService {
       likeCount: post.likeCount,
       commentCount: post.commentCount,
       isHidden: post.moderation?.isHidden ?? false,
+      itineraryId: post.itineraryId?.toString() ?? null,
       createdAt: (post as unknown as { createdAt?: Date }).createdAt,
       updatedAt: (post as unknown as { updatedAt?: Date }).updatedAt,
     };

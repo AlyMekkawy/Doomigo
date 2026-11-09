@@ -54,7 +54,16 @@ const RESPONSE_FIELDS = {
   updatedAt: 1,
 } as const;
 
-const itineraryNotFound = () =>
+// BLG-13: the minimum the blog module needs about a linked itinerary.
+export interface ItineraryLinkSummary {
+  id: string;
+  ownerUserId: string;
+  title: string;
+  visibility: Visibility;
+}
+
+// Exported so the blog reports an itinerary it cannot link in the same way (BLG-13).
+export const itineraryNotFound = () =>
   new NotFoundException({
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
@@ -406,6 +415,32 @@ export class ItinerariesService {
       .exec();
     if (!itinerary) throw itineraryNotFound();
     return toDetail(itinerary);
+  }
+
+  // BLG-13: what the blog needs to decide whether an itinerary can be linked from a post
+  // and shown on its public page. Null for a malformed or unknown id. The caller applies the
+  // visibility rules (ACC-11, ITN-20) and the owner-status rule (ACC-12).
+  // TODO(GEN-10): once itineraries can be hidden by moderation, return that flag too so a
+  // hidden itinerary is not shown on public post pages.
+  async findLinkSummary(id: string): Promise<ItineraryLinkSummary | null> {
+    if (!isValidObjectId(id)) return null;
+    const itinerary = await this.itineraryModel
+      .findById(id)
+      .select({ ownerUserId: 1, title: 1, visibility: 1 })
+      .lean<{
+        _id: Types.ObjectId;
+        ownerUserId: Types.ObjectId;
+        title: string;
+        visibility: Visibility;
+      }>()
+      .exec();
+    if (!itinerary) return null;
+    return {
+      id: itinerary._id.toString(),
+      ownerUserId: itinerary.ownerUserId.toString(),
+      title: itinerary.title,
+      visibility: itinerary.visibility,
+    };
   }
 
   // ITN-01: a hard delete (SCHEMA.md §10.2). Clones are separate documents with their

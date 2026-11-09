@@ -280,3 +280,23 @@ Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matc
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
 
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BLG-13
+
+Prompt: The system shall allow an author to attach an itinerary to a post. PATCH /api/posts/:id/itinerary. Public itineraries can be attached by anyone; private ones only by their owner; null detaches.
+
+How the output was used: Generated BlogController.attachItinerary, AttachItineraryDto, BlogService.attachItinerary, ItinerariesService.isAttachableBy, the BlogPost.itineraryId field and the unit and black-box e2e tests; reviewed before submission.
+================================================
+
+Date: 2026-11-09
+Student: Aly Moataz
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-13 (bonus), BLG-04, ACC-11, ACC-12, ITN-20
+
+Prompt: Review PR #156 against .agents (requirements.md takes priority), then merge develop into it and fix the findings: link itineraries through the BLG-04 PATCH /api/posts/:id instead of a separate endpoint, hide itineraries of deactivated owners (ACC-12), reuse findOwned, and keep requirements.md unchanged.
+
+How the output was used: Generated the itineraryId field on UpdatePostDto, BlogService.assertLinkable and the getPublished itinerary lookup, ItinerariesService.findLinkSummary and its export, the SCHEMA.md §9.1 rules, and the rewritten unit and e2e tests; reviewed before keeping.
+================================================

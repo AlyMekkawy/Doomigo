@@ -16,5 +16,7 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
   ],
   controllers: [ItinerariesController],
   providers: [ItinerariesService],
+  // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
+  exports: [ItinerariesService],
 })
 export class ItinerariesModule {}

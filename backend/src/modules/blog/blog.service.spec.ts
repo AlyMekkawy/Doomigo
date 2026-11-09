@@ -4,6 +4,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { StorageService } from '../../common/media/storage.service';
+import { Visibility } from '../itineraries/itineraries.enums';
+import { ItinerariesService } from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
@@ -93,8 +95,9 @@ describe('BlogService', () => {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
   };
+  const itinerariesService = { findLinkSummary: jest.fn() };
 
-  const arrange = (posts: unknown[], total: number) => {
+  const arrange =(posts: unknown[], total: number) => {
     for (const key of ['sort', 'skip', 'limit', 'select', 'lean'] as const) {
       chain[key].mockReturnValue(chain);
     }
@@ -109,6 +112,7 @@ describe('BlogService', () => {
     jest.resetAllMocks();
     usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
     usersService.findDeactivatedUserIds.mockResolvedValue([]);
+    itinerariesService.findLinkSummary.mockResolvedValue(null);
     model.create.mockImplementation((input: Record<string, unknown>) =>
       Promise.resolve(fakeDoc(input)),
     );
@@ -123,6 +127,7 @@ describe('BlogService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
         { provide: getConnectionToken(), useValue: connection },
+        { provide: ItinerariesService, useValue: itinerariesService },
       ],
     }).compile();
     service = module.get(BlogService);
@@ -469,6 +474,98 @@ describe('BlogService', () => {
       ]);
     });
 
+    describe('linked itinerary (BLG-13)', () => {
+      const itineraryId = new Types.ObjectId();
+      const itineraryOwner = new Types.ObjectId();
+      const linkedPost = () => ({ ...post(), itineraryId });
+      const arrangeLinked = (
+        visibility: Visibility | null,
+        ownerStatus: AccountStatus | null = AccountStatus.ACTIVE,
+      ) => {
+        const found = linkedPost();
+        arrangePage(found);
+        itinerariesService.findLinkSummary.mockResolvedValue(
+          visibility && {
+            id: itineraryId.toString(),
+            ownerUserId: itineraryOwner.toString(),
+            title: 'Nile trip',
+            visibility,
+          },
+        );
+        const users = new Map([
+          [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
+        ]);
+        if (ownerStatus) {
+          users.set(itineraryOwner.toString(), {
+            name: 'Owner',
+            status: ownerStatus,
+          });
+        }
+        usersService.findPublicAuthorsByIds.mockResolvedValue(users);
+        return found;
+      };
+      const open = (found: { _id: Types.ObjectId }) =>
+        service.getPublished(found._id.toString(), { page: 1, limit: 10 });
+
+      it('is null without a lookup when no itinerary is linked', async () => {
+        const found = post();
+        arrangePage(found);
+
+        const result = await open(found);
+
+        expect(result.itinerary).toBeNull();
+        expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+      });
+
+      it('shows { id, title } for a PUBLIC itinerary of an active owner, in the same user lookup as commenters', async () => {
+        const found = arrangeLinked(Visibility.PUBLIC);
+
+        const result = await open(found);
+
+        expect(itinerariesService.findLinkSummary).toHaveBeenCalledWith(
+          itineraryId.toString(),
+        );
+        expect(result.itinerary).toEqual({
+          id: itineraryId.toString(),
+          title: 'Nile trip',
+        });
+        // 1st call: the post author; 2nd call: commenters plus the itinerary owner.
+        expect(usersService.findPublicAuthorsByIds).toHaveBeenCalledTimes(2);
+        expect(usersService.findPublicAuthorsByIds).toHaveBeenLastCalledWith([
+          itineraryOwner.toString(),
+        ]);
+      });
+
+      it('is null once the itinerary is PRIVATE (ITN-20)', async () => {
+        const result = await open(arrangeLinked(Visibility.PRIVATE));
+        expect(result.itinerary).toBeNull();
+      });
+
+      it('is null when the itinerary owner is deactivated (ACC-12)', async () => {
+        const result = await open(
+          arrangeLinked(Visibility.PUBLIC, AccountStatus.DEACTIVATED),
+        );
+        expect(result.itinerary).toBeNull();
+      });
+
+      it('stays visible when the itinerary owner is only suspended (ACC-16)', async () => {
+        const result = await open(
+          arrangeLinked(Visibility.PUBLIC, AccountStatus.SUSPENDED),
+        );
+        expect(result.itinerary).toEqual({
+          id: itineraryId.toString(),
+          title: 'Nile trip',
+        });
+      });
+
+      it('is null when the owner account is missing or the itinerary was deleted', async () => {
+        expect(
+          (await open(arrangeLinked(Visibility.PUBLIC, null))).itinerary,
+        ).toBeNull();
+        expect((await open(arrangeLinked(null))).itinerary).toBeNull();
+      });
+    });
+
     it('throws NOT_FOUND for a malformed id without querying', async () => {
       await expect(
         service.getPublished('nope', { page: 1, limit: 10 }),
@@ -800,6 +897,121 @@ describe('BlogService', () => {
         await expect(
           service.update(ownerId, postId.toHexString(), { title: 'X' }),
         ).rejects.toBeInstanceOf(NotFoundException);
+      });
+
+      describe('linking an itinerary (BLG-13)', () => {
+        const itineraryId = new Types.ObjectId().toHexString();
+        const someoneElse = new Types.ObjectId().toHexString();
+        const summary = (ownerUserId: string, visibility: Visibility) => ({
+          id: itineraryId,
+          ownerUserId,
+          title: 'Nile trip',
+          visibility,
+        });
+        const withOwnerStatus = (status: AccountStatus) =>
+          usersService.findPublicAuthorsByIds.mockResolvedValue(
+            new Map([[someoneElse, { name: 'Sam', status }]]),
+          );
+        const link = () =>
+          service.update(ownerId, postId.toHexString(), { itineraryId });
+        const expectNotLinkable = async () => {
+          const error = await link().catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(NotFoundException);
+          expect((error as NotFoundException).getResponse()).toMatchObject({
+            code: 'NOT_FOUND',
+            message: 'Itinerary not found',
+          });
+          expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+        };
+
+        it("links one of the author's own itineraries, even a private one", async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(ownerId, Visibility.PRIVATE),
+          );
+
+          const view = await link();
+
+          expect(itinerariesService.findLinkSummary).toHaveBeenCalledWith(
+            itineraryId,
+          );
+          expect(setOf()).toEqual({
+            itineraryId: new Types.ObjectId(itineraryId),
+          });
+          expect(view.itineraryId).toBe(itineraryId);
+          // Own itinerary: no owner-status lookup needed.
+          expect(usersService.findPublicAuthorsByIds).not.toHaveBeenCalled();
+        });
+
+        it("links someone else's PUBLIC itinerary when its owner is active", async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PUBLIC),
+          );
+          withOwnerStatus(AccountStatus.ACTIVE);
+
+          const view = await link();
+
+          expect(usersService.findPublicAuthorsByIds).toHaveBeenCalledWith([
+            someoneElse,
+          ]);
+          expect(view.itineraryId).toBe(itineraryId);
+        });
+
+        it("returns the same 404 as a missing one for someone else's PRIVATE itinerary (ACC-11)", async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PRIVATE),
+          );
+          await expectNotLinkable();
+        });
+
+        it('returns 404 for an unknown itinerary', async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(null);
+          await expectNotLinkable();
+        });
+
+        it('returns 404 for a PUBLIC itinerary whose owner is deactivated (ACC-12)', async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PUBLIC),
+          );
+          withOwnerStatus(AccountStatus.DEACTIVATED);
+          await expectNotLinkable();
+        });
+
+        it('unlinks with null without looking the itinerary up', async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+
+          const view = await service.update(ownerId, postId.toHexString(), {
+            itineraryId: null,
+          });
+
+          expect(setOf()).toEqual({ itineraryId: null });
+          expect(view.itineraryId).toBeNull();
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
+
+        it('leaves the link alone when itineraryId is not sent', async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+
+          await service.update(ownerId, postId.toHexString(), { title: 'X' });
+
+          expect(setOf()).not.toHaveProperty('itineraryId');
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
+
+        it('checks post ownership first: a non-author gets 403 and nothing is looked up', async () => {
+          arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+          await expect(link()).rejects.toBeInstanceOf(ForbiddenException);
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
       });
     });
 

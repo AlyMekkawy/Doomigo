@@ -822,11 +822,13 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 | `images` | Image[] | | `[]` | |
 | `likeCount` | int | ✓ | 0 | `$inc` in the same transaction as the Like insert/delete |
 | `commentCount` | int | ✓ | 0 | same, for comments |
+| `itineraryId` | ObjectId(Itinerary) \| null | | null | bonus BLG-13; see below |
 | `moderation` | Moderation | ✓ | | |
 
 - Public visibility: `status = PUBLISHED` and not hidden. Drafts are visible only to their author.
 - Deleting a post (by the author or an admin) deletes its comments and likes and resolves its open reports. An admin delete also writes AuditLog `CONTENT_DELETED` with an excerpt in the metadata.
-- Attaching an itinerary (BLG-13) is a bonus and is **not implemented**.
+- Linking an itinerary (BLG-13) is a bonus, outside `requirements.md`. The author sets `itineraryId` through `PATCH /api/posts/:id` (BLG-04 ownership: non-author 403); `null` unlinks it. Linkable: one of the author's own itineraries (private included), or a PUBLIC one whose owner is not DEACTIVATED. Anything else is 404 `NOT_FOUND`, the same as a missing itinerary (ACC-11).
+- The public post page returns `itinerary: { id, title }` only while the itinerary is PUBLIC and its owner is not DEACTIVATED (ITN-20, ACC-12), checked on every read; otherwise `null`. The stored link is kept, so it reappears if the itinerary becomes public again. A deleted itinerary also shows `null`.
 
 **Indexes**
 - `{ slug: 1 }` unique
