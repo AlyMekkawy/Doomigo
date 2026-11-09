@@ -576,6 +576,45 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(cleared.body.days[1].notes).toBeNull();
     });
 
+    it('drops transport costs to a city the edit leaves without days (SCHEMA.md §8.1)', async () => {
+      await editDay({ cityId: 'dubai' });
+      const toDubai = new Types.ObjectId();
+      const toAlexandria = new Types.ObjectId();
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(id) },
+        {
+          $set: {
+            transportCosts: [
+              { _id: toDubai, fromCityId: 'cairo', toCityId: 'dubai', mode: 'FLIGHT', amountMinor: 18000, currency: 'USD' },
+              { _id: toAlexandria, fromCityId: 'cairo', toCityId: 'alexandria', mode: 'TRAIN', amountMinor: 900, currency: 'EGP' },
+            ],
+          },
+        },
+      );
+
+      // A notes-only edit leaves the costs alone.
+      const notes = await editDay({ notes: 'Marina' });
+      expect(notes.body.transportCosts).toHaveLength(2);
+
+      // The only Dubai day moves to Alexandria: the Dubai cost goes, the Alexandria one is kept.
+      const res = await editDay({ cityId: 'alexandria' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.days[1]).toMatchObject({ cityId: 'alexandria', notes: 'Marina' });
+      expect(res.body.transportCosts.map((cost: { id: string }) => cost.id)).toEqual([
+        toAlexandria.toString(),
+      ]);
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.transportCosts).toHaveLength(1);
+    });
+
+    it('does not read user text as an expression', async () => {
+      const res = await editDay({ notes: '$days' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.days[1].notes).toBe('$days');
+    });
+
     it('validates the city like adding a day does', async () => {
       expectFieldError(await editDay({ cityId: 'atlantis' }), 'cityId');
       expectFieldError(await editDay({ cityId: '' }), 'cityId');
@@ -830,6 +869,11 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expectFieldError(await reorder({ dayIds: [dubai, 'not-an-id', alexandria] }), 'dayIds');
     });
 
+    it('rejects a list longer than the 60-day limit', async () => {
+      const tooMany = Array.from({ length: 61 }, () => new Types.ObjectId().toString());
+      expectFieldError(await reorder({ dayIds: tooMany }), 'dayIds');
+    });
+
     it("returns 404 for someone else's itinerary and changes nothing", async () => {
       const other = await signIn('other@example.com');
 
@@ -1080,6 +1124,31 @@ describe('Itineraries ITN-01 (e2e)', () => {
         expect((await stored())!.days[0].activities).toEqual([]);
       });
 
+      it('bounds the text and the cost, and only takes supported currencies', async () => {
+        expectFieldError(await addActivity({ title: 'x'.repeat(101) }), 'title');
+        expectFieldError(
+          await addActivity({ title: 'x', description: 'x'.repeat(2001) }),
+          'description',
+        );
+        expectFieldError(
+          await addActivity({ title: 'x', cost: { amountMinor: 1_000_000_000_001, currency: 'EGP' } }),
+          'cost.amountMinor',
+        );
+        // A well-formed code that no country uses and that is not the booking currency.
+        expectFieldError(
+          await addActivity({ title: 'x', cost: { amountMinor: 100, currency: 'ZZZ' } }),
+          'cost.currency',
+        );
+        expect((await stored())!.days[0].activities).toEqual([]);
+
+        const atLimits = await addActivity({
+          title: 'x'.repeat(100),
+          description: 'x'.repeat(2000),
+          cost: { amountMinor: 1_000_000_000_000, currency: 'EGP' },
+        });
+        expect(atLimits.status).toBe(201);
+      });
+
       it('allows at most 30 activities per day', async () => {
         await itineraries().updateOne(
           { _id: new Types.ObjectId(id) },
@@ -1177,6 +1246,15 @@ describe('Itineraries ITN-01 (e2e)', () => {
         expect(
           (await editActivity(activityId, { cost: { amountMinor: 1, currency: 'egp' } })).status,
         ).toBe(400);
+        expectFieldError(await editActivity(activityId, { title: 'x'.repeat(101) }), 'title');
+        expectFieldError(
+          await editActivity(activityId, { description: 'x'.repeat(2001) }),
+          'description',
+        );
+        expectFieldError(
+          await editActivity(activityId, { cost: { amountMinor: 1, currency: 'ZZZ' } }),
+          'cost.currency',
+        );
       });
 
       it('edits the right activity when the itinerary has several', async () => {

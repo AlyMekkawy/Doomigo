@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
+import { getBookingCurrency } from '../../config/business.constants';
 import { City } from './schemas/city.schema';
 import { Country } from './schemas/country.schema';
 
@@ -17,6 +18,13 @@ export class ReferenceDataService {
     @InjectModel(City.name) private readonly cityModel: Model<City>,
     @InjectModel(Country.name) private readonly countryModel: Model<Country>,
   ) {}
+
+  // GEN-12: a currency is supported if a country uses it or it is the booking currency.
+  // Same as the method on develop, so the two merge cleanly.
+  async isSupportedCurrency(code: string): Promise<boolean> {
+    if (code === getBookingCurrency()) return true;
+    return (await this.countryModel.exists({ currency: code }).exec()) !== null;
+  }
 
   // ITN-01: which of the given country codes exist in the reference data.
   async findExistingCountryIds(ids: string[]): Promise<Set<string>> {

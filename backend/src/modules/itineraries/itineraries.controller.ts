@@ -93,7 +93,7 @@ export class ItinerariesController {
   @ApiOperation({ summary: 'Open one of your itineraries (ITN-03)' })
   @ApiOkResponse({
     description:
-      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency used by those days\' budget entries.',
+      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency used by those days\' budget entries and activity costs (transport costs are not included).',
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Other users' public itineraries are opened through the public routes.`,
@@ -178,7 +178,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details.title (missing or blank), details.startTime (not HH:mm), cost not { amountMinor: whole number >= 0, currency: 3-letter code }, or details.activities (the day already has 30 activities).',
+      'VALIDATION_FAILED: details.title (missing, blank or over 100 characters), details.description (over 2000 characters), details.startTime (not HH:mm), cost not { amountMinor: whole number from 0 to 1000000000000, currency: a supported 3-letter code (details["cost.currency"]) }, or details.activities (the day already has 30 activities).',
   })
   @ApiNotFoundResponse({ description: `${NOT_FOUND} Also returned for an unknown or malformed day id.` })
   addActivity(
@@ -202,7 +202,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      "VALIDATION_FAILED: details.dayIds when the list is missing, empty, contains a malformed or repeated id, or is not exactly the itinerary's current days (for example a day was added or deleted in the meantime).",
+      "VALIDATION_FAILED: details.dayIds when the list is missing, empty, longer than 60, contains a malformed or repeated id, or is not exactly the itinerary's current days (for example a day was added or deleted in the meantime).",
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   reorderDays(

@@ -13,6 +13,9 @@ import {
 } from '../../../common/schemas/schema.validators';
 import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_ACTIVITY_DESCRIPTION_LENGTH,
+  MAX_ACTIVITY_TITLE_LENGTH,
+  MAX_AMOUNT_MINOR,
   MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAYS,
   MAX_ITINERARY_DESCRIPTION_LENGTH,
@@ -28,7 +31,13 @@ import {
 // ITN-10: an activity's optional cost.
 @Schema({ _id: false })
 export class ActivityCost {
-  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  @Prop({
+    type: Number,
+    required: true,
+    min: 0,
+    max: MAX_AMOUNT_MINOR,
+    validate: integerValidator,
+  })
   amountMinor: number;
 
   @Prop({ type: String, required: true, match: CURRENCY_REGEX })
@@ -42,10 +51,10 @@ export const ActivityCostSchema = SchemaFactory.createForClass(ActivityCost);
 export class Activity {
   _id: Types.ObjectId;
 
-  @Prop({ type: String, required: true })
+  @Prop({ type: String, required: true, maxlength: MAX_ACTIVITY_TITLE_LENGTH })
   title: string;
 
-  @Prop({ type: String })
+  @Prop({ type: String, maxlength: MAX_ACTIVITY_DESCRIPTION_LENGTH })
   description?: string;
 
   @Prop({ type: String, ref: 'Attraction', default: null })

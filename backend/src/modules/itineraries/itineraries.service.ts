@@ -115,12 +115,30 @@ interface StoredActivityImages {
   images?: { _id?: Types.ObjectId; storageKey: string }[];
 }
 
-// What removeDay needs to find the transport costs a deletion would orphan, and the
-// image files it removes.
+// The days as they were just before a removal: enough to find the removed images' files.
 interface StoredRemovalContext {
-  days: { _id: Types.ObjectId; cityId: string; activities?: StoredActivityImages[] }[];
-  transportCosts?: { _id: Types.ObjectId; fromCityId: string; toCityId: string }[];
+  days: { _id: Types.ObjectId; activities?: StoredActivityImages[] }[];
 }
+
+// SCHEMA.md §8.1: both cities of a transport cost must appear in days. Every update that
+// changes the days' cities ends with this stage, so a cost orphaned by the change is
+// removed in the same atomic write, whatever concurrent requests did before it.
+const pruneOrphanedTransportCosts = {
+  $set: {
+    transportCosts: {
+      $filter: {
+        input: { $ifNull: ['$transportCosts', []] },
+        as: 'cost',
+        cond: {
+          $and: [
+            { $in: ['$$cost.fromCityId', '$days.cityId'] },
+            { $in: ['$$cost.toCityId', '$days.cityId'] },
+          ],
+        },
+      },
+    },
+  },
+};
 
 const imageNotFound = () =>
   new NotFoundException({
@@ -556,7 +574,10 @@ export class ItinerariesService {
     return toDetail(updated);
   }
 
-  // ITN-05: changes a day's city and/or notes; an empty notes string clears them.
+  // ITN-05: changes a day's city and/or notes; an empty notes string clears them. A pipeline
+  // update, so moving the last day out of a city also drops the transport costs that pointed
+  // at it (SCHEMA.md §8.1) in the same write. Values are wrapped in $literal so user text is
+  // never read as an expression.
   async updateDay(
     ownerUserId: string,
     id: string,
@@ -572,15 +593,37 @@ export class ItinerariesService {
       await this.assertCityAllowed(dto.cityId, itinerary.countryIds);
     }
 
-    const fields: Record<string, string | null> = {};
-    if (dto.cityId !== undefined) fields['days.$.cityId'] = dto.cityId;
-    if (dto.notes !== undefined) fields['days.$.notes'] = dto.notes || null;
+    const dayObjectId = new Types.ObjectId(dayId);
+    const changes: Record<string, { $literal: string | null }> = {};
+    if (dto.cityId !== undefined) changes.cityId = { $literal: dto.cityId };
+    if (dto.notes !== undefined) changes.notes = { $literal: dto.notes || null };
 
+    // Pipeline updates skip schema validators: the city is checked above and the notes by
+    // the DTO.
     const updated = await this.itineraryModel
       .findOneAndUpdate(
-        { _id: id, ownerUserId, 'days._id': dayId },
-        { $set: fields },
-        { returnDocument: 'after', runValidators: true },
+        { _id: id, ownerUserId, 'days._id': dayObjectId },
+        [
+          {
+            $set: {
+              days: {
+                $map: {
+                  input: '$days',
+                  as: 'day',
+                  in: {
+                    $cond: [
+                      { $eq: ['$$day._id', dayObjectId] },
+                      { $mergeObjects: ['$$day', changes] },
+                      '$$day',
+                    ],
+                  },
+                },
+              },
+            },
+          },
+          pruneOrphanedTransportCosts,
+        ],
+        { returnDocument: 'after', updatePipeline: true },
       )
       .lean<StoredDetail>()
       .exec();
@@ -590,8 +633,10 @@ export class ItinerariesService {
   }
 
   // ITN-07: numbers, dates and budget totals are derived from the remaining days, so
-  // removing the day is enough. Transport costs to or from a city left without any day
-  // are removed in the same update (SCHEMA.md §8.1).
+  // removing the day is enough. One atomic pipeline update removes the day and any
+  // transport cost to or from a city left without days (SCHEMA.md §8.1), judged on the
+  // document as it is at write time. It returns the document as it was just before, so the
+  // image files deleted are exactly the removed day's, including any attached a moment earlier.
   async removeDay(
     ownerUserId: string,
     id: string,
@@ -599,52 +644,38 @@ export class ItinerariesService {
   ): Promise<ItineraryDetail> {
     if (!isValidObjectId(dayId)) throw dayNotFound();
     if (!isValidObjectId(id)) throw itineraryNotFound();
+    const dayObjectId = new Types.ObjectId(dayId);
 
-    const itinerary = await this.itineraryModel
-      .findOne({ _id: id, ownerUserId })
-      .select({
-        'days._id': 1,
-        'days.cityId': 1,
-        'transportCosts._id': 1,
-        'transportCosts.fromCityId': 1,
-        'transportCosts.toCityId': 1,
-        'days.activities.images.storageKey': 1,
-      })
+    const before = await this.itineraryModel
+      .findOneAndUpdate(
+        { _id: id, ownerUserId, 'days._id': dayObjectId },
+        [
+          {
+            $set: {
+              days: {
+                $filter: {
+                  input: '$days',
+                  as: 'day',
+                  cond: { $ne: ['$$day._id', dayObjectId] },
+                },
+              },
+            },
+          },
+          pruneOrphanedTransportCosts,
+        ],
+        { returnDocument: 'before', updatePipeline: true },
+      )
+      .select({ 'days._id': 1, 'days.activities.images.storageKey': 1 })
       .lean<StoredRemovalContext>()
       .exec();
-    if (!itinerary) throw itineraryNotFound();
-    const removedDay = itinerary.days.find((day) => day._id.toString() === dayId);
-    if (!removedDay) throw dayNotFound();
+    if (!before) {
+      const owned = await this.itineraryModel.exists({ _id: id, ownerUserId }).exec();
+      throw owned ? dayNotFound() : itineraryNotFound();
+    }
 
-    const remainingCities = new Set(
-      itinerary.days
-        .filter((day) => day._id.toString() !== dayId)
-        .map((day) => day.cityId),
-    );
-    const orphanedCostIds = (itinerary.transportCosts ?? [])
-      .filter(
-        (cost) =>
-          !remainingCities.has(cost.fromCityId) || !remainingCities.has(cost.toCityId),
-      )
-      .map((cost) => cost._id);
-
-    const updated = await this.itineraryModel
-      .findOneAndUpdate(
-        { _id: id, ownerUserId, 'days._id': dayId },
-        {
-          $pull: {
-            days: { _id: dayId },
-            transportCosts: { _id: { $in: orphanedCostIds } },
-          },
-        },
-        { returnDocument: 'after' },
-      )
-      .lean<StoredDetail>()
-      .exec();
-    // Another request deleted the day (or the itinerary) in the meantime.
-    if (!updated) throw dayNotFound();
-    await this.deleteStoredFiles(storageKeysOf(removedDay.activities));
-    return toDetail(updated);
+    const removedDay = before.days.find((day) => day._id.toString() === dayId);
+    await this.deleteStoredFiles(storageKeysOf(removedDay?.activities));
+    return this.getById(ownerUserId, id);
   }
 
   // ITN-08: rebuilds days in the given order inside one pipeline update. The filter only
@@ -717,6 +748,7 @@ export class ItinerariesService {
   ): Promise<ItineraryDetail> {
     if (!isValidObjectId(dayId)) throw dayNotFound();
     if (!isValidObjectId(id)) throw itineraryNotFound();
+    await this.assertSupportedCostCurrency(dto.cost);
     const dayObjectId = new Types.ObjectId(dayId);
 
     const updated = await this.itineraryModel
@@ -774,6 +806,7 @@ export class ItinerariesService {
     dto: UpdateActivityDto,
   ): Promise<ItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
+    await this.assertSupportedCostCurrency(dto.cost);
     const objectId = new Types.ObjectId(activityId);
 
     const path = (field: string) => `days.$[d].activities.$[a].${field}`;
@@ -803,23 +836,30 @@ export class ItinerariesService {
     return toDetail(updated);
   }
 
-  // ITN-10; ITN-12 also deletes the activity's image files.
+  // ITN-10; ITN-12 also deletes the activity's image files. The pull returns the document
+  // as it was just before, so the files deleted are exactly the images removed with the
+  // activity, including one attached a moment earlier (SCHEMA.md §10.2).
   async removeActivity(ownerUserId: string, activityId: string): Promise<ItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     const objectId = new Types.ObjectId(activityId);
-    const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
 
-    const updated = await this.itineraryModel
+    const before = await this.itineraryModel
       .findOneAndUpdate(
         { ownerUserId, 'days.activities._id': objectId },
         { $pull: { 'days.$.activities': { _id: objectId } } },
-        { returnDocument: 'after' },
+        { returnDocument: 'before' },
       )
-      .lean<StoredDetail>()
+      .select({
+        'days.activities._id': 1,
+        'days.activities.images.storageKey': 1,
+      })
+      .lean<{ _id: Types.ObjectId; days: { activities?: StoredActivityImages[] }[] }>()
       .exec();
-    if (!updated) throw activityNotFound();
-    await this.deleteStoredFiles(storageKeysOf([owned]));
-    return toDetail(updated);
+    if (!before) throw activityNotFound();
+
+    const removed = findActivity(before.days, activityId);
+    await this.deleteStoredFiles(storageKeysOf(removed ? [removed] : []));
+    return this.getById(ownerUserId, before._id.toString());
   }
 
   // ITN-12: stores the upload through the shared GEN-08 pipeline (type, size and the
@@ -942,6 +982,17 @@ export class ItinerariesService {
       .exec();
     if (!itinerary) throw itineraryNotFound();
     return itinerary;
+  }
+
+  // GEN-12: an activity cost must use a supported currency, so budget totals and the
+  // conversion to the display currency (ITN-18) can always handle it.
+  private async assertSupportedCostCurrency(
+    cost: { currency: string } | null | undefined,
+  ): Promise<void> {
+    if (!cost) return;
+    if (!(await this.referenceDataService.isSupportedCurrency(cost.currency))) {
+      throw fieldError('cost.currency', `Unsupported currency: ${cost.currency}`);
+    }
   }
 
   private async assertCountriesExist(countryIds: string[]): Promise<void> {

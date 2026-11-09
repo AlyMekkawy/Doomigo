@@ -23,6 +23,13 @@ export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MAX_REVIEW_TEXT_LENGTH = 2000;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
+// ITN-10: activity text is bounded like the rest of the itinerary, so 60 days of 30
+// activities stay well under MongoDB's 16 MB document limit.
+export const MAX_ACTIVITY_TITLE_LENGTH = 100;
+export const MAX_ACTIVITY_DESCRIPTION_LENGTH = 2000;
+// ITN-10: one money amount in minor units. Summing every amount in a full itinerary stays
+// far below Number.MAX_SAFE_INTEGER, so budget subtotals stay exact.
+export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
