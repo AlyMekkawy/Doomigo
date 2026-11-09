@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
+import { FlightsModule } from '../flights/flights.module';
 import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
@@ -21,6 +22,8 @@ import {
     AuthModule,
     FlightBookingsModule,
     HotelBookingsModule,
+    // ACC-13: a new moderator's airline or hotel must exist and be active.
+    FlightsModule,
     HotelsModule,
     // GEN-01: account suspension / reactivation notifications (ACC-16, ACC-15).
     NotificationsModule,

@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import { AccountStatus, ProviderType } from './users.enums';
@@ -82,6 +82,76 @@ describe('UsersService', () => {
     userModel.create.mockRejectedValue(boom);
 
     await expect(service.createTraveler(input)).rejects.toBe(boom);
+  });
+
+  describe('createModerator (ACC-13)', () => {
+    const providerId = new Types.ObjectId().toString();
+    const adminId = new Types.ObjectId().toString();
+    const moderator = {
+      name: 'Hana Hotel',
+      email: 'hana@example.com',
+      passwordHash: 'hashed-temp',
+      role: Role.HOTEL_MODERATOR as const,
+      providerType: ProviderType.HOTEL,
+      providerId,
+      assignedBy: adminId,
+    };
+    const session = {} as ClientSession;
+
+    it('creates the account in the forced-password-change state, linked to its provider', async () => {
+      const created = { _id: new Types.ObjectId() };
+      userModel.create.mockResolvedValue([created]);
+
+      await expect(service.createModerator(moderator, session)).resolves.toBe(
+        created,
+      );
+
+      const [[doc], options] = userModel.create.mock.calls[0] as [
+        [Record<string, unknown>],
+        unknown,
+      ];
+      expect(options).toEqual({ session });
+      expect(doc).toEqual({
+        name: 'Hana Hotel',
+        email: 'hana@example.com',
+        passwordHash: 'hashed-temp',
+        role: Role.HOTEL_MODERATOR,
+        mustChangePassword: true,
+        moderatorAssignment: {
+          providerType: ProviderType.HOTEL,
+          providerId: new Types.ObjectId(providerId),
+          assignedAt: expect.any(Date),
+          assignedBy: new Types.ObjectId(adminId),
+        },
+      });
+    });
+
+    it('maps a duplicate email to the same 409 as registration', async () => {
+      const duplicate = Object.assign(new Error('E11000'), { code: 11000 });
+      userModel.create.mockRejectedValue(duplicate);
+      const fromModerator = (await service
+        .createModerator(moderator)
+        .catch((e: unknown) => e)) as ConflictException;
+      const fromTraveler = (await service
+        .createTraveler(input)
+        .catch((e: unknown) => e)) as ConflictException;
+
+      expect(fromModerator).toBeInstanceOf(ConflictException);
+      expect(fromModerator.getResponse()).toEqual({
+        statusCode: 409,
+        code: 'EMAIL_TAKEN',
+        message: 'Email is already registered',
+        details: { email: ['Email is already registered'] },
+      });
+      expect(fromModerator.getResponse()).toEqual(fromTraveler.getResponse());
+    });
+
+    it('rethrows unrelated errors', async () => {
+      const boom = new Error('boom');
+      userModel.create.mockRejectedValue(boom);
+
+      await expect(service.createModerator(moderator)).rejects.toBe(boom);
+    });
   });
 
   describe('login attempts (ACC-05)', () => {

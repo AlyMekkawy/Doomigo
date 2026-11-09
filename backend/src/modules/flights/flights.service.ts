@@ -261,4 +261,13 @@ export class FlightsService {
   private async deleteStoredFile(storageKey: string): Promise<void> {
     await Promise.allSettled([this.storageService.delete(storageKey)]);
   }
+
+  // ACC-13: whether an active airline has this id, for assigning a moderator to it.
+  async isActiveAirline(id: string): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    return (
+      (await this.airlineModel.exists({ _id: id, isActive: true }).exec()) !==
+      null
+    );
+  }
 }

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -18,6 +19,7 @@ import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCookieAuth,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -39,15 +41,18 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { FlightsService } from '../flights/flights.service';
+import { HotelsService } from '../hotels/hotels.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notifications.enums';
 import { ListAccountsQueryDto } from '../users/dto/list-accounts-query.dto';
-import { AccountStatus } from '../users/users.enums';
+import { AccountStatus, ProviderType } from '../users/users.enums';
 import type { AccountListItem } from '../users/users.service';
 import { UsersService } from '../users/users.service';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
 import { AccountStatusChangeDto } from './dto/account-status-change.dto';
+import { CreateModeratorDto } from './dto/create-moderator.dto';
 
 export interface TemporaryPasswordResponse {
   userId: string;
@@ -59,6 +64,31 @@ export interface AccountStatusResponse {
   id: string;
   status: AccountStatus;
 }
+
+// ACC-13: the new moderator account. Never includes the temporary password or its hash.
+export interface CreatedModeratorResponse {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  provider: { type: ProviderType; id: string };
+  mustChangePassword: true;
+  createdAt: Date;
+}
+
+// ACC-13: an unknown, inactive or wrong-type provider is a bad value in the body.
+const providerNotFound = (providerType: ProviderType) =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: {
+      providerId: [
+        `${providerType === ProviderType.AIRLINE ? 'Airline' : 'Hotel'} does not exist`,
+      ],
+    },
+  });
 
 // Admin-only account operations. Business rules live in the owning modules
 // (auth / users); this controller only orchestrates, records the audit trail and
@@ -77,6 +107,8 @@ export class AdminAccountsController {
     private readonly usersService: UsersService,
     private readonly notificationsService: NotificationsService,
     @InjectConnection() private readonly connection: Connection,
+    private readonly flightsService: FlightsService,
+    private readonly hotelsService: HotelsService,
   ) {}
 
   @Get('accounts')
@@ -98,6 +130,86 @@ export class AdminAccountsController {
     @Query() query: ListAccountsQueryDto,
   ): Promise<Paginated<AccountListItem>> {
     return this.usersService.listAccounts(query);
+  }
+
+  @Post('moderators')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'Create an airline or hotel moderator account linked to one provider (ACC-13)',
+    description:
+      'The admin sets a temporary password; the moderator must replace it at the first login (as after an ACC-07a reset). A provider may have several moderators.',
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns { id, name, email, role, status, provider: { type, id }, mustChangePassword: true, createdAt }. The temporary password is never returned.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: invalid name, email or temporary password, a role other than AIRLINE_MODERATOR or HOTEL_MODERATOR, an unknown field, or a providerId that is not an active airline (AIRLINE_MODERATOR) or hotel (HOTEL_MODERATOR).',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
+  @ApiConflictResponse({
+    description: 'EMAIL_TAKEN: the email is already registered.',
+  })
+  async createModerator(
+    @Body() dto: CreateModeratorDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Req() req: Request,
+  ): Promise<CreatedModeratorResponse> {
+    const airline = dto.role === Role.AIRLINE_MODERATOR;
+    const providerType = airline ? ProviderType.AIRLINE : ProviderType.HOTEL;
+    // Looked up through the owning modules, among providers of the role's type only.
+    const providerExists = airline
+      ? await this.flightsService.isActiveAirline(dto.providerId)
+      : await this.hotelsService.isActiveHotel(dto.providerId);
+    if (!providerExists) throw providerNotFound(providerType);
+
+    // GEN-07: the account and its audit entry commit together, or neither does.
+    const user = await withTransaction(this.connection, async (session) => {
+      const created = await this.authService.adminCreateModerator(
+        {
+          name: dto.name,
+          email: dto.email,
+          role: dto.role,
+          providerType,
+          providerId: dto.providerId,
+          assignedBy: admin.id,
+          temporaryPassword: dto.temporaryPassword,
+        },
+        session,
+      );
+      // Neither the temporary password nor the email is part of the audit entry.
+      await this.auditService.record(
+        {
+          actorUserId: admin.id,
+          actorRole: AuditActorRole.ADMIN,
+          action: AuditAction.MODERATOR_CREATED,
+          targetType: 'USER',
+          targetId: created._id,
+          metadata: {
+            targetRole: dto.role,
+            providerType,
+            providerId: dto.providerId,
+          },
+          ip: req.ip ?? null,
+        },
+        session,
+      );
+      return created;
+    });
+
+    return {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+      provider: { type: providerType, id: dto.providerId },
+      mustChangePassword: true,
+      createdAt: (user as unknown as { createdAt: Date }).createdAt,
+    };
   }
 
   @Post('users/:id/reset-password')

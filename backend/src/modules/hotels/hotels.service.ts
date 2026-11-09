@@ -1258,4 +1258,13 @@ export class HotelsService {
       .exec();
     return new Map(hotels.map((hotel) => [hotel._id.toString(), hotel.name]));
   }
+
+  // ACC-13: whether an active hotel has this id, for assigning a moderator to it.
+  async isActiveHotel(id: string): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    return (
+      (await this.hotelModel.exists({ _id: id, isActive: true }).exec()) !==
+      null
+    );
+  }
 }

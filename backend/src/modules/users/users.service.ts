@@ -20,6 +20,17 @@ import { AccountStatus, ProviderType } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
+// ACC-01 / ACC-13: the same 409 for a taken email, whoever creates the account.
+const emailTaken = () => {
+  const message = 'Email is already registered';
+  return new ConflictException({
+    statusCode: 409,
+    code: 'EMAIL_TAKEN',
+    message,
+    details: { email: [message] },
+  });
+};
+
 export interface AuthUser {
   _id: Types.ObjectId;
   name: string;
@@ -81,6 +92,17 @@ export interface CreateTravelerInput {
   email: string;
   passwordHash: string;
   termsAcceptedAt: Date;
+}
+
+// ACC-13: a moderator account created by an admin, linked to one provider.
+export interface CreateModeratorInput {
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: Role.AIRLINE_MODERATOR | Role.HOTEL_MODERATOR;
+  providerType: ProviderType;
+  providerId: string;
+  assignedBy: string;
 }
 
 export interface UpdateUserProfileInput {
@@ -155,13 +177,43 @@ export class UsersService {
       });
     } catch (error) {
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
-        const message = 'Email is already registered';
-        throw new ConflictException({
-          statusCode: 409,
-          code: 'EMAIL_TAKEN',
-          message,
-          details: { email: [message] },
-        });
+        throw emailTaken();
+      }
+      throw error;
+    }
+  }
+
+  // ACC-13: the account starts in the state an ACC-07a reset leaves it in
+  // (mustChangePassword), so its first login yields only a password-change token. The
+  // schema's pre-validate hook checks that role and providerType match.
+  // `session`: the caller's transaction (GEN-07: with its audit entry).
+  async createModerator(
+    input: CreateModeratorInput,
+    session?: ClientSession,
+  ): Promise<UserDocument> {
+    try {
+      const [user] = await this.userModel.create(
+        [
+          {
+            name: input.name,
+            email: input.email,
+            passwordHash: input.passwordHash,
+            role: input.role,
+            mustChangePassword: true,
+            moderatorAssignment: {
+              providerType: input.providerType,
+              providerId: new Types.ObjectId(input.providerId),
+              assignedAt: new Date(),
+              assignedBy: new Types.ObjectId(input.assignedBy),
+            },
+          },
+        ],
+        { session },
+      );
+      return user;
+    } catch (error) {
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        throw emailTaken();
       }
       throw error;
     }
