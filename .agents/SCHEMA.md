@@ -316,6 +316,11 @@ Indexes: `{ countryCode: 1, name: 1 }`, `{ name: 'text' }`
 
 Indexes: `{ cityId: 1 }`, `{ countryCode: 1 }`, `{ name: 1 }`
 
+**API (FLT-02, public, read-only)**
+- `GET /api/airports?q=&countryCode=&cityId=` returns `[{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]` sorted by name. `q` is a case-insensitive substring of the code or the name; `countryCode` must be 2 letters. The list is a plain array, not paginated: GEN-05 only covers lists longer than 10 rows and the official dataset has fewer airports (exception to §10.4).
+- `GET /api/airports/:iataCode` returns one airport (code case-insensitive); unknown or malformed → 404 `NOT_FOUND`.
+- Flight creation (FLT-03) and flight search (FLT-11) check airport codes with `ReferenceDataService.validateAirportsExist({ field: code })`; an unknown code → 400 `VALIDATION_FAILED` on that field.
+
 ### 3.4 `attractions` — `Attraction`
 | Field | Source column | Type | Req | Validation |
 |---|---|---|---|---|
@@ -348,8 +353,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 |---|---|---|---|---|
 | `airlineId` | ObjectId(Airline) | ✓ | | |
 | `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
-| `originAirportId` | ObjectId(Airport) | ✓ | | |
-| `destinationAirportId` | ObjectId(Airport) | ✓ | | ≠ origin |
+| `originAirportId` | string (IATA code, ref Airport) | ✓ | | must be in the airport list (FLT-02) |
+| `destinationAirportId` | string (IATA code, ref Airport) | ✓ | | ≠ origin; must be in the airport list (FLT-02) |
 | `departureUtc` | Date | ✓ | | |
 | `arrivalUtc` | Date | ✓ | | > `departureUtc` |
 | `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
