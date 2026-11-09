@@ -13,7 +13,6 @@ import { CabinClass, Role } from '../../common/enums/shared.enums';
 import { StorageService } from '../../common/media/storage.service';
 import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
-import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
@@ -39,10 +38,6 @@ const query = (result: unknown): Query => {
   chain.exec.mockResolvedValue(result);
   return chain;
 };
-const rejectingQuery = (error: unknown) => ({
-  select: jest.fn(),
-  exec: jest.fn().mockRejectedValue(error),
-});
 const duplicateKey = () =>
   Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
 
