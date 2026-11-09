@@ -27,6 +27,9 @@ export class Room {
   @Prop({ type: Number, required: true, min: 1, validate: integerValidator })
   maxOccupancy: number;
 
+  @Prop({ type: Number, min: 1, validate: integerValidator })
+  bedCount?: number;
+
   @Prop({ type: String })
   bedConfiguration?: string;
 

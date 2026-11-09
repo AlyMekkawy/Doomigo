@@ -1,15 +1,19 @@
-import { NotFoundException } from '@nestjs/common';
-import { getModelToken } from '@nestjs/mongoose';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { StorageService } from '../../common/media/storage.service';
+import { Visibility } from '../itineraries/itineraries.enums';
 import { ItinerariesService } from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
-import { BlogService } from './blog.service';
+import { BlogPostStatus } from './blog.enums';
+import { BlogService, buildSlug, resolvePublishedAt } from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost } from './schemas/blog-post.schema';
 import { Comment } from './schemas/comment.schema';
+import { Like } from './schemas/like.schema';
 
 const authorA = new Types.ObjectId();
 const authorGone = new Types.ObjectId();
@@ -40,54 +44,255 @@ const chainOf = (result: unknown) => ({
   exec: jest.fn().mockResolvedValue(result),
 });
 
+const authorId = new Types.ObjectId().toHexString();
+
+const fakeDoc = (input: Record<string, unknown>) => ({
+  id: 'p1',
+  likeCount: 0,
+  commentCount: 0,
+  tags: [],
+  ...input,
+});
+
 describe('BlogService', () => {
   let service: BlogService;
-  let chain: ReturnType<typeof chainOf>;
+  const userId = new Types.ObjectId().toString();
+  const chain = {
+    sort: jest.fn(),
+    skip: jest.fn(),
+    limit: jest.fn(),
+    select: jest.fn(),
+    lean: jest.fn(),
+    exec: jest.fn(),
+  };
   const model = {
+    create: jest.fn(),
     find: jest.fn(),
     findOne: jest.fn(),
-    countDocuments: jest.fn(),
-    exists: jest.fn(),
+    updateOne: jest.fn(),
+    findById: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    deleteOne: jest.fn(),
+    countDocuments: jest.fn(),
   };
-  const itinerariesService = {
-    isAttachableBy: jest.fn(),
-    findPublicSummary: jest.fn(),
+  const commentModel = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    create: jest.fn(),
+    deleteMany: jest.fn(),
   };
-  const commentModel = { find: jest.fn() };
+  const likeModel = { deleteMany: jest.fn() };
+  const storageService = { delete: jest.fn() };
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
+  };
+  const itinerariesService = { findLinkSummary: jest.fn() };
+
+  const arrange =(posts: unknown[], total: number) => {
+    for (const key of ['sort', 'skip', 'limit', 'select', 'lean'] as const) {
+      chain[key].mockReturnValue(chain);
+    }
+    chain.exec.mockResolvedValue(posts);
+    model.find.mockReturnValue(chain);
+    model.countDocuments.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(total),
+    });
   };
 
   beforeEach(async () => {
     jest.resetAllMocks();
     usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
     usersService.findDeactivatedUserIds.mockResolvedValue([]);
+    itinerariesService.findLinkSummary.mockResolvedValue(null);
+    model.create.mockImplementation((input: Record<string, unknown>) =>
+      Promise.resolve(fakeDoc(input)),
+    );
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BlogService,
         { provide: getModelToken(BlogPost.name), useValue: model },
         { provide: getModelToken(Comment.name), useValue: commentModel },
+        { provide: getModelToken(Like.name), useValue: likeModel },
         { provide: UsersService, useValue: usersService },
+        { provide: StorageService, useValue: storageService },
+        { provide: getConnectionToken(), useValue: connection },
         { provide: ItinerariesService, useValue: itinerariesService },
       ],
     }).compile();
-
-    service = module.get<BlogService>(BlogService);
+    service = module.get(BlogService);
   });
 
-  describe('listPublished', () => {
-    const arrange = (posts: unknown[], total = posts.length) => {
-      chain = chainOf(posts);
-      model.find.mockReturnValue(chain);
+  describe('create (BLG-01)', () => {
+    it('defaults to a draft without publishedAt', async () => {
+      const view = await service.create(authorId, { title: 'Hi', body: 'B' });
+
+      expect(view.status).toBe(BlogPostStatus.DRAFT);
+      expect(view.publishedAt).toBeNull();
+      expect(view.authorUserId).toBe(authorId);
+    });
+
+    it('sets publishedAt when published', async () => {
+      const view = await service.create(authorId, {
+        title: 'Hi',
+        body: 'B',
+        status: BlogPostStatus.PUBLISHED,
+      });
+
+      expect(view.status).toBe(BlogPostStatus.PUBLISHED);
+      expect(view.publishedAt).toBeInstanceOf(Date);
+    });
+
+    it('retries on a slug collision', async () => {
+      model.create
+        .mockRejectedValueOnce({ code: 11000, keyPattern: { slug: 1 } })
+        .mockImplementation((input: Record<string, unknown>) =>
+          Promise.resolve(fakeDoc(input)),
+        );
+
+      await service.create(authorId, { title: 'Hi', body: 'B' });
+
+      expect(model.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after repeated slug collisions', async () => {
+      model.create.mockRejectedValue({ code: 11000, keyPattern: { slug: 1 } });
+
+      await expect(
+        service.create(authorId, { title: 'Hi', body: 'B' }),
+      ).rejects.toMatchObject({ code: 11000 });
+      expect(model.create).toHaveBeenCalledTimes(5);
+    });
+
+    it('rethrows other errors', async () => {
+      model.create.mockRejectedValue(new Error('boom'));
+
+      await expect(
+        service.create(authorId, { title: 'Hi', body: 'B' }),
+      ).rejects.toThrow('boom');
+    });
+
+    it('builds a url-safe slug', () => {
+      expect(buildSlug('Héllo, World!')).toMatch(/^hello-world-[0-9a-f]{8}$/);
+      expect(buildSlug('???')).toMatch(/^post-[0-9a-f]{8}$/);
+    });
+
+    it('keeps the first publish date and only sets it on publish', () => {
+      const first = new Date('2026-01-01');
+      const now = new Date('2026-02-01');
+
+      expect(resolvePublishedAt(null, BlogPostStatus.DRAFT, now)).toBeNull();
+      expect(resolvePublishedAt(null, BlogPostStatus.PUBLISHED, now)).toBe(now);
+      expect(resolvePublishedAt(first, BlogPostStatus.PUBLISHED, now)).toBe(
+        first,
+      );
+      expect(resolvePublishedAt(first, BlogPostStatus.DRAFT, now)).toBe(first);
+    });
+  });
+
+  describe('listMine (BLG-03)', () => {
+    it('filters by author only (drafts included), newest first, and paginates', async () => {
+      arrange([], 0);
+
+      await service.listMine(userId, { page: 3, limit: 5 });
+
+      const filter = model.find.mock.calls[0][0];
+      expect(filter.authorUserId.toString()).toBe(userId);
+      expect(filter.status).toBeUndefined();
+      expect(filter['moderation.isHidden']).toBeUndefined();
+      expect(chain.sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
+      expect(chain.skip).toHaveBeenCalledWith(10);
+      expect(chain.limit).toHaveBeenCalledWith(5);
+    });
+
+    it('maps drafts and published posts with counts', async () => {
+      const draftId = new Types.ObjectId();
+      const pubId = new Types.ObjectId();
+      const createdAt = new Date('2026-01-01');
+      const publishedAt = new Date('2026-01-02');
+      arrange(
+        [
+          {
+            _id: draftId,
+            slug: 'd',
+            title: 'Draft',
+            status: BlogPostStatus.DRAFT,
+            createdAt,
+            likeCount: 0,
+            commentCount: 0,
+          },
+          {
+            _id: pubId,
+            slug: 'p',
+            title: 'Pub',
+            status: BlogPostStatus.PUBLISHED,
+            publishedAt,
+            createdAt,
+            likeCount: 4,
+            commentCount: 2,
+            moderation: { isHidden: true },
+          },
+        ],
+        2,
+      );
+
+      const result = await service.listMine(userId, { page: 1, limit: 20 });
+
+      expect(result).toEqual({
+        items: [
+          {
+            id: draftId.toString(),
+            slug: 'd',
+            title: 'Draft',
+            status: BlogPostStatus.DRAFT,
+            publishedAt: null,
+            createdAt,
+            likeCount: 0,
+            commentCount: 0,
+            isHidden: false,
+          },
+          {
+            id: pubId.toString(),
+            slug: 'p',
+            title: 'Pub',
+            status: BlogPostStatus.PUBLISHED,
+            publishedAt,
+            createdAt,
+            likeCount: 4,
+            commentCount: 2,
+            // GEN-10: hidden by moderation, so the author can see why it isn't public.
+            isHidden: true,
+          },
+        ],
+        page: 1,
+        limit: 20,
+        total: 2,
+      });
+    });
+  });
+
+  describe('listPublished (BLG-02)', () => {
+    let pubChain: ReturnType<typeof chainOf>;
+    const arrangePublished = (posts: unknown[], total = posts.length) => {
+      pubChain = chainOf(posts);
+      model.find.mockReturnValue(pubChain);
       model.countDocuments.mockReturnValue({
         exec: jest.fn().mockResolvedValue(total),
       });
     };
 
-    it('filters published, non-hidden posts newest first and uses the DTO limit', async () => {
-      arrange([]);
+    it('filters published, non-hidden posts newest first with the shared page size', async () => {
+      arrangePublished([]);
 
       const result = await service.listPublished(query());
 
@@ -96,14 +301,14 @@ describe('BlogService', () => {
         'moderation.isHidden': false,
         authorUserId: { $nin: [] },
       });
-      expect(chain.sort).toHaveBeenCalledWith({ publishedAt: -1, _id: -1 });
-      expect(chain.skip).toHaveBeenCalledWith(0);
-      expect(chain.limit).toHaveBeenCalledWith(10);
+      expect(pubChain.sort).toHaveBeenCalledWith({ publishedAt: -1, _id: -1 });
+      expect(pubChain.skip).toHaveBeenCalledWith(0);
+      expect(pubChain.limit).toHaveBeenCalledWith(10);
       expect(result).toEqual({ items: [], page: 1, limit: 10, total: 0 });
     });
 
-    it('leaves deactivated authors out of the query and the total', async () => {
-      arrange([]);
+    it('leaves deactivated authors out of the query and the total (ACC-12)', async () => {
+      arrangePublished([]);
       usersService.findDeactivatedUserIds.mockResolvedValue([authorGone]);
 
       await service.listPublished(query());
@@ -116,19 +321,19 @@ describe('BlogService', () => {
     });
 
     it('adds the tag filter and computes skip from page and limit', async () => {
-      arrange([], 0);
+      arrangePublished([], 0);
 
       await service.listPublished(query({ page: 3, limit: 5, tag: 'cairo' }));
 
       expect(model.find).toHaveBeenCalledWith(
         expect.objectContaining({ tags: 'cairo' }),
       );
-      expect(chain.skip).toHaveBeenCalledWith(10);
-      expect(chain.limit).toHaveBeenCalledWith(5);
+      expect(pubChain.skip).toHaveBeenCalledWith(10);
+      expect(pubChain.limit).toHaveBeenCalledWith(5);
     });
 
     it('maps author names and exposes no body', async () => {
-      arrange(
+      arrangePublished(
         [
           stored(authorA, { images: [{ url: 'https://x/a.jpg' }] }),
           stored(authorMissing),
@@ -136,12 +341,14 @@ describe('BlogService', () => {
         2,
       );
       usersService.findPublicAuthorsByIds.mockResolvedValue(
-        new Map([[authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }]]),
+        new Map([
+          [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
+        ]),
       );
 
       const { items } = await service.listPublished(query());
 
-      expect(items.map((i) => i.author.name)).toEqual(['Jane', 'Unknown user']);
+      expect(items.map((i) => i.author.name)).toEqual(['Jane', 'Deleted user']);
       expect(items[0].thumbnail).toBe('https://x/a.jpg');
       expect(items[1].thumbnail).toBeNull();
       expect(items[0]).not.toHaveProperty('body');
@@ -149,9 +356,14 @@ describe('BlogService', () => {
     });
   });
 
-  describe('getPublished', () => {
-    const post = () => stored(authorA, { body: 'the body', images: [{ url: 'https://x/a.jpg' }] });
+  describe('getPublished (BLG-02)', () => {
+    const post = () =>
+      stored(authorA, {
+        body: 'the body',
+        images: [{ url: 'https://x/a.jpg' }],
+      });
     const commenter = new Types.ObjectId();
+    const goneCommenter = new Types.ObjectId();
     const comment = (extra = {}) => ({
       _id: new Types.ObjectId(),
       authorUserId: commenter,
@@ -161,23 +373,39 @@ describe('BlogService', () => {
       ...extra,
     });
 
-    const arrange = (found: unknown, comments: unknown[] = []) => {
+    let commentChain: ReturnType<typeof chainOf>;
+    const arrangePage = (
+      found: unknown,
+      comments: unknown[] = [],
+      total = comments.length,
+    ) => {
       model.findOne.mockReturnValue(chainOf(found));
-      commentModel.find.mockReturnValue(chainOf(comments));
+      commentChain = chainOf(comments);
+      commentModel.find.mockReturnValue(commentChain);
+      commentModel.countDocuments.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(total),
+      });
       usersService.findPublicAuthorsByIds.mockResolvedValue(
         new Map([
           [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
           [commenter.toString(), { name: 'Sam', status: AccountStatus.ACTIVE }],
+          [
+            goneCommenter.toString(),
+            { name: 'Gone', status: AccountStatus.DEACTIVATED },
+          ],
         ]),
       );
     };
 
-    it('returns the post page with comments oldest first', async () => {
+    it('returns the post page with the first page of comments, oldest first', async () => {
       const found = post();
       const c = comment();
-      arrange(found, [c]);
+      arrangePage(found, [c]);
 
-      const result = await service.getPublished(found._id.toString());
+      const result = await service.getPublished(found._id.toString(), {
+        page: 1,
+        limit: 10,
+      });
 
       expect(model.findOne).toHaveBeenCalledWith({
         _id: found._id.toString(),
@@ -187,167 +415,756 @@ describe('BlogService', () => {
       expect(commentModel.find).toHaveBeenCalledWith({
         postId: found._id,
         'moderation.isHidden': false,
-        authorUserId: { $nin: [] },
       });
+      expect(commentChain.sort).toHaveBeenCalledWith({ createdAt: 1, _id: 1 });
       expect(result).toMatchObject({
         id: found._id.toString(),
         body: 'the body',
         author: { id: authorA.toString(), name: 'Jane' },
         images: [{ url: 'https://x/a.jpg' }],
-        comments: [
-          {
-            id: c._id.toString(),
-            author: { id: commenter.toString(), name: 'Sam' },
-            body: 'nice',
-            editedAt: null,
-          },
-        ],
+        comments: {
+          items: [
+            {
+              id: c._id.toString(),
+              author: { id: commenter.toString(), name: 'Sam' },
+              body: 'nice',
+              editedAt: null,
+            },
+          ],
+          page: 1,
+          limit: 10,
+          total: 1,
+        },
       });
     });
 
-    it('returns itinerary null without a lookup when none is attached', async () => {
+    it('paginates comments (GEN-05)', async () => {
       const found = post();
-      arrange(found);
+      arrangePage(found, [comment()], 12);
 
-      const result = await service.getPublished(found._id.toString());
-
-      expect(result.itinerary).toBeNull();
-      expect(itinerariesService.findPublicSummary).not.toHaveBeenCalled();
-    });
-
-    it('returns the attached itinerary when it is public', async () => {
-      const itineraryId = new Types.ObjectId();
-      const found = { ...post(), itineraryId };
-      arrange(found);
-      itinerariesService.findPublicSummary.mockResolvedValue({
-        id: itineraryId.toString(),
-        title: 'Trip',
+      const result = await service.getPublished(found._id.toString(), {
+        page: 2,
+        limit: 5,
       });
 
-      const result = await service.getPublished(found._id.toString());
-
-      expect(itinerariesService.findPublicSummary).toHaveBeenCalledWith(
-        itineraryId.toString(),
-      );
-      expect(result.itinerary).toEqual({ id: itineraryId.toString(), title: 'Trip' });
+      expect(commentChain.skip).toHaveBeenCalledWith(5);
+      expect(commentChain.limit).toHaveBeenCalledWith(5);
+      expect(commentModel.countDocuments).toHaveBeenCalledWith({
+        postId: found._id,
+        'moderation.isHidden': false,
+      });
+      expect(result.comments).toMatchObject({ page: 2, limit: 5, total: 12 });
     });
 
-    it('returns itinerary null when the attached one is private or gone', async () => {
-      const found = { ...post(), itineraryId: new Types.ObjectId() };
-      arrange(found);
-      itinerariesService.findPublicSummary.mockResolvedValue(null);
+    it('shows a deactivated or missing commenter as Deleted user with no id (ACC-12)', async () => {
+      const found = post();
+      arrangePage(found, [
+        comment({ authorUserId: goneCommenter }),
+        comment({ authorUserId: authorMissing }),
+      ]);
 
-      const result = await service.getPublished(found._id.toString());
+      const result = await service.getPublished(found._id.toString(), {
+        page: 1,
+        limit: 10,
+      });
 
-      expect(result.itinerary).toBeNull();
+      expect(result.comments.items.map((c) => c.author)).toEqual([
+        { id: null, name: 'Deleted user' },
+        { id: null, name: 'Deleted user' },
+      ]);
+    });
+
+    describe('linked itinerary (BLG-13)', () => {
+      const itineraryId = new Types.ObjectId();
+      const itineraryOwner = new Types.ObjectId();
+      const linkedPost = () => ({ ...post(), itineraryId });
+      const arrangeLinked = (
+        visibility: Visibility | null,
+        ownerStatus: AccountStatus | null = AccountStatus.ACTIVE,
+      ) => {
+        const found = linkedPost();
+        arrangePage(found);
+        itinerariesService.findLinkSummary.mockResolvedValue(
+          visibility && {
+            id: itineraryId.toString(),
+            ownerUserId: itineraryOwner.toString(),
+            title: 'Nile trip',
+            visibility,
+          },
+        );
+        const users = new Map([
+          [authorA.toString(), { name: 'Jane', status: AccountStatus.ACTIVE }],
+        ]);
+        if (ownerStatus) {
+          users.set(itineraryOwner.toString(), {
+            name: 'Owner',
+            status: ownerStatus,
+          });
+        }
+        usersService.findPublicAuthorsByIds.mockResolvedValue(users);
+        return found;
+      };
+      const open = (found: { _id: Types.ObjectId }) =>
+        service.getPublished(found._id.toString(), { page: 1, limit: 10 });
+
+      it('is null without a lookup when no itinerary is linked', async () => {
+        const found = post();
+        arrangePage(found);
+
+        const result = await open(found);
+
+        expect(result.itinerary).toBeNull();
+        expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+      });
+
+      it('shows { id, title } for a PUBLIC itinerary of an active owner, in the same user lookup as commenters', async () => {
+        const found = arrangeLinked(Visibility.PUBLIC);
+
+        const result = await open(found);
+
+        expect(itinerariesService.findLinkSummary).toHaveBeenCalledWith(
+          itineraryId.toString(),
+        );
+        expect(result.itinerary).toEqual({
+          id: itineraryId.toString(),
+          title: 'Nile trip',
+        });
+        // 1st call: the post author; 2nd call: commenters plus the itinerary owner.
+        expect(usersService.findPublicAuthorsByIds).toHaveBeenCalledTimes(2);
+        expect(usersService.findPublicAuthorsByIds).toHaveBeenLastCalledWith([
+          itineraryOwner.toString(),
+        ]);
+      });
+
+      it('is null once the itinerary is PRIVATE (ITN-20)', async () => {
+        const result = await open(arrangeLinked(Visibility.PRIVATE));
+        expect(result.itinerary).toBeNull();
+      });
+
+      it('is null when the itinerary owner is deactivated (ACC-12)', async () => {
+        const result = await open(
+          arrangeLinked(Visibility.PUBLIC, AccountStatus.DEACTIVATED),
+        );
+        expect(result.itinerary).toBeNull();
+      });
+
+      it('stays visible when the itinerary owner is only suspended (ACC-16)', async () => {
+        const result = await open(
+          arrangeLinked(Visibility.PUBLIC, AccountStatus.SUSPENDED),
+        );
+        expect(result.itinerary).toEqual({
+          id: itineraryId.toString(),
+          title: 'Nile trip',
+        });
+      });
+
+      it('is null when the owner account is missing or the itinerary was deleted', async () => {
+        expect(
+          (await open(arrangeLinked(Visibility.PUBLIC, null))).itinerary,
+        ).toBeNull();
+        expect((await open(arrangeLinked(null))).itinerary).toBeNull();
+      });
     });
 
     it('throws NOT_FOUND for a malformed id without querying', async () => {
-      await expect(service.getPublished('nope')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        service.getPublished('nope', { page: 1, limit: 10 }),
+      ).rejects.toBeInstanceOf(NotFoundException);
       expect(model.findOne).not.toHaveBeenCalled();
     });
 
     it('throws NOT_FOUND for an unknown, draft or hidden post', async () => {
-      arrange(null);
+      arrangePage(null);
 
       await expect(
-        service.getPublished(new Types.ObjectId().toString()),
+        service.getPublished(new Types.ObjectId().toString(), {
+          page: 1,
+          limit: 10,
+        }),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('throws NOT_FOUND when the author is deactivated', async () => {
+    it('throws NOT_FOUND when the post author is deactivated (ACC-12)', async () => {
       const found = post();
-      arrange(found);
-      usersService.findDeactivatedUserIds.mockResolvedValue([authorA]);
+      arrangePage(found);
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [
+            authorA.toString(),
+            { name: 'Jane', status: AccountStatus.DEACTIVATED },
+          ],
+        ]),
+      );
 
       await expect(
-        service.getPublished(found._id.toString()),
+        service.getPublished(found._id.toString(), { page: 1, limit: 10 }),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.find).not.toHaveBeenCalled();
     });
   });
 
-  describe('attachItinerary', () => {
+  describe('addComment (BLG-05)', () => {
     const postId = new Types.ObjectId();
-    const itineraryId = new Types.ObjectId();
-    const existsResult = (value: unknown) => ({
-      exec: jest.fn().mockResolvedValue(value),
-    });
-    const updated = (itinerary: Types.ObjectId | null) => ({
-      select: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockReturnThis(),
-      exec: jest.fn().mockResolvedValue({
-        _id: postId,
-        slug: 's',
-        title: 'T',
-        status: 'DRAFT',
-        itineraryId: itinerary,
-      }),
-    });
+    const commenterId = new Types.ObjectId().toString();
+    const createdAt = new Date('2026-03-01');
+    const commentId = new Types.ObjectId();
 
-    it('attaches an attachable itinerary to the authors post', async () => {
-      model.exists.mockReturnValue(existsResult({ _id: postId }));
-      itinerariesService.isAttachableBy.mockResolvedValue(true);
-      model.findOneAndUpdate.mockReturnValue(updated(itineraryId));
-
-      const result = await service.attachItinerary(
-        postId.toString(),
-        authorA.toString(),
-        itineraryId.toString(),
+    const arrangeComment = (
+      found: unknown,
+      authorStatus = AccountStatus.ACTIVE,
+      matchedCount = 1,
+    ) => {
+      model.findOne.mockReturnValue(chainOf(found));
+      model.updateOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ matchedCount }),
+      });
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [authorA.toString(), { name: 'Jane', status: authorStatus }],
+          [commenterId, { name: 'Sam', status: AccountStatus.ACTIVE }],
+        ]),
       );
+      commentModel.create.mockImplementation(
+        (docs: Record<string, unknown>[]) =>
+          Promise.resolve(
+            docs.map((doc) => ({
+              ...doc,
+              id: commentId.toString(),
+              createdAt,
+              editedAt: null,
+            })),
+          ),
+      );
+    };
 
-      expect(itinerariesService.isAttachableBy).toHaveBeenCalledWith(
-        itineraryId.toString(),
-        authorA.toString(),
+    it('increments commentCount and inserts the comment in one transaction', async () => {
+      arrangeComment({ _id: postId, authorUserId: authorA });
+
+      const result = await service.addComment(postId.toString(), commenterId, {
+        body: 'Nice post',
+      });
+
+      const visible = {
+        _id: postId.toString(),
+        status: 'PUBLISHED',
+        'moderation.isHidden': false,
+      };
+      expect(model.findOne).toHaveBeenCalledWith(
+        visible,
+        { authorUserId: 1 },
+        { session },
       );
-      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: postId.toString(), authorUserId: authorA.toString() },
-        { $set: { itineraryId: itineraryId.toString() } },
-        { returnDocument: 'after' },
+      expect(model.updateOne).toHaveBeenCalledWith(
+        visible,
+        { $inc: { commentCount: 1 } },
+        { session },
       );
-      expect(result.itineraryId).toBe(itineraryId.toString());
+      // The counter is the last write, after the comment insert.
+      expect(commentModel.create.mock.invocationCallOrder[0]).toBeLessThan(
+        model.updateOne.mock.invocationCallOrder[0],
+      );
+      const [docs, options] = commentModel.create.mock.calls[0];
+      expect(options).toEqual({ session });
+      expect(docs).toHaveLength(1);
+      expect(docs[0].postId).toBe(postId);
+      expect(docs[0].authorUserId.toString()).toBe(commenterId);
+      expect(docs[0].body).toBe('Nice post');
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(session.abortTransaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        id: commentId.toString(),
+        author: { id: commenterId, name: 'Sam' },
+        body: 'Nice post',
+        createdAt,
+        editedAt: null,
+      });
     });
 
-    it('detaches with null without checking itineraries', async () => {
-      model.exists.mockReturnValue(existsResult({ _id: postId }));
-      model.findOneAndUpdate.mockReturnValue(updated(null));
-
-      const result = await service.attachItinerary(
-        postId.toString(),
-        authorA.toString(),
-        null,
-      );
-
-      expect(itinerariesService.isAttachableBy).not.toHaveBeenCalled();
-      expect(result.itineraryId).toBeNull();
-    });
-
-    it('404s on a malformed post id', async () => {
+    it('throws NOT_FOUND for a malformed id without opening a transaction', async () => {
       await expect(
-        service.attachItinerary('nope', authorA.toString(), null),
+        service.addComment('not-an-id', commenterId, { body: 'x' }),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(connection.startSession).not.toHaveBeenCalled();
     });
 
-    it('404s when the post is not the callers', async () => {
-      model.exists.mockReturnValue(existsResult(null));
+    it('throws NOT_FOUND for an unknown, draft or hidden post and inserts nothing', async () => {
+      arrangeComment(null);
 
       await expect(
-        service.attachItinerary(postId.toString(), authorA.toString(), null),
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(commentModel.create).not.toHaveBeenCalled();
+      expect(model.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(session.endSession).toHaveBeenCalledTimes(1);
     });
 
-    it('404s when the itinerary is not attachable', async () => {
-      model.exists.mockReturnValue(existsResult({ _id: postId }));
-      itinerariesService.isAttachableBy.mockResolvedValue(false);
+    it('aborts (discarding the inserted comment) when the post stops being visible mid-transaction', async () => {
+      arrangeComment(
+        { _id: postId, authorUserId: authorA },
+        AccountStatus.ACTIVE,
+        0,
+      );
 
       await expect(
-        service.attachItinerary(
-          postId.toString(),
-          authorA.toString(),
-          itineraryId.toString(),
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.create).toHaveBeenCalledTimes(1);
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('aborts (rolling back the $inc) when the post author is deactivated (ACC-12)', async () => {
+      arrangeComment(
+        { _id: postId, authorUserId: authorA },
+        AccountStatus.DEACTIVATED,
+      );
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.create).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('aborts when the comment insert fails', async () => {
+      arrangeComment({ _id: postId, authorUserId: authorA });
+      commentModel.create.mockRejectedValue(new Error('insert failed'));
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toThrow('insert failed');
+      expect(model.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update and remove (BLG-04)', () => {
+    const owner = new Types.ObjectId();
+    const ownerId = owner.toHexString();
+    const postId = new Types.ObjectId();
+    const firstPublish = new Date('2026-01-01');
+
+    const execOf = (result: unknown) => ({
+      exec: jest.fn().mockResolvedValue(result),
+    });
+    const arrangeExisting = (existing: Record<string, unknown> | null) => {
+      model.findById.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          existing && {
+            _id: postId,
+            authorUserId: owner,
+            publishedAt: null,
+            images: [],
+            ...existing,
+          },
         ),
-      ).rejects.toBeInstanceOf(NotFoundException);
-      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+    };
+    const arrangeUpdated = () =>
+      model.findOneAndUpdate.mockImplementation(
+        (_filter: unknown, update: { $set: Record<string, unknown> }) =>
+          execOf(
+            fakeDoc({
+              authorUserId: owner,
+              title: 'Old',
+              slug: 'old-1234abcd',
+              body: 'Old body',
+              status: BlogPostStatus.DRAFT,
+              publishedAt: null,
+              ...update.$set,
+            }),
+          ),
+      );
+    const setOf = () =>
+      (model.findOneAndUpdate.mock.calls[0][1] as { $set: object }).$set;
+
+    describe('update', () => {
+      it('sets only the fields sent and keeps the slug', async () => {
+        arrangeExisting({});
+        arrangeUpdated();
+
+        const view = await service.update(ownerId, postId.toHexString(), {
+          title: 'New title',
+        });
+
+        expect(setOf()).toEqual({ title: 'New title' });
+        expect(view.title).toBe('New title');
+        expect(view.slug).toBe('old-1234abcd');
+        const [filter, , options] = model.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({ _id: postId, authorUserId: owner });
+        expect(options).toMatchObject({
+          returnDocument: 'after',
+          runValidators: true,
+        });
+      });
+
+      it('replaces body and tags', async () => {
+        arrangeExisting({});
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), {
+          body: 'New body',
+          tags: [],
+        });
+
+        expect(setOf()).toEqual({ body: 'New body', tags: [] });
+      });
+
+      it('sets publishedAt when a draft is published for the first time', async () => {
+        arrangeExisting({ publishedAt: null });
+        arrangeUpdated();
+
+        const view = await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.PUBLISHED,
+        });
+
+        expect(view.status).toBe(BlogPostStatus.PUBLISHED);
+        expect(view.publishedAt).toBeInstanceOf(Date);
+      });
+
+      it('keeps the first publish date when unpublished and republished', async () => {
+        arrangeExisting({ publishedAt: firstPublish });
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.DRAFT,
+        });
+        expect(setOf()).toEqual({
+          status: BlogPostStatus.DRAFT,
+          publishedAt: firstPublish,
+        });
+
+        model.findOneAndUpdate.mockClear();
+        await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.PUBLISHED,
+        });
+        expect(setOf()).toEqual({
+          status: BlogPostStatus.PUBLISHED,
+          publishedAt: firstPublish,
+        });
+      });
+
+      it('leaves status and publishedAt alone when status is not sent', async () => {
+        arrangeExisting({ publishedAt: firstPublish });
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), { title: 'X' });
+
+        expect(setOf()).not.toHaveProperty('status');
+        expect(setOf()).not.toHaveProperty('publishedAt');
+      });
+
+      it('returns 404 for a malformed id without querying', async () => {
+        await expect(
+          service.update(ownerId, 'not-an-id', { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.findById).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 for an unknown post', async () => {
+        arrangeExisting(null);
+
+        await expect(
+          service.update(ownerId, postId.toHexString(), { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('returns 403 for a post by another author and changes nothing', async () => {
+        arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+        const error = await service
+          .update(ownerId, postId.toHexString(), { title: 'X' })
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ForbiddenException);
+        expect((error as ForbiddenException).getResponse()).toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 when the post is deleted before the write', async () => {
+        arrangeExisting({});
+        model.findOneAndUpdate.mockReturnValue(execOf(null));
+
+        await expect(
+          service.update(ownerId, postId.toHexString(), { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+      });
+
+      describe('linking an itinerary (BLG-13)', () => {
+        const itineraryId = new Types.ObjectId().toHexString();
+        const someoneElse = new Types.ObjectId().toHexString();
+        const summary = (ownerUserId: string, visibility: Visibility) => ({
+          id: itineraryId,
+          ownerUserId,
+          title: 'Nile trip',
+          visibility,
+        });
+        const withOwnerStatus = (status: AccountStatus) =>
+          usersService.findPublicAuthorsByIds.mockResolvedValue(
+            new Map([[someoneElse, { name: 'Sam', status }]]),
+          );
+        const link = () =>
+          service.update(ownerId, postId.toHexString(), { itineraryId });
+        const expectNotLinkable = async () => {
+          const error = await link().catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(NotFoundException);
+          expect((error as NotFoundException).getResponse()).toMatchObject({
+            code: 'NOT_FOUND',
+            message: 'Itinerary not found',
+          });
+          expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+        };
+
+        it("links one of the author's own itineraries, even a private one", async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(ownerId, Visibility.PRIVATE),
+          );
+
+          const view = await link();
+
+          expect(itinerariesService.findLinkSummary).toHaveBeenCalledWith(
+            itineraryId,
+          );
+          expect(setOf()).toEqual({
+            itineraryId: new Types.ObjectId(itineraryId),
+          });
+          expect(view.itineraryId).toBe(itineraryId);
+          // Own itinerary: no owner-status lookup needed.
+          expect(usersService.findPublicAuthorsByIds).not.toHaveBeenCalled();
+        });
+
+        it("links someone else's PUBLIC itinerary when its owner is active", async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PUBLIC),
+          );
+          withOwnerStatus(AccountStatus.ACTIVE);
+
+          const view = await link();
+
+          expect(usersService.findPublicAuthorsByIds).toHaveBeenCalledWith([
+            someoneElse,
+          ]);
+          expect(view.itineraryId).toBe(itineraryId);
+        });
+
+        it("returns the same 404 as a missing one for someone else's PRIVATE itinerary (ACC-11)", async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PRIVATE),
+          );
+          await expectNotLinkable();
+        });
+
+        it('returns 404 for an unknown itinerary', async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(null);
+          await expectNotLinkable();
+        });
+
+        it('returns 404 for a PUBLIC itinerary whose owner is deactivated (ACC-12)', async () => {
+          arrangeExisting({});
+          itinerariesService.findLinkSummary.mockResolvedValue(
+            summary(someoneElse, Visibility.PUBLIC),
+          );
+          withOwnerStatus(AccountStatus.DEACTIVATED);
+          await expectNotLinkable();
+        });
+
+        it('unlinks with null without looking the itinerary up', async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+
+          const view = await service.update(ownerId, postId.toHexString(), {
+            itineraryId: null,
+          });
+
+          expect(setOf()).toEqual({ itineraryId: null });
+          expect(view.itineraryId).toBeNull();
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
+
+        it('leaves the link alone when itineraryId is not sent', async () => {
+          arrangeExisting({});
+          arrangeUpdated();
+
+          await service.update(ownerId, postId.toHexString(), { title: 'X' });
+
+          expect(setOf()).not.toHaveProperty('itineraryId');
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
+
+        it('checks post ownership first: a non-author gets 403 and nothing is looked up', async () => {
+          arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+          await expect(link()).rejects.toBeInstanceOf(ForbiddenException);
+          expect(itinerariesService.findLinkSummary).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe('remove', () => {
+      const arrangeCascade = (deletedCount = 1) => {
+        model.deleteOne.mockReturnValue(execOf({ deletedCount }));
+        commentModel.deleteMany.mockReturnValue(execOf({ deletedCount: 2 }));
+        likeModel.deleteMany.mockReturnValue(execOf({ deletedCount: 3 }));
+        storageService.delete.mockResolvedValue(undefined);
+      };
+
+      it('deletes the post, its comments, likes and image files', async () => {
+        arrangeExisting({
+          images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }],
+        });
+        arrangeCascade();
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).resolves.toBeUndefined();
+
+        expect(model.deleteOne).toHaveBeenCalledWith(
+          { _id: postId, authorUserId: owner },
+          { session },
+        );
+        expect(commentModel.deleteMany).toHaveBeenCalledWith(
+          { postId },
+          { session },
+        );
+        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId }, { session });
+        expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+        expect(storageService.delete).toHaveBeenCalledWith('a.png');
+        expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
+      });
+
+      it('rolls the post delete back when the cascade fails, keeping the files', async () => {
+        arrangeExisting({ images: [{ storageKey: 'a.png' }] });
+        arrangeCascade();
+        likeModel.deleteMany.mockReturnValue({
+          exec: jest.fn().mockRejectedValue(new Error('likes down')),
+        });
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toThrow('likes down');
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+        expect(storageService.delete).not.toHaveBeenCalled();
+      });
+
+      it('still succeeds when deleting a stored file fails', async () => {
+        arrangeExisting({ images: [{ storageKey: 'a.png' }] });
+        arrangeCascade();
+        storageService.delete.mockRejectedValue(new Error('disk'));
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).resolves.toBeUndefined();
+      });
+
+      it('returns 403 for a post by another author and deletes nothing', async () => {
+        arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(model.deleteOne).not.toHaveBeenCalled();
+        expect(commentModel.deleteMany).not.toHaveBeenCalled();
+        expect(likeModel.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 for a malformed or unknown id', async () => {
+        await expect(service.remove(ownerId, 'nope')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+
+        arrangeExisting(null);
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.deleteOne).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 and skips the cascade when the post is already gone', async () => {
+        arrangeExisting({});
+        arrangeCascade(0);
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(commentModel.deleteMany).not.toHaveBeenCalled();
+        expect(likeModel.deleteMany).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('getMine', () => {
+      const doc = (fields: Record<string, unknown>) => ({
+        id: postId.toHexString(),
+        authorUserId: owner,
+        title: 'Draft',
+        slug: 'draft-1',
+        body: 'full body',
+        status: BlogPostStatus.DRAFT,
+        publishedAt: null,
+        tags: [],
+        likeCount: 0,
+        commentCount: 0,
+        moderation: { isHidden: false },
+        ...fields,
+      });
+
+      it('returns the author their own draft with its body', async () => {
+        model.findById.mockReturnValue(execOf(doc({})));
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).resolves.toMatchObject({
+          id: postId.toHexString(),
+          body: 'full body',
+          status: BlogPostStatus.DRAFT,
+          isHidden: false,
+        });
+      });
+
+      it('shows the author a post hidden by moderation, flagged as hidden', async () => {
+        model.findById.mockReturnValue(
+          execOf(doc({ status: BlogPostStatus.PUBLISHED, moderation: { isHidden: true } })),
+        );
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).resolves.toMatchObject({ isHidden: true });
+      });
+
+      it("returns 403 for someone else's post", async () => {
+        model.findById.mockReturnValue(
+          execOf(doc({ authorUserId: new Types.ObjectId() })),
+        );
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+      });
+
+      it('returns 404 for a malformed or unknown id', async () => {
+        await expect(service.getMine(ownerId, 'nope')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        model.findById.mockReturnValue(execOf(null));
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
+      });
     });
   });
 });

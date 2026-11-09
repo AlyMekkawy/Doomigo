@@ -1,18 +1,127 @@
 import { Test, TestingModule } from '@nestjs/testing';
+
+import { Role } from '../../common/enums/shared.enums';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { CreateHotelDto } from './dto/create-hotel.dto';
 import { HotelsController } from './hotels.controller';
+import { HotelsService } from './hotels.service';
 
 describe('HotelsController', () => {
   let controller: HotelsController;
+  const hotelsService = {
+    create: jest.fn(),
+    updateHotel: jest.fn(),
+    createRoom: jest.fn(),
+    createRoomAvailability: jest.fn(),
+    updateRoom: jest.fn(),
+    updateRoomAvailability: jest.fn(),
+  };
+  const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
   beforeEach(async () => {
+    jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [HotelsController],
-    }).compile();
+      providers: [{ provide: HotelsService, useValue: hotelsService }],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(RolesGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<HotelsController>(HotelsController);
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('delegates creation to the service and returns its result (HTL-01)', async () => {
+    const hotel = { id: 'hotel-id' };
+    const photos = [{ buffer: Buffer.from('photo') }];
+    hotelsService.create.mockResolvedValue(hotel);
+
+    await expect(controller.create(dto, photos)).resolves.toBe(hotel);
+    expect(hotelsService.create).toHaveBeenCalledWith(dto, photos);
+  });
+
+  it('passes an empty list when no photos are uploaded', async () => {
+    hotelsService.create.mockResolvedValue({});
+
+    await controller.create(dto);
+
+    expect(hotelsService.create).toHaveBeenCalledWith(dto, []);
+  });
+
+  it('edits the hotel as the signed-in moderator (HTL-01)', async () => {
+    const hotel = { id: 'hotel-id' };
+    const body = { name: 'Nile Grand' };
+    const photos = [{ buffer: Buffer.from('photo') }];
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateHotel.mockResolvedValue(hotel);
+
+    await expect(controller.update('hotel-id', moderator, body, photos)).resolves.toBe(hotel);
+    expect(hotelsService.updateHotel).toHaveBeenCalledWith('hotel-id', 'user-id', body, photos);
+
+    await controller.update('hotel-id', moderator, body);
+    expect(hotelsService.updateHotel).toHaveBeenLastCalledWith('hotel-id', 'user-id', body, []);
+  });
+
+  it('adds a room as the signed-in moderator (HTL-03)', async () => {
+    const room = { id: 'room-id' };
+    const body = {
+      roomNumber: '101',
+      roomType: 'DOUBLE',
+      bedCount: 2,
+      maxOccupancy: 3,
+      basePriceMinor: 12000,
+    };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.createRoom.mockResolvedValue(room);
+
+    await expect(controller.createRoom('hotel-id', moderator, body)).resolves.toBe(room);
+    expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', body);
+  });
+
+  it('defines room availability as the signed-in moderator (HTL-04)', async () => {
+    const range = { nightCount: 3 };
+    const body = { startDate: '2099-01-01', endDate: '2099-01-03' };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.createRoomAvailability.mockResolvedValue(range);
+
+    await expect(
+      controller.createRoomAvailability('hotel-id', 'room-id', moderator, body),
+    ).resolves.toBe(range);
+    expect(hotelsService.createRoomAvailability).toHaveBeenCalledWith(
+      'hotel-id',
+      'room-id',
+      'user-id',
+      body,
+    );
+  });
+
+  it('edits a room as the signed-in moderator (HTL-05)', async () => {
+    const room = { id: 'room-id' };
+    const body = { bedCount: 2, basePriceMinor: 15000 };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateRoom.mockResolvedValue(room);
+
+    await expect(controller.updateRoom('hotel-id', 'room-id', moderator, body)).resolves.toBe(room);
+    expect(hotelsService.updateRoom).toHaveBeenCalledWith('hotel-id', 'room-id', 'user-id', body);
+  });
+
+  it('removes or reprices room availability as the signed-in moderator (HTL-05)', async () => {
+    const result = { removedNights: 3 };
+    const body = { startDate: '2099-01-01', endDate: '2099-01-03', remove: true as const };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateRoomAvailability.mockResolvedValue(result);
+
+    await expect(
+      controller.updateRoomAvailability('hotel-id', 'room-id', moderator, body),
+    ).resolves.toBe(result);
+    expect(hotelsService.updateRoomAvailability).toHaveBeenCalledWith(
+      'hotel-id',
+      'room-id',
+      'user-id',
+      body,
+    );
   });
 });

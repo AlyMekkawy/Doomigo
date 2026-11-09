@@ -134,14 +134,40 @@ describe('GET /api/posts (e2e)', () => {
     const res = await list();
 
     expect(titles(res)).not.toContain('By deactivated');
-    expect(JSON.stringify(res.body)).not.toContain('Deactivated user');
+    expect(JSON.stringify(res.body)).not.toContain('Deleted user');
     expect(JSON.stringify(res.body)).not.toContain('Gone User');
   });
 
+  it("keeps a suspended author's posts visible under their name (ACC-16)", async () => {
+    const suspended = await insertUser(connection, {
+      email: 'suspended@example.com',
+      password: 'secret123',
+      name: 'Sus Pended',
+      status: 'SUSPENDED',
+    });
+    const { insertedId } = await insertPost({
+      title: 'By suspended',
+      authorUserId: suspended,
+      publishedAt: at(6),
+    });
+    try {
+      const res = await list();
+
+      expect(titles(res)[0]).toBe('By suspended');
+      expect(res.body.items[0].author).toEqual({
+        id: suspended.toString(),
+        name: 'Sus Pended',
+      });
+    } finally {
+      await connection.collection('blog_posts').deleteOne({ _id: insertedId });
+    }
+  });
+
   it.each([
-    ['limit above 10', { limit: 11 }, 'limit'],
+    ['limit above 100', { limit: 101 }, 'limit'],
     ['page 0', { page: 0 }, 'page'],
     ['unknown param', { sort: 'x' }, 'sort'],
+    ['a tag over 30 characters (BLG-08)', { tag: 'x'.repeat(31) }, 'tag'],
   ])('returns 400 for %s', async (_name, query, field) => {
     const res = await list(query);
 

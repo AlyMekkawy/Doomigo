@@ -67,6 +67,31 @@ describe('AdministrationService', () => {
   });
 
   describe('listBookings (ACC-17)', () => {
+    it('refuses pages deeper than the 10 000-row window without querying', async () => {
+      await expect(
+        service.listBookings({ page: 101, limit: 100 }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          statusCode: 400,
+          code: 'VALIDATION_FAILED',
+          details: { page: [expect.any(String)] },
+        }),
+      });
+      expect(flightBookingsService.listForAdmin).not.toHaveBeenCalled();
+      expect(hotelBookingsService.listForAdmin).not.toHaveBeenCalled();
+    });
+
+    it('serves the deepest page inside the window', async () => {
+      flightBookingsService.listForAdmin.mockResolvedValue({ rows: [], total: 0 });
+      hotelBookingsService.listForAdmin.mockResolvedValue({ rows: [], total: 0 });
+
+      await service.listBookings({ page: 100, limit: 100 });
+
+      expect(flightBookingsService.listForAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ take: 10_000 }),
+      );
+    });
+
     it('merges both types newest first, slices the page and sums the totals', async () => {
       flightBookingsService.listForAdmin.mockResolvedValue({
         rows: [flight('f3', '2026-10-06T00:00:00Z'), flight('f1', '2026-10-01T00:00:00Z')],

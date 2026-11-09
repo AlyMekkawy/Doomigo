@@ -1,7 +1,11 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { AuthModule } from '../auth/auth.module';
+import { HotelsModule } from '../hotels/hotels.module';
+import { UsersModule } from '../users/users.module';
 import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingsService } from './hotel-bookings.service';
+import { HotelDetailsController } from './hotel-details.controller';
 import {
   HotelBooking,
   HotelBookingSchema,
@@ -10,12 +14,17 @@ import { Review, ReviewSchema } from './schemas/review.schema';
 
 @Module({
   imports: [
+    AuthModule,
+    HotelsModule,
+    UsersModule,
     MongooseModule.forFeature([
       { name: HotelBooking.name, schema: HotelBookingSchema },
       { name: Review.name, schema: ReviewSchema },
     ]),
   ],
-  controllers: [HotelBookingsController],
+  // HotelDetailsController serves GET /api/hotels/:id (HTL-02) here because the
+  // reviews it shows are owned by this module; hotel data comes from HotelsService.
+  controllers: [HotelBookingsController, HotelDetailsController],
   providers: [HotelBookingsService],
   exports: [HotelBookingsService],
 })

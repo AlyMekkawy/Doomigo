@@ -1,17 +1,23 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -19,72 +25,254 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
-import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
+import {
+  ACCESS_COOKIE_NAME,
+  MAX_BLOG_BODY_LENGTH,
+  MAX_COMMENT_BODY_LENGTH,
+  MAX_BLOG_TITLE_LENGTH,
+  MAX_TAG_LENGTH,
+  MAX_TAGS_PER_POST,
+} from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
+  BlogPostView,
+  MyPostListItem,
+  PostCommentItem,
   PostDetail,
-  PostItineraryView,
   PostListItem,
 } from './blog.service';
 import { BlogService } from './blog.service';
-import { AttachItineraryDto } from './dto/attach-itinerary.dto';
+import { CreateCommentDto } from './dto/create-comment.dto';
+import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { UpdatePostDto } from './dto/update-post.dto';
 
 @ApiTags('posts')
 @Controller('posts')
 export class BlogController {
   constructor(private readonly blogService: BlogService) {}
 
+  @Post()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Create a blog post as draft or published (BLG-01)',
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: title or body missing or too long (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field (images are added with BLG-10).`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  create(
+    @Body() dto: CreatePostDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogService.create(current.id, dto);
+  }
+
+  // Declared before any parameterized `posts/:x` route so `mine` is not read as an id.
+  @Get('mine')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'List your own posts including drafts, newest first (title, status, date, like and comment counts)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount, isHidden }], page, limit, total }. publishedAt is null for drafts; isHidden is true when moderation hid the post.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid page or limit.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  mine(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<Paginated<MyPostListItem>> {
+    return this.blogService.listMine(user.id, query);
+  }
+
+  // BLG-04: the author loads one of their own posts (draft or hidden too) to edit it.
+  @Get('mine/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Open one of your own posts, including drafts and hidden posts, to edit it (BLG-04)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }, as POST /api/posts does.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  mineOne(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogService.getMine(user.id, id);
+  }
+
   // Public (BLG-02): guests and registered users can browse published posts.
   @Get()
   @ApiOperation({
-    summary: 'List published posts, newest first, optionally filtered by tag (max 10 per page)',
+    summary:
+      'List published posts, newest first, optionally filtered by tag (BLG-02)',
   })
-  @ApiOkResponse({ description: 'Paginated list: { items, page, limit, total }' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  @ApiOkResponse({
+    description:
+      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount }], page, limit, total }. Drafts, hidden posts and posts by deactivated authors are left out.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid page, limit (1-100) or tag.',
+  })
   list(@Query() query: ListPostsQueryDto): Promise<Paginated<PostListItem>> {
     return this.blogService.listPublished(query);
   }
 
-  // Public (BLG-02): the post page with body, images, like count and comments.
+  // Public (BLG-02): the post page. Must stay below `mine` so that path is not read as an id.
   @Get(':id')
   @ApiOperation({
-    summary: 'Get one published post with its body, images and comments',
+    summary:
+      'Open a published post with its body, images, like count and comments (BLG-02)',
   })
-  @ApiOkResponse({ description:
-      'The post with its visible comments, oldest first, and itinerary { id, title } when a PUBLIC one is attached, else null' })
+  @ApiOkResponse({
+    description:
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
+  })
   @ApiNotFoundResponse({
     description:
       'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
   })
-  getOne(@Param('id') id: string): Promise<PostDetail> {
-    return this.blogService.getPublished(id);
+  getOne(
+    @Param('id') id: string,
+    @Query() query: PaginationQueryDto,
+  ): Promise<PostDetail> {
+    return this.blogService.getPublished(id, query);
   }
 
-  // BLG-13: only the post's author can attach an itinerary.
-  @Patch(':id/itinerary')
+  @Patch(':id')
   @UseGuards(JwtAuthGuard)
-  @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
-      'Attach an itinerary to your post, or detach it with null (BLG-13). Public itineraries, or your own private ones.',
+      'Edit your own post: title, body, tags, status or linked itinerary (BLG-04, BLG-13)',
+    description:
+      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept. itineraryId links an itinerary (bonus BLG-13): one of your own, or a PUBLIC one whose owner is active; null unlinks it.',
   })
-  @ApiOkResponse({ description: 'Returns { id, slug, title, status, itineraryId }' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: itineraryId missing or not an id' })
-  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED' })
+  @ApiOkResponse({
+    description:
+      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, an itineraryId that is not an id or null, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: unknown or malformed post id, not your post, or itinerary missing or private to someone else.',
+      'NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else\'s private one, or its owner is deactivated).',
   })
-  attachItinerary(
+  update(
     @Param('id') id: string,
-    @Body() dto: AttachItineraryDto,
+    @Body() dto: UpdatePostDto,
     @CurrentUser() current: AuthenticatedUser,
-  ): Promise<PostItineraryView> {
-    return this.blogService.attachItinerary(id, current.id, dto.itineraryId);
+  ): Promise<BlogPostView> {
+    if (
+      dto.title === undefined &&
+      dto.body === undefined &&
+      dto.tags === undefined &&
+      dto.status === undefined &&
+      dto.itineraryId === undefined
+    ) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          body: [
+            'Provide at least one of title, body, tags, status or itineraryId',
+          ],
+        },
+      });
+    }
+    return this.blogService.update(current.id, id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Delete your own post (BLG-04)',
+    description:
+      "Permanent. Also deletes the post's comments, likes and image files. The frontend asks the user to confirm first.",
+  })
+  @ApiNoContentResponse({ description: 'Deleted.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  remove(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<void> {
+    return this.blogService.remove(current.id, id);
+  }
+
+  // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.
+  @Post(':id/comments')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Comment on a published post (BLG-05)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns { id, author: { id, name }, body, createdAt, editedAt: null }. The body is stored trimmed and the post commentCount goes up by one in the same transaction.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: body missing, not a string, empty or whitespace only, over ${MAX_COMMENT_BODY_LENGTH} characters, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  addComment(
+    @Param('id') id: string,
+    @Body() dto: CreateCommentDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<PostCommentItem> {
+    return this.blogService.addComment(id, current.id, dto);
   }
 }

@@ -1,6 +1,12 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+import {
+  ClientSession,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 
@@ -10,7 +16,7 @@ import {
   MAX_FAILED_LOGINS,
 } from '../../config/business.constants';
 import { User, UserDocument } from './schemas/user.schema';
-import { AccountStatus } from './users.enums';
+import { AccountStatus, ProviderType } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
@@ -41,9 +47,34 @@ export type AdminResetResult =
   | { outcome: 'NOT_FOUND' }
   | { outcome: 'FORBIDDEN_TARGET' };
 
+// ACC-16 (travelers) and ACC-15 (moderators): roles an admin may suspend and reactivate.
+// Admin accounts are excluded, which also stops an admin from suspending themselves.
+export const SUSPENDABLE_ROLES: Role[] = [
+  Role.TRAVELER,
+  Role.AIRLINE_MODERATOR,
+  Role.HOTEL_MODERATOR,
+];
+
+export type AccountStatusChangeResult =
+  | { outcome: 'CHANGED'; userId: Types.ObjectId; role: Role }
+  | { outcome: 'NOT_FOUND' }
+  | { outcome: 'FORBIDDEN_TARGET' }
+  | { outcome: 'INVALID_STATE' };
+
 export type FailedLoginResult =
-  | { locked: true; lockedUntil: Date }
-  | { locked: false; lockedUntil: null };
+  { locked: true; lockedUntil: Date } | { locked: false; lockedUntil: null };
+
+// ACC-05: `attempt` is this check's position (1..MAX_FAILED_LOGINS) in the current window.
+export type LoginAttemptReservation =
+  { reserved: true; attempt: number } | { reserved: false; lockedUntil: Date };
+
+// ACC-12: how a deactivated (or missing) account is shown next to its comments and reviews.
+export const DELETED_USER_NAME = 'Deleted user';
+
+// No lock, or one that has already run out.
+const notLockedAt = (now: Date) => ({
+  $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+});
 
 export interface CreateTravelerInput {
   name: string;
@@ -108,7 +139,9 @@ interface StoredUserProfile {
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectModel(User.name) private readonly userModel: Model<User>) {}
+  constructor(
+    @InjectModel(User.name) private readonly userModel: Model<User>,
+  ) {}
 
   // Role is never accepted from callers; the schema default (TRAVELER) applies.
   // The unique email index is the race-safe uniqueness guarantee.
@@ -183,6 +216,29 @@ export class UsersService {
       .exec();
   }
 
+  async findAssignedProviderId(
+    userId: string,
+    providerType: ProviderType,
+  ): Promise<string | null> {
+    if (!isValidObjectId(userId)) return null;
+
+    const user = await this.userModel
+      .findById(userId)
+      .select({ moderatorAssignment: 1 })
+      .lean<{
+        moderatorAssignment?: {
+          providerType: ProviderType;
+          providerId: Types.ObjectId;
+        } | null;
+      }>()
+      .exec();
+
+    const assignment = user?.moderatorAssignment;
+    return assignment?.providerType === providerType
+      ? assignment.providerId.toString()
+      : null;
+  }
+
   // Used by the auth guard and token refresh on every authenticated request.
   findForAuth(id: string | Types.ObjectId): Promise<AuthUser | null> {
     if (!isValidObjectId(id)) return Promise.resolve(null);
@@ -208,14 +264,17 @@ export class UsersService {
   // ACC-07a: an admin replaces a traveler's or moderator's password with a temporary one.
   // In one conditional update: new hash, forced change at next login, lockout lifted,
   // tokenVersion bumped (invalidates every access token and session).
+  // `session`: runs inside the caller's transaction (GEN-07: with its audit entry).
   async adminResetPassword(
     id: string,
     passwordHash: string,
+    session?: ClientSession,
   ): Promise<AdminResetResult> {
     if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
     const target = await this.userModel
       .findById(id)
       .select({ role: 1, status: 1 })
+      .session(session ?? null)
       .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
       .exec();
     if (!target || target.status === AccountStatus.DEACTIVATED) {
@@ -241,11 +300,79 @@ export class UsersService {
           },
           $inc: { tokenVersion: 1 },
         },
+        { session },
       )
       .exec();
     return result.matchedCount === 1
       ? { outcome: 'RESET', userId: target._id, role: target.role }
       : { outcome: 'NOT_FOUND' };
+  }
+
+  // ACC-16 / ACC-15: ACTIVE -> SUSPENDED. tokenVersion is incremented so every access
+  // token and session issued before the suspension stays invalid after a reactivation.
+  suspendAccount(
+    id: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(
+      id,
+      AccountStatus.ACTIVE,
+      {
+        $set: { status: AccountStatus.SUSPENDED },
+        $inc: { tokenVersion: 1 },
+      },
+      session,
+    );
+  }
+
+  // ACC-16 / ACC-15: SUSPENDED -> ACTIVE. Never applies to DEACTIVATED (deleted) accounts.
+  reactivateAccount(
+    id: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(
+      id,
+      AccountStatus.SUSPENDED,
+      { $set: { status: AccountStatus.ACTIVE } },
+      session,
+    );
+  }
+
+  // Reads the target first to tell the outcomes apart, then changes the status in one
+  // conditional update, so two admins acting at once produce a single change.
+  // `session`: runs inside the caller's transaction (GEN-07: with its audit entry).
+  private async changeAccountStatus(
+    id: string,
+    from: AccountStatus,
+    update: { $set: { status: AccountStatus }; $inc?: { tokenVersion: 1 } },
+    session?: ClientSession,
+  ): Promise<AccountStatusChangeResult> {
+    if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
+    const target = await this.userModel
+      .findById(id)
+      .select({ role: 1, status: 1 })
+      .session(session ?? null)
+      .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
+      .exec();
+    if (!target || target.status === AccountStatus.DEACTIVATED) {
+      return { outcome: 'NOT_FOUND' };
+    }
+    if (!SUSPENDABLE_ROLES.includes(target.role)) {
+      return { outcome: 'FORBIDDEN_TARGET' };
+    }
+    if (target.status !== from) return { outcome: 'INVALID_STATE' };
+
+    const result = await this.userModel
+      .updateOne(
+        { _id: target._id, role: { $in: SUSPENDABLE_ROLES }, status: from },
+        update,
+        { session },
+      )
+      .exec();
+    // No match means another request changed the status in between.
+    return result.matchedCount === 1
+      ? { outcome: 'CHANGED', userId: target._id, role: target.role }
+      : { outcome: 'INVALID_STATE' };
   }
 
   // ACC-07a: the user replaces the temporary password. Conditional on the tokenVersion the
@@ -278,62 +405,107 @@ export class UsersService {
     return result.matchedCount === 1;
   }
 
-  // ACC-06: one atomic update, so parallel failures cannot skip or double-apply the lock.
-  // Attempts made while a lock is active do not match the filter and are not counted.
-  // On the MAX_FAILED_LOGINS-th failure the lock is set and the counter resets (SCHEMA.md §2.1).
-  async recordFailedLogin(id: Types.ObjectId, now: Date): Promise<FailedLoginResult> {
-    const lockUntil = new Date(now.getTime() + LOCKOUT_MINUTES * 60_000);
-    const reachedMax = {
-      $gte: [{ $add: ['$failedLoginAttempts', 1] }, MAX_FAILED_LOGINS],
-    };
-
-    const updated = await this.userModel
+  // ACC-05: every password check first reserves one of the MAX_FAILED_LOGINS attempts in a
+  // single atomic update, BEFORE the (slow) bcrypt compare. Requests sent in parallel therefore
+  // cannot all be checked: at most MAX_FAILED_LOGINS passwords are compared per lock window.
+  // When the attempts are used up while their checks are still running, the account is locked
+  // straight away, so a correct password among them cannot log in either (SCHEMA.md §2.1).
+  async reserveLoginAttempt(
+    id: Types.ObjectId,
+    now: Date,
+  ): Promise<LoginAttemptReservation> {
+    const reserved = await this.userModel
       .findOneAndUpdate(
         {
           _id: id,
-          $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+          ...notLockedAt(now),
+          failedLoginAttempts: { $not: { $gte: MAX_FAILED_LOGINS } },
         },
         [
           {
             $set: {
-              lockedUntil: { $cond: [reachedMax, lockUntil, null] },
+              lockedUntil: null,
               failedLoginAttempts: {
-                $cond: [reachedMax, 0, { $add: ['$failedLoginAttempts', 1] }],
+                $add: [{ $ifNull: ['$failedLoginAttempts', 0] }, 1],
               },
             },
           },
         ],
         { returnDocument: 'after', updatePipeline: true },
       )
-      .select({ lockedUntil: 1 })
-      .lean<{ lockedUntil: Date | null }>()
+      .select({ failedLoginAttempts: 1 })
+      .lean<{ failedLoginAttempts: number }>()
       .exec();
-
-    if (!updated) {
-      // A concurrent request already locked the account.
-      const current = await this.userModel
-        .findById(id)
-        .select({ lockedUntil: 1 })
-        .lean<{ lockedUntil: Date | null }>()
-        .exec();
-      return { locked: true, lockedUntil: current?.lockedUntil ?? lockUntil };
+    if (reserved) {
+      return { reserved: true, attempt: reserved.failedLoginAttempts };
     }
 
-    return updated.lockedUntil
-      ? { locked: true, lockedUntil: updated.lockedUntil }
-      : { locked: false, lockedUntil: null };
+    // Already locked, or every attempt is taken by checks still running: lock now.
+    return { reserved: false, lockedUntil: await this.lock(id, now) };
   }
 
-  // ACC-06: a successful login resets the failure counter and any expired lock.
-  async recordSuccessfulLogin(id: Types.ObjectId, now: Date): Promise<void> {
-    await this.userModel
+  // ACC-05: a failed check keeps its reserved attempt; the one that used the last attempt
+  // locks the account for LOCKOUT_MINUTES and resets the counter.
+  async recordFailedLogin(
+    id: Types.ObjectId,
+    attempt: number,
+    now: Date,
+  ): Promise<FailedLoginResult> {
+    if (attempt < MAX_FAILED_LOGINS) {
+      return { locked: false, lockedUntil: null };
+    }
+    return { locked: true, lockedUntil: await this.lock(id, now) };
+  }
+
+  // ACC-05: a correct password resets the counter, unless a concurrent request locked the
+  // account while this password was being checked. Returns false when locked.
+  // `markLogin: false` (correct password, but no session is started) leaves lastLoginAt alone.
+  async recordSuccessfulLogin(
+    id: Types.ObjectId,
+    now: Date,
+    { markLogin = true }: { markLogin?: boolean } = {},
+  ): Promise<boolean> {
+    const result = await this.userModel
       .updateOne(
-        { _id: id },
+        { _id: id, ...notLockedAt(now) },
         {
-          $set: { failedLoginAttempts: 0, lockedUntil: null, lastLoginAt: now },
+          $set: {
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            ...(markLogin && { lastLoginAt: now }),
+          },
         },
       )
       .exec();
+    return result.matchedCount === 1;
+  }
+
+  // The end of the account's active lock (a fresh LOCKOUT_MINUTES if it just expired).
+  async findLockEnd(id: Types.ObjectId, now: Date): Promise<Date> {
+    const current = await this.userModel
+      .findById(id)
+      .select({ lockedUntil: 1 })
+      .lean<{ lockedUntil: Date | null }>()
+      .exec();
+    return current?.lockedUntil && current.lockedUntil > now
+      ? current.lockedUntil
+      : new Date(now.getTime() + LOCKOUT_MINUTES * 60_000);
+  }
+
+  // Sets the lock unless one is already active, and returns the lock end that applies.
+  private async lock(id: Types.ObjectId, now: Date): Promise<Date> {
+    await this.userModel
+      .updateOne(
+        { _id: id, ...notLockedAt(now) },
+        {
+          $set: {
+            lockedUntil: new Date(now.getTime() + LOCKOUT_MINUTES * 60_000),
+            failedLoginAttempts: 0,
+          },
+        },
+      )
+      .exec();
+    return this.findLockEnd(id, now);
   }
 
   // ACC-08: a logged-in user replaces their password after re-authenticating.
@@ -414,7 +586,9 @@ export class UsersService {
 
   // ACC-14: every account (any role or status), newest registration first.
   // `search` is a literal, case-insensitive substring of the name or email.
-  async listAccounts(input: ListAccountsInput): Promise<Paginated<AccountListItem>> {
+  async listAccounts(
+    input: ListAccountsInput,
+  ): Promise<Paginated<AccountListItem>> {
     const filter: QueryFilter<User> = {};
     if (input.role) filter.role = input.role;
     if (input.status) filter.status = input.status;

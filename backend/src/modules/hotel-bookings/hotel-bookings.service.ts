@@ -2,8 +2,38 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types } from 'mongoose';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { HotelsService } from '../hotels/hotels.service';
+import type { HotelDetails } from '../hotels/hotels.service';
+import { AccountStatus } from '../users/users.enums';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
+import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
+import { Review } from './schemas/review.schema';
+
+export interface HotelReviewResponse {
+  id: string;
+  rating: number;
+  text: string;
+  // ACC-12: "Deleted user" when the reviewer's account is deactivated.
+  authorName: string;
+  createdAt: Date;
+  editedAt: Date | null;
+}
+
+export interface HotelDetailsWithReviews extends HotelDetails {
+  reviews: Paginated<HotelReviewResponse>;
+}
+
+interface StoredReview {
+  _id: Types.ObjectId;
+  authorUserId: Types.ObjectId;
+  rating: number;
+  text: string;
+  createdAt: Date;
+  editedAt?: Date | null;
+}
 
 export interface AdminHotelBookingFilter {
   status?: BookingStatus;
@@ -42,7 +72,75 @@ export class HotelBookingsService {
   constructor(
     @InjectModel(HotelBooking.name)
     private readonly hotelBookingModel: Model<HotelBooking>,
+    @InjectModel(Review.name) private readonly reviewModel: Model<Review>,
+    private readonly hotelsService: HotelsService,
+    private readonly usersService: UsersService,
   ) {}
+
+  async getHotelDetails(
+    id: string,
+    query: GetHotelDetailsQueryDto,
+  ): Promise<HotelDetailsWithReviews> {
+    const { checkInDate, checkOutDate, page, limit } = query;
+    const stay =
+      checkInDate && checkOutDate ? { checkInDate, checkOutDate } : undefined;
+
+    const hotel = await this.hotelsService.getDetails(id, stay);
+    const reviews = await this.listVisibleReviews(id, page, limit);
+
+    return { ...hotel, reviews };
+  }
+
+  private async listVisibleReviews(
+    hotelId: string,
+    page: number,
+    limit: number,
+  ): Promise<Paginated<HotelReviewResponse>> {
+    const filter = { hotelId, 'moderation.isHidden': false };
+
+    const [rows, total] = await Promise.all([
+      this.reviewModel
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select({
+          authorUserId: 1,
+          rating: 1,
+          text: 1,
+          createdAt: 1,
+          editedAt: 1,
+        })
+        .lean<StoredReview[]>()
+        .exec(),
+      this.reviewModel.countDocuments(filter).exec(),
+    ]);
+
+    const authors = await this.usersService.findPublicAuthorsByIds(
+      rows.map((row) => row.authorUserId.toString()),
+    );
+    // ACC-12: a deactivated (or missing) reviewer is shown as "Deleted user".
+    const authorName = (userId: string) => {
+      const author = authors.get(userId);
+      return author && author.status !== AccountStatus.DEACTIVATED
+        ? author.name
+        : DELETED_USER_NAME;
+    };
+
+    return {
+      items: rows.map((row) => ({
+        id: row._id.toString(),
+        rating: row.rating,
+        text: row.text,
+        authorName: authorName(row.authorUserId.toString()),
+        createdAt: row.createdAt,
+        editedAt: row.editedAt ?? null,
+      })),
+      page,
+      limit,
+      total,
+    };
+  }
 
   // ACC-17: read-only admin listing, newest booking first, with the matching total.
   async listForAdmin(
