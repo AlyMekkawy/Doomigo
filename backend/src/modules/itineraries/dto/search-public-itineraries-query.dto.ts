@@ -46,7 +46,7 @@ export class SearchPublicItinerariesQueryDto extends PaginationQueryDto {
     maxLength: MAX_SEARCH_KEYWORD_LENGTH,
     example: 'cairo',
     description:
-      'Keyword matched in the title, case-insensitive, as literal text.',
+      'Keyword matched in the title, a country name or a city name; case-insensitive, as literal text.',
   })
   @IsOptional()
   @Transform(trimToUndefined)

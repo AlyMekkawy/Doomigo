@@ -570,10 +570,33 @@ describe('Public itineraries ITN-21 (e2e)', () => {
       ]);
     });
 
-    it('matches the keyword in the title, case-insensitive and partial, never a private one', async () => {
-      expect(titles(await search('?q=CAIRO'))).toEqual(['One day in Cairo']);
+    it('matches the keyword in the title, case-insensitive and partial', async () => {
       expect(titles(await search('?q=  tour  '))).toEqual(['Grand tour']);
-      expect(titles(await search('?q=gyp'))).toEqual(['Egypt classic']);
+      expect(titles(await search('?q=WEEKEND'))).toEqual(['Dubai weekend']);
+    });
+
+    it('matches the keyword in a country name', async () => {
+      expect(titles(await search('?q=emirates')).sort()).toEqual([
+        'Dubai weekend',
+        'Grand tour',
+      ]);
+    });
+
+    it('matches the keyword in the name of a city visited on any day, never a private one', async () => {
+      expect(titles(await search('?q=ALEXAN'))).toEqual(['Egypt classic']);
+      // "Private Cairo notes" also has Cairo in its title but is never listed.
+      expect(titles(await search('?q=cairo')).sort()).toEqual([
+        'Egypt classic',
+        'Grand tour',
+        'One day in Cairo',
+      ]);
+    });
+
+    it('lists an itinerary once when the keyword matches its title, country and city', async () => {
+      const res = await search('?q=dubai');
+
+      expect(titles(res).sort()).toEqual(['Dubai weekend', 'Grand tour']);
+      expect(res.body.total).toBe(2);
     });
 
     it('combines filters with AND, in the page and the total', async () => {

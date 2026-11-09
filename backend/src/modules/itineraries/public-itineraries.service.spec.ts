@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { StorageService } from '../../common/media/storage.service';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { Visibility } from './itineraries.enums';
@@ -26,6 +27,10 @@ describe('PublicItinerariesService', () => {
     create: jest.fn(),
   };
   const storageService = { copy: jest.fn(), delete: jest.fn() };
+  const referenceDataService = {
+    findCountryIdsByName: jest.fn(),
+    findCityIdsByName: jest.fn(),
+  };
   const usersService = {
     findDeactivatedUserIds: jest.fn(),
     findPublicAuthorsByIds: jest.fn(),
@@ -39,6 +44,7 @@ describe('PublicItinerariesService', () => {
         { provide: getModelToken(Itinerary.name), useValue: model },
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
+        { provide: ReferenceDataService, useValue: referenceDataService },
       ],
     }).compile();
 
@@ -150,6 +156,8 @@ describe('PublicItinerariesService', () => {
         exec: jest.fn().mockResolvedValue(0),
       });
       usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
+      referenceDataService.findCountryIdsByName.mockResolvedValue(['EG']);
+      referenceDataService.findCityIdsByName.mockResolvedValue(['cairo']);
     });
 
     it('adds every filter to the match used for the page and the total', async () => {
@@ -166,7 +174,11 @@ describe('PublicItinerariesService', () => {
       const filter = {
         visibility: Visibility.PUBLIC,
         ownerUserId: { $nin: [] },
-        title: { $regex: 'Nile \\(a\\+\\)\\+\\$', $options: 'i' },
+        $or: [
+          { title: { $regex: 'Nile \\(a\\+\\)\\+\\$', $options: 'i' } },
+          { countryIds: { $in: ['EG'] } },
+          { 'days.cityId': { $in: ['cairo'] } },
+        ],
         'days.2': { $exists: true },
         'days.5': { $exists: false },
         countryIds: 'EG',
@@ -174,10 +186,37 @@ describe('PublicItinerariesService', () => {
       };
       expect(model.aggregate.mock.calls[0][0][0]).toEqual({ $match: filter });
       expect(model.countDocuments).toHaveBeenCalledWith(filter);
+      // The raw keyword goes to the name lookups, which escape it themselves.
+      expect(referenceDataService.findCountryIdsByName).toHaveBeenCalledWith(
+        'Nile (a+)+$',
+      );
+      expect(referenceDataService.findCityIdsByName).toHaveBeenCalledWith(
+        'Nile (a+)+$',
+      );
+    });
+
+    it('matches only the title when no country or city name matches', async () => {
+      referenceDataService.findCountryIdsByName.mockResolvedValue([]);
+      referenceDataService.findCityIdsByName.mockResolvedValue([]);
+
+      await service.search({ page: 1, limit: 10, q: 'zzz' });
+
+      expect(model.countDocuments).toHaveBeenCalledWith({
+        visibility: Visibility.PUBLIC,
+        ownerUserId: { $nin: [] },
+        $or: [
+          { title: { $regex: 'zzz', $options: 'i' } },
+          { countryIds: { $in: [] } },
+          { 'days.cityId': { $in: [] } },
+        ],
+      });
     });
 
     it('leaves out filters that are not sent', async () => {
       await service.search({ page: 1, limit: 10 });
+
+      expect(referenceDataService.findCountryIdsByName).not.toHaveBeenCalled();
+      expect(referenceDataService.findCityIdsByName).not.toHaveBeenCalled();
 
       expect(model.countDocuments).toHaveBeenCalledWith({
         visibility: Visibility.PUBLIC,

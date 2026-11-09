@@ -9,6 +9,7 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { StorageService } from '../../common/media/storage.service';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { Visibility } from './itineraries.enums';
@@ -88,13 +89,14 @@ export class PublicItinerariesService {
     private readonly itineraryModel: Model<Itinerary>,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
+    private readonly referenceDataService: ReferenceDataService,
   ) {}
 
   // ITN-20: PUBLIC itineraries, most recently published first. Read live on every call,
   // so one set back to PRIVATE drops out at once. ACC-12: itineraries of deactivated
   // owners are left out of the page and the total, as in the blog's public list.
-  // ITN-21: optional keyword (title, case-insensitive, literal), day-count range,
-  // country and city filters.
+  // ITN-21: optional keyword (title, country name or city name; case-insensitive,
+  // literal), day-count range, country and city filters.
   async search({
     page,
     limit,
@@ -111,7 +113,16 @@ export class PublicItinerariesService {
       ownerUserId: { $nin: deactivatedIds },
     };
     if (q !== undefined) {
-      filter.title = { $regex: escapeRegex(q), $options: 'i' };
+      // Country and city names live in the reference data, so they are turned into ids first.
+      const [countryIds, cityIds] = await Promise.all([
+        this.referenceDataService.findCountryIdsByName(q),
+        this.referenceDataService.findCityIdsByName(q),
+      ]);
+      filter.$or = [
+        { title: { $regex: escapeRegex(q), $options: 'i' } },
+        { countryIds: { $in: countryIds } },
+        { 'days.cityId': { $in: cityIds } },
+      ];
     }
     // At least minDays days: the day at index minDays - 1 exists.
     if (minDays !== undefined)
