@@ -93,6 +93,28 @@ export class ReferenceDataService {
     return new Set(found.map((country) => country._id));
   }
 
+  // ITN-01: the given cities by id, in one query; unknown ids are simply absent.
+  async findCitiesByIds(ids: string[]): Promise<Map<string, CityReference>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+
+    const cities = await this.cityModel
+      .find({ _id: { $in: unique } })
+      .select({ countryCode: 1, timeZone: 1 })
+      .lean<{ _id: string; countryCode: string; timeZone?: string | null }[]>()
+      .exec();
+    return new Map(
+      cities.map((city) => [
+        city._id,
+        {
+          id: city._id,
+          countryCode: city.countryCode,
+          timeZone: city.timeZone ?? null,
+        },
+      ]),
+    );
+  }
+
   async findCityById(id: string): Promise<CityReference | null> {
     const city = await this.cityModel
       .findById(id)

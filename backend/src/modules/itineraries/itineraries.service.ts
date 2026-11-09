@@ -331,6 +331,7 @@ export class ItinerariesService {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     if (dto.countryIds !== undefined) {
       await this.assertCountriesExist(dto.countryIds);
+      await this.assertDaysStayInCountries(ownerUserId, id, dto.countryIds);
     }
 
     const fields: Partial<Pick<Itinerary, 'title' | 'countryIds' | 'startDate'>> = {};
@@ -450,7 +451,13 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (!updated) throw dayLimitReached();
+    if (!updated) {
+      // Either another request filled the last day, or the itinerary was deleted meanwhile.
+      const stillThere = await this.itineraryModel
+        .exists({ _id: id, ownerUserId })
+        .exec();
+      throw stillThere ? dayLimitReached() : itineraryNotFound();
+    }
     return toDetail(updated);
   }
 
@@ -499,6 +506,40 @@ export class ItinerariesService {
       .exec();
     if (!itinerary) throw itineraryNotFound();
     return itinerary;
+  }
+
+  // ITN-01 / ITN-05: every day's city must stay in one of the itinerary's countries, so a
+  // country cannot be removed while days are in its cities. The days are named (1-based).
+  private async assertDaysStayInCountries(
+    ownerUserId: string,
+    id: string,
+    countryIds: string[],
+  ): Promise<void> {
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days.cityId': 1 })
+      .lean<{ days: { cityId: string }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (itinerary.days.length === 0) return;
+
+    const cities = await this.referenceDataService.findCitiesByIds(
+      itinerary.days.map((day) => day.cityId),
+    );
+    const outside = itinerary.days.flatMap((day, index) => {
+      const country = cities.get(day.cityId)?.countryCode;
+      return country && !countryIds.includes(country)
+        ? [{ dayNumber: index + 1, country }]
+        : [];
+    });
+    if (outside.length > 0) {
+      const removed = [...new Set(outside.map((day) => day.country))].join(', ');
+      const days = outside.map((day) => day.dayNumber).join(', ');
+      throw fieldError(
+        'countryIds',
+        `Day ${days} ${outside.length === 1 ? 'is' : 'are'} in ${removed}; change ${outside.length === 1 ? "that day's" : "those days'"} city before removing the country`,
+      );
+    }
   }
 
   private async assertCountriesExist(countryIds: string[]): Promise<void> {

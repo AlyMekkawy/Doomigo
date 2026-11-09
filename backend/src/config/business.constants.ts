@@ -24,6 +24,10 @@ export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MAX_REVIEW_TEXT_LENGTH = 2000;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
+// ITN-05: free-text notes per day; bounded so 60 days stay far below MongoDB's 16 MB limit.
+export const MAX_ITINERARY_DAY_NOTES_LENGTH = 2000;
+// ITN-01: an itinerary may span several countries, not an unbounded list.
+export const MAX_ITINERARY_COUNTRIES = 20;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
