@@ -7,6 +7,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter } from 'mongoose';
 
+import { getBookingCurrency } from '../../config/business.constants';
 import { Airport } from './schemas/airport.schema';
 import { City } from './schemas/city.schema';
 import { Country } from './schemas/country.schema';
@@ -64,6 +65,20 @@ export class ReferenceDataService {
     @InjectModel(Country.name) private readonly countryModel: Model<Country>,
     @InjectModel(Airport.name) private readonly airportModel: Model<Airport>,
   ) {}
+
+  // GEN-12 / ACC-09: the supported currencies are the seeded countries' currencies plus the
+  // platform booking currency, sorted. Used for the display-currency choice.
+  async findSupportedCurrencies(): Promise<string[]> {
+    const currencies = await this.countryModel.distinct('currency').exec();
+    return [
+      ...new Set([...(currencies as string[]), getBookingCurrency()]),
+    ].sort();
+  }
+
+  async isSupportedCurrency(code: string): Promise<boolean> {
+    if (code === getBookingCurrency()) return true;
+    return (await this.countryModel.exists({ currency: code }).exec()) !== null;
+  }
 
   // ITN-01: which of the given country codes exist in the reference data.
   async findExistingCountryIds(ids: string[]): Promise<Set<string>> {

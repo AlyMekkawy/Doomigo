@@ -62,3 +62,21 @@ export class ReferenceDataController {
     return this.referenceDataService.findAirportById(iataCode);
   }
 }
+
+// GEN-12 / ACC-09: the supported currencies, for the profile's display-currency choice.
+@ApiTags('Reference Data')
+@Controller('currencies')
+export class CurrenciesController {
+  constructor(private readonly referenceDataService: ReferenceDataService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List the supported currencies (GEN-12)' })
+  @ApiOkResponse({
+    description:
+      'Sorted ISO 4217 codes: the seeded countries’ currencies plus the booking currency, e.g. ["AED", "EGP", "USD"]. Not paginated (a short, fixed list).',
+    schema: { type: 'array', items: { type: 'string', example: 'EGP' } },
+  })
+  findAll(): Promise<string[]> {
+    return this.referenceDataService.findSupportedCurrencies();
+  }
+}
