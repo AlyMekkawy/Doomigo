@@ -37,9 +37,9 @@ describe('Itineraries ITN-01 (e2e)', () => {
     return cookieHeader(res);
   };
 
-  const create = (body: unknown, cookie: string) =>
+  const create = (body: object, cookie: string) =>
     http().post('/api/itineraries').set('Cookie', cookie).send(body);
-  const patch = (id: string, body: unknown, cookie: string) =>
+  const patch = (id: string, body: object, cookie: string) =>
     http().patch(`/api/itineraries/${id}`).set('Cookie', cookie).send(body);
   const remove = (id: string, cookie: string) =>
     http().delete(`/api/itineraries/${id}`).set('Cookie', cookie);
@@ -184,6 +184,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expectFieldError(await patch(id, { countryIds: [] }, owner), 'countryIds');
       expectFieldError(await patch(id, { countryIds: ['ZZ'] }, owner), 'countryIds');
       expectFieldError(await patch(id, { startDate: '2026-13-01' }, owner), 'startDate');
+      const tooMany = Array.from({ length: 21 }, (_, i) => `C${String.fromCharCode(65 + i)}`);
+      expectFieldError(await patch(id, { countryIds: tooMany }, owner), 'countryIds');
     });
 
     it('rejects an empty update', async () => {
@@ -417,7 +419,7 @@ describe('Itineraries ITN-01 (e2e)', () => {
 
   describe('POST /api/itineraries/:id/days', () => {
     let id: string;
-    const addDay = (body: unknown, cookie = owner, itineraryId = id) =>
+    const addDay = (body: object, cookie = owner, itineraryId = id) =>
       http().post(`/api/itineraries/${itineraryId}/days`).set('Cookie', cookie).send(body);
     const dayView = (day: { dayNumber: number; date: string; cityId: string }) => ({
       dayNumber: day.dayNumber,
@@ -478,6 +480,13 @@ describe('Itineraries ITN-01 (e2e)', () => {
       expect(stored?.days).toEqual([]);
     });
 
+    it('rejects notes longer than 2000 characters and adds nothing', async () => {
+      expectFieldError(await addDay({ cityId: 'cairo', notes: 'n'.repeat(2001) }), 'notes');
+      expect(
+        (await itineraries().findOne({ _id: new Types.ObjectId(id) }))?.days,
+      ).toEqual([]);
+    });
+
     it('allows at most 60 days', async () => {
       await setDays(id, Array.from({ length: 59 }, () => 'cairo'));
 
@@ -521,7 +530,7 @@ describe('Itineraries ITN-01 (e2e)', () => {
   describe('PATCH /api/itineraries/:id/days/:dayId', () => {
     let id: string;
     let dayId: string;
-    const editDay = (body: unknown, cookie = owner, targetDay = dayId) =>
+    const editDay = (body: object, cookie = owner, targetDay = dayId) =>
       http().patch(`/api/itineraries/${id}/days/${targetDay}`).set('Cookie', cookie).send(body);
 
     beforeEach(async () => {
@@ -565,6 +574,25 @@ describe('Itineraries ITN-01 (e2e)', () => {
 
       await patch(id, { countryIds: ['EG'] }, owner);
       expectFieldError(await editDay({ cityId: 'dubai' }), 'cityId');
+    });
+
+    it('limits notes to 2000 characters', async () => {
+      expect((await editDay({ notes: 'n'.repeat(2000) })).status).toBe(200);
+      expectFieldError(await editDay({ notes: 'n'.repeat(2001) }), 'notes');
+    });
+
+    it("refuses to remove a country while a day's city is in it (ITN-01)", async () => {
+      await editDay({ cityId: 'dubai' });
+
+      const res = await patch(id, { countryIds: ['EG'] }, owner);
+
+      expectFieldError(res, 'countryIds');
+      expect(res.body.details.countryIds[0]).toMatch(/^Day 2 is in AE;/);
+      const stored = await itineraries().findOne({ _id: new Types.ObjectId(id) });
+      expect(stored?.countryIds).toEqual(['EG', 'AE']);
+      // Once that day moves back to Egypt, the country can go.
+      await editDay({ cityId: 'alexandria' });
+      expect((await patch(id, { countryIds: ['EG'] }, owner)).status).toBe(200);
     });
 
     it('rejects an empty update', async () => {

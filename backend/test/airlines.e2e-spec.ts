@@ -226,6 +226,36 @@ describe('Airlines API (FLT-01, e2e)', () => {
       ).toBe(1);
     });
 
+    it('bounds multipart forms: too many fields or an oversized field is a 400', async () => {
+      let tooMany = http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Many Fields')
+        .field('code', 'MF');
+      for (let i = 0; i < 60; i++) tooMany = tooMany.field(`extra${i}`, 'x');
+      const manyRes = await tooMany.attach('logo', PNG, 'logo.png');
+
+      expect(manyRes.status).toBe(400);
+      expect(manyRes.body.code).toBe('VALIDATION_FAILED');
+      expect(manyRes.body.details.body.length).toBeGreaterThan(0);
+
+      const bigRes = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Big Field')
+        .field('code', 'BF')
+        .field('description', 'd'.repeat(300 * 1024))
+        .attach('logo', PNG, 'logo.png');
+
+      expect(bigRes.status).toBe(400);
+      expect(bigRes.body.details.description.length).toBeGreaterThan(0);
+      expect(
+        await connection
+          .collection('airlines')
+          .countDocuments({ code: { $in: ['MF', 'BF'] } }),
+      ).toBe(0);
+    });
+
     it('rejects an invalid code or unknown field with 400', async () => {
       const badCode = await http()
         .post('/api/airlines')
@@ -414,6 +444,67 @@ describe('Airlines API (FLT-01, e2e)', () => {
         .send({ name: 'Traveler Name' });
 
       expect(res.status).toBe(403);
+    });
+
+    it('lets only one of two parallel logo replacements win, leaving no stray file', async () => {
+      const replace = () =>
+        http()
+          .patch(`/api/airlines/${airlineId}`)
+          .set('Cookie', moderatorCookie)
+          .attach('logo', PNG, 'logo.png');
+
+      const results = await Promise.all([replace(), replace()]);
+      const statuses = results.map((r) => r.status).sort((a, b) => a - b);
+
+      // Either both ran one after the other (200, 200) or one lost the race (200, 409).
+      expect([[200, 200], [200, 409]]).toContainEqual(statuses);
+      const loser = results.find((r) => r.status === 409);
+      if (loser) expect(loser.body.code).toBe('AIRLINE_LOGO_CHANGED');
+
+      // Exactly the current logo's file is left for this airline.
+      const current = await http().get(`/api/airlines/${airlineId}`);
+      const files = await readdir(uploadDir);
+      for (const res of results.filter((r) => r.status === 200)) {
+        const file = fileOf(res.body.logo.url);
+        expect(files.includes(file)).toBe(file === fileOf(current.body.logo.url));
+      }
+    });
+
+    it('rejects a logo over 5 MB with 413 FILE_TOO_LARGE and keeps the current one', async () => {
+      const before = await http().get(`/api/airlines/${airlineId}`);
+      const big = Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]);
+
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', moderatorCookie)
+        .attach('logo', big, 'big.png');
+
+      expect(res.status).toBe(413);
+      expect(res.body.code).toBe('FILE_TOO_LARGE');
+      expect((await http().get(`/api/airlines/${airlineId}`)).body.logo).toEqual(
+        before.body.logo,
+      );
+    });
+
+    it('accepts only one logo file (GEN-08: 1 logo per airline)', async () => {
+      const res = await http()
+        .patch(`/api/airlines/${airlineId}`)
+        .set('Cookie', moderatorCookie)
+        .attach('logo', PNG, 'a.png')
+        .attach('logo', PNG, 'b.png');
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+    });
+
+    it('returns 404 for a malformed airline id', async () => {
+      const res = await http()
+        .patch('/api/airlines/not-an-id')
+        .set('Cookie', moderatorCookie)
+        .send({ name: 'X' });
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('NOT_FOUND');
     });
 
     it('rejects duplicate code if another airline already uses it', async () => {

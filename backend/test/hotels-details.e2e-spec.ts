@@ -364,6 +364,24 @@ describe('GET /api/hotels/:id (e2e)', () => {
       ]);
     });
 
+    it('keeps a deactivated reviewer\'s review, shown as "Deleted user" (ACC-12)', async () => {
+      const id = await insertHotel();
+      const gone = await insertUser(connection, {
+        email: 'gone@example.com',
+        password: PASSWORD,
+        name: 'Gone Reviewer',
+        status: 'DEACTIVATED',
+      });
+      await insertReview(id, gone, { text: 'Still useful' });
+
+      const res = await details(id);
+
+      expect(res.body.reviews.items).toEqual([
+        expect.objectContaining({ text: 'Still useful', authorName: 'Deleted user' }),
+      ]);
+      expect(JSON.stringify(res.body)).not.toContain('Gone Reviewer');
+    });
+
     it('paginates reviews', async () => {
       const id = await insertHotel();
       const author = await insertUser(connection, {

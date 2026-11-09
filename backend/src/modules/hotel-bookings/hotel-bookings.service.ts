@@ -6,7 +6,8 @@ import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
-import { UsersService } from '../users/users.service';
+import { AccountStatus } from '../users/users.enums';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 import { Review } from './schemas/review.schema';
@@ -15,7 +16,8 @@ export interface HotelReviewResponse {
   id: string;
   rating: number;
   text: string;
-  authorName: string | null;
+  // ACC-12: "Deleted user" when the reviewer's account is deactivated.
+  authorName: string;
   createdAt: Date;
   editedAt: Date | null;
 }
@@ -114,16 +116,23 @@ export class HotelBookingsService {
       this.reviewModel.countDocuments(filter).exec(),
     ]);
 
-    const authors = await this.usersService.findSummariesByIds(
+    const authors = await this.usersService.findPublicAuthorsByIds(
       rows.map((row) => row.authorUserId.toString()),
     );
+    // ACC-12: a deactivated (or missing) reviewer is shown as "Deleted user".
+    const authorName = (userId: string) => {
+      const author = authors.get(userId);
+      return author && author.status !== AccountStatus.DEACTIVATED
+        ? author.name
+        : DELETED_USER_NAME;
+    };
 
     return {
       items: rows.map((row) => ({
         id: row._id.toString(),
         rating: row.rating,
         text: row.text,
-        authorName: authors.get(row.authorUserId.toString())?.name ?? null,
+        authorName: authorName(row.authorUserId.toString()),
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,
       })),

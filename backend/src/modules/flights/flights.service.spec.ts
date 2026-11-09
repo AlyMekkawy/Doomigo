@@ -389,6 +389,35 @@ describe('FlightsService (FLT-01)', () => {
       expect(storageService.delete).not.toHaveBeenCalledWith('old-logo.png');
     });
 
+    it('replaces the logo only if it is still the one read before', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      airlineModel.findOneAndUpdate.mockReturnValue(query(stored()));
+
+      await service.updateAirline(id, moderatorId, {}, { buffer: PNG });
+
+      expect(airlineModel.findOneAndUpdate.mock.calls[0][0]).toEqual({
+        _id: id,
+        isActive: true,
+        'logo._id': oldLogo._id,
+      });
+    });
+
+    it('returns 409 AIRLINE_LOGO_CHANGED when a parallel request replaced the logo first', async () => {
+      arrangeUpdate(stored({ logo: oldLogo }));
+      airlineModel.findOneAndUpdate.mockReturnValue(query(null));
+      // No code change, so the only lookup is "is the airline still active?".
+      airlineModel.exists.mockReturnValue(query({ _id: airlineId }));
+
+      const response = await responseOf(
+        service.updateAirline(id, moderatorId, {}, { buffer: PNG }),
+      );
+
+      expect(response).toMatchObject({ statusCode: 409, code: 'AIRLINE_LOGO_CHANGED' });
+      // Neither the winner's logo nor the old one is touched; only this request's file goes.
+      expect(storageService.delete).toHaveBeenCalledTimes(1);
+      expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
+    });
+
     it('turns a duplicate-key race on the code into 409', async () => {
       arrangeUpdate();
       airlineModel.findOneAndUpdate.mockReturnValue(

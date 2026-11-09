@@ -22,7 +22,7 @@ import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
-import { UsersService } from '../users/users.service';
+import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
@@ -35,7 +35,8 @@ import { Like, LikeDocument } from './schemas/like.schema';
 const MAX_SLUG_ATTEMPTS = 5;
 
 // ACC-12: comments by a deactivated (or missing) account are shown under this name, with no id.
-export const DELETED_USER_NAME = 'Deleted user';
+// Shared with hotel reviews, so it lives in the users module.
+export { DELETED_USER_NAME };
 
 export interface PostListItem {
   id: string;
@@ -84,6 +85,8 @@ export interface BlogPostView {
   tags: string[];
   likeCount: number;
   commentCount: number;
+  // GEN-10: hidden by moderation; the post then shows only to its author (and admins).
+  isHidden: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -121,6 +124,8 @@ export interface MyPostListItem {
   createdAt: Date;
   likeCount: number;
   commentCount: number;
+  // GEN-10: hidden by moderation, so it doesn't show publicly.
+  isHidden: boolean;
 }
 
 interface StoredPost {
@@ -178,6 +183,7 @@ interface StoredMyPost {
   createdAt: Date;
   likeCount: number;
   commentCount: number;
+  moderation?: { isHidden?: boolean };
 }
 
 @Injectable()
@@ -252,6 +258,7 @@ export class BlogService {
           createdAt: 1,
           likeCount: 1,
           commentCount: 1,
+          'moderation.isHidden': 1,
         })
         .lean<StoredMyPost[]>()
         .exec(),
@@ -268,11 +275,23 @@ export class BlogService {
         createdAt: post.createdAt,
         likeCount: post.likeCount,
         commentCount: post.commentCount,
+        isHidden: post.moderation?.isHidden ?? false,
       })),
       page,
       limit,
       total,
     };
+  }
+
+  // BLG-04: the author opens one of their own posts to edit it, drafts and posts hidden by
+  // moderation included (GEN-10: hidden content stays visible to its author).
+  // Unknown or malformed id -> 404; someone else's post -> 403.
+  async getMine(authorId: string, id: string): Promise<BlogPostView> {
+    if (!isValidObjectId(id)) throw postNotFound();
+    const post = await this.postModel.findById(id).exec();
+    if (!post) throw postNotFound();
+    if (post.authorUserId.toString() !== authorId) throw postForbidden();
+    return this.toView(post);
   }
 
   // BLG-02 public list: only PUBLISHED, not hidden posts by active authors, newest first,
@@ -534,15 +553,22 @@ export class BlogService {
   async remove(authorId: string, id: string): Promise<void> {
     const existing = await this.findOwned(authorId, id);
 
-    const result = await this.postModel
-      .deleteOne({ _id: existing._id, authorUserId: existing.authorUserId })
-      .exec();
-    if (result.deletedCount === 0) throw postNotFound();
+    // The post and its comments and likes go together or not at all (SCHEMA §10.1), so a
+    // comment added while the post is being deleted cannot be left behind.
+    await withTransaction(this.connection, async (session) => {
+      const result = await this.postModel
+        .deleteOne(
+          { _id: existing._id, authorUserId: existing.authorUserId },
+          { session },
+        )
+        .exec();
+      if (result.deletedCount === 0) throw postNotFound();
 
-    await Promise.all([
-      this.commentModel.deleteMany({ postId: existing._id }).exec(),
-      this.likeModel.deleteMany({ postId: existing._id }).exec(),
-    ]);
+      await this.commentModel
+        .deleteMany({ postId: existing._id }, { session })
+        .exec();
+      await this.likeModel.deleteMany({ postId: existing._id }, { session }).exec();
+    });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
     // created yet.
@@ -580,6 +606,7 @@ export class BlogService {
       tags: post.tags,
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      isHidden: post.moderation?.isHidden ?? false,
       createdAt: (post as unknown as { createdAt?: Date }).createdAt,
       updatedAt: (post as unknown as { updatedAt?: Date }).updatedAt,
     };

@@ -57,6 +57,13 @@ export const setSessionCookies = (
   res.cookie(REFRESH_COOKIE_NAME, tokens.refreshToken, REFRESH_COOKIE_OPTIONS);
 };
 
+// ACC-06: re-sent on every authenticated request with a fresh Max-Age, so the browser keeps the
+// refresh cookie exactly as long as the server keeps the session (30 minutes after the last
+// request), instead of dropping it 30 minutes after login.
+export const setRefreshCookie = (res: Response, refreshToken: string): void => {
+  res.cookie(REFRESH_COOKIE_NAME, refreshToken, REFRESH_COOKIE_OPTIONS);
+};
+
 // Replaces only the access token, e.g. after a password change on the current session.
 export const setAccessCookie = (res: Response, accessToken: string): void => {
   res.cookie(ACCESS_COOKIE_NAME, accessToken, ACCESS_COOKIE_OPTIONS);
@@ -69,7 +76,11 @@ export const clearSessionCookies = (res: Response): void => {
 };
 
 export const setPasswordChangeCookie = (res: Response, token: string): void => {
-  res.cookie(PASSWORD_CHANGE_COOKIE_NAME, token, PASSWORD_CHANGE_COOKIE_OPTIONS);
+  res.cookie(
+    PASSWORD_CHANGE_COOKIE_NAME,
+    token,
+    PASSWORD_CHANGE_COOKIE_OPTIONS,
+  );
 };
 
 export const clearPasswordChangeCookie = (res: Response): void => {

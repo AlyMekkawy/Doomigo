@@ -36,10 +36,12 @@ describe('ItinerariesService', () => {
     aggregate: jest.fn(),
     countDocuments: jest.fn(),
     findOne: jest.fn(),
+    exists: jest.fn(),
   };
   const referenceDataService = {
     findExistingCountryIds: jest.fn(),
     findCityById: jest.fn(),
+    findCitiesByIds: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -129,6 +131,76 @@ describe('ItinerariesService', () => {
         status: 404,
       });
       expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    describe('changing countries with existing days', () => {
+      const cityRef = (id: string, countryCode: string) => ({
+        id,
+        countryCode,
+        timeZone: null,
+      });
+
+      beforeEach(() => {
+        referenceDataService.findExistingCountryIds.mockResolvedValue(
+          new Set(['EG', 'AE']),
+        );
+        model.findOne.mockReturnValue(
+          queryChain({
+            days: [{ cityId: 'cairo' }, { cityId: 'dubai' }, { cityId: 'dubai' }],
+          }),
+        );
+        referenceDataService.findCitiesByIds.mockResolvedValue(
+          new Map([
+            ['cairo', cityRef('cairo', 'EG')],
+            ['dubai', cityRef('dubai', 'AE')],
+          ]),
+        );
+      });
+
+      it("rejects removing a country that days' cities are in, naming the days", async () => {
+        await expect(
+          service.update(OWNER_ID, ITINERARY_ID, { countryIds: ['EG'] }),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: {
+            code: 'VALIDATION_FAILED',
+            details: { countryIds: [expect.stringMatching(/^Day 2, 3 are in AE;/)] },
+          },
+        });
+        expect(referenceDataService.findCitiesByIds).toHaveBeenCalledWith([
+          'cairo',
+          'dubai',
+          'dubai',
+        ]);
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('allows a change that still covers every day', async () => {
+        model.findOneAndUpdate.mockReturnValue(
+          queryChain(stored({ countryIds: ['AE', 'EG'] })),
+        );
+
+        await service.update(OWNER_ID, ITINERARY_ID, { countryIds: ['AE', 'EG'] });
+
+        expect(model.findOneAndUpdate).toHaveBeenCalled();
+      });
+
+      it('skips the city lookup for an itinerary without days', async () => {
+        model.findOne.mockReturnValue(queryChain({ days: [] }));
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored()));
+
+        await service.update(OWNER_ID, ITINERARY_ID, { countryIds: ['EG'] });
+
+        expect(referenceDataService.findCitiesByIds).not.toHaveBeenCalled();
+      });
+
+      it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+        model.findOne.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.update(OWNER_ID, ITINERARY_ID, { countryIds: ['EG'] }),
+        ).rejects.toMatchObject({ status: 404 });
+      });
     });
   });
 
@@ -463,10 +535,22 @@ describe('ItinerariesService', () => {
       model.findOne.mockReturnValue(queryChain(stored({ days: [] })));
       referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
       model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      model.exists.mockReturnValue(queryChain({ _id: ITINERARY_ID }));
 
       await expect(
         service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo' }),
       ).rejects.toMatchObject({ status: 400, response: { details: { days: expect.any(Array) } } });
+    });
+
+    it('returns 404, not the day limit, when the itinerary was deleted meanwhile', async () => {
+      model.findOne.mockReturnValue(queryChain(stored({ days: [] })));
+      referenceDataService.findCityById.mockResolvedValue(city('cairo', 'EG'));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      model.exists.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.addDay(OWNER_ID, ITINERARY_ID, { cityId: 'cairo' }),
+      ).rejects.toMatchObject({ status: 404, response: { code: 'NOT_FOUND' } });
     });
   });
 

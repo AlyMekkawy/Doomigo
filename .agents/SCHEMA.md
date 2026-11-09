@@ -355,6 +355,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Response: `{ id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }` (no `storageKey`; policies are returned by their own endpoints).
 - The logo follows GEN-08 (JPG/PNG by content, 5 MB); errors name the `logo` field.
 - A code used by another airline → 409 `AIRLINE_CODE_TAKEN` (error code added for FLT-01; also returned when two requests race for one code).
+- A logo replacement applies only if the logo is still the one the request started from; when a parallel request replaced it first → 409 `AIRLINE_LOGO_CHANGED` (retry), and this request's uploaded file is deleted.
 
 ### 4.2 `flights` — `Flight` (cabin inventory embedded)
 | Field | Type | Req | Default | Notes |
