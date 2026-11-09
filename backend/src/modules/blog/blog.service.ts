@@ -82,6 +82,16 @@ export interface PostDetail {
   comments: Paginated<PostCommentItem>;
 }
 
+// BLG-10: an attached image as its author sees it; the id is what DELETE takes. The
+// storage key is never exposed.
+export interface PostImageView {
+  id: string;
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: Date;
+}
+
 export interface BlogPostView {
   id: string;
   authorUserId: string;
@@ -91,6 +101,7 @@ export interface BlogPostView {
   status: BlogPostStatus;
   publishedAt: Date | null;
   tags: string[];
+  images: PostImageView[];
   likeCount: number;
   commentCount: number;
   // GEN-10: hidden by moderation; the post then shows only to its author (and admins).
@@ -163,7 +174,7 @@ interface StoredComment {
   editedAt: Date | null;
 }
 
-const postNotFound = () =>
+export const postNotFound = () =>
   new NotFoundException({
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
@@ -171,7 +182,7 @@ const postNotFound = () =>
   });
 
 // BLG-04: the post exists, but belongs to someone else.
-const postForbidden = () =>
+export const postForbidden = () =>
   new ForbiddenException({
     statusCode: HttpStatus.FORBIDDEN,
     code: 'FORBIDDEN',
@@ -662,6 +673,13 @@ export class BlogService {
       status: post.status,
       publishedAt: post.publishedAt,
       tags: post.tags,
+      images: (post.images ?? []).map((image) => ({
+        id: image._id.toString(),
+        url: image.url,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+        uploadedAt: image.uploadedAt,
+      })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
       isHidden: post.moderation?.isHidden ?? false,
