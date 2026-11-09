@@ -320,3 +320,13 @@ Prompt: Address the team lead's review of BLG-06: use withTransaction (SCHEMA §
 
 How the output was used: Rebased onto develop, deleted run-in-transaction.ts and its spec, rewrote like/unlike on withTransaction (2 s retry deadline with backoff; a failed abort keeps the original 404/duplicate error), added isDuplicateKeyOn (also used by create() for slugs) and findVisiblePost (used by getPublished and like). unlike deletes the user's own like regardless of post state and only checks visibility when there was no like to remove. Updated unit tests and the e2e suite (20 parallel likers, unlike after hide/draft/deactivation); reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: ITN-16
+
+Prompt: The system shall allow a user to add, edit and delete a transport cost entry (mode, from-city, to-city, amount, currency, day). POST /api/itineraries/:id/transport-costs, PATCH /api/transport-costs/:id, DELETE /api/transport-costs/:id.
+
+How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
+================================================
