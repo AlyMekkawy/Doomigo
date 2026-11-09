@@ -7,8 +7,10 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
 import {
+  ClientSession,
   Connection,
   Model,
+  ProjectionType,
   QueryFilter,
   Types,
   isValidObjectId,
@@ -53,6 +55,13 @@ export interface PostListItem {
   thumbnail: string | null;
   likeCount: number;
   commentCount: number;
+}
+
+// BLG-06: the caller's like state and the post's like count after the request.
+export interface LikeState {
+  postId: string;
+  liked: boolean;
+  likeCount: number;
 }
 
 export interface PostCommentItem {
@@ -178,6 +187,35 @@ const postForbidden = () =>
     message: 'You can only change your own posts',
   });
 
+// A post the public can see (BLG-02): published and not hidden. The author check (ACC-12)
+// needs a user lookup, so it lives in BlogService.findVisiblePost.
+const visiblePostFilter = (id: string | Types.ObjectId) => ({
+  _id: id,
+  status: BlogPostStatus.PUBLISHED,
+  'moderation.isHidden': false,
+});
+
+// A duplicate-key error raised by the unique index on exactly these fields, so a clash on
+// another unique index is not mistaken for this one.
+const isDuplicateKeyOn = (error: unknown, ...fields: string[]): boolean => {
+  const { code, keyPattern } = (error ?? {}) as {
+    code?: number;
+    keyPattern?: Record<string, unknown>;
+  };
+  if (code !== 11000 || !keyPattern) return false;
+  const keys = Object.keys(keyPattern);
+  return keys.length === fields.length && fields.every((f) => keys.includes(f));
+};
+
+interface VisiblePostBase {
+  _id: Types.ObjectId;
+  authorUserId: Types.ObjectId;
+}
+
+interface PostLikeCount extends VisiblePostBase {
+  likeCount: number;
+}
+
 interface OwnedPost {
   _id: Types.ObjectId;
   authorUserId: Types.ObjectId;
@@ -233,12 +271,7 @@ export class BlogService {
         });
         return this.toView(post);
       } catch (error) {
-        const duplicate =
-          (error as { code?: number })?.code === 11000 &&
-          JSON.stringify(
-            (error as { keyPattern?: unknown }).keyPattern ?? {},
-          ).includes('slug');
-        if (!duplicate) throw error;
+        if (!isDuplicateKeyOn(error, 'slug')) throw error;
         lastError = error;
       }
     }
@@ -375,15 +408,8 @@ export class BlogService {
     id: string,
     query: PaginationQueryDto,
   ): Promise<PostDetail> {
-    if (!isValidObjectId(id)) throw postNotFound();
-
-    const post = await this.postModel
-      .findOne({
-        _id: id,
-        status: BlogPostStatus.PUBLISHED,
-        'moderation.isHidden': false,
-      })
-      .select({
+    const { post, author: postAuthor } =
+      await this.findVisiblePost<StoredPostDetail>(id, {
         authorUserId: 1,
         slug: 1,
         title: 1,
@@ -394,19 +420,8 @@ export class BlogService {
         likeCount: 1,
         commentCount: 1,
         itineraryId: 1,
-      })
-      .lean<StoredPostDetail>()
-      .exec();
-    if (!post) throw postNotFound();
-
+      });
     const authorId = post.authorUserId.toString();
-    const postAuthor = (
-      await this.usersService.findPublicAuthorsByIds([authorId])
-    ).get(authorId);
-    // ACC-12: a deactivated author's posts are hidden.
-    if (!postAuthor || postAuthor.status === AccountStatus.DEACTIVATED) {
-      throw postNotFound();
-    }
 
     const page = query.page ?? 1;
     const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
@@ -539,6 +554,96 @@ export class BlogService {
     });
   }
 
+  // BLG-06: a user likes a post at most once. The Like insert and the likeCount $inc share
+  // one transaction (SCHEMA §10.1). Repeating the like is idempotent: the unique
+  // { postId, userId } index rejects the insert, nothing is counted, and the current state
+  // is returned with 200 (SCHEMA §9.3).
+  async like(postId: string, userId: string): Promise<LikeState> {
+    try {
+      const likeCount = await withTransaction(
+        this.connection,
+        async (session) => {
+          const { post } = await this.findVisiblePost(
+            postId,
+            { authorUserId: 1 },
+            session,
+          );
+          await this.likeModel.create(
+            [{ postId: post._id, userId: new Types.ObjectId(userId) }],
+            { session },
+          );
+          // Last write, as in addComment: the post is locked for the shortest time, and the
+          // repeated filter rolls the like back if the post was hidden or unpublished meanwhile.
+          const counted = await this.postModel
+            .findOneAndUpdate(
+              visiblePostFilter(post._id),
+              { $inc: { likeCount: 1 } },
+              {
+                returnDocument: 'after',
+                projection: { likeCount: 1 },
+                session,
+              },
+            )
+            .lean<{ likeCount: number }>()
+            .exec();
+          if (!counted) throw postNotFound();
+          return counted.likeCount;
+        },
+      );
+      return { postId, liked: true, likeCount };
+    } catch (error) {
+      if (!isDuplicateKeyOn(error, 'postId', 'userId')) throw error;
+      // Already liked (or a parallel request won the race): nothing was written.
+      const { post } = await this.findVisiblePost<PostLikeCount>(postId, {
+        authorUserId: 1,
+        likeCount: 1,
+      });
+      return { postId, liked: true, likeCount: post.likeCount };
+    }
+  }
+
+  // BLG-06: the user's own like is removed whatever the post's state now is (hidden, back to
+  // draft, or its author deactivated), and likeCount goes down only if a like was actually
+  // deleted (SCHEMA §9.3). With no like to remove, the post must be publicly visible, so this
+  // endpoint does not reveal drafts or hidden posts the user never liked.
+  async unlike(postId: string, userId: string): Promise<LikeState> {
+    if (!isValidObjectId(postId)) throw postNotFound();
+    const id = new Types.ObjectId(postId);
+
+    const likeCount = await withTransaction(
+      this.connection,
+      async (session) => {
+        const { deletedCount } = await this.likeModel
+          .deleteOne(
+            { postId: id, userId: new Types.ObjectId(userId) },
+            { session },
+          )
+          .exec();
+        if (deletedCount === 0) {
+          const { post } = await this.findVisiblePost<PostLikeCount>(
+            postId,
+            { authorUserId: 1, likeCount: 1 },
+            session,
+          );
+          return post.likeCount;
+        }
+        const counted = await this.postModel
+          .findOneAndUpdate(
+            { _id: id },
+            { $inc: { likeCount: -1 } },
+            { returnDocument: 'after', projection: { likeCount: 1 }, session },
+          )
+          .lean<{ likeCount: number }>()
+          .exec();
+        // Likes are deleted with their post (BLG-04), so this only happens in a race with a
+        // post delete; the transaction rolls the like deletion back.
+        if (!counted) throw postNotFound();
+        return counted.likeCount;
+      },
+    );
+    return { postId, liked: false, likeCount };
+  }
+
   // BLG-04: only the fields sent change. The slug is kept so existing links still work.
   // publishedAt follows SCHEMA §9.1: set on the first publish, never changed afterwards
   // (unpublishing to DRAFT and republishing keep it). A hidden post stays hidden.
@@ -604,7 +709,9 @@ export class BlogService {
       await this.commentModel
         .deleteMany({ postId: existing._id }, { session })
         .exec();
-      await this.likeModel.deleteMany({ postId: existing._id }, { session }).exec();
+      await this.likeModel
+        .deleteMany({ postId: existing._id }, { session })
+        .exec();
     });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
@@ -637,6 +744,32 @@ export class BlogService {
     if (!owner || owner.status === AccountStatus.DEACTIVATED) {
       throw itineraryNotFound();
     }
+  }
+
+  // Public visibility, shared by the post page and likes (BLG-02, BLG-06): PUBLISHED, not
+  // hidden, and an active author (ACC-12). A malformed or unknown id, or any other post, is
+  // the same 404, so drafts and hidden posts are not revealed.
+  private async findVisiblePost<T extends VisiblePostBase = VisiblePostBase>(
+    id: string,
+    projection: ProjectionType<BlogPost>,
+    session?: ClientSession,
+  ): Promise<{ post: T; author: { name: string; status: AccountStatus } }> {
+    if (!isValidObjectId(id)) throw postNotFound();
+
+    const post = await this.postModel
+      .findOne(visiblePostFilter(id), projection, { session })
+      .lean<T>()
+      .exec();
+    if (!post) throw postNotFound();
+
+    const authorId = post.authorUserId.toString();
+    const author = (
+      await this.usersService.findPublicAuthorsByIds([authorId])
+    ).get(authorId);
+    if (!author || author.status === AccountStatus.DEACTIVATED) {
+      throw postNotFound();
+    }
+    return { post, author };
   }
 
   // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.

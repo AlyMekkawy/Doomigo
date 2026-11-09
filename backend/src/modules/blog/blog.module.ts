@@ -17,7 +17,7 @@ import { Like, LikeSchema } from './schemas/like.schema';
       { name: Comment.name, schema: CommentSchema },
       { name: Like.name, schema: LikeSchema },
     ]),
-    // JwtAuthGuard for create / mine / edit / delete; UsersService for author names (BLG-02, ACC-12).
+    // JwtAuthGuard for create / mine / edit / delete / comment / like; UsersService for author names (BLG-02, ACC-12).
     AuthModule,
     UsersModule,
     // StorageService: a deleted post's image files are removed too (BLG-04).

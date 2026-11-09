@@ -300,3 +300,23 @@ Prompt: Implement PUT /api/hotels/:id/policies for cancellation tiers. Requireme
 
 How the output was used: Generated black-box e2e tests first (tier storage and ordering, replacement and versioning, parallel updates, validation, access), then CancellationTierDto and the extended UpdateHotelPoliciesDto, the atomic pipeline update in HotelsService.updateHotelPolicies (days stored as hours), Swagger text, SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06 (depends on BLG-01)
+
+Prompt: Implement BLG-06: "The system shall allow a user to like a post once and remove the like, showing the like count." The endpoint for this ticket is /api/posts; the dependency is BLG-01. Test properly.
+
+How the output was used: Generated BlogService.like/unlike (a duplicate like returns 200 with the current count and does not increment; unlike decrements only when a like was deleted), POST and DELETE /api/posts/:id/like returning { postId, liked, likeCount }, unit tests and a black-box e2e suite (idempotent repeat, multiple users, count shown on the post page and list, unlike/never-liked, parallel same-user and multi-user likes, 404 cases, 401). Ran lint, build, unit and e2e tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06
+
+Prompt: Address the team lead's review of BLG-06: use withTransaction (SCHEMA §10.1) instead of the branch's own runInTransaction, rebase onto develop, accept only duplicate keys from the { postId, userId } index, let users remove their like from a post that was hidden, unpublished or whose author was deactivated, and share one visibility helper with getPublished.
+
+How the output was used: Rebased onto develop, deleted run-in-transaction.ts and its spec, rewrote like/unlike on withTransaction (2 s retry deadline with backoff; a failed abort keeps the original 404/duplicate error), added isDuplicateKeyOn (also used by create() for slugs) and findVisiblePost (used by getPublished and like). unlike deletes the user's own like regardless of post state and only checks visibility when there was no like to remove. Updated unit tests and the e2e suite (20 parallel likers, unlike after hide/draft/deactivation); reviewed before keeping.
+================================================

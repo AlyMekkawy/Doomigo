@@ -21,6 +21,8 @@ describe('BlogController', () => {
     addComment: jest.fn(),
     update: jest.fn(),
     remove: jest.fn(),
+    like: jest.fn(),
+    unlike: jest.fn(),
   };
 
   describe('edit and delete (BLG-04)', () => {
@@ -151,5 +153,25 @@ describe('BlogController', () => {
 
     await expect(controller.addComment('p1', dto, user)).resolves.toBe(comment);
     expect(blogService.addComment).toHaveBeenCalledWith('p1', 'u1', dto);
+  });
+
+  it('likes a post as the current user (BLG-06)', async () => {
+    const state = { postId: 'p1', liked: true, likeCount: 1 };
+    blogService.like.mockResolvedValue(state);
+
+    await expect(
+      controller.like('p1', { id: 'u1' } as AuthenticatedUser),
+    ).resolves.toBe(state);
+    expect(blogService.like).toHaveBeenCalledWith('p1', 'u1');
+  });
+
+  it('removes the current user like (BLG-06)', async () => {
+    const state = { postId: 'p1', liked: false, likeCount: 0 };
+    blogService.unlike.mockResolvedValue(state);
+
+    await expect(
+      controller.unlike('p1', { id: 'u1' } as AuthenticatedUser),
+    ).resolves.toBe(state);
+    expect(blogService.unlike).toHaveBeenCalledWith('p1', 'u1');
   });
 });

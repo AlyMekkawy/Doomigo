@@ -81,7 +81,11 @@ describe('BlogService', () => {
     create: jest.fn(),
     deleteMany: jest.fn(),
   };
-  const likeModel = { deleteMany: jest.fn() };
+  const likeModel = {
+    create: jest.fn(),
+    deleteOne: jest.fn(),
+    deleteMany: jest.fn(),
+  };
   const storageService = { delete: jest.fn() };
   const session = {
     startTransaction: jest.fn(),
@@ -97,7 +101,7 @@ describe('BlogService', () => {
   };
   const itinerariesService = { findLinkSummary: jest.fn() };
 
-  const arrange =(posts: unknown[], total: number) => {
+  const arrange = (posts: unknown[], total: number) => {
     for (const key of ['sort', 'skip', 'limit', 'select', 'lean'] as const) {
       chain[key].mockReturnValue(chain);
     }
@@ -407,11 +411,15 @@ describe('BlogService', () => {
         limit: 10,
       });
 
-      expect(model.findOne).toHaveBeenCalledWith({
-        _id: found._id.toString(),
-        status: 'PUBLISHED',
-        'moderation.isHidden': false,
-      });
+      expect(model.findOne).toHaveBeenCalledWith(
+        {
+          _id: found._id.toString(),
+          status: 'PUBLISHED',
+          'moderation.isHidden': false,
+        },
+        expect.objectContaining({ authorUserId: 1, likeCount: 1 }),
+        { session: undefined },
+      );
       expect(commentModel.find).toHaveBeenCalledWith({
         postId: found._id,
         'moderation.isHidden': false,
@@ -742,6 +750,256 @@ describe('BlogService', () => {
     });
   });
 
+  describe('like / unlike (BLG-06)', () => {
+    const postOid = new Types.ObjectId();
+    const postId = postOid.toString();
+    const userOid = new Types.ObjectId();
+    const user = userOid.toString();
+    const visible = {
+      _id: postId,
+      status: 'PUBLISHED',
+      'moderation.isHidden': false,
+    };
+
+    // findOne: the visibility check; findOneAndUpdate: the likeCount $inc.
+    const arrange = ({
+      found = { _id: postOid, authorUserId: authorA, likeCount: 3 } as unknown,
+      authorStatus = AccountStatus.ACTIVE,
+      countAfter = 4 as number | null,
+    } = {}) => {
+      model.findOne.mockReturnValue(chainOf(found));
+      model.findOneAndUpdate.mockReturnValue(
+        chainOf(countAfter === null ? null : { likeCount: countAfter }),
+      );
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([[authorA.toString(), { name: 'Jane', status: authorStatus }]]),
+      );
+      likeModel.create.mockResolvedValue([{}]);
+    };
+    const deleted = (deletedCount: number) =>
+      likeModel.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount }),
+      });
+    const duplicateLike = () =>
+      Object.assign(new Error('E11000'), {
+        code: 11000,
+        keyPattern: { postId: 1, userId: 1 },
+      });
+
+    describe('like', () => {
+      it('stores the like and increments likeCount in one transaction', async () => {
+        arrange();
+
+        await expect(service.like(postId, user)).resolves.toEqual({
+          postId,
+          liked: true,
+          likeCount: 4,
+        });
+        expect(model.findOne).toHaveBeenCalledWith(
+          visible,
+          { authorUserId: 1 },
+          { session },
+        );
+        expect(likeModel.create).toHaveBeenCalledWith(
+          [{ postId: postOid, userId: userOid }],
+          { session },
+        );
+        // The $inc repeats the visibility filter, so a post hidden meanwhile rolls back.
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { ...visible, _id: postOid },
+          { $inc: { likeCount: 1 } },
+          expect.objectContaining({ session }),
+        );
+        expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      });
+
+      it('is idempotent: a duplicate like does not increment and returns the current count', async () => {
+        arrange();
+        likeModel.create.mockRejectedValue(duplicateLike());
+
+        await expect(service.like(postId, user)).resolves.toEqual({
+          postId,
+          liked: true,
+          likeCount: 3,
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the duplicate-like 200 when aborting the transaction fails', async () => {
+        arrange();
+        likeModel.create.mockRejectedValue(duplicateLike());
+        session.abortTransaction.mockRejectedValue(new Error('abort failed'));
+
+        await expect(service.like(postId, user)).resolves.toMatchObject({
+          liked: true,
+          likeCount: 3,
+        });
+      });
+
+      it('rethrows a duplicate key on any other index', async () => {
+        arrange();
+        const other = Object.assign(new Error('E11000'), {
+          code: 11000,
+          keyPattern: { userId: 1 },
+        });
+        likeModel.create.mockRejectedValue(other);
+
+        await expect(service.like(postId, user)).rejects.toBe(other);
+      });
+
+      it('rethrows unexpected errors from the like write', async () => {
+        arrange();
+        const boom = new Error('boom');
+        likeModel.create.mockRejectedValue(boom);
+
+        await expect(service.like(postId, user)).rejects.toBe(boom);
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('throws NOT_FOUND for a malformed id without querying', async () => {
+        await expect(service.like('nope', user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(model.findOne).not.toHaveBeenCalled();
+        expect(likeModel.create).not.toHaveBeenCalled();
+      });
+
+      it('throws NOT_FOUND and stores nothing for an unknown, draft or hidden post', async () => {
+        arrange({ found: null });
+
+        await expect(service.like(postId, user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(likeModel.create).not.toHaveBeenCalled();
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+      });
+
+      it('throws NOT_FOUND for a post by a deactivated author (ACC-12)', async () => {
+        arrange({ authorStatus: AccountStatus.DEACTIVATED });
+
+        await expect(service.like(postId, user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(likeModel.create).not.toHaveBeenCalled();
+      });
+
+      it('aborts (discarding the like) when the post stops being visible mid-transaction', async () => {
+        arrange({ countAfter: null });
+
+        await expect(service.like(postId, user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(likeModel.create).toHaveBeenCalledTimes(1);
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('unlike', () => {
+      it('removes the like and decrements likeCount in one transaction', async () => {
+        arrange({ countAfter: 2 });
+        deleted(1);
+
+        await expect(service.unlike(postId, user)).resolves.toEqual({
+          postId,
+          liked: false,
+          likeCount: 2,
+        });
+        expect(likeModel.deleteOne).toHaveBeenCalledWith(
+          { postId: postOid, userId: userOid },
+          { session },
+        );
+        // No visibility filter: the user's own like goes whatever the post's state.
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { _id: postOid },
+          { $inc: { likeCount: -1 } },
+          expect.objectContaining({ session }),
+        );
+        expect(model.findOne).not.toHaveBeenCalled();
+        expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['hidden, unpublished or unknown', { found: null }],
+        [
+          'by a deactivated author',
+          { authorStatus: AccountStatus.DEACTIVATED },
+        ],
+      ])(
+        'removes an existing like from a post that is now %s',
+        async (_name, state) => {
+          arrange({ ...state, countAfter: 0 });
+          deleted(1);
+
+          await expect(service.unlike(postId, user)).resolves.toEqual({
+            postId,
+            liked: false,
+            likeCount: 0,
+          });
+          expect(model.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it('does not decrement when there was no like to remove', async () => {
+        arrange({
+          found: { _id: postOid, authorUserId: authorA, likeCount: 5 },
+        });
+        deleted(0);
+
+        await expect(service.unlike(postId, user)).resolves.toEqual({
+          postId,
+          liked: false,
+          likeCount: 5,
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+        expect(model.findOne).toHaveBeenCalledWith(
+          visible,
+          { authorUserId: 1, likeCount: 1 },
+          { session },
+        );
+      });
+
+      it.each([
+        ['an unknown, draft or hidden post', { found: null }],
+        [
+          'a post by a deactivated author',
+          { authorStatus: AccountStatus.DEACTIVATED },
+        ],
+      ])(
+        'throws NOT_FOUND with no like to remove on %s',
+        async (_name, state) => {
+          arrange(state);
+          deleted(0);
+
+          await expect(service.unlike(postId, user)).rejects.toBeInstanceOf(
+            NotFoundException,
+          );
+          expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+        },
+      );
+
+      it('throws NOT_FOUND for a malformed id without opening a transaction', async () => {
+        await expect(service.unlike('nope', user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(connection.startSession).not.toHaveBeenCalled();
+        expect(likeModel.deleteOne).not.toHaveBeenCalled();
+      });
+
+      it('aborts (restoring the like) when the post was deleted mid-transaction', async () => {
+        arrange({ countAfter: null });
+        deleted(1);
+
+        await expect(service.unlike(postId, user)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+      });
+    });
+  });
+
   describe('update and remove (BLG-04)', () => {
     const owner = new Types.ObjectId();
     const ownerId = owner.toHexString();
@@ -1041,7 +1299,10 @@ describe('BlogService', () => {
           { postId },
           { session },
         );
-        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId }, { session });
+        expect(likeModel.deleteMany).toHaveBeenCalledWith(
+          { postId },
+          { session },
+        );
         expect(session.commitTransaction).toHaveBeenCalledTimes(1);
         expect(storageService.delete).toHaveBeenCalledWith('a.png');
         expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
@@ -1138,7 +1399,12 @@ describe('BlogService', () => {
 
       it('shows the author a post hidden by moderation, flagged as hidden', async () => {
         model.findById.mockReturnValue(
-          execOf(doc({ status: BlogPostStatus.PUBLISHED, moderation: { isHidden: true } })),
+          execOf(
+            doc({
+              status: BlogPostStatus.PUBLISHED,
+              moderation: { isHidden: true },
+            }),
+          ),
         );
 
         await expect(
