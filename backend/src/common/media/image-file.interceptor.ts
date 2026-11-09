@@ -39,6 +39,14 @@ const toUploadException = (error: unknown, field: string, maxFiles: number) => {
           : `Send at most ${maxFiles} images, all in the form field "${field}"`,
         field,
       );
+    case 'LIMIT_FIELD_COUNT':
+    case 'LIMIT_PART_COUNT':
+      return invalidFile('The form has too many fields', 'body');
+    case 'LIMIT_FIELD_VALUE':
+      return invalidFile(
+        `Form field "${error.field ?? ''}" is too long`,
+        error.field ?? 'body',
+      );
     default:
       return invalidFile(error.message, field);
   }

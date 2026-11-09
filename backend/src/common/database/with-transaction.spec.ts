@@ -149,6 +149,31 @@ describe('withTransaction (SCHEMA §10.1)', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the original error when aborting the transaction also fails', async () => {
+    const original = new NotFoundException('gone');
+    session.abortTransaction.mockRejectedValue(new Error('abort failed'));
+    const fn = jest.fn().mockRejectedValue(original);
+
+    await expect(withTransaction(connection, fn)).rejects.toBe(original);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits between commit retries instead of spinning', async () => {
+    const timeouts = jest.spyOn(global, 'setTimeout');
+    session.commitTransaction
+      .mockRejectedValueOnce(labelled('UnknownTransactionCommitResult'))
+      .mockRejectedValueOnce(labelled('UnknownTransactionCommitResult'))
+      .mockResolvedValue(undefined);
+
+    await expect(
+      withTransaction(connection, jest.fn().mockResolvedValue('ok')),
+    ).resolves.toBe('ok');
+
+    expect(session.commitTransaction).toHaveBeenCalledTimes(3);
+    expect(timeouts).toHaveBeenCalledTimes(2);
+    timeouts.mockRestore();
+  });
+
   it('uses hasErrorLabel when the driver error provides it', async () => {
     const error = Object.assign(new Error('x'), {
       hasErrorLabel: (label: string) => label === 'TransientTransactionError',

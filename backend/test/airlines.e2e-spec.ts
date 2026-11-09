@@ -226,6 +226,36 @@ describe('Airlines API (FLT-01, e2e)', () => {
       ).toBe(1);
     });
 
+    it('bounds multipart forms: too many fields or an oversized field is a 400', async () => {
+      let tooMany = http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Many Fields')
+        .field('code', 'MF');
+      for (let i = 0; i < 60; i++) tooMany = tooMany.field(`extra${i}`, 'x');
+      const manyRes = await tooMany.attach('logo', PNG, 'logo.png');
+
+      expect(manyRes.status).toBe(400);
+      expect(manyRes.body.code).toBe('VALIDATION_FAILED');
+      expect(manyRes.body.details.body.length).toBeGreaterThan(0);
+
+      const bigRes = await http()
+        .post('/api/airlines')
+        .set('Cookie', adminCookie)
+        .field('name', 'Big Field')
+        .field('code', 'BF')
+        .field('description', 'd'.repeat(300 * 1024))
+        .attach('logo', PNG, 'logo.png');
+
+      expect(bigRes.status).toBe(400);
+      expect(bigRes.body.details.description.length).toBeGreaterThan(0);
+      expect(
+        await connection
+          .collection('airlines')
+          .countDocuments({ code: { $in: ['MF', 'BF'] } }),
+      ).toBe(0);
+    });
+
     it('rejects an invalid code or unknown field with 400', async () => {
       const badCode = await http()
         .post('/api/airlines')

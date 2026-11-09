@@ -66,15 +66,23 @@ export async function withTransaction<T>(
       try {
         result = await fn(session);
       } catch (error) {
-        if (session.inTransaction()) await session.abortTransaction();
+        // A failed abort must not hide the error that caused it (e.g. a 404 or 409).
+        if (session.inTransaction()) {
+          try {
+            await session.abortTransaction();
+          } catch {
+            // The server drops an unfinished transaction on its own; keep the original error.
+          }
+        }
         if (canRetry(error, TRANSIENT_TRANSACTION_ERROR)) continue;
         throw error;
       }
 
       try {
-        // The commit itself is retried when its outcome is unknown; a transient
-        // commit failure reruns the whole transaction.
-        for (;;) {
+        // The commit itself is retried when its outcome is unknown (with the same growing
+        // wait, not in a tight loop); a transient commit failure reruns the whole transaction.
+        for (let commitRetry = 0; ; commitRetry++) {
+          if (commitRetry > 0) await backoff(commitRetry);
           try {
             await session.commitTransaction();
             return result;
