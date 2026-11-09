@@ -1,4 +1,5 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { getConnectionToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -25,9 +26,20 @@ describe('AdminAccountsController', () => {
   const auditService = { record: jest.fn() };
   const usersService = { listAccounts: jest.fn() };
   const admin = { id: new Types.ObjectId().toString(), role: Role.ADMIN, sessionId: 's' };
+  // GEN-07: the change and its audit entry share this transaction.
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AdminAccountsController],
       providers: [
@@ -35,6 +47,7 @@ describe('AdminAccountsController', () => {
         { provide: AuditService, useValue: auditService },
         { provide: UsersService, useValue: usersService },
         { provide: NotificationsService, useValue: notificationsService },
+        { provide: getConnectionToken(), useValue: connection },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -68,15 +81,20 @@ describe('AdminAccountsController', () => {
       mustChangePassword: true,
     });
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
-    expect(auditService.record).toHaveBeenCalledWith({
-      actorUserId: admin.id,
-      actorRole: AuditActorRole.ADMIN,
-      action: AuditAction.ADMIN_PASSWORD_RESET,
-      targetType: 'USER',
-      targetId: userId,
-      metadata: { targetRole: Role.TRAVELER },
-      ip: '10.0.0.1',
-    });
+    expect(authService.adminResetPassword).toHaveBeenCalledWith(userId.toString(), session);
+    expect(auditService.record).toHaveBeenCalledWith(
+      {
+        actorUserId: admin.id,
+        actorRole: AuditActorRole.ADMIN,
+        action: AuditAction.ADMIN_PASSWORD_RESET,
+        targetType: 'USER',
+        targetId: userId,
+        metadata: { targetRole: Role.TRAVELER },
+        ip: '10.0.0.1',
+      },
+      session,
+    );
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(auditService.record.mock.calls)).not.toContain('TempPass2345abcd');
   });
 
@@ -87,6 +105,25 @@ describe('AdminAccountsController', () => {
       controller.resetPassword('x', admin, { ip: '10.0.0.1' } as never, { setHeader: jest.fn() } as never),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(auditService.record).not.toHaveBeenCalled();
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it('rolls the reset back when its audit entry cannot be written (GEN-07)', async () => {
+    authService.adminResetPassword.mockResolvedValue({
+      userId: new Types.ObjectId(),
+      targetRole: Role.TRAVELER,
+      temporaryPassword: 'TempPass2345abcd',
+    });
+    auditService.record.mockRejectedValue(new Error('audit insert failed'));
+    const res = { setHeader: jest.fn() };
+
+    await expect(
+      controller.resetPassword('x', admin, { ip: '10.0.0.1' } as never, res as never),
+    ).rejects.toThrow('audit insert failed');
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+    // The temporary password is never handed out for a reset that was rolled back.
+    expect(res.setHeader).not.toHaveBeenCalled();
   });
 
   it('lists accounts through UsersService and returns the page as is (ACC-14)', async () => {
@@ -121,21 +158,24 @@ describe('AdminAccountsController', () => {
         status: AccountStatus.SUSPENDED,
       });
 
-      expect(authService.adminSuspend).toHaveBeenCalledWith(userId.toString());
-      expect(auditService.record).toHaveBeenCalledWith({
-        actorUserId: admin.id,
-        actorRole: AuditActorRole.ADMIN,
-        action: AuditAction.ACCOUNT_SUSPENDED,
-        targetType: 'USER',
-        targetId: userId,
-        metadata: {
-          targetRole: Role.HOTEL_MODERATOR,
-          before: AccountStatus.ACTIVE,
-          after: AccountStatus.SUSPENDED,
-          reason: 'Abusive comments',
+      expect(authService.adminSuspend).toHaveBeenCalledWith(userId.toString(), session);
+      expect(auditService.record).toHaveBeenCalledWith(
+        {
+          actorUserId: admin.id,
+          actorRole: AuditActorRole.ADMIN,
+          action: AuditAction.ACCOUNT_SUSPENDED,
+          targetType: 'USER',
+          targetId: userId,
+          metadata: {
+            targetRole: Role.HOTEL_MODERATOR,
+            before: AccountStatus.ACTIVE,
+            after: AccountStatus.SUSPENDED,
+            reason: 'Abusive comments',
+          },
+          ip: '10.0.0.1',
         },
-        ip: '10.0.0.1',
-      });
+        session,
+      );
       expect(notificationsService.notify).toHaveBeenCalledWith(
         userId,
         expect.objectContaining({ type: NotificationType.ACCOUNT_SUSPENDED }),
@@ -158,6 +198,7 @@ describe('AdminAccountsController', () => {
         status: AccountStatus.ACTIVE,
       });
 
+      expect(authService.adminReactivate).toHaveBeenCalledWith(userId.toString(), session);
       expect(auditService.record).toHaveBeenCalledWith(
         expect.objectContaining({
           action: AuditAction.ACCOUNT_REACTIVATED,
@@ -167,6 +208,7 @@ describe('AdminAccountsController', () => {
             after: AccountStatus.ACTIVE,
           },
         }),
+        session,
       );
       expect(notificationsService.notify).toHaveBeenCalledWith(
         userId,
@@ -187,9 +229,40 @@ describe('AdminAccountsController', () => {
         async () => void order.push('notify'),
       );
 
+      session.commitTransaction.mockImplementation(
+        async () => void order.push('commit'),
+      );
+
       await controller.suspend(userId.toString(), {}, admin, req);
 
-      expect(order).toEqual(['audit', 'notify']);
+      expect(order).toEqual(['audit', 'commit', 'notify']);
+    });
+
+    it('rolls the suspension back and notifies no one when the audit entry fails (GEN-07)', async () => {
+      authService.adminSuspend.mockResolvedValue({ userId, targetRole: Role.TRAVELER });
+      auditService.record.mockRejectedValue(new Error('audit insert failed'));
+
+      await expect(
+        controller.suspend(userId.toString(), {}, admin, req),
+      ).rejects.toThrow('audit insert failed');
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(notificationsService.notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps a committed suspension when only the notification fails', async () => {
+      authService.adminSuspend.mockResolvedValue({ userId, targetRole: Role.TRAVELER });
+      notificationsService.notify.mockRejectedValue(new Error('notify failed'));
+      const logged = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(
+        controller.suspend(userId.toString(), {}, admin, req),
+      ).resolves.toEqual({ id: userId.toString(), status: AccountStatus.SUSPENDED });
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalled();
+      logged.mockRestore();
     });
 
     it.each([

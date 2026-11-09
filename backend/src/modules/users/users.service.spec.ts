@@ -23,6 +23,7 @@ describe('UsersService', () => {
   const query = (value: unknown) => {
     const chain = {
       select: () => chain,
+      session: () => chain,
       lean: () => chain,
       exec: () => Promise.resolve(value),
     };
@@ -617,6 +618,7 @@ describe('UsersService', () => {
             $set: { status: AccountStatus.SUSPENDED },
             $inc: { tokenVersion: 1 },
           },
+          { session: undefined },
         );
       },
     );
@@ -643,6 +645,40 @@ describe('UsersService', () => {
           status: AccountStatus.SUSPENDED,
         },
         { $set: { status: AccountStatus.ACTIVE } },
+        { session: undefined },
+      );
+    });
+
+    it("runs the read and the update inside the caller's transaction (GEN-07)", async () => {
+      const session = { id: 'txn' };
+      const sessionCalls: unknown[] = [];
+      userModel.findById.mockReturnValue({
+        select: function () {
+          return this;
+        },
+        session: function (s: unknown) {
+          sessionCalls.push(s);
+          return this;
+        },
+        lean: function () {
+          return this;
+        },
+        exec: () =>
+          Promise.resolve({
+            _id: id,
+            role: Role.TRAVELER,
+            status: AccountStatus.ACTIVE,
+          }),
+      });
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await service.suspendAccount(id.toString(), session as never);
+
+      expect(sessionCalls).toEqual([session]);
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        { session },
       );
     });
 

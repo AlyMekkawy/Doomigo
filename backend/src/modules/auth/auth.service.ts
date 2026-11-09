@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import {
@@ -364,17 +364,22 @@ export class AuthService {
 
   // ACC-07a: issues a temporary password for a traveler or moderator and logs them
   // out everywhere. The caller (administration) records the audit entry.
-  async adminResetPassword(targetId: string): Promise<AdminPasswordReset> {
+  // `session`: the caller's transaction, so the change and its audit entry commit together.
+  async adminResetPassword(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AdminPasswordReset> {
     const temporaryPassword = generateTemporaryPassword();
     const result = await this.usersService.adminResetPassword(
       targetId,
       await hash(temporaryPassword, PASSWORD_HASH_ROUNDS),
+      session,
     );
 
     if (result.outcome === 'NOT_FOUND') throw userNotFound();
     if (result.outcome === 'FORBIDDEN_TARGET') throw adminTargetForbidden();
 
-    await this.sessions.revokeAllForUser(result.userId, new Date());
+    await this.sessions.revokeAllForUser(result.userId, new Date(), session);
     return {
       userId: result.userId,
       targetRole: result.role,
@@ -384,20 +389,26 @@ export class AuthService {
 
   // ACC-16 / ACC-15: suspends a traveler or moderator and logs them out everywhere.
   // The caller (administration) records the audit entry and sends the notification.
-  async adminSuspend(targetId: string): Promise<AccountStatusChange> {
+  async adminSuspend(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChange> {
     const change = this.statusChanged(
-      await this.usersService.suspendAccount(targetId),
+      await this.usersService.suspendAccount(targetId, session),
       'Account is already suspended',
     );
-    await this.sessions.revokeAllForUser(change.userId, new Date());
+    await this.sessions.revokeAllForUser(change.userId, new Date(), session);
     return change;
   }
 
   // ACC-16 / ACC-15: lets a suspended traveler or moderator log in again. Sessions from
   // before the suspension stay dead (revoked, and their tokenVersion no longer matches).
-  async adminReactivate(targetId: string): Promise<AccountStatusChange> {
+  async adminReactivate(
+    targetId: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChange> {
     return this.statusChanged(
-      await this.usersService.reactivateAccount(targetId),
+      await this.usersService.reactivateAccount(targetId, session),
       'Account is not suspended',
     );
   }

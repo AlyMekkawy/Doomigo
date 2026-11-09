@@ -59,6 +59,9 @@ export const PASSWORD_CHANGE_COOKIE_NAME = 'password_change_token';
 export const DEFAULT_PAGE_LIMIT = 10;
 export const MAX_PAGE_LIMIT = 100;
 
+// ACC-17: deepest reachable row (page × limit) of the admin booking list.
+export const MAX_ADMIN_BOOKINGS_WINDOW = 10_000;
+
 // ACC-14: longest accepted search term for the admin account list.
 export const MAX_ACCOUNT_SEARCH_LENGTH = 100;
 

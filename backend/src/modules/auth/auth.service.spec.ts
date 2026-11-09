@@ -366,6 +366,7 @@ describe('AuthService', () => {
       expect(sessions.revokeAllForUser).toHaveBeenCalledWith(
         userId,
         expect.any(Date),
+        undefined,
       );
       expect(result).toEqual(
         expect.objectContaining({ userId, targetRole: Role.HOTEL_MODERATOR }),
@@ -774,10 +775,29 @@ describe('AuthService', () => {
       });
       expect(usersService.suspendAccount).toHaveBeenCalledWith(
         userId.toString(),
+        undefined,
       );
       expect(sessions.revokeAllForUser).toHaveBeenCalledWith(
         userId,
         expect.any(Date),
+        undefined,
+      );
+    });
+
+    it("runs the change and the logout inside the caller's transaction (GEN-07)", async () => {
+      usersService.suspendAccount.mockResolvedValue(changed);
+      const session = { id: 'txn' } as never;
+
+      await service.adminSuspend(userId.toString(), session);
+
+      expect(usersService.suspendAccount).toHaveBeenCalledWith(
+        userId.toString(),
+        session,
+      );
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(
+        userId,
+        expect.any(Date),
+        session,
       );
     });
 

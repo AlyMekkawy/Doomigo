@@ -33,7 +33,7 @@ const IsNotBeforeFrom = () =>
   });
 
 // ACC-17: query for the admin booking list. `from` / `to` are inclusive UTC days
-// matched against the booking date (createdAt).
+// matched against the booking date (createdAt). page × limit is capped by the service.
 export class ListAdminBookingsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({ enum: AdminBookingType })
   @IsOptional()

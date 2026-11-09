@@ -1,6 +1,12 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
+import {
+  ClientSession,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 
@@ -255,14 +261,17 @@ export class UsersService {
   // ACC-07a: an admin replaces a traveler's or moderator's password with a temporary one.
   // In one conditional update: new hash, forced change at next login, lockout lifted,
   // tokenVersion bumped (invalidates every access token and session).
+  // `session`: runs inside the caller's transaction (GEN-07: with its audit entry).
   async adminResetPassword(
     id: string,
     passwordHash: string,
+    session?: ClientSession,
   ): Promise<AdminResetResult> {
     if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
     const target = await this.userModel
       .findById(id)
       .select({ role: 1, status: 1 })
+      .session(session ?? null)
       .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
       .exec();
     if (!target || target.status === AccountStatus.DEACTIVATED) {
@@ -288,6 +297,7 @@ export class UsersService {
           },
           $inc: { tokenVersion: 1 },
         },
+        { session },
       )
       .exec();
     return result.matchedCount === 1
@@ -297,31 +307,48 @@ export class UsersService {
 
   // ACC-16 / ACC-15: ACTIVE -> SUSPENDED. tokenVersion is incremented so every access
   // token and session issued before the suspension stays invalid after a reactivation.
-  suspendAccount(id: string): Promise<AccountStatusChangeResult> {
-    return this.changeAccountStatus(id, AccountStatus.ACTIVE, {
-      $set: { status: AccountStatus.SUSPENDED },
-      $inc: { tokenVersion: 1 },
-    });
+  suspendAccount(
+    id: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(
+      id,
+      AccountStatus.ACTIVE,
+      {
+        $set: { status: AccountStatus.SUSPENDED },
+        $inc: { tokenVersion: 1 },
+      },
+      session,
+    );
   }
 
   // ACC-16 / ACC-15: SUSPENDED -> ACTIVE. Never applies to DEACTIVATED (deleted) accounts.
-  reactivateAccount(id: string): Promise<AccountStatusChangeResult> {
-    return this.changeAccountStatus(id, AccountStatus.SUSPENDED, {
-      $set: { status: AccountStatus.ACTIVE },
-    });
+  reactivateAccount(
+    id: string,
+    session?: ClientSession,
+  ): Promise<AccountStatusChangeResult> {
+    return this.changeAccountStatus(
+      id,
+      AccountStatus.SUSPENDED,
+      { $set: { status: AccountStatus.ACTIVE } },
+      session,
+    );
   }
 
   // Reads the target first to tell the outcomes apart, then changes the status in one
   // conditional update, so two admins acting at once produce a single change.
+  // `session`: runs inside the caller's transaction (GEN-07: with its audit entry).
   private async changeAccountStatus(
     id: string,
     from: AccountStatus,
     update: { $set: { status: AccountStatus }; $inc?: { tokenVersion: 1 } },
+    session?: ClientSession,
   ): Promise<AccountStatusChangeResult> {
     if (!isValidObjectId(id)) return { outcome: 'NOT_FOUND' };
     const target = await this.userModel
       .findById(id)
       .select({ role: 1, status: 1 })
+      .session(session ?? null)
       .lean<{ _id: Types.ObjectId; role: Role; status: AccountStatus }>()
       .exec();
     if (!target || target.status === AccountStatus.DEACTIVATED) {
@@ -336,6 +363,7 @@ export class UsersService {
       .updateOne(
         { _id: target._id, role: { $in: SUSPENDABLE_ROLES }, status: from },
         update,
+        { session },
       )
       .exec();
     // No match means another request changed the status in between.
