@@ -1,5 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -67,6 +67,7 @@ describe('BlogService', () => {
     create: jest.fn(),
     find: jest.fn(),
     findOne: jest.fn(),
+    updateOne: jest.fn(),
     findById: jest.fn(),
     findOneAndUpdate: jest.fn(),
     deleteOne: jest.fn(),
@@ -75,10 +76,19 @@ describe('BlogService', () => {
   const commentModel = {
     find: jest.fn(),
     countDocuments: jest.fn(),
+    create: jest.fn(),
     deleteMany: jest.fn(),
   };
   const likeModel = { deleteMany: jest.fn() };
   const storageService = { delete: jest.fn() };
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
@@ -102,6 +112,8 @@ describe('BlogService', () => {
     model.create.mockImplementation((input: Record<string, unknown>) =>
       Promise.resolve(fakeDoc(input)),
     );
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BlogService,
@@ -110,6 +122,7 @@ describe('BlogService', () => {
         { provide: getModelToken(Like.name), useValue: likeModel },
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
+        { provide: getConnectionToken(), useValue: connection },
       ],
     }).compile();
     service = module.get(BlogService);
@@ -486,6 +499,145 @@ describe('BlogService', () => {
         service.getPublished(found._id.toString(), { page: 1, limit: 10 }),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(commentModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('addComment (BLG-05)', () => {
+    const postId = new Types.ObjectId();
+    const commenterId = new Types.ObjectId().toString();
+    const createdAt = new Date('2026-03-01');
+    const commentId = new Types.ObjectId();
+
+    const arrangeComment = (
+      found: unknown,
+      authorStatus = AccountStatus.ACTIVE,
+      matchedCount = 1,
+    ) => {
+      model.findOne.mockReturnValue(chainOf(found));
+      model.updateOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ matchedCount }),
+      });
+      usersService.findPublicAuthorsByIds.mockResolvedValue(
+        new Map([
+          [authorA.toString(), { name: 'Jane', status: authorStatus }],
+          [commenterId, { name: 'Sam', status: AccountStatus.ACTIVE }],
+        ]),
+      );
+      commentModel.create.mockImplementation(
+        (docs: Record<string, unknown>[]) =>
+          Promise.resolve(
+            docs.map((doc) => ({
+              ...doc,
+              id: commentId.toString(),
+              createdAt,
+              editedAt: null,
+            })),
+          ),
+      );
+    };
+
+    it('increments commentCount and inserts the comment in one transaction', async () => {
+      arrangeComment({ _id: postId, authorUserId: authorA });
+
+      const result = await service.addComment(postId.toString(), commenterId, {
+        body: 'Nice post',
+      });
+
+      const visible = {
+        _id: postId.toString(),
+        status: 'PUBLISHED',
+        'moderation.isHidden': false,
+      };
+      expect(model.findOne).toHaveBeenCalledWith(
+        visible,
+        { authorUserId: 1 },
+        { session },
+      );
+      expect(model.updateOne).toHaveBeenCalledWith(
+        visible,
+        { $inc: { commentCount: 1 } },
+        { session },
+      );
+      // The counter is the last write, after the comment insert.
+      expect(commentModel.create.mock.invocationCallOrder[0]).toBeLessThan(
+        model.updateOne.mock.invocationCallOrder[0],
+      );
+      const [docs, options] = commentModel.create.mock.calls[0];
+      expect(options).toEqual({ session });
+      expect(docs).toHaveLength(1);
+      expect(docs[0].postId).toBe(postId);
+      expect(docs[0].authorUserId.toString()).toBe(commenterId);
+      expect(docs[0].body).toBe('Nice post');
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(session.abortTransaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        id: commentId.toString(),
+        author: { id: commenterId, name: 'Sam' },
+        body: 'Nice post',
+        createdAt,
+        editedAt: null,
+      });
+    });
+
+    it('throws NOT_FOUND for a malformed id without opening a transaction', async () => {
+      await expect(
+        service.addComment('not-an-id', commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(connection.startSession).not.toHaveBeenCalled();
+    });
+
+    it('throws NOT_FOUND for an unknown, draft or hidden post and inserts nothing', async () => {
+      arrangeComment(null);
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.create).not.toHaveBeenCalled();
+      expect(model.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(session.endSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts (discarding the inserted comment) when the post stops being visible mid-transaction', async () => {
+      arrangeComment(
+        { _id: postId, authorUserId: authorA },
+        AccountStatus.ACTIVE,
+        0,
+      );
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.create).toHaveBeenCalledTimes(1);
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('aborts (rolling back the $inc) when the post author is deactivated (ACC-12)', async () => {
+      arrangeComment(
+        { _id: postId, authorUserId: authorA },
+        AccountStatus.DEACTIVATED,
+      );
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(commentModel.create).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('aborts when the comment insert fails', async () => {
+      arrangeComment({ _id: postId, authorUserId: authorA });
+      commentModel.create.mockRejectedValue(new Error('insert failed'));
+
+      await expect(
+        service.addComment(postId.toString(), commenterId, { body: 'x' }),
+      ).rejects.toThrow('insert failed');
+      expect(model.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
     });
   });
 

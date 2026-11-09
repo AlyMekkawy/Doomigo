@@ -859,7 +859,7 @@ Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
 
-Every transaction is wrapped in a helper that retries on `TransientTransactionError` and `UnknownTransactionCommitResult`, up to 3 times.
+Every transaction is wrapped in `withTransaction` (`src/common/database/with-transaction.ts`), which retries on `TransientTransactionError` (whole transaction) and `UnknownTransactionCommitResult` (commit only) with jittered exponential backoff until `TRANSACTION_RETRY_DEADLINE_MS` (2 s) has passed. A fixed cap of 3 retries let concurrent writers to the same document (e.g. a post's `commentCount`) fail with a `WriteConflict` (BLG-05).
 
 ### 10.2 Deletion policy
 | Entity | Policy |

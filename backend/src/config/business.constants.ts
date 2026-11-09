@@ -58,3 +58,10 @@ export const MAX_PAGE_LIMIT = 100;
 
 // ACC-14: longest accepted search term for the admin account list.
 export const MAX_ACCOUNT_SEARCH_LENGTH = 100;
+
+// SCHEMA.md §10.1: transient transaction errors (e.g. WriteConflict when several users
+// comment on or like the same post at once) are retried with jittered exponential
+// backoff until this deadline, instead of a fixed retry count.
+export const TRANSACTION_RETRY_DEADLINE_MS = 2000;
+export const TRANSACTION_RETRY_BASE_DELAY_MS = 20;
+export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;
