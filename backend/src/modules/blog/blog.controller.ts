@@ -1,10 +1,13 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -13,6 +16,8 @@ import {
   ApiBadRequestResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -44,6 +49,7 @@ import { BlogService } from './blog.service';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { UpdatePostDto } from './dto/update-post.dto';
 
 @ApiTags('posts')
 @Controller('posts')
@@ -138,6 +144,75 @@ export class BlogController {
     @Query() query: PaginationQueryDto,
   ): Promise<PostDetail> {
     return this.blogService.getPublished(id, query);
+  }
+
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Edit your own post: title, body, tags or status (BLG-04)',
+    description:
+      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept.',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }.',
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdatePostDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    if (
+      dto.title === undefined &&
+      dto.body === undefined &&
+      dto.tags === undefined &&
+      dto.status === undefined
+    ) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: {
+          body: ['Provide at least one of title, body, tags or status'],
+        },
+      });
+    }
+    return this.blogService.update(current.id, id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Delete your own post (BLG-04)',
+    description:
+      "Permanent. Also deletes the post's comments, likes and image files. The frontend asks the user to confirm first.",
+  })
+  @ApiNoContentResponse({ description: 'Deleted.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  remove(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<void> {
+    return this.blogService.remove(current.id, id);
   }
 
   // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.

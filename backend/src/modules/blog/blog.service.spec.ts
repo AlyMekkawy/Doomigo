@@ -1,8 +1,9 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { StorageService } from '../../common/media/storage.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
@@ -10,6 +11,7 @@ import { BlogService, buildSlug, resolvePublishedAt } from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost } from './schemas/blog-post.schema';
 import { Comment } from './schemas/comment.schema';
+import { Like } from './schemas/like.schema';
 
 const authorA = new Types.ObjectId();
 const authorGone = new Types.ObjectId();
@@ -66,13 +68,19 @@ describe('BlogService', () => {
     find: jest.fn(),
     findOne: jest.fn(),
     updateOne: jest.fn(),
+    findById: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+    deleteOne: jest.fn(),
     countDocuments: jest.fn(),
   };
   const commentModel = {
     find: jest.fn(),
     countDocuments: jest.fn(),
     create: jest.fn(),
+    deleteMany: jest.fn(),
   };
+  const likeModel = { deleteMany: jest.fn() };
+  const storageService = { delete: jest.fn() };
   const session = {
     startTransaction: jest.fn(),
     commitTransaction: jest.fn(),
@@ -111,7 +119,9 @@ describe('BlogService', () => {
         BlogService,
         { provide: getModelToken(BlogPost.name), useValue: model },
         { provide: getModelToken(Comment.name), useValue: commentModel },
+        { provide: getModelToken(Like.name), useValue: likeModel },
         { provide: UsersService, useValue: usersService },
+        { provide: StorageService, useValue: storageService },
         { provide: getConnectionToken(), useValue: connection },
       ],
     }).compile();
@@ -628,6 +638,238 @@ describe('BlogService', () => {
       expect(model.updateOne).not.toHaveBeenCalled();
       expect(session.abortTransaction).toHaveBeenCalledTimes(1);
       expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update and remove (BLG-04)', () => {
+    const owner = new Types.ObjectId();
+    const ownerId = owner.toHexString();
+    const postId = new Types.ObjectId();
+    const firstPublish = new Date('2026-01-01');
+
+    const execOf = (result: unknown) => ({
+      exec: jest.fn().mockResolvedValue(result),
+    });
+    const arrangeExisting = (existing: Record<string, unknown> | null) => {
+      model.findById.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          existing && {
+            _id: postId,
+            authorUserId: owner,
+            publishedAt: null,
+            images: [],
+            ...existing,
+          },
+        ),
+      });
+    };
+    const arrangeUpdated = () =>
+      model.findOneAndUpdate.mockImplementation(
+        (_filter: unknown, update: { $set: Record<string, unknown> }) =>
+          execOf(
+            fakeDoc({
+              authorUserId: owner,
+              title: 'Old',
+              slug: 'old-1234abcd',
+              body: 'Old body',
+              status: BlogPostStatus.DRAFT,
+              publishedAt: null,
+              ...update.$set,
+            }),
+          ),
+      );
+    const setOf = () =>
+      (model.findOneAndUpdate.mock.calls[0][1] as { $set: object }).$set;
+
+    describe('update', () => {
+      it('sets only the fields sent and keeps the slug', async () => {
+        arrangeExisting({});
+        arrangeUpdated();
+
+        const view = await service.update(ownerId, postId.toHexString(), {
+          title: 'New title',
+        });
+
+        expect(setOf()).toEqual({ title: 'New title' });
+        expect(view.title).toBe('New title');
+        expect(view.slug).toBe('old-1234abcd');
+        const [filter, , options] = model.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({ _id: postId, authorUserId: owner });
+        expect(options).toMatchObject({
+          returnDocument: 'after',
+          runValidators: true,
+        });
+      });
+
+      it('replaces body and tags', async () => {
+        arrangeExisting({});
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), {
+          body: 'New body',
+          tags: [],
+        });
+
+        expect(setOf()).toEqual({ body: 'New body', tags: [] });
+      });
+
+      it('sets publishedAt when a draft is published for the first time', async () => {
+        arrangeExisting({ publishedAt: null });
+        arrangeUpdated();
+
+        const view = await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.PUBLISHED,
+        });
+
+        expect(view.status).toBe(BlogPostStatus.PUBLISHED);
+        expect(view.publishedAt).toBeInstanceOf(Date);
+      });
+
+      it('keeps the first publish date when unpublished and republished', async () => {
+        arrangeExisting({ publishedAt: firstPublish });
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.DRAFT,
+        });
+        expect(setOf()).toEqual({
+          status: BlogPostStatus.DRAFT,
+          publishedAt: firstPublish,
+        });
+
+        model.findOneAndUpdate.mockClear();
+        await service.update(ownerId, postId.toHexString(), {
+          status: BlogPostStatus.PUBLISHED,
+        });
+        expect(setOf()).toEqual({
+          status: BlogPostStatus.PUBLISHED,
+          publishedAt: firstPublish,
+        });
+      });
+
+      it('leaves status and publishedAt alone when status is not sent', async () => {
+        arrangeExisting({ publishedAt: firstPublish });
+        arrangeUpdated();
+
+        await service.update(ownerId, postId.toHexString(), { title: 'X' });
+
+        expect(setOf()).not.toHaveProperty('status');
+        expect(setOf()).not.toHaveProperty('publishedAt');
+      });
+
+      it('returns 404 for a malformed id without querying', async () => {
+        await expect(
+          service.update(ownerId, 'not-an-id', { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.findById).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 for an unknown post', async () => {
+        arrangeExisting(null);
+
+        await expect(
+          service.update(ownerId, postId.toHexString(), { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('returns 403 for a post by another author and changes nothing', async () => {
+        arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+        const error = await service
+          .update(ownerId, postId.toHexString(), { title: 'X' })
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ForbiddenException);
+        expect((error as ForbiddenException).getResponse()).toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 when the post is deleted before the write', async () => {
+        arrangeExisting({});
+        model.findOneAndUpdate.mockReturnValue(execOf(null));
+
+        await expect(
+          service.update(ownerId, postId.toHexString(), { title: 'X' }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+      });
+    });
+
+    describe('remove', () => {
+      const arrangeCascade = (deletedCount = 1) => {
+        model.deleteOne.mockReturnValue(execOf({ deletedCount }));
+        commentModel.deleteMany.mockReturnValue(execOf({ deletedCount: 2 }));
+        likeModel.deleteMany.mockReturnValue(execOf({ deletedCount: 3 }));
+        storageService.delete.mockResolvedValue(undefined);
+      };
+
+      it('deletes the post, its comments, likes and image files', async () => {
+        arrangeExisting({
+          images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }],
+        });
+        arrangeCascade();
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).resolves.toBeUndefined();
+
+        expect(model.deleteOne).toHaveBeenCalledWith({
+          _id: postId,
+          authorUserId: owner,
+        });
+        expect(commentModel.deleteMany).toHaveBeenCalledWith({ postId });
+        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId });
+        expect(storageService.delete).toHaveBeenCalledWith('a.png');
+        expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
+      });
+
+      it('still succeeds when deleting a stored file fails', async () => {
+        arrangeExisting({ images: [{ storageKey: 'a.png' }] });
+        arrangeCascade();
+        storageService.delete.mockRejectedValue(new Error('disk'));
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).resolves.toBeUndefined();
+      });
+
+      it('returns 403 for a post by another author and deletes nothing', async () => {
+        arrangeExisting({ authorUserId: new Types.ObjectId() });
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(model.deleteOne).not.toHaveBeenCalled();
+        expect(commentModel.deleteMany).not.toHaveBeenCalled();
+        expect(likeModel.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 for a malformed or unknown id', async () => {
+        await expect(service.remove(ownerId, 'nope')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+
+        arrangeExisting(null);
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(model.deleteOne).not.toHaveBeenCalled();
+      });
+
+      it('returns 404 and skips the cascade when the post is already gone', async () => {
+        arrangeExisting({});
+        arrangeCascade(0);
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(commentModel.deleteMany).not.toHaveBeenCalled();
+        expect(likeModel.deleteMany).not.toHaveBeenCalled();
+      });
     });
   });
 });

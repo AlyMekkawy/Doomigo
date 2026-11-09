@@ -316,6 +316,11 @@ Indexes: `{ countryCode: 1, name: 1 }`, `{ name: 'text' }`
 
 Indexes: `{ cityId: 1 }`, `{ countryCode: 1 }`, `{ name: 1 }`
 
+**API (FLT-02, public, read-only)**
+- `GET /api/airports?q=&countryCode=&cityId=` returns `[{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]` sorted by name. `q` is a case-insensitive substring of the code or the name; `countryCode` must be 2 letters. The list is a plain array, not paginated: GEN-05 only covers lists longer than 10 rows and the official dataset has fewer airports (exception to §10.4).
+- `GET /api/airports/:iataCode` returns one airport (code case-insensitive); unknown or malformed → 404 `NOT_FOUND`.
+- Flight creation (FLT-03) and flight search (FLT-11) check airport codes with `ReferenceDataService.validateAirportsExist({ field: code })`; an unknown code → 400 `VALIDATION_FAILED` on that field.
+
 ### 3.4 `attractions` — `Attraction`
 | Field | Source column | Type | Req | Validation |
 |---|---|---|---|---|
@@ -343,13 +348,21 @@ Indexes: `{ cityId: 1, name: 1 }`
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
+**API (FLT-01)**
+- `POST /api/airlines` (admin): JSON or multipart `{ name, code, description?, logo? }`; the code is stored uppercase.
+- `GET /api/airlines/:id` (public): unknown, malformed or inactive → 404 `NOT_FOUND`.
+- `PATCH /api/airlines/:id` (the airline moderator assigned to this airline; others 403): any of `name`, `code`, `description`, `logo`; nothing sent → 400. A new logo replaces the old one, whose file is deleted only after the update succeeds.
+- Response: `{ id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }` (no `storageKey`; policies are returned by their own endpoints).
+- The logo follows GEN-08 (JPG/PNG by content, 5 MB); errors name the `logo` field.
+- A code used by another airline → 409 `AIRLINE_CODE_TAKEN` (error code added for FLT-01; also returned when two requests race for one code).
+
 ### 4.2 `flights` — `Flight` (cabin inventory embedded)
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `airlineId` | ObjectId(Airline) | ✓ | | |
 | `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
-| `originAirportId` | ObjectId(Airport) | ✓ | | |
-| `destinationAirportId` | ObjectId(Airport) | ✓ | | ≠ origin |
+| `originAirportId` | string (IATA code, ref Airport) | ✓ | | must be in the airport list (FLT-02) |
+| `destinationAirportId` | string (IATA code, ref Airport) | ✓ | | ≠ origin; must be in the airport list (FLT-02) |
 | `departureUtc` | Date | ✓ | | |
 | `arrivalUtc` | Date | ✓ | | > `departureUtc` |
 | `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
@@ -543,13 +556,16 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `roomNumber` | string | ✓ | | unique within the hotel |
 | `roomType` | string | ✓ | | e.g. `DOUBLE`, `SUITE` |
 | `maxOccupancy` | int ≥1 | ✓ | | |
+| `bedCount` | int ≥1 | | | number of beds; required by `POST /hotels/:id/rooms` |
 | `bedConfiguration` | string | | | |
 | `amenities` | string[] | | `[]` | |
 | `images` | Image[] | | `[]` | |
-| `basePriceMinor` | int | ✓ | | default nightly price when availability rows are created |
+| `basePriceMinor` | int | ✓ | | default nightly price when availability rows are created; `POST /hotels/:id/rooms` requires > 0 |
 | `currency` | string | ✓ | | equals `BOOKING_CURRENCY` |
 | `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
 | `deletedAt` | Date \| null | | null | |
+
+`PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `DELETE /hotels/:id/rooms/:roomId` (HTL-06):
 - If the room has future `HELD`/`BOOKED` nights, return 409 `ROOM_HAS_FUTURE_BOOKINGS`.
@@ -573,8 +589,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 **Semantics**
 - A night is bookable **only if** a row exists with status `AVAILABLE`.
 - A stay covers the nights `[checkInDate, checkOutDate)`; the check-out date is exclusive.
-- `POST …/availability` (HTL-04) bulk-inserts a date range, at most `MAX_AVAILABILITY_RANGE_DAYS`. Dates that already have a row are skipped.
-- `PATCH …/availability` (HTL-05, HTL-06): change price or block/unblock. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`.
+- `POST …/availability` (HTL-04) bulk-inserts a date range (both ends included), at most `MAX_AVAILABILITY_RANGE_DAYS` nights. Ranges must not overlap: if any date already has a row, the whole request fails with 409 `AVAILABILITY_OVERLAP` and nothing is inserted.
+- `PATCH …/availability` (HTL-05): body `{ startDate, endDate, remove: true }` removes the nights in the range, or `{ startDate, endDate, priceMinor }` reprices them (exactly one of the two). Block/unblock belongs to HTL-06. It must never modify `HELD`/`BOOKED` rows; filter with `status: { $in: ['AVAILABLE','BLOCKED'] }`. Removing a range that contains a `HELD`/`BOOKED` night returns 409 `ROOM_HAS_FUTURE_BOOKINGS` and changes nothing; repricing skips those nights.
 
 **Indexes**
 - `{ roomId: 1, localDate: 1 }` unique ← the database-level guarantee against double booking
@@ -858,7 +874,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
