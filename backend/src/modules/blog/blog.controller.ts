@@ -40,6 +40,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
   BlogPostView,
+  LikeState,
   MyPostListItem,
   PostCommentItem,
   PostDetail,
@@ -274,5 +275,56 @@ export class BlogController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<PostCommentItem> {
     return this.blogService.addComment(id, current.id, dto);
+  }
+
+  // BLG-06: like a post once; repeating the request is idempotent and returns 200 unchanged.
+  @Post(':id/like')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Like a published post; a second like changes nothing (BLG-06)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { postId, liked: true, likeCount }. Liking a post you already liked is idempotent: no new like is stored and likeCount is unchanged.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  like(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<LikeState> {
+    return this.blogService.like(id, current.id);
+  }
+
+  // BLG-06: remove your like. This works even if the post was hidden, unpublished or its
+  // author deactivated after you liked it; removing a like that does not exist changes nothing.
+  @Delete(':id/like')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Remove your like from a post (BLG-06)' })
+  @ApiOkResponse({
+    description:
+      'Returns { postId, liked: false, likeCount }. likeCount is decremented only if you had liked the post. Your like is removed even if the post has since been hidden, unpublished, or its author deactivated.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: you have no like on the post and it is unknown, malformed, a draft, hidden, or by a deactivated author.',
+  })
+  unlike(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<LikeState> {
+    return this.blogService.unlike(id, current.id);
   }
 }
