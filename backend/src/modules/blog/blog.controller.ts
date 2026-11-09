@@ -65,7 +65,7 @@ export class BlogController {
   })
   @ApiCreatedResponse({
     description:
-      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
   })
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: title or body missing or too long (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field (images are added with BLG-10).`,
@@ -90,7 +90,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount }], page, limit, total }. publishedAt is null for drafts.',
+      'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount, isHidden }], page, limit, total }. publishedAt is null for drafts; isHidden is true when moderation hid the post.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit.',
@@ -103,6 +103,32 @@ export class BlogController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<Paginated<MyPostListItem>> {
     return this.blogService.listMine(user.id, query);
+  }
+
+  // BLG-04: the author loads one of their own posts (draft or hidden too) to edit it.
+  @Get('mine/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Open one of your own posts, including drafts and hidden posts, to edit it (BLG-04)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }, as POST /api/posts does.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  mineOne(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogService.getMine(user.id, id);
   }
 
   // Public (BLG-02): guests and registered users can browse published posts.
@@ -156,7 +182,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, createdAt, updatedAt }.',
+      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }.',
   })
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field.`,

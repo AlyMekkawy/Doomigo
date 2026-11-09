@@ -235,6 +235,7 @@ describe('BlogService', () => {
             createdAt,
             likeCount: 4,
             commentCount: 2,
+            moderation: { isHidden: true },
           },
         ],
         2,
@@ -253,6 +254,7 @@ describe('BlogService', () => {
             createdAt,
             likeCount: 0,
             commentCount: 0,
+            isHidden: false,
           },
           {
             id: pubId.toString(),
@@ -263,6 +265,8 @@ describe('BlogService', () => {
             createdAt,
             likeCount: 4,
             commentCount: 2,
+            // GEN-10: hidden by moderation, so the author can see why it isn't public.
+            isHidden: true,
           },
         ],
         page: 1,
@@ -817,14 +821,33 @@ describe('BlogService', () => {
           service.remove(ownerId, postId.toHexString()),
         ).resolves.toBeUndefined();
 
-        expect(model.deleteOne).toHaveBeenCalledWith({
-          _id: postId,
-          authorUserId: owner,
-        });
-        expect(commentModel.deleteMany).toHaveBeenCalledWith({ postId });
-        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId });
+        expect(model.deleteOne).toHaveBeenCalledWith(
+          { _id: postId, authorUserId: owner },
+          { session },
+        );
+        expect(commentModel.deleteMany).toHaveBeenCalledWith(
+          { postId },
+          { session },
+        );
+        expect(likeModel.deleteMany).toHaveBeenCalledWith({ postId }, { session });
+        expect(session.commitTransaction).toHaveBeenCalledTimes(1);
         expect(storageService.delete).toHaveBeenCalledWith('a.png');
         expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
+      });
+
+      it('rolls the post delete back when the cascade fails, keeping the files', async () => {
+        arrangeExisting({ images: [{ storageKey: 'a.png' }] });
+        arrangeCascade();
+        likeModel.deleteMany.mockReturnValue({
+          exec: jest.fn().mockRejectedValue(new Error('likes down')),
+        });
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toThrow('likes down');
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+        expect(storageService.delete).not.toHaveBeenCalled();
       });
 
       it('still succeeds when deleting a stored file fails', async () => {
@@ -869,6 +892,66 @@ describe('BlogService', () => {
         ).rejects.toBeInstanceOf(NotFoundException);
         expect(commentModel.deleteMany).not.toHaveBeenCalled();
         expect(likeModel.deleteMany).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('getMine', () => {
+      const doc = (fields: Record<string, unknown>) => ({
+        id: postId.toHexString(),
+        authorUserId: owner,
+        title: 'Draft',
+        slug: 'draft-1',
+        body: 'full body',
+        status: BlogPostStatus.DRAFT,
+        publishedAt: null,
+        tags: [],
+        likeCount: 0,
+        commentCount: 0,
+        moderation: { isHidden: false },
+        ...fields,
+      });
+
+      it('returns the author their own draft with its body', async () => {
+        model.findById.mockReturnValue(execOf(doc({})));
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).resolves.toMatchObject({
+          id: postId.toHexString(),
+          body: 'full body',
+          status: BlogPostStatus.DRAFT,
+          isHidden: false,
+        });
+      });
+
+      it('shows the author a post hidden by moderation, flagged as hidden', async () => {
+        model.findById.mockReturnValue(
+          execOf(doc({ status: BlogPostStatus.PUBLISHED, moderation: { isHidden: true } })),
+        );
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).resolves.toMatchObject({ isHidden: true });
+      });
+
+      it("returns 403 for someone else's post", async () => {
+        model.findById.mockReturnValue(
+          execOf(doc({ authorUserId: new Types.ObjectId() })),
+        );
+
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+      });
+
+      it('returns 404 for a malformed or unknown id', async () => {
+        await expect(service.getMine(ownerId, 'nope')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        model.findById.mockReturnValue(execOf(null));
+        await expect(
+          service.getMine(ownerId, postId.toHexString()),
+        ).rejects.toBeInstanceOf(NotFoundException);
       });
     });
   });
