@@ -1,0 +1,86 @@
+import {
+  Controller,
+  Delete,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UploadedFile,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+
+import { ImageUpload } from '../../common/media/image-upload.decorator';
+import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
+import { BlogImagesService } from './blog-images.service';
+import type { BlogPostView } from './blog.service';
+
+const POST_VIEW =
+  'Returns the post, as GET /api/posts/mine/:id does; images is a list of { id, url, mimeType, sizeBytes, uploadedAt }, each served at its url.';
+const UNAUTHENTICATED =
+  'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.';
+const FORBIDDEN = 'FORBIDDEN: the post belongs to another user.';
+
+// BLG-10: images on your own post. Both routes need a login; the guard runs before the
+// upload is parsed, so a guest's file is never processed.
+@ApiTags('posts')
+@Controller('posts')
+@UseGuards(JwtAuthGuard)
+@ApiCookieAuth(ACCESS_COOKIE_NAME)
+export class BlogImagesController {
+  constructor(private readonly blogImagesService: BlogImagesService) {}
+
+  @Post(':id/images')
+  @HttpCode(HttpStatus.CREATED)
+  @ImageUpload()
+  @ApiOperation({
+    summary: 'Attach an image to your own post (BLG-10, GEN-08)',
+    description:
+      'One JPG or PNG per request in the "file" form field, at most 5 MB; a post holds at most 5 images. The file type is checked from its bytes, not its name. Drafts and published posts both accept images.',
+  })
+  @ApiCreatedResponse({ description: POST_VIEW })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: FORBIDDEN })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown or malformed post id.',
+  })
+  addImage(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<BlogPostView> {
+    return this.blogImagesService.addImage(current.id, id, file);
+  }
+
+  @Delete(':id/images/:imageId')
+  @ApiOperation({
+    summary: 'Remove an image from your own post (BLG-10)',
+    description: 'Also deletes the stored file.',
+  })
+  @ApiOkResponse({ description: `${POST_VIEW} The image is no longer listed.` })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: FORBIDDEN })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed post id, or an image id that is unknown, malformed or on another post.',
+  })
+  removeImage(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogImagesService.removeImage(current.id, id, imageId);
+  }
+}

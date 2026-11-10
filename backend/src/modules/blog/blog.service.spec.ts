@@ -72,7 +72,7 @@ describe('BlogService', () => {
     updateOne: jest.fn(),
     findById: jest.fn(),
     findOneAndUpdate: jest.fn(),
-    deleteOne: jest.fn(),
+    findOneAndDelete: jest.fn(),
     countDocuments: jest.fn(),
   };
   const commentModel = {
@@ -1277,8 +1277,14 @@ describe('BlogService', () => {
     });
 
     describe('remove', () => {
-      const arrangeCascade = (deletedCount = 1) => {
-        model.deleteOne.mockReturnValue(execOf({ deletedCount }));
+      // `deleted` is what findOneAndDelete returns: the deleted post, or null if it was gone.
+      const arrangeCascade = (
+        deleted: { images: { storageKey: string }[] } | null = { images: [] },
+      ) => {
+        model.findOneAndDelete.mockReturnValue({
+          lean: jest.fn().mockReturnThis(),
+          ...execOf(deleted),
+        });
         commentModel.deleteMany.mockReturnValue(execOf({ deletedCount: 2 }));
         likeModel.deleteMany.mockReturnValue(execOf({ deletedCount: 3 }));
         storageService.delete.mockResolvedValue(undefined);
@@ -1288,15 +1294,17 @@ describe('BlogService', () => {
         arrangeExisting({
           images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }],
         });
-        arrangeCascade();
+        arrangeCascade({
+          images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }],
+        });
 
         await expect(
           service.remove(ownerId, postId.toHexString()),
         ).resolves.toBeUndefined();
 
-        expect(model.deleteOne).toHaveBeenCalledWith(
+        expect(model.findOneAndDelete).toHaveBeenCalledWith(
           { _id: postId, authorUserId: owner },
-          { session },
+          { session, projection: { 'images.storageKey': 1 } },
         );
         expect(commentModel.deleteMany).toHaveBeenCalledWith(
           { postId },
@@ -1309,6 +1317,24 @@ describe('BlogService', () => {
         expect(session.commitTransaction).toHaveBeenCalledTimes(1);
         expect(storageService.delete).toHaveBeenCalledWith('a.png');
         expect(storageService.delete).toHaveBeenCalledWith('b.jpg');
+      });
+
+      it('deletes the files of the post actually deleted, not of the earlier read', async () => {
+        // Between the ownership read and the delete, BLG-10 attached late.png and removed
+        // b.jpg (whose file that request already deleted).
+        arrangeExisting({
+          images: [{ storageKey: 'a.png' }, { storageKey: 'b.jpg' }],
+        });
+        arrangeCascade({
+          images: [{ storageKey: 'a.png' }, { storageKey: 'late.png' }],
+        });
+
+        await service.remove(ownerId, postId.toHexString());
+
+        expect(storageService.delete.mock.calls).toEqual([
+          ['a.png'],
+          ['late.png'],
+        ]);
       });
 
       it('rolls the post delete back when the cascade fails, keeping the files', async () => {
@@ -1342,7 +1368,7 @@ describe('BlogService', () => {
         await expect(
           service.remove(ownerId, postId.toHexString()),
         ).rejects.toBeInstanceOf(ForbiddenException);
-        expect(model.deleteOne).not.toHaveBeenCalled();
+        expect(model.findOneAndDelete).not.toHaveBeenCalled();
         expect(commentModel.deleteMany).not.toHaveBeenCalled();
         expect(likeModel.deleteMany).not.toHaveBeenCalled();
       });
@@ -1356,12 +1382,12 @@ describe('BlogService', () => {
         await expect(
           service.remove(ownerId, postId.toHexString()),
         ).rejects.toBeInstanceOf(NotFoundException);
-        expect(model.deleteOne).not.toHaveBeenCalled();
+        expect(model.findOneAndDelete).not.toHaveBeenCalled();
       });
 
       it('returns 404 and skips the cascade when the post is already gone', async () => {
         arrangeExisting({});
-        arrangeCascade(0);
+        arrangeCascade(null);
 
         await expect(
           service.remove(ownerId, postId.toHexString()),

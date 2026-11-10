@@ -4,6 +4,8 @@ import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { UsersModule } from '../users/users.module';
+import { BlogImagesController } from './blog-images.controller';
+import { BlogImagesService } from './blog-images.service';
 import { BlogController } from './blog.controller';
 import { CommentsController } from './comments.controller';
 import { BlogService } from './blog.service';
@@ -23,12 +25,18 @@ import { Like, LikeSchema } from './schemas/like.schema';
     AuthModule,
     UsersModule,
     // StorageService: a deleted post's image files are removed too (BLG-04).
+    // ImageUploadService: images attached to a post (BLG-10).
     MediaModule,
     // ItinerariesService: the itinerary linked from a post (BLG-13).
     ItinerariesModule,
   ],
-  controllers: [BlogController, TagsController, CommentsController],
-  providers: [BlogService],
+  controllers: [
+    BlogController,
+    TagsController,
+    CommentsController,
+    BlogImagesController,
+  ],
+  providers: [BlogService, BlogImagesService],
   exports: [BlogService],
 })
 export class BlogModule {}

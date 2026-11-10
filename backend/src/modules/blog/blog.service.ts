@@ -92,6 +92,16 @@ export interface PostDetail {
   comments: Paginated<PostCommentItem>;
 }
 
+// BLG-10: an attached image as its author sees it; the id is what DELETE takes. The
+// storage key is never exposed.
+export interface PostImageView {
+  id: string;
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: Date;
+}
+
 export interface BlogPostView {
   id: string;
   authorUserId: string;
@@ -101,6 +111,7 @@ export interface BlogPostView {
   status: BlogPostStatus;
   publishedAt: Date | null;
   tags: string[];
+  images: PostImageView[];
   likeCount: number;
   commentCount: number;
   // GEN-10: hidden by moderation; the post then shows only to its author (and admins).
@@ -173,7 +184,7 @@ interface StoredComment {
   editedAt: Date | null;
 }
 
-const postNotFound = () =>
+export const postNotFound = () =>
   new NotFoundException({
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
@@ -211,7 +222,7 @@ interface OwnComment {
 }
 
 // BLG-04: the post exists, but belongs to someone else.
-const postForbidden = () =>
+export const postForbidden = () =>
   new ForbiddenException({
     statusCode: HttpStatus.FORBIDDEN,
     code: 'FORBIDDEN',
@@ -728,14 +739,17 @@ export class BlogService {
 
     // The post and its comments and likes go together or not at all (SCHEMA §10.1), so a
     // comment added while the post is being deleted cannot be left behind.
-    await withTransaction(this.connection, async (session) => {
-      const result = await this.postModel
-        .deleteOne(
+    // The files to delete come from the document actually deleted, not from the earlier
+    // ownership read, so an image attached in between (BLG-10) is not left on disk.
+    const deleted = await withTransaction(this.connection, async (session) => {
+      const post = await this.postModel
+        .findOneAndDelete(
           { _id: existing._id, authorUserId: existing.authorUserId },
-          { session },
+          { session, projection: { 'images.storageKey': 1 } },
         )
+        .lean<{ images?: { storageKey: string }[] }>()
         .exec();
-      if (result.deletedCount === 0) throw postNotFound();
+      if (!post) throw postNotFound();
 
       await this.commentModel
         .deleteMany({ postId: existing._id }, { session })
@@ -743,6 +757,7 @@ export class BlogService {
       await this.likeModel
         .deleteMany({ postId: existing._id }, { session })
         .exec();
+      return post;
     });
     // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
     // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
@@ -750,7 +765,7 @@ export class BlogService {
 
     // Best effort: a storage failure must not undo or fail an already-committed delete.
     await Promise.allSettled(
-      (existing.images ?? []).map((image) =>
+      (deleted.images ?? []).map((image) =>
         this.storageService.delete(image.storageKey),
       ),
     );
@@ -921,6 +936,13 @@ export class BlogService {
       status: post.status,
       publishedAt: post.publishedAt,
       tags: post.tags,
+      images: (post.images ?? []).map((image) => ({
+        id: image._id.toString(),
+        url: image.url,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+        uploadedAt: image.uploadedAt,
+      })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
       isHidden: post.moderation?.isHidden ?? false,

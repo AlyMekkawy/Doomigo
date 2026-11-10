@@ -306,6 +306,16 @@ How the output was used: Generated black-box e2e tests first (tier storage and o
 ================================================
 
 Date: 2026-11-09
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-10, GEN-08
+
+Prompt: BLG-10 (issue #84): "allow an author to attach images to a post under the shared media-upload rule (GEN-08) and remove them." Spec 8.9: POST /api/posts/:id/images, DELETE /api/posts/:id/images/:imageId. Review my plan against the code (author only, @ImageUpload() with ImageUploadService.processUpload, StorageService.delete on removal, the same non-author status and body as BLG-04): what is wrong or missing, how the 5-image cap stays correct when two uploads arrive at once, the order of the database update and the file save/delete and what happens if one fails, whether drafts and published posts both allow images, and how airlines/hotels wire the same pipeline. Keep changes in blog.service.ts and blog.controller.ts minimal because teammates are working on BLG-04/06/07/08. Approved: new BlogImagesController and BlogImagesService, following the ITN-12 activity-image pattern. Follow-ups: update the blog-create e2e test now that posts return images; then (agreed with the BLG-04 owner) fix the BLG-04 remove() race by taking the image storage keys from the document actually deleted, keeping BLG-04's behaviour and status codes.
+
+How the output was used: Generated BlogImagesService (ownership checked with BLG-04's 404/403 before any file is stored; file saved, then pushed with a filter that only matches while the post has fewer than 5 images, so concurrent uploads cannot make a sixth, and the saved file deleted again if the push does not happen; removal pulls the image first and deletes its file after, best effort), BlogImagesController (login required, @ImageUpload(), Swagger), the exported postNotFound/postForbidden and the images list (id, url, mimeType, sizeBytes, uploadedAt) on BlogPostView, the module wiring, unit tests and a black-box e2e suite (blog-images.e2e-spec.ts: drafts and published posts, 401/403/404, type and size errors, the sixth image, concurrent uploads and deletes, files on disk). Ran unit and e2e tests, tsc, oxlint and a Swagger check; temporarily removed the 5-image filter to confirm the concurrent-upload test fails without it. Also updated blog-create.e2e-spec.ts (a created post now returns images: [], and the label of the rejected images-in-create case), and fixed BlogService.remove(): findOneAndDelete inside the transaction returns the deleted post's storage keys, and exactly those files are deleted after commit (best effort), so an image attached between the ownership check and the delete is no longer left on disk; the BLG-04 unit tests now mock findOneAndDelete, plus a new test showing the files come from the deleted document (it fails with the old logic). Reviewed before keeping.
+================================================
+
+Date: 2026-11-09
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-08 (depends on BLG-01)
