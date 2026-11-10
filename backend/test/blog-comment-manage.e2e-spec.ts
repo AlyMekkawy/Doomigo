@@ -312,26 +312,32 @@ describe('PATCH and DELETE /api/comments/:id (e2e)', () => {
       ['the post went back to draft', { status: 'DRAFT', publishedAt: null }],
       ['the post was hidden', { moderation: moderation(true) }],
       ['the post author was deactivated', { __gone: true }],
-    ])('lets the author delete their own comment after %s', async (_label, fields) => {
-      const { __gone, ...rest } = fields as Record<string, unknown>;
-      const postId = await insertPost(__gone ? { authorUserId: gone } : rest);
-      const id = await insertComment(postId);
+    ])(
+      'lets the author delete their own comment after %s',
+      async (_label, fields) => {
+        const { __gone, ...rest } = fields as Record<string, unknown>;
+        const postId = await insertPost(__gone ? { authorUserId: gone } : rest);
+        const id = await insertComment(postId);
 
-      expect((await del(id, samCookie)).status).toBe(204);
-      expect(await stored(id)).toBeNull();
-      expect(await commentCount(postId)).toBe(0);
-    });
+        expect((await del(id, samCookie)).status).toBe(204);
+        expect(await stored(id)).toBeNull();
+        expect(await commentCount(postId)).toBe(0);
+      },
+    );
 
     it('lets the author delete their own comment that a moderator hid', async () => {
+      // Hiding already took the comment out of commentCount (GEN-10): a visible comment and
+      // the hidden one count as 1, and deleting the hidden one leaves that 1.
       const postId = await insertPost();
+      await insertComment(postId);
       const id = await insertComment(postId, { moderation: moderation(true) });
 
       expect((await del(id, samCookie)).status).toBe(204);
       expect(await stored(id)).toBeNull();
-      expect(await commentCount(postId)).toBe(0);
+      expect(await commentCount(postId)).toBe(1);
     });
 
-    it("returns 404 to anyone else for a hidden comment and deletes nothing", async () => {
+    it('returns 404 to anyone else for a hidden comment and deletes nothing', async () => {
       const postId = await insertPost();
       const id = await insertComment(postId, { moderation: moderation(true) });
 
@@ -356,13 +362,17 @@ describe('PATCH and DELETE /api/comments/:id (e2e)', () => {
       expect(await commentCount(postId)).toBe(2);
     });
 
-    it('keeps the count exact when several of a user\'s comments are deleted in parallel', async () => {
+    it("keeps the count exact when several of a user's comments are deleted in parallel", async () => {
       const postId = await insertPost({ commentCount: 6 });
       const ids = await Promise.all(
-        Array.from({ length: 6 }, (_, i) => insertComment(postId, { body: `c${i}` })),
+        Array.from({ length: 6 }, (_, i) =>
+          insertComment(postId, { body: `c${i}` }),
+        ),
       );
 
-      const results = await Promise.all(ids.slice(0, 4).map((id) => del(id, samCookie)));
+      const results = await Promise.all(
+        ids.slice(0, 4).map((id) => del(id, samCookie)),
+      );
 
       expect(results.every((res) => res.status === 204)).toBe(true);
       expect(await commentCount(postId)).toBe(2);

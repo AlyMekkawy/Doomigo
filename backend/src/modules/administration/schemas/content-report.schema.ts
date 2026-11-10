@@ -90,7 +90,10 @@ ContentReportSchema.pre('validate', function () {
 
 ContentReportSchema.index({ status: 1, createdAt: -1 });
 ContentReportSchema.index({ targetType: 1, targetId: 1 });
+// GEN-09: a user reports an item at most once, whatever happened to the report. Named, so it
+// builds next to the earlier OPEN-only index of the same keys on databases that already have
+// it (that one is then redundant and can be dropped).
 ContentReportSchema.index(
   { reporterUserId: 1, targetType: 1, targetId: 1 },
-  { unique: true, partialFilterExpression: { status: 'OPEN' } },
+  { unique: true, name: 'one_report_per_user_and_item' },
 );

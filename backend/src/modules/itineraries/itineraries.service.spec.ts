@@ -313,6 +313,66 @@ describe('ItinerariesService', () => {
       await expect(service.remove(OWNER_ID, ITINERARY_ID)).rejects.toMatchObject({ status: 404 });
     });
 
+    // GEN-10 / SCHEMA §9: with the administration module present, the delete and the closing
+    // of the itinerary's reports run in one transaction.
+    describe('with a report handler registered', () => {
+      const session = {
+        startTransaction: jest.fn(),
+        commitTransaction: jest.fn(),
+        abortTransaction: jest.fn(),
+        inTransaction: jest.fn().mockReturnValue(true),
+        endSession: jest.fn(),
+      };
+      const handler = jest.fn();
+
+      beforeEach(() => {
+        (model as Record<string, unknown>).db = {
+          startSession: jest.fn().mockResolvedValue(session),
+        };
+        session.inTransaction.mockReturnValue(true);
+        handler.mockResolvedValue(undefined);
+        service.onContentRemoved(handler);
+      });
+
+      afterEach(() => {
+        delete (model as Record<string, unknown>).db;
+      });
+
+      it('deletes in the transaction and hands the itinerary to the handler before the commit', async () => {
+        const id = new Types.ObjectId(ITINERARY_ID);
+        model.findOneAndDelete.mockReturnValue(queryChain({ _id: id, days: [] }));
+
+        await service.remove(OWNER_ID, ITINERARY_ID);
+
+        expect(model.findOneAndDelete).toHaveBeenCalledWith(
+          { _id: ITINERARY_ID, ownerUserId: OWNER_ID },
+          { session },
+        );
+        expect(handler).toHaveBeenCalledWith([{ type: 'ITINERARY', ids: [id] }], session);
+        expect(handler.mock.invocationCallOrder[0]).toBeLessThan(
+          session.commitTransaction.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('does not call the handler, and returns 404, when nothing was deleted', async () => {
+        model.findOneAndDelete.mockReturnValue(queryChain(null));
+
+        await expect(service.remove(OWNER_ID, ITINERARY_ID)).rejects.toMatchObject({ status: 404 });
+        expect(handler).not.toHaveBeenCalled();
+      });
+
+      it('keeps the itinerary (no commit) when closing the reports fails', async () => {
+        model.findOneAndDelete.mockReturnValue(
+          queryChain({ _id: new Types.ObjectId(ITINERARY_ID), days: [] }),
+        );
+        handler.mockRejectedValue(new Error('reports down'));
+
+        await expect(service.remove(OWNER_ID, ITINERARY_ID)).rejects.toThrow('reports down');
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+        expect(storageService.delete).not.toHaveBeenCalled();
+      });
+    });
+
     it('returns 404 for a malformed id without querying', async () => {
       await expect(service.remove(OWNER_ID, 'bad')).rejects.toMatchObject({ status: 404 });
       expect(model.findOneAndDelete).not.toHaveBeenCalled();
@@ -398,12 +458,14 @@ describe('ItinerariesService', () => {
         ownerUserId: OWNER_ID,
         title: 'Cairo trip',
         visibility: Visibility.PRIVATE,
+        isHidden: false,
       });
       expect(model.findById).toHaveBeenCalledWith(ITINERARY_ID);
       expect(chain.select).toHaveBeenCalledWith({
         ownerUserId: 1,
         title: 1,
         visibility: 1,
+        'moderation.isHidden': 1,
       });
     });
 
