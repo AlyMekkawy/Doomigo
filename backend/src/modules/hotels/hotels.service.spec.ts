@@ -1,4 +1,4 @@
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -17,6 +17,7 @@ import { Room } from './schemas/room.schema';
 const queryChain = (result: unknown) => ({
   sort: jest.fn().mockReturnThis(),
   select: jest.fn().mockReturnThis(),
+  session: jest.fn().mockReturnThis(),
   lean: jest.fn().mockReturnThis(),
   exec: jest.fn().mockResolvedValue(result),
 });
@@ -47,9 +48,20 @@ describe('HotelsService', () => {
   };
   const referenceDataService = { findCityById: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
+  // withTransaction (SCHEMA.md §10.1) runs the callback once and commits.
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HotelsService,
@@ -59,6 +71,7 @@ describe('HotelsService', () => {
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: StorageService, useValue: storageService },
         { provide: UsersService, useValue: usersService },
+        { provide: getConnectionToken(), useValue: connection },
       ],
     }).compile();
 
@@ -903,6 +916,10 @@ describe('HotelsService', () => {
       expect(filter.status.$in).toEqual([AvailabilityStatus.AVAILABLE, AvailabilityStatus.BLOCKED]);
       expect(filter.localDate).toEqual({ $gte: range.startDate, $lte: range.endDate });
       expect(result).toEqual({ hotelId, roomId, ...range, removedNights: 3, repricedNights: 0 });
+      // The check and the delete share one transaction, so a hold meanwhile conflicts with it.
+      expect(connection.startSession).toHaveBeenCalledTimes(1);
+      expect(availabilityModel.deleteMany.mock.calls[0][1]).toEqual({ session });
+      expect(session.commitTransaction).toHaveBeenCalled();
     });
 
     it('refuses to remove a range with held or booked nights and deletes nothing', async () => {
@@ -973,6 +990,628 @@ describe('HotelsService', () => {
       await expect(
         service.updateRoomAvailability(hotelId, roomId, moderatorId, { ...range, remove: true }),
       ).rejects.toMatchObject({ response: { statusCode: 404 } });
+    });
+  });
+
+  describe('block, unblock, deactivate and delete (HTL-06)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const roomObjectId = new Types.ObjectId();
+    const roomId = roomObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const range = { startDate: '2099-01-10', endDate: '2099-01-12' };
+    const execResolving = (value: unknown) => ({
+      session: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(value),
+    });
+    const EDITABLE = [AvailabilityStatus.AVAILABLE, AvailabilityStatus.BLOCKED];
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(
+        queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }),
+      );
+      roomModel.findOne.mockReturnValue(
+        queryChain({
+          _id: roomObjectId,
+          basePriceMinor: 9000,
+          currency: 'USD',
+        }),
+      );
+      availabilityModel.find.mockReturnValue(queryChain([]));
+      availabilityModel.updateMany.mockReturnValue(
+        execResolving({ modifiedCount: 3 }),
+      );
+      availabilityModel.deleteMany.mockReturnValue(
+        execResolving({ deletedCount: 2 }),
+      );
+      availabilityModel.exists.mockReturnValue(execResolving(null));
+    });
+
+    describe('blocking and unblocking a range', () => {
+      it('blocks available nights (and re-blocks blocked ones, so a new reason replaces the old) in one transaction after checking reservations', async () => {
+        const result = await service.updateRoomAvailability(
+          hotelId,
+          roomId,
+          moderatorId,
+          {
+            ...range,
+            status: 'BLOCKED',
+            blockedReason: 'Renovation',
+          },
+        );
+
+        const [filter, update, options] = availabilityModel.updateMany.mock.calls[0] as [
+          { status: { $in: AvailabilityStatus[] } },
+          { $set: Record<string, unknown> },
+          unknown,
+        ];
+        expect(filter.status).toEqual({ $in: EDITABLE });
+        expect(update.$set).toEqual({
+          status: AvailabilityStatus.BLOCKED,
+          blockedReason: 'Renovation',
+        });
+        expect(options).toEqual({ session });
+        expect(availabilityModel.find).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).toHaveBeenCalled();
+        expect(result).toEqual({
+          hotelId,
+          roomId,
+          ...range,
+          status: 'BLOCKED',
+          updatedNights: 3,
+        });
+      });
+
+      it('stores a null reason when none is given', async () => {
+        await service.updateRoomAvailability(hotelId, roomId, moderatorId, {
+          ...range,
+          status: 'BLOCKED',
+        });
+
+        expect(
+          (
+            availabilityModel.updateMany.mock.calls[0] as [
+              unknown,
+              { $set: Record<string, unknown> },
+            ]
+          )[1].$set.blockedReason,
+        ).toBeNull();
+      });
+
+      it('refuses to block over held or booked nights and changes nothing', async () => {
+        availabilityModel.find.mockReturnValue(
+          queryChain([{ localDate: '2099-01-11' }]),
+        );
+
+        await expect(
+          service.updateRoomAvailability(hotelId, roomId, moderatorId, {
+            ...range,
+            status: 'BLOCKED',
+          }),
+        ).rejects.toMatchObject({
+          response: {
+            statusCode: 409,
+            code: 'ROOM_HAS_FUTURE_BOOKINGS',
+            message: expect.stringContaining('2099-01-11'),
+          },
+        });
+        expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+      });
+
+      it('unblocks only blocked nights and clears the reason without a reservation check', async () => {
+        const result = await service.updateRoomAvailability(
+          hotelId,
+          roomId,
+          moderatorId,
+          {
+            ...range,
+            status: 'AVAILABLE',
+          },
+        );
+
+        const [filter, update] = availabilityModel.updateMany.mock.calls[0] as [
+          { status: AvailabilityStatus },
+          { $set: Record<string, unknown> },
+        ];
+        expect(filter.status).toBe(AvailabilityStatus.BLOCKED);
+        expect(update.$set).toEqual({
+          status: AvailabilityStatus.AVAILABLE,
+          blockedReason: null,
+        });
+        expect(availabilityModel.find).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ status: 'AVAILABLE', updatedNights: 3 });
+      });
+
+      it('rejects a reason when unblocking and more than one action', async () => {
+        await expect(
+          service.updateRoomAvailability(hotelId, roomId, moderatorId, {
+            ...range,
+            status: 'AVAILABLE',
+            blockedReason: 'x',
+          }),
+        ).rejects.toMatchObject({ response: { code: 'VALIDATION_FAILED' } });
+        await expect(
+          service.updateRoomAvailability(hotelId, roomId, moderatorId, {
+            ...range,
+            status: 'BLOCKED',
+            remove: true,
+          }),
+        ).rejects.toMatchObject({ response: { code: 'VALIDATION_FAILED' } });
+      });
+    });
+
+    describe('deactivating a room', () => {
+      const stored = {
+        _id: roomObjectId,
+        hotelId: hotelObjectId,
+        roomNumber: '101',
+        roomType: 'DOUBLE',
+        maxOccupancy: 2,
+        basePriceMinor: 9000,
+        currency: 'USD',
+        status: RoomStatus.INACTIVE,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      it('deactivates a room without reservations from today onward', async () => {
+        roomModel.findOneAndUpdate.mockReturnValue(execResolving(stored));
+
+        const room = await service.updateRoom(hotelId, roomId, moderatorId, {
+          status: RoomStatus.INACTIVE,
+        });
+
+        const [filter, update] = availabilityModel.find.mock.calls[0] as [
+          {
+            roomId: Types.ObjectId;
+            localDate: { $gte: string };
+            status: { $in: AvailabilityStatus[] };
+          },
+          unknown?,
+        ];
+        expect(filter.localDate.$gte).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(filter.status.$in).toEqual([
+          AvailabilityStatus.HELD,
+          AvailabilityStatus.BOOKED,
+        ]);
+        expect(update).toBeUndefined();
+        expect(roomModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
+          $set: { status: RoomStatus.INACTIVE },
+        });
+        expect(roomModel.findOneAndUpdate.mock.calls[0][2]).toEqual({ new: true, session });
+        // Writing the AVAILABLE nights from today makes a racing hold conflict with this one.
+        const [lockFilter, lockUpdate, lockOptions] = availabilityModel.updateMany.mock
+          .calls[0] as [
+          { roomId: Types.ObjectId; localDate: { $gte: string }; status: AvailabilityStatus },
+          unknown,
+          unknown,
+        ];
+        expect(lockFilter.roomId).toEqual(roomObjectId);
+        expect(lockFilter.localDate).toEqual(filter.localDate);
+        expect(lockFilter.status).toBe(AvailabilityStatus.AVAILABLE);
+        expect(lockUpdate).toEqual({ $currentDate: { updatedAt: true } });
+        expect(lockOptions).toEqual({ session, timestamps: false });
+        expect(room).toEqual(
+          expect.objectContaining({
+            id: roomId,
+            status: RoomStatus.INACTIVE,
+            repricedNights: 0,
+          }),
+        );
+      });
+
+      it('refuses when a night from today onward is held or booked', async () => {
+        availabilityModel.find.mockReturnValue(
+          queryChain([{ localDate: '2099-03-01' }]),
+        );
+
+        await expect(
+          service.updateRoom(hotelId, roomId, moderatorId, {
+            status: RoomStatus.INACTIVE,
+          }),
+        ).rejects.toMatchObject({
+          response: { statusCode: 409, code: 'ROOM_HAS_FUTURE_BOOKINGS' },
+        });
+        expect(roomModel.findOneAndUpdate).not.toHaveBeenCalled();
+        expect(availabilityModel.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('must be sent without other changes', async () => {
+        await expect(
+          service.updateRoom(hotelId, roomId, moderatorId, {
+            status: RoomStatus.INACTIVE,
+            bedCount: 2,
+          }),
+        ).rejects.toMatchObject({ response: { code: 'VALIDATION_FAILED' } });
+        expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('deleting a room', () => {
+      it('finds a room of the moderator hotel that is not deleted yet', async () => {
+        const found = await service.findRoomForDeletion(
+          hotelId,
+          roomId,
+          moderatorId,
+        );
+
+        expect(found).toEqual({ roomId: roomObjectId });
+        expect(
+          (roomModel.findOne.mock.calls[0] as [Record<string, unknown>])[0],
+        ).toEqual({
+          _id: roomId,
+          hotelId,
+          deletedAt: null,
+        });
+      });
+
+      it('answers 404 for a malformed or unknown room and 403 for another hotel', async () => {
+        await expect(
+          service.findRoomForDeletion(hotelId, 'bad', moderatorId),
+        ).rejects.toMatchObject({
+          response: { statusCode: 404 },
+        });
+        roomModel.findOne.mockReturnValue(queryChain(null));
+        await expect(
+          service.findRoomForDeletion(hotelId, roomId, moderatorId),
+        ).rejects.toMatchObject({
+          response: { statusCode: 404 },
+        });
+        usersService.findAssignedProviderId.mockResolvedValue(
+          new Types.ObjectId().toString(),
+        );
+        await expect(
+          service.findRoomForDeletion(hotelId, roomId, moderatorId),
+        ).rejects.toMatchObject({
+          response: { statusCode: 403 },
+        });
+      });
+
+      it('soft-deletes the room and removes its remaining availability rows', async () => {
+        roomModel.findOneAndUpdate.mockReturnValue(
+          execResolving({ _id: roomObjectId }),
+        );
+
+        await service.softDeleteRoom(hotelId, { roomId: roomObjectId });
+
+        const [filter, update] = roomModel.findOneAndUpdate.mock.calls[0] as [
+          unknown,
+          { $set: { status: RoomStatus; deletedAt: Date } },
+        ];
+        expect(filter).toEqual({ _id: roomObjectId, hotelId, deletedAt: null });
+        expect(update.$set.status).toBe(RoomStatus.INACTIVE);
+        expect(update.$set.deletedAt).toBeInstanceOf(Date);
+        expect(availabilityModel.deleteMany).toHaveBeenCalledWith(
+          { roomId: roomObjectId, status: { $in: EDITABLE } },
+          { session },
+        );
+        expect(roomModel.findOneAndUpdate.mock.calls[0][2]).toEqual({ session });
+        expect(session.commitTransaction).toHaveBeenCalled();
+      });
+
+      it('refuses a room that has held or booked nights or a booking link', async () => {
+        availabilityModel.exists.mockReturnValue(
+          execResolving({ _id: new Types.ObjectId() }),
+        );
+
+        await expect(
+          service.softDeleteRoom(hotelId, { roomId: roomObjectId }),
+        ).rejects.toMatchObject({
+          response: { statusCode: 409, code: 'ROOM_HAS_BEEN_RESERVED' },
+        });
+        expect(roomModel.findOneAndUpdate).not.toHaveBeenCalled();
+        expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('answers 404 when the room was deleted in the meantime', async () => {
+        roomModel.findOneAndUpdate.mockReturnValue(execResolving(null));
+
+        await expect(
+          service.softDeleteRoom(hotelId, { roomId: roomObjectId }),
+        ).rejects.toMatchObject({
+          response: { statusCode: 404 },
+        });
+        expect(availabilityModel.deleteMany).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('listRoomNights (HTL-08)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const roomA = new Types.ObjectId();
+    const roomB = new Types.ObjectId();
+    const bookingId = new Types.ObjectId();
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(
+        queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }),
+      );
+    });
+
+    it('lists active rooms by room number with their own nights in the range', async () => {
+      roomModel.find.mockReturnValue(
+        queryChain([
+          { _id: roomB, roomNumber: '102', roomType: 'SUITE' },
+          { _id: roomA, roomNumber: '9', roomType: 'DOUBLE' },
+        ]),
+      );
+      availabilityModel.find.mockReturnValue(
+        queryChain([
+          {
+            roomId: roomA,
+            localDate: '2099-01-01',
+            status: AvailabilityStatus.BOOKED,
+            bookingId,
+          },
+          {
+            roomId: roomB,
+            localDate: '2099-01-02',
+            status: AvailabilityStatus.BLOCKED,
+            blockedReason: 'x',
+          },
+        ]),
+      );
+
+      const rooms = await service.listRoomNights(
+        hotelId,
+        moderatorId,
+        '2099-01-01',
+        '2099-01-05',
+      );
+
+      expect(roomModel.find).toHaveBeenCalledWith({
+        hotelId: hotelObjectId,
+        status: RoomStatus.ACTIVE,
+        deletedAt: null,
+      });
+      expect(availabilityModel.find).toHaveBeenCalledWith({
+        hotelId: hotelObjectId,
+        roomId: { $in: [roomB, roomA] },
+        localDate: { $gte: '2099-01-01', $lte: '2099-01-05' },
+      });
+      expect(rooms).toEqual([
+        {
+          roomId: roomA.toString(),
+          roomNumber: '9',
+          roomType: 'DOUBLE',
+          nights: [
+            {
+              localDate: '2099-01-01',
+              status: AvailabilityStatus.BOOKED,
+              bookingId,
+              blockedReason: null,
+            },
+          ],
+        },
+        {
+          roomId: roomB.toString(),
+          roomNumber: '102',
+          roomType: 'SUITE',
+          nights: [
+            {
+              localDate: '2099-01-02',
+              status: AvailabilityStatus.BLOCKED,
+              bookingId: null,
+              blockedReason: 'x',
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("rejects another hotel's moderator and an inactive hotel", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+      await expect(
+        service.listRoomNights(
+          hotelId,
+          moderatorId,
+          '2099-01-01',
+          '2099-01-02',
+        ),
+      ).rejects.toMatchObject({ response: { statusCode: 403 } });
+      expect(roomModel.find).not.toHaveBeenCalled();
+
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(queryChain(null));
+      await expect(
+        service.listRoomNights(
+          hotelId,
+          moderatorId,
+          '2099-01-01',
+          '2099-01-02',
+        ),
+      ).rejects.toMatchObject({ response: { statusCode: 404 } });
+    });
+  });
+
+  describe('updateHotelPolicies (HTL-09, HTL-10)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const dto = { checkInTime: '15:00', checkOutTime: '11:00' };
+    const updatedAt = new Date();
+    const execResolving = (value: unknown) => ({
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(value),
+    });
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(
+        queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }),
+      );
+      model.findOneAndUpdate.mockReturnValue(
+        execResolving({ _id: hotelObjectId, ...dto, updatedAt }),
+      );
+    });
+
+    it('stores both times on the active hotel and returns them', async () => {
+      const result = await service.updateHotelPolicies(
+        hotelId,
+        moderatorId,
+        dto,
+      );
+
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: hotelId, isActive: true },
+        [{ $set: dto }],
+        { new: true, updatePipeline: true },
+      );
+      expect(result).toEqual({
+        hotelId,
+        ...dto,
+        cancellationTiers: null,
+        cancellationPolicyVersion: null,
+        updatedAt,
+      });
+    });
+
+    it('rejects an update with nothing to change before any lookup', async () => {
+      await expect(
+        service.updateHotelPolicies(hotelId, moderatorId, {}),
+      ).rejects.toMatchObject({
+        response: { code: 'VALIDATION_FAILED' },
+      });
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+    });
+
+    it('stores tiers largest first, in hours, with an atomic version bump', async () => {
+      model.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: hotelObjectId,
+          ...dto,
+          cancellationPolicy: {
+            version: 2,
+            updatedAt,
+            refundable: true,
+            tiers: [
+              { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
+              { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+            ],
+          },
+          updatedAt,
+        }),
+      );
+
+      const result = await service.updateHotelPolicies(hotelId, moderatorId, {
+        cancellationTiers: [
+          { daysBeforeCheckIn: 1, refundPercent: 50 },
+          { daysBeforeCheckIn: 7, refundPercent: 100 },
+        ],
+      });
+
+      const [, pipeline] = model.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        [{ $set: Record<string, unknown> }],
+      ];
+      expect(Object.keys(pipeline[0].$set)).toEqual(['cancellationPolicy']);
+      // A new object replaces the stored policy (no stale description survives), and the
+      // moderator's values are literals, never expressions.
+      expect(pipeline[0].$set.cancellationPolicy).toEqual({
+        $mergeObjects: [
+          {
+            $literal: {
+              refundable: true,
+              tiers: [
+                { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
+                { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+              ],
+            },
+          },
+          {
+            version: { $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1] },
+            updatedAt: '$$NOW',
+          },
+        ],
+      });
+      expect(result.cancellationTiers).toEqual([
+        { daysBeforeCheckIn: 7, refundPercent: 100 },
+        { daysBeforeCheckIn: 1, refundPercent: 50 },
+      ]);
+      expect(result.cancellationPolicyVersion).toBe(2);
+    });
+
+    it('stores an empty tier list as a non-refundable policy', async () => {
+      await service.updateHotelPolicies(hotelId, moderatorId, {
+        cancellationTiers: [],
+      });
+
+      const [, pipeline] = model.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        [
+          {
+            $set: {
+              cancellationPolicy: {
+                $mergeObjects: [{ $literal: { refundable: boolean; tiers: unknown[] } }, unknown];
+              };
+            };
+          },
+        ],
+      ];
+      const [stored] = pipeline[0].$set.cancellationPolicy.$mergeObjects;
+      expect(stored.$literal).toEqual({ refundable: false, tiers: [] });
+    });
+
+    it('leaves the policy out of the update when only the times are sent', async () => {
+      await service.updateHotelPolicies(hotelId, moderatorId, dto);
+
+      const [, pipeline] = model.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        [{ $set: Record<string, unknown> }],
+      ];
+      expect(pipeline[0].$set).toEqual(dto);
+    });
+
+    it('does not mutate the tiers it was given', async () => {
+      const tiers = [
+        { daysBeforeCheckIn: 1, refundPercent: 50 },
+        { daysBeforeCheckIn: 7, refundPercent: 100 },
+      ];
+
+      await service.updateHotelPolicies(hotelId, moderatorId, {
+        cancellationTiers: tiers,
+      });
+
+      expect(tiers.map((tier) => tier.daysBeforeCheckIn)).toEqual([1, 7]);
+    });
+
+    it("rejects another hotel's moderator before writing", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
+      await expect(
+        service.updateHotelPolicies(hotelId, moderatorId, dto),
+      ).rejects.toMatchObject({
+        response: { statusCode: 403, code: 'FORBIDDEN' },
+      });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for an inactive hotel, including one deactivated during the update', async () => {
+      model.findOne.mockReturnValue(queryChain(null));
+      await expect(
+        service.updateHotelPolicies(hotelId, moderatorId, dto),
+      ).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
+
+      model.findOne.mockReturnValue(
+        queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }),
+      );
+      model.findOneAndUpdate.mockReturnValue(execResolving(null));
+      await expect(
+        service.updateHotelPolicies(hotelId, moderatorId, dto),
+      ).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
     });
   });
 });

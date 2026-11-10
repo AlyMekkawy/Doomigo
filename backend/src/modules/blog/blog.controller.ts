@@ -40,6 +40,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
   BlogPostView,
+  LikeState,
   MyPostListItem,
   PostCommentItem,
   PostDetail,
@@ -156,7 +157,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12).',
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
@@ -176,16 +177,17 @@ export class BlogController {
   @UseGuards(JwtAuthGuard)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
-    summary: 'Edit your own post: title, body, tags or status (BLG-04)',
+    summary:
+      'Edit your own post: title, body, tags, status or linked itinerary (BLG-04, BLG-13)',
     description:
-      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept.',
+      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept. itineraryId links an itinerary (bonus BLG-13): one of your own, or a PUBLIC one whose owner is active; null unlinks it.',
   })
   @ApiOkResponse({
     description:
-      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }.',
+      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field.`,
+    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, an itineraryId that is not an id or null, or an unknown field.`,
   })
   @ApiUnauthorizedResponse({
     description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
@@ -193,7 +195,10 @@ export class BlogController {
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: the post belongs to another user.',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else\'s private one, or its owner is deactivated).',
+  })
   update(
     @Param('id') id: string,
     @Body() dto: UpdatePostDto,
@@ -203,14 +208,17 @@ export class BlogController {
       dto.title === undefined &&
       dto.body === undefined &&
       dto.tags === undefined &&
-      dto.status === undefined
+      dto.status === undefined &&
+      dto.itineraryId === undefined
     ) {
       throw new BadRequestException({
         statusCode: HttpStatus.BAD_REQUEST,
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
         details: {
-          body: ['Provide at least one of title, body, tags or status'],
+          body: [
+            'Provide at least one of title, body, tags, status or itineraryId',
+          ],
         },
       });
     }
@@ -267,5 +275,56 @@ export class BlogController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<PostCommentItem> {
     return this.blogService.addComment(id, current.id, dto);
+  }
+
+  // BLG-06: like a post once; repeating the request is idempotent and returns 200 unchanged.
+  @Post(':id/like')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Like a published post; a second like changes nothing (BLG-06)',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { postId, liked: true, likeCount }. Liking a post you already liked is idempotent: no new like is stored and likeCount is unchanged.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+  })
+  like(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<LikeState> {
+    return this.blogService.like(id, current.id);
+  }
+
+  // BLG-06: remove your like. This works even if the post was hidden, unpublished or its
+  // author deactivated after you liked it; removing a like that does not exist changes nothing.
+  @Delete(':id/like')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({ summary: 'Remove your like from a post (BLG-06)' })
+  @ApiOkResponse({
+    description:
+      'Returns { postId, liked: false, likeCount }. likeCount is decremented only if you had liked the post. Your like is removed even if the post has since been hidden, unpublished, or its author deactivated.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: you have no like on the post and it is unknown, malformed, a draft, hidden, or by a deactivated author.',
+  })
+  unlike(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<LikeState> {
+    return this.blogService.unlike(id, current.id);
   }
 }

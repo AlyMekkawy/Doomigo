@@ -239,26 +239,6 @@ How the output was used: Generated BlogService.getPublished, BlogController.getO
 Date: 2026-11-08
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: BLG-05 (depends on BLG-01)
-
-Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
-
-How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Adham Walaa Elewa
-Tool: Claude Code (Claude Opus 5.5)
-Related Requirement: BLG-05 (depends on BLG-01)
-
-Prompt: Implement BLG-05: "The system shall allow a user to comment on a published post (non-empty, max 500 characters), shown in chronological order." The endpoint is under /api/posts; the dependency is BLG-01; test the ticket properly. Approved: POST /api/posts/:id/comments with the comment insert and the commentCount $inc in one real MongoDB transaction (SCHEMA §10.1), the e2e harness moved to a single-node in-memory replica set, and (after a parallel-comment test exposed WriteConflict failures with a fixed 3-retry cap) time-bounded transaction retries with jittered backoff.
-
-How the output was used: Generated the withTransaction helper (src/common/database), the TRANSACTION_RETRY_* constants, CreateCommentDto (trimmed, non-empty, max 500), BlogService.addComment (visible post only: published, not hidden, author not deactivated; 404 otherwise, rolling back), the POST /api/posts/:id/comments route with Swagger docs, unit tests (helper, DTO, service, controller), the MongoMemoryReplSet switch in test/utils/test-app.ts and a black-box e2e suite (blog-comment.e2e-spec.ts: auth, validation bounds, 404 cases with no side effects, own-post comments, chronological order across pages, 10 parallel comments keeping commentCount in sync); updated SCHEMA.md §10.1; reviewed before keeping.
-================================================
-
-Date: 2026-11-08
-Student: Adham Walaa Elewa
-Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-04 (depends on BLG-01)
 
 Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
@@ -280,3 +260,79 @@ Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matc
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
 
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-06
+
+Prompt: Implement DELETE /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to block date ranges for a room and to deactivate or delete a room; blocking, deactivation or deletion is rejected if it overlaps any Confirmed or Pending Payment reservation; deactivated rooms are excluded from search; deletion is allowed only for rooms that have never been reserved. Read AGENTS.md first, write black-box tests before implementing, new branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (block/unblock, deactivate, delete: reservations, race, validation, access), then the block/unblock branch of updateRoomAvailability, status INACTIVE on updateRoom, HotelsService.findRoomForDeletion/softDeleteRoom, HotelBookingsService.deleteRoom with its controller (ROOM_HAS_BEEN_RESERVED), SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-08
+
+Prompt: Implement GET /api/hotels/:id/availability. Requirement: the system shall allow a hotel moderator to view each room's status for a chosen date range as Available, Booked (with reservation reference) or Blocked. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (statuses, range handling, room listing, validation, access), then HotelsService.listRoomNights, HotelBookingsService.viewAvailability, HotelAvailabilityController, GetAvailabilityQueryDto, the SCHEMA.md note and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-09
+
+Prompt: Implement PUT /api/hotels/:id/policies. Requirement: the system shall allow a hotel moderator to set the hotel's standard check-in and check-out times, shown on the hotel page and the booking summary. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (times stored and shown on the hotel page, idempotence, validation, access), then UpdateHotelPoliciesDto, HotelsService.updateHotelPolicies, the controller route, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: HTL-10
+
+Prompt: Implement PUT /api/hotels/:id/policies for cancellation tiers. Requirement: the system shall allow a hotel moderator to define cancellation tiers, each with a unique days-before-check-in threshold (integer >=0) and a refund percentage (0-100%), applied with the same selection rule as FLT-09. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
+
+How the output was used: Generated black-box e2e tests first (tier storage and ordering, replacement and versioning, parallel updates, validation, access), then CancellationTierDto and the extended UpdateHotelPoliciesDto, the atomic pipeline update in HotelsService.updateHotelPolicies (days stored as hours), Swagger text, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-08 (depends on BLG-01)
+
+Prompt: Implement BLG-08: "The system shall allow an author to add up to 5 tags (max 30 characters each) to a post and edit them later. Tags are searchable and clickable to list matching posts." Endpoints PATCH /api/posts/:id and GET /api/tags/:tag/posts; depends on BLG-01 only; test properly. Plan first; keep all changes on the BLG-08 branch. Follow-up after review: rebase onto develop (BLG-04), remove the duplicate PATCH route, updateTags, UpdatePostTagsDto and the copied view, and make GET /api/tags/:tag/posts reuse the GET /api/posts?tag= filter instead of copying it.
+
+How the output was used: Generated the plan, then after the review: tags are edited through the existing BLG-04 PATCH /api/posts/:id (no new route or DTO); TagParamDto is PickType(ListPostsQueryDto, ['tag']) and TagsController calls BlogService.listPublished(Object.assign(query, { tag })), so the clickable tag route is an alias of ?tag= (same normalisation, blank tag lists everything). Unit tests and a black-box e2e suite (blog-tags.e2e-spec.ts) covering tag edits through the shared PATCH and the alias matching ?tag=. Ran lint, unit tests, e2e tests and build; reviewed before submission.
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06 (depends on BLG-01)
+
+Prompt: Implement BLG-06: "The system shall allow a user to like a post once and remove the like, showing the like count." The endpoint for this ticket is /api/posts; the dependency is BLG-01. Test properly.
+
+How the output was used: Generated BlogService.like/unlike (a duplicate like returns 200 with the current count and does not increment; unlike decrements only when a like was deleted), POST and DELETE /api/posts/:id/like returning { postId, liked, likeCount }, unit tests and a black-box e2e suite (idempotent repeat, multiple users, count shown on the post page and list, unlike/never-liked, parallel same-user and multi-user likes, 404 cases, 401). Ran lint, build, unit and e2e tests; reviewed before keeping.
+
+Date: 2026-11-09
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06
+
+Prompt: Address the team lead's review of BLG-06: use withTransaction (SCHEMA §10.1) instead of the branch's own runInTransaction, rebase onto develop, accept only duplicate keys from the { postId, userId } index, let users remove their like from a post that was hidden, unpublished or whose author was deactivated, and share one visibility helper with getPublished.
+
+How the output was used: Rebased onto develop, deleted run-in-transaction.ts and its spec, rewrote like/unlike on withTransaction (2 s retry deadline with backoff; a failed abort keeps the original 404/duplicate error), added isDuplicateKeyOn (also used by create() for slugs) and findVisiblePost (used by getPublished and like). unlike deletes the user's own like regardless of post state and only checks visibility when there was no like to remove. Updated unit tests and the e2e suite (20 parallel likers, unlike after hide/draft/deactivation); reviewed before keeping.
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: ITN-16
+
+Prompt: The system shall allow a user to add, edit and delete a transport cost entry (mode, from-city, to-city, amount, currency, day). POST /api/itineraries/:id/transport-costs, PATCH /api/transport-costs/:id, DELETE /api/transport-costs/:id.
+
+How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
+================================================

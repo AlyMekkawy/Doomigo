@@ -199,12 +199,38 @@ describe('PATCH and DELETE /api/comments/:id (e2e)', () => {
       expect(res.body.code).toBe('NOT_FOUND');
     });
 
-    it('returns 404 for a hidden comment', async () => {
+    it('refuses to let the author edit a comment a moderator hid (403), changing nothing', async () => {
       const id = await insertComment(await insertPost(), {
         moderation: moderation(true),
       });
 
-      expect((await patch(id, { body: 'x' }, samCookie)).status).toBe(404);
+      const res = await patch(id, { body: 'x' }, samCookie);
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('FORBIDDEN');
+      expect((await stored(id))?.body).toBe('original');
+    });
+
+    it("returns 404 to anyone else for a hidden comment (GEN-10: it isn't revealed)", async () => {
+      const id = await insertComment(await insertPost(), {
+        moderation: moderation(true),
+      });
+
+      expect((await patch(id, { body: 'x' }, maxCookie)).status).toBe(404);
+    });
+
+    it('sets editedAt again on a later edit and keeps createdAt', async () => {
+      const id = await insertComment(await insertPost());
+
+      const first = await patch(id, { body: 'first edit' }, samCookie);
+      const second = await patch(id, { body: 'second edit' }, samCookie);
+
+      expect(second.status).toBe(200);
+      expect(second.body.createdAt).toBe(at(2).toISOString());
+      expect(Date.parse(second.body.editedAt)).toBeGreaterThanOrEqual(
+        Date.parse(first.body.editedAt),
+      );
+      expect((await stored(id))?.body).toBe('second edit');
     });
 
     it.each([
@@ -282,13 +308,74 @@ describe('PATCH and DELETE /api/comments/:id (e2e)', () => {
       expect(res.body.code).toBe('NOT_FOUND');
     });
 
-    it('returns 404 and keeps everything when the post is a draft', async () => {
-      const postId = await insertPost({ status: 'DRAFT', publishedAt: null });
+    it.each([
+      ['the post went back to draft', { status: 'DRAFT', publishedAt: null }],
+      ['the post was hidden', { moderation: moderation(true) }],
+      ['the post author was deactivated', { __gone: true }],
+    ])('lets the author delete their own comment after %s', async (_label, fields) => {
+      const { __gone, ...rest } = fields as Record<string, unknown>;
+      const postId = await insertPost(__gone ? { authorUserId: gone } : rest);
       const id = await insertComment(postId);
 
-      expect((await del(id, samCookie)).status).toBe(404);
+      expect((await del(id, samCookie)).status).toBe(204);
+      expect(await stored(id)).toBeNull();
+      expect(await commentCount(postId)).toBe(0);
+    });
+
+    it('lets the author delete their own comment that a moderator hid', async () => {
+      const postId = await insertPost();
+      const id = await insertComment(postId, { moderation: moderation(true) });
+
+      expect((await del(id, samCookie)).status).toBe(204);
+      expect(await stored(id)).toBeNull();
+      expect(await commentCount(postId)).toBe(0);
+    });
+
+    it("returns 404 to anyone else for a hidden comment and deletes nothing", async () => {
+      const postId = await insertPost();
+      const id = await insertComment(postId, { moderation: moderation(true) });
+
+      expect((await del(id, maxCookie)).status).toBe(404);
       expect(await stored(id)).not.toBeNull();
       expect(await commentCount(postId)).toBe(1);
+    });
+
+    it('deletes once when the same comment is deleted in parallel; the count drops by one', async () => {
+      const postId = await insertPost({ commentCount: 3 });
+      const id = await insertComment(postId);
+      await insertComment(postId, { body: 'stays 1' });
+      await insertComment(postId, { body: 'stays 2' });
+
+      const statuses = (
+        await Promise.all(Array.from({ length: 5 }, () => del(id, samCookie)))
+      )
+        .map((res) => res.status)
+        .sort((a, b) => a - b);
+
+      expect(statuses).toEqual([204, 404, 404, 404, 404]);
+      expect(await commentCount(postId)).toBe(2);
+    });
+
+    it('keeps the count exact when several of a user\'s comments are deleted in parallel', async () => {
+      const postId = await insertPost({ commentCount: 6 });
+      const ids = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => insertComment(postId, { body: `c${i}` })),
+      );
+
+      const results = await Promise.all(ids.slice(0, 4).map((id) => del(id, samCookie)));
+
+      expect(results.every((res) => res.status === 204)).toBe(true);
+      expect(await commentCount(postId)).toBe(2);
+      const page = await http().get(`/api/posts/${postId.toString()}`);
+      expect(page.body.comments.total).toBe(2);
+    });
+
+    it('never takes the count below zero', async () => {
+      const postId = await insertPost({ commentCount: 0 });
+      const id = await insertComment(postId);
+
+      expect((await del(id, samCookie)).status).toBe(204);
+      expect(await commentCount(postId)).toBe(0);
     });
   });
 });

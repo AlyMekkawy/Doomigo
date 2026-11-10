@@ -51,11 +51,12 @@ export class CommentsController {
     description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the comment belongs to another user.',
+    description:
+      'FORBIDDEN: the comment belongs to another user, or a moderator hid it (it can still be deleted).',
   })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: unknown or malformed id, hidden comment, or the post is a draft, hidden or by a deactivated author.',
+      "NOT_FOUND: unknown or malformed id, another user's hidden comment, or the post is a draft, hidden or by a deactivated author.",
   })
   update(
     @Param('id') id: string,
@@ -72,7 +73,7 @@ export class CommentsController {
   @ApiOperation({ summary: 'Delete your own comment (BLG-07)' })
   @ApiNoContentResponse({
     description:
-      'Permanent. The post commentCount goes down by one in the same transaction. The frontend asks the user to confirm first.',
+      'Permanent. The post commentCount goes down by one in the same transaction. Works whatever the state of the post or comment (draft, hidden, author deactivated, comment hidden by a moderator). The frontend asks the user to confirm first.',
   })
   @ApiUnauthorizedResponse({
     description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
@@ -82,7 +83,7 @@ export class CommentsController {
   })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: unknown or malformed id, hidden comment, or the post is a draft, hidden or by a deactivated author.',
+      "NOT_FOUND: unknown or malformed id, already deleted, or another user's hidden comment.",
   })
   async remove(
     @Param('id') id: string,
