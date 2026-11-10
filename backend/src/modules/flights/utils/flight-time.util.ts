@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpStatus } from '@nestjs/common';
 
 /**
  * Computes the millisecond offset between target wall-clock time in timeZone
@@ -39,25 +39,45 @@ function getTimeZoneOffsetMs(instant: Date, timeZone: string): number {
   return targetAsUtc - instant.getTime();
 }
 
+const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// GEN-02: every problem is reported on the request field it came from.
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { [field]: [message] },
+  });
+
+// The wall-clock time an instant shows in the zone, as YYYY-MM-DDTHH:mm.
+export function utcToLocalDateTime(instant: Date, timeZone: string): string {
+  const wall = new Date(instant.getTime() + getTimeZoneOffsetMs(instant, timeZone));
+  return wall.toISOString().slice(0, 16);
+}
+
 /**
- * Converts a local ISO date-time string (YYYY-MM-DDTHH:mm) in a given IANA time zone
- * to its exact UTC Date instant.
+ * FLT-03: converts a date-time entered in an airport's local time (YYYY-MM-DDTHH:mm) to the
+ * UTC instant it denotes in that IANA time zone.
  *
- * Validates format, calendar date reality (e.g. rejects 2026-02-30), and IANA time zone.
+ * - Rejects malformed values, impossible calendar dates (2027-02-29, 2026-04-31) and times.
+ * - Rejects a local time that never happens in the zone (the hour skipped when clocks go
+ *   forward), so a moderator's entry is never silently moved.
+ * - A local time that happens twice (the hour repeated when clocks go back) means its first
+ *   occurrence, the earlier instant.
+ *
+ * `field` names the request field in the error (details[field]).
  */
 export function localDateTimeToUtc(
   localIso: string,
   ianaTimeZone: string,
+  field = 'localDateTime',
 ): Date {
-  if (!localIso || typeof localIso !== 'string') {
-    throw new BadRequestException('Local date-time string is required');
-  }
-
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(localIso);
+  const match =
+    typeof localIso === 'string' ? LOCAL_DATE_TIME.exec(localIso) : null;
   if (!match) {
-    throw new BadRequestException(
-      `Invalid local date-time format (${localIso}). Expected format: YYYY-MM-DDTHH:mm`,
-    );
+    throw fieldError(field, `${field} must match format YYYY-MM-DDTHH:mm`);
   }
 
   const [, yearStr, monthStr, dayStr, hourStr, minStr] = match;
@@ -68,59 +88,55 @@ export function localDateTimeToUtc(
   const minute = parseInt(minStr, 10);
 
   if (month < 1 || month > 12) {
-    throw new BadRequestException(
-      `Invalid month (${monthStr}) in local date-time ${localIso}`,
-    );
+    throw fieldError(field, `${field} has an invalid month (${monthStr})`);
   }
-
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (day < 1 || day > daysInMonth) {
-    throw new BadRequestException(
-      `Invalid day (${dayStr}) for month ${monthStr} in year ${yearStr}. Month has ${daysInMonth} days.`,
+    throw fieldError(
+      field,
+      `${field} is not a real date: ${yearStr}-${monthStr} has ${daysInMonth} days`,
     );
   }
-
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    throw new BadRequestException(
-      `Invalid time (${hourStr}:${minStr}) in local date-time ${localIso}`,
-    );
+  if (hour > 23 || minute > 59) {
+    throw fieldError(field, `${field} has an invalid time (${hourStr}:${minStr})`);
   }
 
   try {
     Intl.DateTimeFormat(undefined, { timeZone: ianaTimeZone });
   } catch {
-    throw new BadRequestException(`Invalid IANA time zone: ${ianaTimeZone}`);
+    throw fieldError(field, `Unknown time zone: ${ianaTimeZone}`);
   }
 
-  const wallClockUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  let date = new Date(wallClockUtc);
+  // The zone's offset a day before and a day after covers every transition near this time;
+  // each candidate is kept only if it really shows the entered wall-clock time.
+  const wallClock = Date.UTC(year, month - 1, day, hour, minute);
+  const offsets = new Set([
+    getTimeZoneOffsetMs(new Date(wallClock - DAY_MS), ianaTimeZone),
+    getTimeZoneOffsetMs(new Date(wallClock), ianaTimeZone),
+    getTimeZoneOffsetMs(new Date(wallClock + DAY_MS), ianaTimeZone),
+  ]);
+  const matches = [...offsets]
+    .map((offset) => new Date(wallClock - offset))
+    .filter((candidate) => utcToLocalDateTime(candidate, ianaTimeZone) === localIso)
+    .sort((a, b) => a.getTime() - b.getTime());
 
-  for (let i = 0; i < 3; i++) {
-    const offset = getTimeZoneOffsetMs(date, ianaTimeZone);
-    const adjusted = new Date(wallClockUtc - offset);
-    if (adjusted.getTime() === date.getTime()) {
-      break;
-    }
-    date = adjusted;
+  if (matches.length === 0) {
+    throw fieldError(
+      field,
+      `${localIso} does not exist in ${ianaTimeZone} (the clocks skip that time)`,
+    );
   }
-
-  return date;
+  return matches[0];
 }
 
 /**
- * Extracts the calendar date (YYYY-MM-DD) from a local date-time ISO string.
+ * Extracts the calendar date (YYYY-MM-DD) from a local date-time (YYYY-MM-DDTHH:mm).
  */
-export function extractLocalDate(localIso: string): string {
-  if (!localIso || typeof localIso !== 'string') {
-    throw new BadRequestException('Local date-time string is required');
-  }
-
-  const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/.exec(localIso);
+export function extractLocalDate(localIso: string, field = 'localDateTime'): string {
+  const match =
+    typeof localIso === 'string' ? LOCAL_DATE_TIME.exec(localIso) : null;
   if (!match) {
-    throw new BadRequestException(
-      `Invalid local date-time format (${localIso}). Expected format: YYYY-MM-DDTHH:mm`,
-    );
+    throw fieldError(field, `${field} must match format YYYY-MM-DDTHH:mm`);
   }
-
-  return match[1];
+  return localIso.slice(0, 10);
 }
