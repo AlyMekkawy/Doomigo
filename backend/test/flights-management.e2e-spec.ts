@@ -336,6 +336,10 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
         destinationAirportId: 'LHR',
         departureLocal: '2030-11-20T10:00',
         arrivalLocal: '2030-11-20T14:30',
+        originTimeZone: 'Africa/Cairo',
+        destinationTimeZone: 'Europe/London',
+        departureUtcOffset: '+02:00',
+        arrivalUtcOffset: '+00:00',
         departureLocalDate: '2030-11-20',
         departureUtc: '2030-11-20T08:00:00.000Z',
         arrivalUtc: '2030-11-20T14:30:00.000Z',
@@ -1368,6 +1372,132 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
       const stored = await storedFlight(id);
       expect(stored.status).toBe(FlightStatus.DEPARTED);
       expect(stored.departureLocal).toBe('2024-02-01T10:00');
+    });
+  });
+
+  // ==========================================
+  // GEN-06: flight times in each airport's local time zone
+  // ==========================================
+
+  describe("flight times in each airport's local time zone (GEN-06)", () => {
+    it('creates a flight and shows each time with its airport zone and offset', async () => {
+      const res = await createFlight();
+
+      expect(res.status).toBe(201);
+      // Cairo is UTC+2 and London UTC+0 in November.
+      expect(res.body).toMatchObject({
+        departureLocal: '2030-11-20T10:00',
+        arrivalLocal: '2030-11-20T14:30',
+        originTimeZone: 'Africa/Cairo',
+        destinationTimeZone: 'Europe/London',
+        departureUtcOffset: '+02:00',
+        arrivalUtcOffset: '+00:00',
+        departureUtc: '2030-11-20T08:00:00.000Z',
+        arrivalUtc: '2030-11-20T14:30:00.000Z',
+      });
+      // Shown, not stored: the airport list stays the one source of zones.
+      const stored = await storedFlight(res.body.id);
+      expect(stored).not.toHaveProperty('originTimeZone');
+      expect(stored).not.toHaveProperty('departureUtcOffset');
+    });
+
+    it('shows the same local times publicly, and local + offset is the UTC instant', async () => {
+      const flight = await newFlight({
+        originAirportId: 'LHR',
+        destinationAirportId: 'DXB',
+        departureLocal: '2030-07-10T21:15',
+        arrivalLocal: '2030-07-11T07:45',
+      });
+
+      const res = await http().get(`/api/flights/${flight.id}`);
+
+      expect(res.status).toBe(200);
+      // London is on summer time (UTC+1) in July; Dubai is UTC+4 all year.
+      expect(res.body).toMatchObject({
+        departureLocal: '2030-07-10T21:15',
+        arrivalLocal: '2030-07-11T07:45',
+        originTimeZone: 'Europe/London',
+        destinationTimeZone: 'Asia/Dubai',
+        departureUtcOffset: '+01:00',
+        arrivalUtcOffset: '+04:00',
+      });
+      const { body } = res;
+      expect(
+        new Date(
+          `${body.departureLocal}${body.departureUtcOffset}`,
+        ).toISOString(),
+      ).toBe(body.departureUtc);
+      expect(
+        new Date(`${body.arrivalLocal}${body.arrivalUtcOffset}`).toISOString(),
+      ).toBe(body.arrivalUtc);
+    });
+
+    it('marks a local time the clocks repeat with the offset of the instant it means', async () => {
+      // London clocks go back on 2030-10-27: 01:30 happens twice; FLT-03 takes the first (BST).
+      const flight = await newFlight({
+        originAirportId: 'LHR',
+        destinationAirportId: 'CAI',
+        departureLocal: '2030-10-27T01:30',
+        arrivalLocal: '2030-10-27T07:30',
+      });
+
+      expect(flight).toMatchObject({
+        departureLocal: '2030-10-27T01:30',
+        departureUtcOffset: '+01:00',
+        departureUtc: '2030-10-27T00:30:00.000Z',
+      });
+    });
+
+    it('re-labels the arrival with the new airport zone when the destination changes', async () => {
+      const flight = await newFlight();
+
+      const res = await patchFlight(flight.id, {
+        destinationAirportId: 'DXB',
+        arrivalLocal: '2030-11-20T16:00',
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        destinationAirportId: 'DXB',
+        arrivalLocal: '2030-11-20T16:00',
+        destinationTimeZone: 'Asia/Dubai',
+        arrivalUtcOffset: '+04:00',
+        arrivalUtc: '2030-11-20T12:00:00.000Z',
+        originTimeZone: 'Africa/Cairo',
+      });
+    });
+
+    it('shows the zones on every flight response: added cabin and cabin edit', async () => {
+      const flight = await newFlight();
+      const zones = {
+        originTimeZone: 'Africa/Cairo',
+        destinationTimeZone: 'Europe/London',
+        departureUtcOffset: '+02:00',
+        arrivalUtcOffset: '+00:00',
+      };
+
+      const added = await addCabin(flight.id);
+      expect(added.status).toBe(201);
+      expect(added.body).toMatchObject(zones);
+
+      const edited = await patchCabin(flight.id, added.body.cabins[0].id, {
+        priceMinor: 30000,
+      });
+      expect(edited.status).toBe(200);
+      expect(edited.body).toMatchObject(zones);
+    });
+
+    it('shows a departed flight in local time too', async () => {
+      const id = await insertFlight();
+
+      const res = await http().get(`/api/flights/${id}`);
+
+      expect(res.body).toMatchObject({
+        status: FlightStatus.DEPARTED,
+        departureLocal: '2024-02-01T10:00',
+        originTimeZone: 'Africa/Cairo',
+        departureUtcOffset: '+02:00',
+      });
     });
   });
 

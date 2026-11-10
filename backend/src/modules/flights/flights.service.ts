@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
   Optional,
@@ -40,7 +41,11 @@ import {
   Flight,
   FlightDocument,
 } from './schemas/flight.schema';
-import { extractLocalDate, localDateTimeToUtc } from './utils/flight-time.util';
+import {
+  extractLocalDate,
+  localDateTimeToUtc,
+  utcOffset,
+} from './utils/flight-time.util';
 
 export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
 
@@ -51,6 +56,15 @@ export interface FlightScheduleChangeNotification {
   newDepartureUtc: Date;
   previousArrivalUtc: Date;
   newArrivalUtc: Date;
+  // GEN-06: the same times as each airport's clock shows them (YYYY-MM-DDTHH:mm), so the
+  // notification can show local times. Airports cannot change once a flight has bookings, so
+  // the zones below apply to both the previous and the new times for every notified passenger.
+  previousDepartureLocal: string;
+  newDepartureLocal: string;
+  previousArrivalLocal: string;
+  newArrivalLocal: string;
+  originTimeZone: string;
+  destinationTimeZone: string;
 }
 
 export interface FlightBookingNotifier {
@@ -316,6 +330,12 @@ const literals = (values: object) =>
     Object.entries(values).map(([key, value]) => [key, { $literal: value }]),
   );
 
+// GEN-06: the IANA time zones of a flight's two airports (FLT-02).
+export interface FlightAirportZones {
+  originTimeZone: string;
+  destinationTimeZone: string;
+}
+
 interface ResolvedSchedule {
   originAirportId: string;
   destinationAirportId: string;
@@ -339,7 +359,9 @@ export interface FlightCabinResponse {
   maxWeightKgPerBag: number;
 }
 
-// FLT-03 / FLT-30: a flight with its times in each airport's local time and in UTC.
+// FLT-03 / FLT-30 / GEN-06: a flight with its times in each airport's local time and in UTC.
+// departureLocal is in originTimeZone, arrivalLocal in destinationTimeZone; the UTC offsets are
+// the zones' offsets at those instants, which also settles a local time the clocks repeat.
 export interface FlightResponse {
   id: string;
   airlineId: string;
@@ -348,6 +370,10 @@ export interface FlightResponse {
   destinationAirportId: string;
   departureLocal: string;
   arrivalLocal: string;
+  originTimeZone: string;
+  destinationTimeZone: string;
+  departureUtcOffset: string;
+  arrivalUtcOffset: string;
   departureLocalDate: string;
   departureUtc: Date;
   arrivalUtc: Date;
@@ -368,7 +394,10 @@ const effectiveStatus = (flight: {
     ? FlightStatus.DEPARTED
     : flight.status;
 
-export const toFlightResponse = (flight: FlightDocument): FlightResponse => {
+export const toFlightResponse = (
+  flight: FlightDocument,
+  zones: FlightAirportZones,
+): FlightResponse => {
   const { createdAt, updatedAt } = flight as FlightDocument & {
     createdAt: Date;
     updatedAt: Date;
@@ -381,6 +410,10 @@ export const toFlightResponse = (flight: FlightDocument): FlightResponse => {
     destinationAirportId: flight.destinationAirportId,
     departureLocal: flight.departureLocal,
     arrivalLocal: flight.arrivalLocal,
+    originTimeZone: zones.originTimeZone,
+    destinationTimeZone: zones.destinationTimeZone,
+    departureUtcOffset: utcOffset(flight.departureUtc, zones.originTimeZone),
+    arrivalUtcOffset: utcOffset(flight.arrivalUtc, zones.destinationTimeZone),
     departureLocalDate: flight.departureLocalDate,
     departureUtc: flight.departureUtc,
     arrivalUtc: flight.arrivalUtc,
@@ -566,7 +599,7 @@ export class FlightsService {
       .exec();
     if (!airlineActive) throw airlineNotFound();
 
-    const schedule = await this.resolveSchedule({
+    const { schedule, zones } = await this.resolveSchedule({
       originAirportId: dto.originAirportId,
       destinationAirportId: dto.destinationAirportId,
       departureLocal: dto.departureLocal,
@@ -596,7 +629,7 @@ export class FlightsService {
         cancelledAt: null,
         cancellationReason: null,
       });
-      return toFlightResponse(flight);
+      return toFlightResponse(flight, zones);
     } catch (error) {
       // A parallel request took the same number and date first (unique index).
       if (isDuplicateKey(error)) {
@@ -611,8 +644,9 @@ export class FlightsService {
   // ==========================================
 
   // Public flight details. A Scheduled flight whose departure time has passed is Departed (FLT-30).
+  // Times are shown in each airport's local time zone (GEN-06).
   async getFlight(id: string): Promise<FlightResponse> {
-    return toFlightResponse(await this.findFlightById(id));
+    return this.respond(await this.findFlightById(id));
   }
 
   /**
@@ -700,7 +734,7 @@ export class FlightsService {
         { returnDocument: 'after', runValidators: true },
       )
       .exec();
-    if (updated) return toFlightResponse(updated);
+    if (updated) return this.respond(updated);
 
     // Nothing matched: work out why from the flight as it is now.
     const now = await this.findFlightById(flightId);
@@ -785,7 +819,7 @@ export class FlightsService {
     if (airportsChanging && hasBookings(flight)) throw flightHasBookings();
 
     // The new schedule, validated as a whole as on creation.
-    const schedule = changesSchedule
+    const resolved = changesSchedule
       ? await this.resolveSchedule({
           originAirportId: dto.originAirportId ?? flight.originAirportId,
           destinationAirportId:
@@ -794,6 +828,7 @@ export class FlightsService {
           arrivalLocal: dto.arrivalLocal ?? flight.arrivalLocal,
         })
       : null;
+    const schedule = resolved?.schedule ?? null;
     const timesChanged =
       schedule !== null &&
       (schedule.departureUtc.getTime() !== flight.departureUtc.getTime() ||
@@ -860,24 +895,57 @@ export class FlightsService {
       );
     }
 
+    // The written airports are the resolved ones, so their zones need no second lookup (GEN-06).
+    const zones = resolved?.zones ?? (await this.airportZonesOf(updated!));
     if (timesChanged && this.bookingNotifier) {
-      await this.notifyScheduleChange(flight, updated!);
+      await this.notifyScheduleChange(flight, updated!, zones);
     }
-    return toFlightResponse(updated!);
+    return toFlightResponse(updated!, zones);
   }
 
   // ==========================================
   // Flight helpers
   // ==========================================
 
+  // GEN-06: a stored flight as returned, its times shown in each airport's local time zone.
+  private async respond(flight: FlightDocument): Promise<FlightResponse> {
+    return toFlightResponse(flight, await this.airportZonesOf(flight));
+  }
+
+  // GEN-06: the time zones of the flight's airports, from the predefined list (FLT-02). Flights
+  // only use listed airports, so a missing zone is a data error: it is reported, never guessed.
+  private async airportZonesOf(flight: {
+    _id: Types.ObjectId;
+    originAirportId: string;
+    destinationAirportId: string;
+  }): Promise<FlightAirportZones> {
+    const codes = [flight.originAirportId, flight.destinationAirportId];
+    const zones = await this.referenceDataService.findAirportTimeZones(codes);
+    const originTimeZone = zones.get(flight.originAirportId);
+    const destinationTimeZone = zones.get(flight.destinationAirportId);
+    if (!originTimeZone || !destinationTimeZone) {
+      const missing = codes.filter((code) => !zones.get(code)).join(', ');
+      this.logger.error(
+        `Flight ${flight._id.toString()} uses airports without a time zone in the airport list: ${missing}`,
+      );
+      throw new InternalServerErrorException({
+        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+        code: 'INTERNAL_ERROR',
+        message: "The flight's airport time zones could not be found",
+      });
+    }
+    return { originTimeZone, destinationTimeZone };
+  }
+
   // The airports exist in the predefined list (FLT-02) and differ; the local date-times are real
   // and exist in each airport's zone; the departure is in the future and the arrival after it.
+  // Also returns the airports' zones, so the response needs no second lookup (GEN-06).
   private async resolveSchedule(input: {
     originAirportId: string;
     destinationAirportId: string;
     departureLocal: string;
     arrivalLocal: string;
-  }): Promise<ResolvedSchedule> {
+  }): Promise<{ schedule: ResolvedSchedule; zones: FlightAirportZones }> {
     if (input.originAirportId === input.destinationAirportId) {
       throw fieldError(
         'destinationAirportId',
@@ -910,16 +978,22 @@ export class FlightsService {
     }
 
     return {
-      originAirportId: input.originAirportId,
-      destinationAirportId: input.destinationAirportId,
-      departureLocal: input.departureLocal,
-      arrivalLocal: input.arrivalLocal,
-      departureLocalDate: extractLocalDate(
-        input.departureLocal,
-        'departureLocal',
-      ),
-      departureUtc,
-      arrivalUtc,
+      schedule: {
+        originAirportId: input.originAirportId,
+        destinationAirportId: input.destinationAirportId,
+        departureLocal: input.departureLocal,
+        arrivalLocal: input.arrivalLocal,
+        departureLocalDate: extractLocalDate(
+          input.departureLocal,
+          'departureLocal',
+        ),
+        departureUtc,
+        arrivalUtc,
+      },
+      zones: {
+        originTimeZone: airports.originAirportId.timeZone,
+        destinationTimeZone: airports.destinationAirportId.timeZone,
+      },
     };
   }
 
@@ -1005,6 +1079,7 @@ export class FlightsService {
   private async notifyScheduleChange(
     before: FlightDocument,
     after: FlightDocument,
+    zones: FlightAirportZones,
   ): Promise<void> {
     try {
       await this.bookingNotifier!.notifyScheduleChange({
@@ -1014,6 +1089,12 @@ export class FlightsService {
         newDepartureUtc: after.departureUtc,
         previousArrivalUtc: before.arrivalUtc,
         newArrivalUtc: after.arrivalUtc,
+        previousDepartureLocal: before.departureLocal,
+        newDepartureLocal: after.departureLocal,
+        previousArrivalLocal: before.arrivalLocal,
+        newArrivalLocal: after.arrivalLocal,
+        originTimeZone: zones.originTimeZone,
+        destinationTimeZone: zones.destinationTimeZone,
       });
     } catch (error) {
       this.logger.error(

@@ -306,6 +306,44 @@ describe('ReferenceDataService', () => {
     });
   });
 
+  describe('findAirportTimeZones (GEN-06)', () => {
+    it('returns each known airport zone by code from one query, without place names', async () => {
+      const chain = chainOf([
+        { _id: 'CAI', timeZone: 'Africa/Cairo' },
+        { _id: 'DXB', timeZone: 'Asia/Dubai' },
+      ]);
+      airportModel.find.mockReturnValue(chain);
+
+      const zones = await service.findAirportTimeZones([
+        'cai',
+        'DXB',
+        'CAI',
+        'ZZZ',
+      ]);
+
+      expect(airportModel.find).toHaveBeenCalledTimes(1);
+      expect(airportModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['CAI', 'DXB', 'ZZZ'] },
+      });
+      expect(chain.select).toHaveBeenCalledWith({ timeZone: 1 });
+      expect(cityModel.find).not.toHaveBeenCalled();
+      expect(countryModel.find).not.toHaveBeenCalled();
+      expect(zones).toEqual(
+        new Map([
+          ['CAI', 'Africa/Cairo'],
+          ['DXB', 'Asia/Dubai'],
+        ]),
+      );
+    });
+
+    it('does not query when no code is well-formed', async () => {
+      await expect(
+        service.findAirportTimeZones(['', 'not-a-code']),
+      ).resolves.toEqual(new Map());
+      expect(airportModel.find).not.toHaveBeenCalled();
+    });
+  });
+
   describe('supported currencies (GEN-12, ACC-09)', () => {
     it("lists the countries' currencies plus the booking currency, sorted and unique", async () => {
       countryModel.distinct.mockReturnValue(chainOf(['EGP', 'AED', 'USD']));

@@ -3,6 +3,8 @@ import { BadRequestException } from '@nestjs/common';
 import {
   extractLocalDate,
   localDateTimeToUtc,
+  toLocalFlightTime,
+  utcOffset,
   utcToLocalDateTime,
 } from './flight-time.util';
 
@@ -198,6 +200,62 @@ describe('FlightTimeUtil', () => {
         const local = '2027-08-20T18:45';
         expect(utcToLocalDateTime(localDateTimeToUtc(local, zone), zone)).toBe(
           local,
+        );
+      }
+    });
+  });
+
+  describe('utcOffset (GEN-06)', () => {
+    it.each([
+      ['2027-01-15T08:00:00.000Z', 'Africa/Cairo', '+02:00'],
+      ['2027-07-15T08:00:00.000Z', 'Africa/Cairo', '+03:00'],
+      ['2027-01-15T10:00:00.000Z', 'Europe/London', '+00:00'],
+      ['2027-07-15T09:00:00.000Z', 'Europe/London', '+01:00'],
+      ['2027-01-15T15:00:00.000Z', 'America/New_York', '-05:00'],
+      ['2027-07-15T14:00:00.000Z', 'America/New_York', '-04:00'],
+      ['2027-07-15T04:30:00.000Z', 'Asia/Kolkata', '+05:30'],
+      ['2027-07-15T04:30:00.000Z', 'Asia/Kathmandu', '+05:45'],
+      ['2027-07-15T04:30:00.000Z', 'UTC', '+00:00'],
+    ])('at %s, %s is UTC%s', (utc, zone, offset) => {
+      expect(utcOffset(new Date(utc), zone)).toBe(offset);
+    });
+
+    it('tells apart the two occurrences of a time the clocks repeat', () => {
+      // London 2027-10-31 01:30 happens at 00:30Z (BST) and again at 01:30Z (GMT).
+      const first = new Date('2027-10-31T00:30:00.000Z');
+      const second = new Date('2027-10-31T01:30:00.000Z');
+      expect(utcToLocalDateTime(first, 'Europe/London')).toBe(
+        '2027-10-31T01:30',
+      );
+      expect(utcToLocalDateTime(second, 'Europe/London')).toBe(
+        '2027-10-31T01:30',
+      );
+      expect(utcOffset(first, 'Europe/London')).toBe('+01:00');
+      expect(utcOffset(second, 'Europe/London')).toBe('+00:00');
+    });
+  });
+
+  describe('toLocalFlightTime (GEN-06)', () => {
+    it('shows an instant as the airport clock does, with its zone and offset', () => {
+      expect(
+        toLocalFlightTime(new Date('2027-11-20T08:00:00.000Z'), 'Africa/Cairo'),
+      ).toEqual({
+        local: '2027-11-20T10:00',
+        timeZone: 'Africa/Cairo',
+        utcOffset: '+02:00',
+      });
+    });
+
+    it('agrees with the instant a moderator entered (FLT-03 round trip)', () => {
+      for (const [local, zone] of [
+        ['2027-08-20T18:45', 'Asia/Dubai'],
+        ['2027-03-28T02:00', 'Europe/London'],
+        ['2027-10-31T01:30', 'Europe/London'],
+      ]) {
+        const shown = toLocalFlightTime(localDateTimeToUtc(local, zone), zone);
+        expect(shown.local).toBe(local);
+        expect(new Date(`${shown.local}${shown.utcOffset}`).getTime()).toBe(
+          localDateTimeToUtc(local, zone).getTime(),
         );
       }
     });

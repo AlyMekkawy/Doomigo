@@ -216,6 +216,22 @@ export class ReferenceDataService {
     return result;
   }
 
+  // GEN-06: each airport's IANA time zone by IATA code, in one query; unknown codes are absent.
+  // Used to show stored flights' times in each airport's local time.
+  async findAirportTimeZones(codes: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(codes.map(normalizeIataCode))].filter((code) =>
+      IATA_CODE.test(code),
+    );
+    if (unique.length === 0) return new Map();
+
+    const airports = await this.airportModel
+      .find({ _id: { $in: unique } })
+      .select({ timeZone: 1 })
+      .lean<{ _id: string; timeZone: string }[]>()
+      .exec();
+    return new Map(airports.map((airport) => [airport._id, airport.timeZone]));
+  }
+
   // Resolves the city and country names with one query each.
   private async withPlaceNames(
     airports: StoredAirport[],

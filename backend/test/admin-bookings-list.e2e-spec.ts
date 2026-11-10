@@ -288,6 +288,13 @@ describe('GET /api/admin/bookings (ACC-17, e2e)', () => {
         ],
         travelStart: '2026-11-10T08:00:00.000Z',
         travelEnd: '2026-11-17T14:30:00.000Z',
+        // GEN-06: the same times in the first origin's and the last destination's local time.
+        travelStartLocal: '2026-11-10T10:00',
+        travelStartTimeZone: 'Africa/Cairo',
+        travelStartUtcOffset: '+02:00',
+        travelEndLocal: '2026-11-17T14:30',
+        travelEndTimeZone: 'Europe/London',
+        travelEndUtcOffset: '+00:00',
         amount: { totalMinor: 60_000, currency: 'USD' },
         status: 'PENDING_PAYMENT',
         bookedAt: '2026-10-03T23:59:59.000Z',

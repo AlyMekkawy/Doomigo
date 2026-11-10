@@ -59,11 +59,45 @@ export class FlightResponseDto {
   @ApiProperty({ example: 'LHR' })
   destinationAirportId: string;
 
-  @ApiProperty({ example: '2026-11-20T10:00' })
+  @ApiProperty({
+    example: '2026-11-20T10:00',
+    description:
+      'Departure as the origin airport clock shows it, in originTimeZone (FLT-03, GEN-06)',
+  })
   departureLocal: string;
 
-  @ApiProperty({ example: '2026-11-20T14:30' })
+  @ApiProperty({
+    example: '2026-11-20T14:30',
+    description:
+      'Arrival as the destination airport clock shows it, in destinationTimeZone (FLT-03, GEN-06)',
+  })
   arrivalLocal: string;
+
+  @ApiProperty({
+    example: 'Africa/Cairo',
+    description: "The origin airport's IANA time zone (FLT-02, GEN-06)",
+  })
+  originTimeZone: string;
+
+  @ApiProperty({
+    example: 'Europe/London',
+    description: "The destination airport's IANA time zone (FLT-02, GEN-06)",
+  })
+  destinationTimeZone: string;
+
+  @ApiProperty({
+    example: '+02:00',
+    description:
+      "originTimeZone's UTC offset at the departure (±HH:mm); departureLocal + this offset is departureUtc (GEN-06)",
+  })
+  departureUtcOffset: string;
+
+  @ApiProperty({
+    example: '+00:00',
+    description:
+      "destinationTimeZone's UTC offset at the arrival (±HH:mm); arrivalLocal + this offset is arrivalUtc (GEN-06)",
+  })
+  arrivalUtcOffset: string;
 
   @ApiProperty({ example: '2026-11-20' })
   departureLocalDate: string;

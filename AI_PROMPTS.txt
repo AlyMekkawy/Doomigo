@@ -360,3 +360,13 @@ Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FL
 
 How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================
+
+Date: 2026-11-10
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-06 (depends on FLT-02, FLT-03)
+
+Prompt: Implement GEN-06: the system should show flight times in each airport's local time zone. The dependencies are FLT-02 and FLT-03. Test properly and look at all files; do not commit anything.
+
+How the output was used: Added utcOffset and toLocalFlightTime to flight-time.util.ts and ReferenceDataService.findAirportTimeZones; every flight response (POST/GET/PATCH /api/flights, cabins) now returns originTimeZone, destinationTimeZone, departureUtcOffset and arrivalUtcOffset next to the local and UTC times; the FLT-05 schedule-change notifier payload carries the local times and zones; the ACC-17 admin booking list adds travelStart/End local time, zone and offset on flight rows from the booking snapshots. Updated Swagger, SCHEMA.md, unit tests (flight-time.util, reference-data, flights, flight-bookings, administration) and the flights-management and admin-bookings-list e2e suites; reviewed and verified with lint, build and the full unit and e2e test runs before keeping.
+================================================

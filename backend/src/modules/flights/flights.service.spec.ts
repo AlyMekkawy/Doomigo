@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  InternalServerErrorException,
   NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
@@ -99,7 +100,10 @@ describe('FlightsService', () => {
 
   const usersService = { findAssignedProviderId: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
-  const referenceDataService = { validateAirportsExist: jest.fn() };
+  const referenceDataService = {
+    validateAirportsExist: jest.fn(),
+    findAirportTimeZones: jest.fn(),
+  };
 
   const notifyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
@@ -399,6 +403,17 @@ describe('FlightsService', () => {
               field,
               AIRPORTS[code],
             ]),
+          ),
+        ),
+    );
+    // GEN-06: the zones of the airports a stored flight uses.
+    referenceDataService.findAirportTimeZones.mockImplementation(
+      (codes: string[]) =>
+        Promise.resolve(
+          new Map(
+            codes
+              .filter((code) => AIRPORTS[code])
+              .map((code) => [code, AIRPORTS[code].timeZone]),
           ),
         ),
     );
@@ -1044,6 +1059,13 @@ describe('FlightsService', () => {
         newDepartureUtc: new Date('2030-11-20T10:00:00.000Z'),
         previousArrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
         newArrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+        // GEN-06: the passengers see the times in each airport's local time.
+        previousDepartureLocal: '2030-11-20T10:00',
+        newDepartureLocal: '2030-11-20T12:00',
+        previousArrivalLocal: '2030-11-20T14:30',
+        newArrivalLocal: '2030-11-20T16:30',
+        originTimeZone: 'Africa/Cairo',
+        destinationTimeZone: 'Europe/London',
       });
       expect(flight.departureLocal).toBe('2030-11-20T12:00');
     });
@@ -1232,6 +1254,154 @@ describe('FlightsService', () => {
   // ==========================================
   // FLT-30: Batch Departed Status Sync
   // ==========================================
+
+  // ==========================================
+  // GEN-06: flight times in each airport's local time zone
+  // ==========================================
+
+  describe("flight times in each airport's local time zone (GEN-06)", () => {
+    beforeEach(arrangeFlights);
+
+    const CAIRO_LONDON_TIMES = {
+      departureLocal: '2030-11-20T10:00',
+      arrivalLocal: '2030-11-20T14:30',
+      originTimeZone: 'Africa/Cairo',
+      destinationTimeZone: 'Europe/London',
+      departureUtcOffset: '+02:00',
+      arrivalUtcOffset: '+00:00',
+      departureUtc: new Date('2030-11-20T08:00:00.000Z'),
+      arrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
+    };
+
+    it("shows a created flight's times with each airport's zone, without a second airport lookup", async () => {
+      flightModel.create.mockImplementation((doc: Record<string, unknown>) =>
+        Promise.resolve(flightOf({ ...doc })),
+      );
+
+      const flight = await service.createFlight(createPayload, moderatorId);
+
+      expect(flight).toMatchObject(CAIRO_LONDON_TIMES);
+      expect(referenceDataService.findAirportTimeZones).not.toHaveBeenCalled();
+      // The zones are shown, never stored on the flight.
+      expect(flightModel.create).toHaveBeenCalledWith(
+        expect.not.objectContaining({ originTimeZone: expect.anything() }),
+      );
+    });
+
+    it('shows a stored flight with the zones of its airports from the airport list', async () => {
+      const flight = await service.getFlight(current._id.toString());
+
+      expect(flight).toMatchObject(CAIRO_LONDON_TIMES);
+      expect(referenceDataService.findAirportTimeZones).toHaveBeenCalledWith([
+        'CAI',
+        'LHR',
+      ]);
+    });
+
+    it('gives the offset in force at each instant: summer time where the clocks change', async () => {
+      // Cairo is UTC+3 and London UTC+1 in July 2030.
+      current = flightOf({
+        departureLocal: '2030-07-10T10:00',
+        arrivalLocal: '2030-07-10T13:30',
+        departureLocalDate: '2030-07-10',
+        departureUtc: new Date('2030-07-10T07:00:00.000Z'),
+        arrivalUtc: new Date('2030-07-10T12:30:00.000Z'),
+      });
+
+      const flight = await service.getFlight(current._id.toString());
+
+      expect(flight).toMatchObject({
+        departureUtcOffset: '+03:00',
+        arrivalUtcOffset: '+01:00',
+      });
+    });
+
+    it('tells the two occurrences of a repeated local time apart by their offset', async () => {
+      // London 2030-10-27 01:30 happens twice; a flight entered at that time uses the first (BST).
+      current = flightOf({
+        originAirportId: 'LHR',
+        destinationAirportId: 'DXB',
+        departureLocal: '2030-10-27T01:30',
+        arrivalLocal: '2030-10-27T11:30',
+        departureLocalDate: '2030-10-27',
+        departureUtc: new Date('2030-10-27T00:30:00.000Z'),
+        arrivalUtc: new Date('2030-10-27T07:30:00.000Z'),
+      });
+
+      const flight = await service.getFlight(current._id.toString());
+
+      expect(flight).toMatchObject({
+        originTimeZone: 'Europe/London',
+        destinationTimeZone: 'Asia/Dubai',
+        departureUtcOffset: '+01:00',
+        arrivalUtcOffset: '+04:00',
+      });
+    });
+
+    it('shows the new airport and its zone after an airport change, from the airports already validated', async () => {
+      written = flightOf({
+        _id: current._id,
+        destinationAirportId: 'DXB',
+        arrivalLocal: '2030-11-20T18:30',
+        arrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
+      });
+
+      const flight = await service.updateFlight(
+        current._id.toString(),
+        { destinationAirportId: 'DXB', arrivalLocal: '2030-11-20T18:30' },
+        moderatorId,
+      );
+
+      expect(flight).toMatchObject({
+        destinationAirportId: 'DXB',
+        arrivalLocal: '2030-11-20T18:30',
+        destinationTimeZone: 'Asia/Dubai',
+        arrivalUtcOffset: '+04:00',
+      });
+      expect(referenceDataService.findAirportTimeZones).not.toHaveBeenCalled();
+    });
+
+    it('looks the zones up for a cabin-only change and an added cabin', async () => {
+      const cabin = cabinOf();
+      current = flightOf({ cabins: [cabin] });
+
+      const updated = await service.updateCabin(
+        current._id.toString(),
+        cabin._id.toString(),
+        { priceMinor: 100 },
+        moderatorId,
+      );
+      expect(updated).toMatchObject(CAIRO_LONDON_TIMES);
+
+      current = flightOf();
+      const added = await service.addCabin(
+        current._id.toString(),
+        {
+          cabinClass: CabinClass.BUSINESS,
+          capacity: 10,
+          priceMinor: 50000,
+          freeBagCount: 2,
+          maxWeightKgPerBag: 32,
+        },
+        moderatorId,
+      );
+      expect(added).toMatchObject(CAIRO_LONDON_TIMES);
+      expect(referenceDataService.findAirportTimeZones).toHaveBeenCalledTimes(
+        2,
+      );
+    });
+
+    it('fails with a generic 500 instead of guessing when an airport has no zone in the list', async () => {
+      current = flightOf({ destinationAirportId: 'ZZZ' });
+
+      const failure = service.getFlight(current._id.toString());
+
+      await expect(failure).rejects.toThrow(InternalServerErrorException);
+      await expect(failure).rejects.toMatchObject({
+        response: { code: 'INTERNAL_ERROR' },
+      });
+    });
+  });
 
   describe('syncDepartedStatus (FLT-30)', () => {
     it('updates past SCHEDULED flights to DEPARTED', async () => {

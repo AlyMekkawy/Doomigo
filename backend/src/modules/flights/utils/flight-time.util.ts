@@ -60,6 +60,40 @@ export function utcToLocalDateTime(instant: Date, timeZone: string): string {
 }
 
 /**
+ * GEN-06: the zone's UTC offset at that instant, as ±HH:mm (e.g. "+02:00", "-05:00", "+05:30").
+ * Together with the local time it pins the instant down, even for a local time that happens
+ * twice when the clocks go back.
+ */
+export function utcOffset(instant: Date, timeZone: string): string {
+  // Whole minutes: some historical zones have second offsets that no clock shows.
+  const minutes = Math.round(getTimeZoneOffsetMs(instant, timeZone) / 60_000);
+  const sign = minutes < 0 ? '-' : '+';
+  const abs = Math.abs(minutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+}
+
+// GEN-06: a flight time as the airport's clock shows it.
+export interface LocalFlightTime {
+  local: string; // YYYY-MM-DDTHH:mm in timeZone
+  timeZone: string; // IANA zone of the airport
+  utcOffset: string; // ±HH:mm at that instant
+}
+
+// GEN-06: an instant shown in an airport's local time zone.
+export function toLocalFlightTime(
+  instant: Date,
+  timeZone: string,
+): LocalFlightTime {
+  return {
+    local: utcToLocalDateTime(instant, timeZone),
+    timeZone,
+    utcOffset: utcOffset(instant, timeZone),
+  };
+}
+
+/**
  * FLT-03: converts a date-time entered in an airport's local time (YYYY-MM-DDTHH:mm) to the
  * UTC instant it denotes in that IANA time zone.
  *
