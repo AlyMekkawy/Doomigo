@@ -40,6 +40,10 @@ Some writes are transactions (a comment and the post's comment count, a post and
 | `NODE_ENV` | No | `development` | `development`, `test` or `production` |
 | `BOOKING_CURRENCY` | No | `USD` | The one currency all flight and hotel prices are stored in. |
 | `UPLOAD_DIR` | No | `uploads` | Folder for uploaded images. A relative path resolves from the folder the server is started in (`backend/` with the npm scripts), so use an absolute path in production. |
+| `APP_URL` | No | `http://localhost:3001` | Frontend base URL for links in emails (verification, notifications). |
+| `SMTP_HOST` | Production | - | SMTP server for outgoing mail (ACC-02, GEN-01-b). Empty in development: mail goes to an Ethereal test inbox and the log shows each mail's preview link. Empty in tests: mail is only logged. |
+| `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | No | `587`, `false`, -, - | SMTP connection and login. |
+| `MAIL_FROM` | No | `Doomigo <no-reply@doomigo.local>` | Sender of outgoing mail. |
 | `SEED_ADMIN_EMAIL` | Seed only | - | The admin account the seed creates (ACC-18). |
 | `SEED_ADMIN_PASSWORD` | Seed only | - | At least 8 characters with a letter and a digit. |
 | `SEED_DEMO_PASSWORD` | Seed only | - | Shared password of the demo traveler and moderators. |

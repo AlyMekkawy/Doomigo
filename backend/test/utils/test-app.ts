@@ -27,6 +27,8 @@ export const createTestApp = async (): Promise<TestApp> => {
   });
   process.env.MONGODB_URI = mongo.getUri('doomigo-test');
   process.env.JWT_SECRET = TEST_JWT_SECRET;
+  // ACC-02: never send real mail from tests, even if .env configures SMTP.
+  process.env.SMTP_HOST = '';
 
   try {
     // Imported only now: ConfigModule.forRoot validates the env when AppModule loads.
@@ -78,6 +80,8 @@ export const insertUser = async (
     profile: {},
     preferences: {},
     termsConsent: null,
+    // ACC-02: fixtures are verified unless a test says otherwise (emailVerifiedAt: null).
+    emailVerifiedAt: now,
     failedLoginAttempts: 0,
     lockedUntil: null,
     tokenVersion: 0,

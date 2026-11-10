@@ -21,6 +21,7 @@ import {
   ApiOperation,
   ApiResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -39,12 +40,19 @@ import {
   setSessionCookies,
 } from './auth.cookies';
 import { passwordChangeRequired, unauthenticated } from './auth.errors';
-import { AuthService, LoggedInUser, RegisteredUser } from './auth.service';
+import {
+  AuthService,
+  LoggedInUser,
+  RegisteredUser,
+  toLoggedInUser,
+} from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { EmailVerificationService } from './email-verification.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import type { AuthenticatedUser } from './guards/jwt-auth.guard';
 
@@ -57,13 +65,17 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly usersService: UsersService,
+    private readonly emailVerification: EmailVerificationService,
   ) {}
 
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Register a traveler account (ACC-01)' })
+  @ApiOperation({
+    summary: 'Register a traveler account and email a verification link (ACC-01, ACC-02)',
+  })
   @ApiCreatedResponse({
-    description: 'Account created. Returns { id, name, email, role, termsAcceptedAt, createdAt }.',
+    description:
+      'Account created. Returns { id, name, email, role, termsAcceptedAt, createdAt, emailVerified: false }. A verification link (<APP_URL>/verify-email?token=..., valid 24 hours) is emailed; booking stays blocked until it is used (ACC-02).',
   })
   @ApiBadRequestResponse({
     description:
@@ -82,7 +94,7 @@ export class AuthController {
     summary: 'Log in as a traveler, admin or moderator (ACC-05, ACC-06)',
   })
   @ApiOkResponse({
-    description: `Returns { id, name, email, role } and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
+    description: `Returns { id, name, email, role, emailVerified } and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
   })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: email or password missing.' })
   @ApiUnauthorizedResponse({
@@ -204,7 +216,10 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Current user; counts as activity for the 30-minute idle timeout' })
-  @ApiOkResponse({ description: 'Returns { id, name, email, role }.' })
+  @ApiOkResponse({
+    description:
+      'Returns { id, name, email, role, emailVerified }. emailVerified false means booking is blocked until the email is verified (ACC-02).',
+  })
   @ApiUnauthorizedResponse({
     description:
       'UNAUTHENTICATED (no or invalid token) or SESSION_EXPIRED (logged out or idle 30 minutes; log in again). An expired access token is renewed silently from the refresh cookie.',
@@ -212,11 +227,51 @@ export class AuthController {
   async me(@CurrentUser() current: AuthenticatedUser): Promise<LoggedInUser> {
     const user = await this.usersService.findForAuth(current.id);
     if (!user) throw unauthenticated();
-    return {
-      id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-    };
+    return toLoggedInUser(user);
+  }
+
+  @Post('verify-email')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Verify the email address with the token from the emailed link (ACC-02)',
+    description:
+      'The link opens the frontend page <APP_URL>/verify-email?token=..., which posts the token here. No login is needed. Each link works once; requesting a new link makes older ones invalid.',
+  })
+  @ApiNoContentResponse({
+    description: 'Email verified; booking is now allowed.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'INVALID_VERIFICATION_TOKEN: the link is unknown, expired, replaced by a newer one or already used; request a new one. VALIDATION_FAILED: token missing or malformed (details.token).',
+  })
+  verifyEmail(@Body() dto: VerifyEmailDto): Promise<void> {
+    return this.emailVerification.verify(dto.token);
+  }
+
+  @Post('verify-email/resend')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Email a new verification link to the logged-in user (ACC-02)',
+  })
+  @ApiNoContentResponse({
+    description:
+      'A new link was emailed; earlier links no longer work.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: log in first.',
+  })
+  @ApiConflictResponse({
+    description: 'EMAIL_ALREADY_VERIFIED: nothing to do.',
+  })
+  @ApiTooManyRequestsResponse({
+    description:
+      'VERIFICATION_RECENTLY_SENT: a link was sent less than 60 seconds ago; details.retryAfterSeconds says how long to wait.',
+  })
+  async resendVerification(
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<void> {
+    await this.emailVerification.resend(current.id);
   }
 }

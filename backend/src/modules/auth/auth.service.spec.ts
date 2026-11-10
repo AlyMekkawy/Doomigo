@@ -11,6 +11,7 @@ import { UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
+import { EmailVerificationService } from './email-verification.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -41,6 +42,15 @@ describe('AuthService', () => {
     revokeAllForUser: jest.fn(),
     rebindAfterPasswordChange: jest.fn(),
   };
+  const emailVerification = {
+    create: jest.fn(),
+    sendAfterRegistration: jest.fn(),
+  };
+  const verificationRecord = {
+    tokenHash: 'hash-of-token',
+    expiresAt: new Date('2030-01-02T00:00:00Z'),
+    sentAt: new Date('2030-01-01T00:00:00Z'),
+  };
 
   const dto: RegisterDto = {
     name: 'Jane Traveler',
@@ -57,12 +67,17 @@ describe('AuthService', () => {
       attempt: 1,
     });
     usersService.recordSuccessfulLogin.mockResolvedValue(true);
+    emailVerification.create.mockReturnValue({
+      token: 'plain-token',
+      record: verificationRecord,
+    });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: UsersService, useValue: usersService },
         { provide: JwtService, useValue: jwtService },
         { provide: AuthSessionsService, useValue: sessions },
+        { provide: EmailVerificationService, useValue: emailVerification },
       ],
     }).compile();
 
@@ -88,10 +103,17 @@ describe('AuthService', () => {
     const input = usersService.createTraveler.mock.calls[0][0];
     expect(Object.keys(input).sort()).toEqual([
       'email',
+      'emailVerification',
       'name',
       'passwordHash',
       'termsAcceptedAt',
     ]);
+    // ACC-02: the account stores only the token's hash; the plain token is only emailed.
+    expect(input.emailVerification).toBe(verificationRecord);
+    expect(emailVerification.sendAfterRegistration).toHaveBeenCalledWith(
+      expect.objectContaining({ email: dto.email, name: dto.name }),
+      'plain-token',
+    );
     expect(input.termsAcceptedAt).toBeInstanceOf(Date);
     expect(input.termsAcceptedAt.getTime()).toBeGreaterThanOrEqual(
       before.getTime(),
@@ -106,10 +128,11 @@ describe('AuthService', () => {
       role: Role.TRAVELER,
       termsAcceptedAt: input.termsAcceptedAt,
       createdAt,
+      emailVerified: false,
     });
   });
 
-  it('propagates EMAIL_TAKEN conflicts', async () => {
+  it('propagates EMAIL_TAKEN conflicts without sending a verification email', async () => {
     usersService.createTraveler.mockRejectedValue(
       new ConflictException({ code: 'EMAIL_TAKEN' }),
     );
@@ -117,6 +140,7 @@ describe('AuthService', () => {
     await expect(service.register(dto)).rejects.toBeInstanceOf(
       ConflictException,
     );
+    expect(emailVerification.sendAfterRegistration).not.toHaveBeenCalled();
   });
 
   describe('login', () => {
@@ -188,8 +212,28 @@ describe('AuthService', () => {
           name: 'Jane',
           email: user.email,
           role: Role.ADMIN,
+          emailVerified: false,
         },
       });
+    });
+
+    it('reports a verified email in the login response (ACC-02)', async () => {
+      const user = account({ emailVerifiedAt: new Date() });
+      usersService.findByEmailForLogin.mockResolvedValue(user);
+      sessions.create.mockResolvedValue({
+        sessionId: 'sid',
+        refreshToken: 'refresh-raw',
+      });
+      jwtService.signAsync.mockResolvedValue('jwt');
+
+      const result = await service.login({ email: user.email, password });
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          kind: 'SESSION',
+          user: expect.objectContaining({ emailVerified: true }),
+        }),
+      );
     });
 
     it.each([

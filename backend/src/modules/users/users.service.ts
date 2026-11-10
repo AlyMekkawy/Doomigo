@@ -27,6 +27,24 @@ export interface AuthUser {
   role: Role;
   status: AccountStatus;
   tokenVersion: number;
+  // ACC-02: absent on accounts created before email verification existed (unverified).
+  emailVerifiedAt?: Date | null;
+}
+
+// ACC-02: a pending verification link (only the token's hash is stored).
+export interface EmailVerificationRecord {
+  tokenHash: string;
+  expiresAt: Date;
+  sentAt: Date;
+}
+
+export interface EmailVerificationState {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  status: AccountStatus;
+  emailVerifiedAt?: Date | null;
+  emailVerification?: EmailVerificationRecord | null;
 }
 
 export interface PasswordChangeUser extends AuthUser {
@@ -81,6 +99,8 @@ export interface CreateTravelerInput {
   email: string;
   passwordHash: string;
   termsAcceptedAt: Date;
+  // ACC-02: the first verification link, stored with the new account.
+  emailVerification?: EmailVerificationRecord;
 }
 
 export interface UpdateUserProfileInput {
@@ -152,6 +172,7 @@ export class UsersService {
         email: input.email,
         passwordHash: input.passwordHash,
         termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+        emailVerification: input.emailVerification ?? null,
       });
     } catch (error) {
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
@@ -244,9 +265,74 @@ export class UsersService {
     if (!isValidObjectId(id)) return Promise.resolve(null);
     return this.userModel
       .findById(id)
-      .select({ name: 1, email: 1, role: 1, status: 1, tokenVersion: 1 })
+      .select({
+        name: 1,
+        email: 1,
+        role: 1,
+        status: 1,
+        tokenVersion: 1,
+        emailVerifiedAt: 1,
+      })
       .lean<AuthUser>()
       .exec();
+  }
+
+  // ACC-02: what the resend flow needs to decide between sending, 409 and 429.
+  findEmailVerificationState(
+    id: string | Types.ObjectId,
+  ): Promise<EmailVerificationState | null> {
+    if (!isValidObjectId(id)) return Promise.resolve(null);
+    return this.userModel
+      .findById(id)
+      .select({
+        name: 1,
+        email: 1,
+        status: 1,
+        emailVerifiedAt: 1,
+        emailVerification: 1,
+      })
+      .lean<EmailVerificationState>()
+      .exec();
+  }
+
+  // ACC-02: replaces the pending link of an unverified, active account, but only when the
+  // previous link was sent at or before resendAfter (the cooldown). Returns false otherwise.
+  async replaceEmailVerification(
+    id: string | Types.ObjectId,
+    verification: EmailVerificationRecord,
+    resendAfter: Date,
+  ): Promise<boolean> {
+    const result = await this.userModel
+      .updateOne(
+        {
+          _id: id,
+          status: AccountStatus.ACTIVE,
+          emailVerifiedAt: null,
+          $or: [
+            { emailVerification: null },
+            { 'emailVerification.sentAt': { $lte: resendAfter } },
+          ],
+        },
+        { $set: { emailVerification: verification } },
+      )
+      .exec();
+    return result.matchedCount === 1;
+  }
+
+  // ACC-02: one conditional update, so a link verifies at most once and never after expiry.
+  async verifyEmail(tokenHash: string, now: Date): Promise<boolean> {
+    const result = await this.userModel
+      .updateOne(
+        {
+          'emailVerification.tokenHash': tokenHash,
+          'emailVerification.expiresAt': { $gt: now },
+          emailVerifiedAt: null,
+          status: AccountStatus.ACTIVE,
+        },
+        { $set: { emailVerifiedAt: now, emailVerification: null } },
+      )
+      .exec();
+    return result.matchedCount === 1;
   }
 
   // ACC-07a / ACC-08: loads the hash, reset and lockout state for a password change.
@@ -255,7 +341,7 @@ export class UsersService {
     return this.userModel
       .findById(id)
       .select(
-        'name email role status tokenVersion mustChangePassword lockedUntil +passwordHash',
+        'name email role status tokenVersion emailVerifiedAt mustChangePassword lockedUntil +passwordHash',
       )
       .lean<PasswordChangeUser>()
       .exec();

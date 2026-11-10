@@ -399,6 +399,13 @@ How the output was used: Baseline before any change: unit 154/154; itineraries e
 ================================================
 
 Date: 2026-11-10
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-02 (with ACC-01)
+
+Prompt: Implement ACC-02: "The system shall send a verification link by email after registration and block booking until the email is verified." Dependencies ACC-01, GEN-01-B. Decisions taken when asked: send with nodemailer over SMTP (new dependency, flagged for the team), log the mail when SMTP is not configured; branch from develop and add a reusable guard because no booking endpoint exists on develop yet; accounts created before ACC-02 count as unverified and can request a new link.
+
+How the output was used: Generated MailService/MailModule (common/mail; nodemailer when SMTP_HOST is set, server log otherwise), the env settings (APP_URL, SMTP_*, MAIL_FROM; SMTP_HOST required in production), emailVerifiedAt and emailVerification { tokenHash, expiresAt, sentAt } on users with a partial index, UsersService.verifyEmail/replaceEmailVerification/findEmailVerificationState (conditional updates), EmailVerificationService (random base64url token, only its SHA-256 hash stored, 24 h lifetime, 60 s resend cooldown), POST /api/auth/verify-email and POST /api/auth/verify-email/resend, emailVerified in the register/login/me responses and on the authenticated user, EmailVerifiedGuard (403 EMAIL_NOT_VERIFIED) for every hold, booking and payment endpoint, verified seed accounts and test fixtures, and the SCHEMA.md/ARCHITECTURE.md rules. Raised, not changed: ACC-02 and GEN-01-B are missing from .agents/requirements.md, and nodemailer is a new dependency. Added unit specs (mail, verification service, guard, users) and test/email-verification.e2e-spec.ts (19 cases), and updated the auth unit/e2e tests that check exact response shapes. Ran lint (no new warnings), unit tests 963/963, build, and e2e 1259/1262; the 3 failures also fail on develop. Reviewed before keeping.
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
 Related Requirement: GEN-09, GEN-10

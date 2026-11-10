@@ -95,6 +95,8 @@ Refund rule:
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
+| `EMAIL_VERIFICATION_TTL_HOURS` | 24 | ACC-02 [VERIFY-24] |
+| `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` | 60 | ACC-02 [VERIFY-24] |
 
 ---
 
@@ -135,6 +137,8 @@ Only the owning module's service writes to a collection. Other modules call that
 | `profile` | `{ phone?: string, country?: ObjectId(Country), bio?: string }` | | `{}` | **[VERIFY-12]** align with ACC-09 |
 | `preferences` | `{ displayCurrency?: string }` | | `{}` | ISO 4217 |
 | `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
+| `emailVerifiedAt` | Date | null | | null | ACC-02; set when the emailed link is used. Booking requires it. Missing (accounts created before ACC-02) counts as unverified |
+| `emailVerification` | `{ tokenHash, expiresAt, sentAt }` | null | | null | ACC-02; the pending link. Only the SHA-256 hash of the token is stored; `select: false` |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
 | `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), suspension; **not** on logout (per-device sessions) |
@@ -175,9 +179,19 @@ Only the owning module's service writes to a collection. Other modules call that
 - Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
 
+**Email verification (ACC-02)**
+- Registration stores the first link with the new account and emails `<APP_URL>/verify-email?token=<token>`: 32 random bytes, base64url, valid `EMAIL_VERIFICATION_TTL_HOURS`. A mail failure is logged and does not undo the registration; the user can resend.
+- Mail goes through `MailService` (`common/mail`, nodemailer over SMTP: env `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`; `SMTP_HOST` is required in production). Without `SMTP_HOST`: in development the mail goes to an Ethereal test inbox created on the first send, and each mail's preview link is written to the server log (GEN-01-b); if Ethereal cannot be reached, and always in tests, the mail is only written to the server log. E2E tests never send mail.
+- **`POST /api/auth/verify-email { token }`**, public, 204. The frontend page posts the token from the link; the API never verifies on a GET, so mail scanners cannot use the link up. One conditional update on `{ emailVerification.tokenHash, emailVerification.expiresAt > now, emailVerifiedAt: null, status: ACTIVE }` sets `emailVerifiedAt` and clears `emailVerification`, so each link works once. Unknown, expired, replaced or used → 400 `INVALID_VERIFICATION_TOKEN`; malformed → 400 `VALIDATION_FAILED` on `details.token`.
+- **`POST /api/auth/verify-email/resend`**, any logged-in user, 204. Issues a new link, which makes the previous one invalid. Already verified → 409 `EMAIL_ALREADY_VERIFIED`. Within `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` of the last link → 429 `VERIFICATION_RECENTLY_SENT` with `details.retryAfterSeconds`. The cooldown is part of the conditional update, so parallel requests send at most one mail.
+- `GET /api/auth/me`, login, reset-password and register responses include `emailVerified: boolean`. `JwtAuthGuard` loads it on every request, so a verification takes effect without a new login.
+- **Booking is blocked until verified:** every endpoint that creates a flight hold, a flight booking, a hotel reservation or a payment uses `@UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)` → 403 `EMAIL_NOT_VERIFIED`.
+- Seeded accounts (admin, demo traveler, moderators) are created verified, and re-seeding marks them verified if they were seeded before ACC-02.
+
 **Indexes**
 - `{ email: 1 }` unique
 - `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
+- `{ 'emailVerification.tokenHash': 1 }` partial (string) — verification link lookup (ACC-02)
 - `{ 'moderatorAssignment.providerId': 1 }`
 
 ### 2.1a `auth_sessions` — model `AuthSession` (owned by `auth`)
@@ -248,6 +262,8 @@ Rules: users cannot report their own content, and report an item at most once (G
 `NotificationType`: `BOOKING_CONFIRMED, BOOKING_CANCELLED, BOOKING_EXPIRED, PAYMENT_FAILED, REFUND_ISSUED, FLIGHT_SCHEDULE_CHANGED, FLIGHT_CANCELLED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PASSWORD_RESET_BY_ADMIN, CONTENT_MODERATED, REVIEW_ELIGIBLE`. **[VERIFY-16]**
 
 Endpoints to add (PDF §8.10 allows extra endpoints): `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`.
+
+**Email (GEN-01-b).** The GEN-01 notifications are also emailed to the recipient's account email, through `MailService`, once the in-app notification is stored: `BOOKING_CONFIRMED`, `BOOKING_CANCELLED`, `FLIGHT_CANCELLED`, `REFUND_ISSUED`, `FLIGHT_SCHEDULE_CHANGED`, `ACCOUNT_SUSPENDED`, `PROVIDER_DEACTIVATED` (`EMAILED_NOTIFICATION_TYPES`). The other types stay in-app only. Subject = `title`; the body holds `message` and a link to `<APP_URL>/notifications`. Sending is best effort: a mail that cannot be sent is logged and never fails or undoes the notification. Moderator invitations (GEN-01-b) are sent by the ACC-13 moderator creation, as a login link without the temporary password.
 
 **Indexes:** `{ userId: 1, readAt: 1, createdAt: -1 }`
 
@@ -444,6 +460,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`), so concurrent workers cannot apply the same transition twice.
 
 ### 5.2 `flight_holds` — `FlightHold` (one per checkout)
+Creating a hold requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 | Field             | Type                                                                                                                        | Req | Default  | Notes                                                    |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------- | --- | -------- | -------------------------------------------------------- |
 | `userId`          | ObjectId(User)                                                                                                              | ✓   |          |                                                          |
@@ -624,6 +642,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 ## 7. Hotel booking, reviews, payments
 
 ### 7.1 `hotel_bookings` — `HotelBooking`
+Creating a reservation requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → COMPLETED | CANCELLED`.
 
 | Field | Type | Req | Default | Notes |
@@ -685,6 +705,8 @@ Retry on `TransientTransactionError`. (Atlas runs a replica set, so transactions
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
 ### 7.3 `payments` — `Payment`
+Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 State machine: `PENDING → PROCESSING → SUCCEEDED | FAILED | CANCELED`; `PENDING → EXPIRED`.
 
 | Field | Type | Req | Default | Notes |
@@ -898,7 +920,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, ALREADY_REPORTED, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
@@ -933,4 +955,5 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | 21  | Passenger document fields                                                        |
 | 22  | Hotel search filters and amenities list                                          |
 | 23  | Review submission window                                                         |
+| 24  | Email verification link lifetime (24 h) and resend cooldown (60 s) (ACC-02)     |
 

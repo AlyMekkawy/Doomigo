@@ -7,6 +7,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
+import { MailService } from '../src/common/mail/mail.service';
 import { cookieHeader } from './utils/cookies';
 import {
   TEST_JWT_SECRET,
@@ -253,13 +254,11 @@ describe('Admin account suspension (e2e)', () => {
 
     it('keeps the user’s existing bookings unchanged', async () => {
       const bookingId = new Types.ObjectId();
-      await connection
-        .collection('hotel_bookings')
-        .insertOne({
-          _id: bookingId,
-          userId: ids.traveler,
-          status: 'CONFIRMED',
-        });
+      await connection.collection('hotel_bookings').insertOne({
+        _id: bookingId,
+        userId: ids.traveler,
+        status: 'CONFIRMED',
+      });
 
       expect((await suspend(ids.traveler)).status).toBe(200);
 
@@ -369,11 +368,10 @@ describe('Admin account suspension (e2e)', () => {
 
       const entries = await auditEntries();
       expect(
-        entries.map((e) => e.action as string).sort((a, b) => a.localeCompare(b)),
-      ).toEqual([
-        'ACCOUNT_REACTIVATED',
-        'ACCOUNT_SUSPENDED',
-      ]);
+        entries
+          .map((e) => e.action as string)
+          .sort((a, b) => a.localeCompare(b)),
+      ).toEqual(['ACCOUNT_REACTIVATED', 'ACCOUNT_SUSPENDED']);
       expect(
         entries.find((e) => e.action === 'ACCOUNT_REACTIVATED'),
       ).toMatchObject({
@@ -417,6 +415,68 @@ describe('Admin account suspension (e2e)', () => {
 
       expect(res.status).toBe(403);
       expect(await statusOf(ids.otherAdmin)).toBe('SUSPENDED');
+    });
+  });
+
+  // GEN-01-b: the GEN-01 notification for an account suspension is also emailed.
+  describe('email (GEN-01-b)', () => {
+    let send: jest.SpyInstance;
+
+    beforeEach(() => {
+      send = jest
+        .spyOn(testApp.app.get(MailService), 'send')
+        .mockResolvedValue(undefined);
+    });
+
+    afterEach(() => send.mockRestore());
+
+    it('emails the suspended user at their address, without the reason', async () => {
+      expect(
+        (await suspend(ids.traveler, { reason: 'Abusive comments' })).status,
+      ).toBe(200);
+
+      expect(send).toHaveBeenCalledTimes(1);
+      const mail = send.mock.calls[0][0] as {
+        to: string;
+        subject: string;
+        text: string;
+        html: string;
+      };
+      expect(mail).toMatchObject({
+        to: TRAVELER_EMAIL,
+        subject: 'Account suspended',
+      });
+      expect(mail.text).toContain('suspended by an administrator');
+      expect(mail.text).toContain('/notifications');
+      expect(JSON.stringify(mail)).not.toContain('Abusive');
+    });
+
+    it('sends no email for a reactivation (not a GEN-01 notification)', async () => {
+      await suspend(ids.airlineMod);
+      send.mockClear();
+
+      expect((await reactivate(ids.airlineMod)).status).toBe(200);
+
+      expect(send).not.toHaveBeenCalled();
+      expect(await notificationsOf(ids.airlineMod)).toHaveLength(2);
+    });
+
+    it('sends nothing when the suspension is refused', async () => {
+      await suspend(ids.traveler);
+      send.mockClear();
+
+      expect((await suspend(ids.traveler)).status).toBe(409);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('still suspends and notifies in-app when the email cannot be sent', async () => {
+      send.mockRejectedValue(new Error('SMTP down'));
+
+      const res = await suspend(ids.hotelMod);
+
+      expect(res.status).toBe(200);
+      expect(await statusOf(ids.hotelMod)).toBe('SUSPENDED');
+      expect(await notificationsOf(ids.hotelMod)).toHaveLength(1);
     });
   });
 });

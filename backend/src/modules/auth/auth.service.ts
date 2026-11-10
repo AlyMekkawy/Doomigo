@@ -32,6 +32,7 @@ import {
   signPasswordChangeToken,
 } from './auth.tokens';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { EmailVerificationService } from './email-verification.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import type { AuthenticatedUser } from './guards/jwt-auth.guard';
@@ -46,6 +47,7 @@ export interface RegisteredUser {
   role: Role;
   termsAcceptedAt: Date;
   createdAt: Date;
+  emailVerified: boolean; // ACC-02: always false; the verification link is emailed
 }
 
 export interface LoggedInUser {
@@ -53,6 +55,7 @@ export interface LoggedInUser {
   name: string;
   email: string;
   role: Role;
+  emailVerified: boolean; // ACC-02: booking requires a verified email
 }
 
 export interface SessionTokens {
@@ -159,17 +162,23 @@ export class AuthService {
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly sessions: AuthSessionsService,
+    private readonly emailVerification: EmailVerificationService,
   ) {}
 
   // ACC-01. RegisterDto guarantees acceptedTerms === true; the acceptance time is stored per user.
+  // ACC-02: the account starts unverified and a verification link is emailed.
   async register(dto: RegisterDto): Promise<RegisteredUser> {
     const passwordHash = await hash(dto.password, PASSWORD_HASH_ROUNDS);
+    const now = new Date();
+    const verification = this.emailVerification.create(now);
     const user = await this.usersService.createTraveler({
       name: dto.name,
       email: dto.email,
       passwordHash,
-      termsAcceptedAt: new Date(),
+      termsAcceptedAt: now,
+      emailVerification: verification.record,
     });
+    await this.emailVerification.sendAfterRegistration(user, verification.token);
 
     return {
       id: user._id.toString(),
@@ -178,6 +187,7 @@ export class AuthService {
       role: user.role,
       termsAcceptedAt: user.termsConsent!.acceptedAt,
       createdAt: (user as unknown as { createdAt: Date }).createdAt,
+      emailVerified: false,
     };
   }
 
@@ -446,7 +456,10 @@ export class AuthService {
   }
 
   private async startSession(
-    user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'tokenVersion'>,
+    user: Pick<
+      AuthUser,
+      '_id' | 'name' | 'email' | 'role' | 'tokenVersion' | 'emailVerifiedAt'
+    >,
     now: Date,
   ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
     const { sessionId, refreshToken } = await this.sessions.create(
@@ -491,11 +504,12 @@ export class AuthService {
   }
 }
 
-const toLoggedInUser = (
-  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role'>,
+export const toLoggedInUser = (
+  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'emailVerifiedAt'>,
 ): LoggedInUser => ({
   id: user._id.toString(),
   name: user.name,
   email: user.email,
   role: user.role,
+  emailVerified: Boolean(user.emailVerifiedAt),
 });

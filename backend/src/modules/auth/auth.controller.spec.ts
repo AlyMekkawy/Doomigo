@@ -15,6 +15,7 @@ import {
 } from './auth.cookies';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { EmailVerificationService } from './email-verification.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 describe('AuthController', () => {
@@ -27,6 +28,7 @@ describe('AuthController', () => {
     logout: jest.fn(),
   };
   const usersService = { findForAuth: jest.fn() };
+  const emailVerification = { verify: jest.fn(), resend: jest.fn() };
   const tokens = { accessToken: 'access-jwt', refreshToken: 'refresh-raw' };
   const user = { id: '1', name: 'Jane', email: 'jane@example.com', role: 'TRAVELER' };
   const response = () => ({ cookie: jest.fn(), clearCookie: jest.fn() });
@@ -50,6 +52,7 @@ describe('AuthController', () => {
       providers: [
         { provide: AuthService, useValue: authService },
         { provide: UsersService, useValue: usersService },
+        { provide: EmailVerificationService, useValue: emailVerification },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -174,7 +177,42 @@ describe('AuthController', () => {
 
     await expect(
       controller.me({ id: id.toString(), role: 'ADMIN' as never, sessionId: 's' }),
-    ).resolves.toEqual({ id: id.toString(), name: 'Jane', email: 'jane@example.com', role: 'ADMIN' });
+    ).resolves.toEqual({
+      id: id.toString(),
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: 'ADMIN',
+      emailVerified: false,
+    });
+  });
+
+  it('me reports a verified email (ACC-02)', async () => {
+    const id = new Types.ObjectId();
+    usersService.findForAuth.mockResolvedValue({
+      _id: id,
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: 'TRAVELER',
+      emailVerifiedAt: new Date(),
+    });
+
+    await expect(
+      controller.me({ id: id.toString(), role: 'TRAVELER' as never, sessionId: 's' }),
+    ).resolves.toEqual(expect.objectContaining({ emailVerified: true }));
+  });
+
+  it('verify-email passes the token to EmailVerificationService (ACC-02)', async () => {
+    emailVerification.verify.mockResolvedValue(undefined);
+
+    await expect(controller.verifyEmail({ token: 'abc_DEF-123' })).resolves.toBeUndefined();
+    expect(emailVerification.verify).toHaveBeenCalledWith('abc_DEF-123');
+  });
+
+  it('verify-email/resend sends a new link for the logged-in user (ACC-02)', async () => {
+    emailVerification.resend.mockResolvedValue(undefined);
+
+    await controller.resendVerification({ id: 'u1', role: 'TRAVELER' as never, sessionId: 's' });
+    expect(emailVerification.resend).toHaveBeenCalledWith('u1');
   });
 
   describe('changePassword (ACC-08)', () => {

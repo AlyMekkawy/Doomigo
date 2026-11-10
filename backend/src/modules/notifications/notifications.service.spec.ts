@@ -29,6 +29,9 @@ describe('NotificationsService (GEN-01)', () => {
   const userId = new Types.ObjectId();
   let model: Record<string, jest.Mock>;
   let service: NotificationsService;
+  let mail: { send: jest.Mock; appUrl: string };
+  let users: { findSummariesByIds: jest.Mock };
+  const people = new Map<string, { name: string; email: string }>();
 
   beforeEach(() => {
     model = {
@@ -40,7 +43,28 @@ describe('NotificationsService (GEN-01)', () => {
       countDocuments: jest.fn(),
       updateMany: jest.fn(),
     };
-    service = new NotificationsService(model as never);
+    people.clear();
+    people.set(userId.toString(), { name: 'Jane', email: 'jane@example.com' });
+    mail = {
+      send: jest.fn().mockResolvedValue(undefined),
+      appUrl: 'https://app.test',
+    };
+    users = {
+      findSummariesByIds: jest.fn((ids: string[]) =>
+        Promise.resolve(
+          new Map(
+            ids
+              .filter((id) => people.has(id))
+              .map((id) => [id, people.get(id)!]),
+          ),
+        ),
+      ),
+    };
+    service = new NotificationsService(
+      model as never,
+      mail as never,
+      users as never,
+    );
   });
 
   describe('notify', () => {
@@ -48,6 +72,126 @@ describe('NotificationsService (GEN-01)', () => {
       await service.notify(userId.toString(), INPUT);
 
       expect(model.create).toHaveBeenCalledWith({ userId, ...INPUT });
+    });
+  });
+
+  // GEN-01-b: the GEN-01 notifications are also sent by email.
+  describe('email (GEN-01-b)', () => {
+    it.each([
+      NotificationType.BOOKING_CONFIRMED,
+      NotificationType.BOOKING_CANCELLED,
+      NotificationType.FLIGHT_CANCELLED,
+      NotificationType.REFUND_ISSUED,
+      NotificationType.FLIGHT_SCHEDULE_CHANGED,
+      NotificationType.ACCOUNT_SUSPENDED,
+      NotificationType.PROVIDER_DEACTIVATED,
+    ])('emails %s to the user, after storing it', async (type) => {
+      await service.notify(userId, { ...INPUT, type });
+
+      expect(mail.send).toHaveBeenCalledTimes(1);
+      expect(mail.send).toHaveBeenCalledWith({
+        to: 'jane@example.com',
+        subject: INPUT.title,
+        text: expect.stringContaining(INPUT.message),
+        html: expect.stringContaining('https://app.test/notifications'),
+      });
+      expect(mail.send.mock.calls[0][0].text).toContain(
+        'https://app.test/notifications',
+      );
+      expect(model.create.mock.invocationCallOrder[0]).toBeLessThan(
+        mail.send.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      NotificationType.ACCOUNT_REACTIVATED,
+      NotificationType.PROVIDER_REACTIVATED,
+      NotificationType.CONTENT_MODERATED,
+      NotificationType.PASSWORD_RESET_BY_ADMIN,
+      NotificationType.REVIEW_ELIGIBLE,
+      NotificationType.BOOKING_EXPIRED,
+      NotificationType.PAYMENT_FAILED,
+    ])('keeps %s in-app only', async (type) => {
+      await service.notify(userId, { ...INPUT, type });
+
+      expect(model.create).toHaveBeenCalled();
+      expect(users.findSummariesByIds).not.toHaveBeenCalled();
+      expect(mail.send).not.toHaveBeenCalled();
+    });
+
+    it('emails each distinct recipient of notifyMany once', async () => {
+      const other = new Types.ObjectId();
+      people.set(other.toString(), { name: 'Bob', email: 'bob@example.com' });
+
+      await service.notifyMany([userId, other, userId.toString()], INPUT);
+
+      expect(users.findSummariesByIds).toHaveBeenCalledWith([
+        userId.toString(),
+        other.toString(),
+      ]);
+      expect(
+        mail.send.mock.calls
+          .map(([m]) => m.to)
+          .sort((a, b) => a.localeCompare(b)),
+      ).toEqual(['bob@example.com', 'jane@example.com']);
+    });
+
+    it('skips a recipient without an account', async () => {
+      await service.notifyMany([userId, new Types.ObjectId()], INPUT);
+
+      expect(mail.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the notification and resolves when a mail cannot be sent', async () => {
+      mail.send.mockRejectedValue(new Error('smtp down'));
+
+      await expect(service.notify(userId, INPUT)).resolves.toBeUndefined();
+      expect(model.create).toHaveBeenCalled();
+    });
+
+    it('still sends to the others when one mail fails', async () => {
+      const other = new Types.ObjectId();
+      people.set(other.toString(), { name: 'Bob', email: 'bob@example.com' });
+      mail.send
+        .mockRejectedValueOnce(new Error('bounce'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(
+        service.notifyMany([userId, other], INPUT),
+      ).resolves.toBeUndefined();
+      expect(mail.send).toHaveBeenCalledTimes(2);
+    });
+
+    it('resolves without mail when the recipients cannot be loaded', async () => {
+      users.findSummariesByIds.mockRejectedValue(new Error('db down'));
+
+      await expect(service.notify(userId, INPUT)).resolves.toBeUndefined();
+      expect(mail.send).not.toHaveBeenCalled();
+    });
+
+    it('does not send mail when storing the notification fails', async () => {
+      model.create.mockRejectedValue(new Error('db down'));
+
+      await expect(service.notify(userId, INPUT)).rejects.toThrow('db down');
+      expect(mail.send).not.toHaveBeenCalled();
+    });
+
+    it('escapes the name and message in the HTML part', async () => {
+      people.set(userId.toString(), {
+        name: '<b>Jane</b>',
+        email: 'jane@example.com',
+      });
+
+      await service.notify(userId, {
+        ...INPUT,
+        message: 'Refund of <script>x</script> issued',
+      });
+
+      const { html, text } = mail.send.mock.calls[0][0];
+      expect(html).toContain('&lt;b&gt;Jane&lt;/b&gt;');
+      expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
+      expect(html).not.toContain('<script>');
+      expect(text).toContain('Hi <b>Jane</b>,');
     });
   });
 

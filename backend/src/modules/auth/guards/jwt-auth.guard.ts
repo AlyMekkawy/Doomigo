@@ -22,6 +22,8 @@ export interface AuthenticatedUser {
   id: string;
   role: Role;
   sessionId: string;
+  // ACC-02: always set by this guard from the account; missing counts as unverified.
+  emailVerified?: boolean;
 }
 
 export type AuthenticatedRequest = Request & { user: AuthenticatedUser };
@@ -109,7 +111,12 @@ export class JwtAuthGuard implements CanActivate {
       throw sessionExpired();
     }
 
-    return { id: claims.sub, role: user.role, sessionId: claims.sid };
+    return {
+      id: claims.sub,
+      role: user.role,
+      sessionId: claims.sid,
+      emailVerified: Boolean(user.emailVerifiedAt),
+    };
   }
 
   private async silentRefresh(
@@ -146,6 +153,7 @@ export class JwtAuthGuard implements CanActivate {
       id: user._id.toString(),
       role: user.role,
       sessionId: session.sessionId,
+      emailVerified: Boolean(user.emailVerifiedAt),
     };
   }
 }
