@@ -34,8 +34,8 @@ describe('ItinerariesService', () => {
   const model = {
     create: jest.fn(),
     findOneAndUpdate: jest.fn(),
-    updateOne: jest.fn(),
     findOneAndDelete: jest.fn(),
+    updateOne: jest.fn(),
     aggregate: jest.fn(),
     countDocuments: jest.fn(),
     findOne: jest.fn(),
@@ -552,6 +552,7 @@ describe('ItinerariesService', () => {
           id: costId.toString(),
           fromCityId: 'cairo',
           toCityId: 'dubai',
+          dayId: null,
           mode: 'FLIGHT',
           description: null,
           amountMinor: 18000,
@@ -754,6 +755,13 @@ describe('ItinerariesService', () => {
         $and: [
           { $in: ['$$cost.fromCityId', '$days.cityId'] },
           { $in: ['$$cost.toCityId', '$days.cityId'] },
+          // ITN-16: a cost on a deleted day goes too; costs without a day keep the city rule only.
+          {
+            $or: [
+              { $eq: [{ $ifNull: ['$$cost.dayId', null] }, null] },
+              { $in: ['$$cost.dayId', '$days._id'] },
+            ],
+          },
         ],
       });
       expect(options).toEqual({ returnDocument: 'after', updatePipeline: true });
@@ -848,6 +856,13 @@ describe('ItinerariesService', () => {
         $and: [
           { $in: ['$$cost.fromCityId', '$days.cityId'] },
           { $in: ['$$cost.toCityId', '$days.cityId'] },
+          // ITN-16: a cost on a deleted day goes too; costs without a day keep the city rule only.
+          {
+            $or: [
+              { $eq: [{ $ifNull: ['$$cost.dayId', null] }, null] },
+              { $in: ['$$cost.dayId', '$days._id'] },
+            ],
+          },
         ],
       });
       expect(options).toEqual({ returnDocument: 'before', updatePipeline: true });
@@ -1511,6 +1526,190 @@ describe('ItinerariesService', () => {
         ).rejects.toMatchObject({ status: 404, response: { message: 'Image not found' } });
         expect(storageService.delete).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe('transport costs (ITN-16)', () => {
+    const dayId = new Types.ObjectId();
+    const costId = new Types.ObjectId();
+    const context = () =>
+      stored({
+        countryIds: ['EG'],
+        days: [storedDay('cairo', { _id: dayId }), storedDay('alexandria')],
+        transportCosts: [
+          { _id: costId, fromCityId: 'cairo', toCityId: 'alexandria', dayId, amountMinor: 500, currency: 'EGP' },
+        ],
+      });
+    const dto = {
+      fromCityId: 'cairo',
+      toCityId: 'alexandria',
+      dayId: dayId.toString(),
+      amountMinor: 500,
+      currency: 'EGP',
+    };
+
+    beforeEach(() => {
+      referenceDataService.findCityById.mockImplementation((id: string) =>
+        Promise.resolve(city(id, 'EG')),
+      );
+    });
+
+    it('add: pushes the cost for the owner and returns the itinerary', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+      model.findOneAndUpdate.mockReturnValue(queryChain(context()));
+
+      const result = await service.addTransportCost(OWNER_ID, ITINERARY_ID, dto);
+
+      const [filter, update] = model.findOneAndUpdate.mock.calls[0];
+      // The day and both cities are re-checked in the write, and the per-itinerary cap applies.
+      expect(filter).toEqual({
+        _id: ITINERARY_ID,
+        ownerUserId: OWNER_ID,
+        'days._id': dayId,
+        'days.cityId': { $all: ['cairo', 'alexandria'] },
+        'transportCosts.99': { $exists: false },
+      });
+      expect(update.$push.transportCosts).toMatchObject({
+        fromCityId: 'cairo',
+        toCityId: 'alexandria',
+        amountMinor: 500,
+        currency: 'EGP',
+      });
+      expect(result.transportCosts).toHaveLength(1);
+    });
+
+    it('add: 404 for a malformed or foreign itinerary', async () => {
+      await expect(service.addTransportCost(OWNER_ID, 'nope', dto)).rejects.toMatchObject({ status: 404 });
+      model.findOne.mockReturnValue(queryChain(null));
+      await expect(service.addTransportCost(OWNER_ID, ITINERARY_ID, dto)).rejects.toMatchObject({ status: 404 });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['same city', { toCityId: 'cairo' }, 'toCityId'],
+      ['unknown day', { dayId: new Types.ObjectId().toString() }, 'dayId'],
+      ['city not in days', { toCityId: 'luxor' }, 'toCityId'],
+    ])('add: rejects %s without writing', async (_name, patch, field) => {
+      model.findOne.mockReturnValue(queryChain(context()));
+
+      await expect(
+        service.addTransportCost(OWNER_ID, ITINERARY_ID, { ...dto, ...patch }),
+      ).rejects.toMatchObject({ status: 400, response: { details: { [field]: expect.any(Array) } } });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('update: sets only the fields sent, filtered by owner', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+      model.findOneAndUpdate.mockReturnValue(queryChain(context()));
+
+      await service.updateTransportCost(OWNER_ID, costId.toString(), { amountMinor: 900, description: '' });
+
+      const [filter, update] = model.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({
+        'transportCosts._id': costId.toString(),
+        ownerUserId: OWNER_ID,
+        'days._id': dayId,
+        'days.cityId': { $all: ['cairo', 'alexandria'] },
+      });
+      expect(update).toEqual({
+        $set: { 'transportCosts.$.description': null, 'transportCosts.$.amountMinor': 900 },
+      });
+    });
+
+    it('update: validates the merged result', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+
+      await expect(
+        service.updateTransportCost(OWNER_ID, costId.toString(), { toCityId: 'cairo' }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('update: 404 for a malformed, unknown or foreign id', async () => {
+      await expect(service.updateTransportCost(OWNER_ID, 'nope', { amountMinor: 1 })).rejects.toMatchObject({ status: 404 });
+      model.findOne.mockReturnValue(queryChain(null));
+      await expect(
+        service.updateTransportCost(OWNER_ID, costId.toString(), { amountMinor: 1 }),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('remove: pulls the cost for the owner', async () => {
+      model.updateOne.mockReturnValue({ exec: jest.fn().mockResolvedValue({ matchedCount: 1 }) });
+
+      await service.removeTransportCost(OWNER_ID, costId.toString());
+
+      const [filter, update] = model.updateOne.mock.calls[0];
+      expect(filter).toEqual({ 'transportCosts._id': costId.toString(), ownerUserId: OWNER_ID });
+      expect(update).toEqual({ $pull: { transportCosts: { _id: costId } } });
+    });
+
+    it('remove: 404 when nothing matched or the id is malformed', async () => {
+      model.updateOne.mockReturnValue({ exec: jest.fn().mockResolvedValue({ matchedCount: 0 }) });
+      await expect(service.removeTransportCost(OWNER_ID, costId.toString())).rejects.toMatchObject({ status: 404 });
+      await expect(service.removeTransportCost(OWNER_ID, 'nope')).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('add and update: reject an unsupported currency on its field (GEN-12)', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+      referenceDataService.isSupportedCurrency.mockResolvedValue(false);
+
+      await expect(
+        service.addTransportCost(OWNER_ID, ITINERARY_ID, { ...dto, currency: 'ZZZ' }),
+      ).rejects.toMatchObject({ status: 400, response: { details: { currency: expect.any(Array) } } });
+      await expect(
+        service.updateTransportCost(OWNER_ID, costId.toString(), { currency: 'ZZZ' }),
+      ).rejects.toMatchObject({ status: 400, response: { details: { currency: expect.any(Array) } } });
+      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('update: does not look up the currency when it is not being changed', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+      model.findOneAndUpdate.mockReturnValue(queryChain(context()));
+
+      await service.updateTransportCost(OWNER_ID, costId.toString(), { amountMinor: 1 });
+
+      expect(referenceDataService.isSupportedCurrency).not.toHaveBeenCalled();
+    });
+
+    it('add: reports the per-itinerary limit when the itinerary is full', async () => {
+      const full = stored({
+        ...context(),
+        transportCosts: Array.from({ length: 100 }, () => ({
+          _id: new Types.ObjectId(),
+          fromCityId: 'cairo',
+          toCityId: 'alexandria',
+          dayId,
+          amountMinor: 1,
+          currency: 'EGP',
+        })),
+      });
+      model.findOne.mockReturnValue(queryChain(full));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.addTransportCost(OWNER_ID, ITINERARY_ID, dto),
+      ).rejects.toMatchObject({ status: 400, response: { details: { transportCosts: expect.any(Array) } } });
+    });
+
+    it('add: asks to retry when the day was deleted between the check and the write', async () => {
+      model.findOne
+        .mockReturnValueOnce(queryChain(context()))
+        .mockReturnValueOnce(queryChain(stored({ ...context(), days: [storedDay('alexandria')] })));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.addTransportCost(OWNER_ID, ITINERARY_ID, dto),
+      ).rejects.toMatchObject({ status: 400, response: { details: { dayId: expect.any(Array) } } });
+    });
+
+    it('update: 404 when the cost was deleted between the check and the write', async () => {
+      model.findOne.mockReturnValue(queryChain(context()));
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+      model.exists.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.updateTransportCost(OWNER_ID, costId.toString(), { amountMinor: 1 }),
+      ).rejects.toMatchObject({ status: 404 });
     });
   });
 });

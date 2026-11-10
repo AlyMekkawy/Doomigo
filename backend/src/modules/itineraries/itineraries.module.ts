@@ -8,6 +8,7 @@ import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
 import { PublicItinerariesController } from './public-itineraries.controller';
 import { PublicItinerariesService } from './public-itineraries.service';
+import { TransportCostsController } from './transport-costs.controller';
 import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
 
 // UsersService (public author names, ITN-20) comes through AuthModule's re-export of UsersModule.
@@ -26,6 +27,7 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     PublicItinerariesController,
     ItinerariesController,
     ActivitiesController,
+    TransportCostsController,
   ],
   providers: [ItinerariesService, PublicItinerariesService],
   // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
