@@ -215,6 +215,89 @@ describe('ItinerariesService', () => {
     });
   });
 
+  describe('update visibility (ITN-20)', () => {
+    const exec = jest.fn();
+
+    beforeEach(() => {
+      model.updateOne.mockReturnValue({ exec });
+    });
+
+    it('sets publishedAt once, filtered on publishedAt: null, on the first publish', async () => {
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(
+          stored({ visibility: Visibility.PUBLIC, publishedAt: null }),
+        ),
+      );
+
+      const result = await service.update(OWNER_ID, ITINERARY_ID, {
+        visibility: Visibility.PUBLIC,
+      });
+
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: ITINERARY_ID, ownerUserId: OWNER_ID },
+        { $set: { visibility: Visibility.PUBLIC } },
+        { returnDocument: 'after', runValidators: true },
+      );
+      expect(model.updateOne).toHaveBeenCalledWith(
+        { _id: ITINERARY_ID, ownerUserId: OWNER_ID, publishedAt: null },
+        { $set: { publishedAt: expect.any(Date) } },
+        { timestamps: false },
+      );
+      expect(result.visibility).toBe(Visibility.PUBLIC);
+      expect(result).not.toHaveProperty('publishedAt');
+    });
+
+    it('keeps an existing publishedAt when published again', async () => {
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(
+          stored({
+            visibility: Visibility.PUBLIC,
+            publishedAt: new Date('2026-10-01'),
+          }),
+        ),
+      );
+
+      await service.update(OWNER_ID, ITINERARY_ID, {
+        visibility: Visibility.PUBLIC,
+      });
+
+      expect(model.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('does not touch publishedAt when set to PRIVATE', async () => {
+      model.findOneAndUpdate.mockReturnValue(
+        queryChain(
+          stored({
+            visibility: Visibility.PRIVATE,
+            publishedAt: new Date('2026-10-01'),
+          }),
+        ),
+      );
+
+      await service.update(OWNER_ID, ITINERARY_ID, {
+        visibility: Visibility.PRIVATE,
+      });
+
+      expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: ITINERARY_ID, ownerUserId: OWNER_ID },
+        { $set: { visibility: Visibility.PRIVATE } },
+        { returnDocument: 'after', runValidators: true },
+      );
+      expect(model.updateOne).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 for someone else's itinerary and writes nothing more", async () => {
+      model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+      await expect(
+        service.update(OWNER_ID, ITINERARY_ID, {
+          visibility: Visibility.PUBLIC,
+        }),
+      ).rejects.toMatchObject({ status: 404, response: { code: 'NOT_FOUND' } });
+      expect(model.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
   describe('remove (ITN-01)', () => {
     it('deletes only the caller\'s itinerary', async () => {
       model.findOneAndDelete.mockReturnValue(queryChain({ _id: ITINERARY_ID, days: [] }));

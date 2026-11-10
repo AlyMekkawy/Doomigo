@@ -274,4 +274,25 @@ export class ReferenceDataService {
       timeZone: airport.timeZone,
     }));
   }
+
+  // ITN-21: codes of the countries whose name contains the keyword (case-insensitive,
+  // matched as literal text), for the public itinerary keyword search.
+  async findCountryIdsByName(keyword: string): Promise<string[]> {
+    const countries = await this.countryModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return countries.map((country) => country._id);
+  }
+
+  // ITN-21: ids of the cities whose name contains the keyword (case-insensitive, literal).
+  async findCityIdsByName(keyword: string): Promise<string[]> {
+    const cities = await this.cityModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return cities.map((city) => city._id);
+  }
 }

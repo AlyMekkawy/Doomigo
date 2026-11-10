@@ -1,0 +1,85 @@
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Test, TestingModule } from '@nestjs/testing';
+
+import { Role } from '../../common/enums/shared.enums';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PublicItinerariesController } from './public-itineraries.controller';
+import { PublicItinerariesService } from './public-itineraries.service';
+
+describe('PublicItinerariesController', () => {
+  let controller: PublicItinerariesController;
+  const publicItinerariesService = {
+    search: jest.fn(),
+    getPublic: jest.fn(),
+    clone: jest.fn(),
+  };
+  const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [PublicItinerariesController],
+      providers: [
+        {
+          provide: PublicItinerariesService,
+          useValue: publicItinerariesService,
+        },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    controller = module.get(PublicItinerariesController);
+  });
+
+  it('delegates the search with the query (ITN-20, ITN-21)', async () => {
+    const page = { items: [], page: 1, limit: 10, total: 0 };
+    publicItinerariesService.search.mockResolvedValue(page);
+    const query = { page: 1, limit: 10, q: 'cairo', minDays: 2 };
+
+    await expect(controller.search(query)).resolves.toBe(page);
+    expect(publicItinerariesService.search).toHaveBeenCalledWith(query);
+  });
+
+  it('opens a public itinerary (ITN-21)', async () => {
+    const detail = { id: 'itinerary-id' };
+    publicItinerariesService.getPublic.mockResolvedValue(detail);
+
+    await expect(controller.getPublic('itinerary-id')).resolves.toBe(detail);
+    expect(publicItinerariesService.getPublic).toHaveBeenCalledWith(
+      'itinerary-id',
+    );
+  });
+
+  it('clones for the signed-in user (ITN-21)', async () => {
+    const detail = { id: 'clone-id' };
+    publicItinerariesService.clone.mockResolvedValue(detail);
+
+    await expect(controller.clone('itinerary-id', user)).resolves.toBe(detail);
+    expect(publicItinerariesService.clone).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+    );
+  });
+
+  it('has no class-level guard, so guests can search and view', () => {
+    const proto = PublicItinerariesController.prototype;
+    expect(
+      Reflect.getMetadata(GUARDS_METADATA, PublicItinerariesController),
+    ).toBeUndefined();
+    expect(Reflect.getMetadata(GUARDS_METADATA, proto.search)).toBeUndefined();
+    expect(
+      Reflect.getMetadata(GUARDS_METADATA, proto.getPublic),
+    ).toBeUndefined();
+  });
+
+  it('requires a login to clone', () => {
+    expect(
+      Reflect.getMetadata(
+        GUARDS_METADATA,
+        PublicItinerariesController.prototype.clone,
+      ),
+    ).toEqual([JwtAuthGuard]);
+  });
+});
