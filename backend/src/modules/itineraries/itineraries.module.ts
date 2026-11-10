@@ -6,9 +6,12 @@ import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { ActivitiesController } from './activities.controller';
 import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
+import { PublicItinerariesController } from './public-itineraries.controller';
+import { PublicItinerariesService } from './public-itineraries.service';
 import { TransportCostsController } from './transport-costs.controller';
 import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
 
+// UsersService (public author names, ITN-20) comes through AuthModule's re-export of UsersModule.
 @Module({
   imports: [
     AuthModule,
@@ -18,12 +21,15 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),
   ],
+  // The public controller is listed first so its /itineraries/public/* routes are
+  // registered before the owner-only /itineraries/:id routes.
   controllers: [
+    PublicItinerariesController,
     ItinerariesController,
     ActivitiesController,
     TransportCostsController,
   ],
-  providers: [ItinerariesService],
+  providers: [ItinerariesService, PublicItinerariesService],
   // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
   exports: [ItinerariesService],
 })

@@ -107,8 +107,13 @@ export class ItinerariesController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Edit the title, countries or start date (ITN-01)' })
-  @ApiOkResponse({ description: `Returns ${ITINERARY_SHAPE}. Only the fields sent change.` })
+  @ApiOperation({
+    summary:
+      'Edit the title, countries, start date or visibility (ITN-01, ITN-20)',
+  })
+  @ApiOkResponse({
+    description: `Returns ${ITINERARY_SHAPE}. Only the fields sent change. A PUBLIC itinerary appears in the public search; setting PRIVATE removes it immediately.`,
+  })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation.',
@@ -122,13 +127,18 @@ export class ItinerariesController {
     if (
       dto.title === undefined &&
       dto.countryIds === undefined &&
-      dto.startDate === undefined
+      dto.startDate === undefined &&
+      dto.visibility === undefined
     ) {
       throw new BadRequestException({
         statusCode: HttpStatus.BAD_REQUEST,
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
-        details: { body: ['Provide at least one of title, countryIds or startDate'] },
+        details: {
+          body: [
+            'Provide at least one of title, countryIds, startDate or visibility',
+          ],
+        },
       });
     }
     return this.itinerariesService.update(current.id, id, dto);
