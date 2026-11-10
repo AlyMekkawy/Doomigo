@@ -12,6 +12,15 @@ export const TEST_USER_EMAILS = {
   hotelModerator: 'hotel.mod@doomigo.test',
 };
 
+// ACC-02: seeded accounts never receive a verification email, so they start verified.
+// Accounts seeded before ACC-02 existed are marked verified too (only these emails).
+const markSeededEmailVerified = (User: AnyModel, emails: string[]) =>
+  User.updateMany(
+    { email: { $in: emails }, emailVerifiedAt: null },
+    { $set: { emailVerifiedAt: new Date() } },
+    { timestamps: false },
+  );
+
 export const seedAdmin = async (
   User: AnyModel,
   email: string,
@@ -27,6 +36,7 @@ export const seedAdmin = async (
       email: normalizedEmail,
       passwordHash: await hash(password, PASSWORD_HASH_ROUNDS),
       role: Role.ADMIN,
+      emailVerifiedAt: new Date(),
     },
     report,
   );
@@ -42,6 +52,7 @@ export const seedAdmin = async (
         `${normalizedEmail} already exists with role ${existing?.role}; choose another SEED_ADMIN_EMAIL (it was not changed to ADMIN)`,
       );
     }
+    await markSeededEmailVerified(User, [normalizedEmail]);
   }
   return _id;
 };
@@ -98,10 +109,11 @@ export const seedTestUsers = async (
       await insertOnly(
         User,
         { email: user.email },
-        { ...user, passwordHash },
+        { ...user, passwordHash, emailVerifiedAt: new Date() },
         report,
       )
     )._id;
   }
+  await markSeededEmailVerified(User, Object.values(TEST_USER_EMAILS));
   return ids as Record<keyof typeof TEST_USER_EMAILS, Types.ObjectId>;
 };

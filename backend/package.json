@@ -36,6 +36,7 @@
     "joi": "^18.3.1",
     "mongoose": "^9.11.4",
     "multer": "^2.5.0",
+    "nodemailer": "^10.5.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
   },
@@ -49,6 +50,7 @@
     "@types/jest": "^30.0.0",
     "@types/multer": "^2.3.0",
     "@types/node": "^24.0.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "^7.0.0",
     "jest": "^30.0.0",
     "mongodb-memory-server": "^11.3.0",

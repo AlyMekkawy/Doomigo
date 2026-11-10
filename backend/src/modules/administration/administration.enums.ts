@@ -3,6 +3,7 @@ export enum ReportTargetType {
   BLOG_POST = 'BLOG_POST',
   COMMENT = 'COMMENT',
   REVIEW = 'REVIEW',
+  ITINERARY = 'ITINERARY',
 }
 
 export enum ReportReason {

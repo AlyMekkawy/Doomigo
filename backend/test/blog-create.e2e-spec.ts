@@ -60,7 +60,7 @@ describe('POST /api/posts (e2e)', () => {
     ],
     ['tag over 30 chars', { title: 'T', body: 'B', tags: ['a'.repeat(31)] }, 'tags'],
     [
-      'images (not supported until BLG-10)',
+      'images (attached afterwards via POST /api/posts/:id/images, BLG-10)',
       { title: 'T', body: 'B', images: [] },
       'images',
     ],
@@ -99,7 +99,7 @@ describe('POST /api/posts (e2e)', () => {
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('PUBLISHED');
     expect(res.body.publishedAt).not.toBeNull();
-    expect(res.body.images).toBeUndefined();
+    expect(res.body.images).toEqual([]);
 
     const stored = await connection.collection('blog_posts').findOne({});
     expect(stored).toMatchObject({ status: 'PUBLISHED' });

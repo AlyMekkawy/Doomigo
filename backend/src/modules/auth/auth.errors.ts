@@ -1,5 +1,8 @@
 import {
+  BadRequestException,
+  ConflictException,
   ForbiddenException,
+  HttpException,
   HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -35,3 +38,39 @@ export const passwordChangeExpired = () =>
     code: 'UNAUTHENTICATED',
     message: 'Password change session expired, please log in again',
   });
+
+// ACC-02: booking requires a verified email address.
+export const emailNotVerified = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'EMAIL_NOT_VERIFIED',
+    message:
+      'Please verify your email address before booking. You can request a new verification link.',
+  });
+
+// ACC-02: unknown, expired, replaced or already used verification link.
+export const invalidVerificationToken = () =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'INVALID_VERIFICATION_TOKEN',
+    message:
+      'This verification link is invalid or has expired. Please request a new one.',
+  });
+
+export const emailAlreadyVerified = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'EMAIL_ALREADY_VERIFIED',
+    message: 'Your email address is already verified',
+  });
+
+export const verificationRecentlySent = (retryAfterSeconds: number) =>
+  new HttpException(
+    {
+      statusCode: HttpStatus.TOO_MANY_REQUESTS,
+      code: 'VERIFICATION_RECENTLY_SENT',
+      message: `A verification email was just sent. You can request another in ${retryAfterSeconds} seconds.`,
+      details: { retryAfterSeconds },
+    },
+    HttpStatus.TOO_MANY_REQUESTS,
+  );

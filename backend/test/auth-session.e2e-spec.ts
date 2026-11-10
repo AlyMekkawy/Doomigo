@@ -142,6 +142,7 @@ describe('Auth sessions (e2e)', () => {
         name: 'Jane',
         email: EMAIL,
         role: 'TRAVELER',
+        emailVerified: true, // ACC-02: fixtures are verified by default
       });
     });
 

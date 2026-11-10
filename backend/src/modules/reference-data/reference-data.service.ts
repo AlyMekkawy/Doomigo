@@ -216,6 +216,22 @@ export class ReferenceDataService {
     return result;
   }
 
+  // GEN-06: each airport's IANA time zone by IATA code, in one query; unknown codes are absent.
+  // Used to show stored flights' times in each airport's local time.
+  async findAirportTimeZones(codes: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(codes.map(normalizeIataCode))].filter((code) =>
+      IATA_CODE.test(code),
+    );
+    if (unique.length === 0) return new Map();
+
+    const airports = await this.airportModel
+      .find({ _id: { $in: unique } })
+      .select({ timeZone: 1 })
+      .lean<{ _id: string; timeZone: string }[]>()
+      .exec();
+    return new Map(airports.map((airport) => [airport._id, airport.timeZone]));
+  }
+
   // Resolves the city and country names with one query each.
   private async withPlaceNames(
     airports: StoredAirport[],
@@ -257,5 +273,26 @@ export class ReferenceDataService {
       },
       timeZone: airport.timeZone,
     }));
+  }
+
+  // ITN-21: codes of the countries whose name contains the keyword (case-insensitive,
+  // matched as literal text), for the public itinerary keyword search.
+  async findCountryIdsByName(keyword: string): Promise<string[]> {
+    const countries = await this.countryModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return countries.map((country) => country._id);
+  }
+
+  // ITN-21: ids of the cities whose name contains the keyword (case-insensitive, literal).
+  async findCityIdsByName(keyword: string): Promise<string[]> {
+    const cities = await this.cityModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return cities.map((city) => city._id);
   }
 }

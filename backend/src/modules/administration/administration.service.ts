@@ -38,6 +38,15 @@ export interface AdminBookingListItem {
   amount: { totalMinor: number; currency: string };
   status: BookingStatus;
   bookedAt: Date;
+  // GEN-06, flight bookings only: travelStart in the first origin airport's local time and
+  // travelEnd in the last destination airport's local time (YYYY-MM-DDTHH:mm, IANA zone,
+  // ±HH:mm offset). Hotel dates are already local to the hotel.
+  travelStartLocal?: string;
+  travelStartTimeZone?: string;
+  travelStartUtcOffset?: string;
+  travelEndLocal?: string;
+  travelEndTimeZone?: string;
+  travelEndUtcOffset?: string;
 }
 
 type MergedRow =
@@ -138,6 +147,12 @@ export class AdministrationService {
               providers: merged.row.airlines,
               travelStart: merged.row.travelStart.toISOString(),
               travelEnd: merged.row.travelEnd.toISOString(),
+              travelStartLocal: merged.row.travelStartLocal.local,
+              travelStartTimeZone: merged.row.travelStartLocal.timeZone,
+              travelStartUtcOffset: merged.row.travelStartLocal.utcOffset,
+              travelEndLocal: merged.row.travelEndLocal.local,
+              travelEndTimeZone: merged.row.travelEndLocal.timeZone,
+              travelEndUtcOffset: merged.row.travelEndLocal.utcOffset,
             }
           : {
               ...common,

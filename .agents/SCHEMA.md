@@ -95,6 +95,8 @@ Refund rule:
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `STATUS_HISTORY_MAX` | 20 | |
+| `EMAIL_VERIFICATION_TTL_HOURS` | 24 | ACC-02 [VERIFY-24] |
+| `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` | 60 | ACC-02 [VERIFY-24] |
 
 ---
 
@@ -135,6 +137,8 @@ Only the owning module's service writes to a collection. Other modules call that
 | `profile` | `{ phone?: string, country?: ObjectId(Country), bio?: string }` | | `{}` | **[VERIFY-12]** align with ACC-09 |
 | `preferences` | `{ displayCurrency?: string }` | | `{}` | ISO 4217 |
 | `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
+| `emailVerifiedAt` | Date | null | | null | ACC-02; set when the emailed link is used. Booking requires it. Missing (accounts created before ACC-02) counts as unverified |
+| `emailVerification` | `{ tokenHash, expiresAt, sentAt }` | null | | null | ACC-02; the pending link. Only the SHA-256 hash of the token is stored; `select: false` |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
 | `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), suspension; **not** on logout (per-device sessions) |
@@ -175,9 +179,19 @@ Only the owning module's service writes to a collection. Other modules call that
 - Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
 
+**Email verification (ACC-02)**
+- Registration stores the first link with the new account and emails `<APP_URL>/verify-email?token=<token>`: 32 random bytes, base64url, valid `EMAIL_VERIFICATION_TTL_HOURS`. A mail failure is logged and does not undo the registration; the user can resend.
+- Mail goes through `MailService` (`common/mail`, nodemailer over SMTP: env `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`; `SMTP_HOST` is required in production). Without `SMTP_HOST`: in development the mail goes to an Ethereal test inbox created on the first send, and each mail's preview link is written to the server log (GEN-01-b); if Ethereal cannot be reached, and always in tests, the mail is only written to the server log. E2E tests never send mail.
+- **`POST /api/auth/verify-email { token }`**, public, 204. The frontend page posts the token from the link; the API never verifies on a GET, so mail scanners cannot use the link up. One conditional update on `{ emailVerification.tokenHash, emailVerification.expiresAt > now, emailVerifiedAt: null, status: ACTIVE }` sets `emailVerifiedAt` and clears `emailVerification`, so each link works once. Unknown, expired, replaced or used → 400 `INVALID_VERIFICATION_TOKEN`; malformed → 400 `VALIDATION_FAILED` on `details.token`.
+- **`POST /api/auth/verify-email/resend`**, any logged-in user, 204. Issues a new link, which makes the previous one invalid. Already verified → 409 `EMAIL_ALREADY_VERIFIED`. Within `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` of the last link → 429 `VERIFICATION_RECENTLY_SENT` with `details.retryAfterSeconds`. The cooldown is part of the conditional update, so parallel requests send at most one mail.
+- `GET /api/auth/me`, login, reset-password and register responses include `emailVerified: boolean`. `JwtAuthGuard` loads it on every request, so a verification takes effect without a new login.
+- **Booking is blocked until verified:** every endpoint that creates a flight hold, a flight booking, a hotel reservation or a payment uses `@UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)` → 403 `EMAIL_NOT_VERIFIED`.
+- Seeded accounts (admin, demo traveler, moderators) are created verified, and re-seeding marks them verified if they were seeded before ACC-02.
+
 **Indexes**
 - `{ email: 1 }` unique
 - `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
+- `{ 'emailVerification.tokenHash': 1 }` partial (string) — verification link lookup (ACC-02)
 - `{ 'moderatorAssignment.providerId': 1 }`
 
 ### 2.1a `auth_sessions` — model `AuthSession` (owned by `auth`)
@@ -212,12 +226,12 @@ Every check-and-extend (guard `touch` by session id, silent refresh by token has
 | `reviewedBy` | ObjectId(User) \| null | | null | |
 | `reviewedAt` | Date \| null | | null | |
 
-Rules: users cannot report their own content. Resolving a report writes an AuditLog entry. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action.
+Rules: users cannot report their own content, and report an item at most once (GEN-09), also after that report was resolved (409 `ALREADY_REPORTED`). Resolving a report writes an AuditLog entry (`REPORT_RESOLVED`), one per report resolved. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action. Content deleted by its author (a post, a comment, an itinerary), or along with a deleted post (its comments), resolves its `OPEN` reports as `DELETED` in the same transaction, audited with actor role `SYSTEM`.
 
 **Indexes**
 - `{ status: 1, createdAt: -1 }`
 - `{ targetType: 1, targetId: 1 }`
-- `{ reporterUserId: 1, targetType: 1, targetId: 1 }` unique, `partialFilterExpression: { status: 'OPEN' }`
+- `{ reporterUserId: 1, targetType: 1, targetId: 1 }` unique (name `one_report_per_user_and_item`; any status)
 
 ### 2.3 `audit_logs` — model `AuditLog` (append-only; no updates, no deletes)
 | Field | Type | Req | Notes |
@@ -248,6 +262,8 @@ Rules: users cannot report their own content. Resolving a report writes an Audit
 `NotificationType`: `BOOKING_CONFIRMED, BOOKING_CANCELLED, BOOKING_EXPIRED, PAYMENT_FAILED, REFUND_ISSUED, FLIGHT_SCHEDULE_CHANGED, FLIGHT_CANCELLED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PASSWORD_RESET_BY_ADMIN, CONTENT_MODERATED, REVIEW_ELIGIBLE`. **[VERIFY-16]**
 
 Endpoints to add (PDF §8.10 allows extra endpoints): `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`.
+
+**Email (GEN-01-b).** The GEN-01 notifications are also emailed to the recipient's account email, through `MailService`, once the in-app notification is stored: `BOOKING_CONFIRMED`, `BOOKING_CANCELLED`, `FLIGHT_CANCELLED`, `REFUND_ISSUED`, `FLIGHT_SCHEDULE_CHANGED`, `ACCOUNT_SUSPENDED`, `PROVIDER_DEACTIVATED` (`EMAILED_NOTIFICATION_TYPES`). The other types stay in-app only. Subject = `title`; the body holds `message` and a link to `<APP_URL>/notifications`. Sending is best effort: a mail that cannot be sent is logged and never fails or undoes the notification. Moderator invitations (GEN-01-b) are sent by the ACC-13 moderator creation, as a login link without the temporary password.
 
 **Indexes:** `{ userId: 1, readAt: 1, createdAt: -1 }`
 
@@ -364,9 +380,12 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 | `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
 | `originAirportId` | string (IATA code, ref Airport) | ✓ | | must be in the airport list (FLT-02) |
 | `destinationAirportId` | string (IATA code, ref Airport) | ✓ | | ≠ origin; must be in the airport list (FLT-02) |
-| `departureUtc` | Date | ✓ | | |
-| `arrivalUtc` | Date | ✓ | | > `departureUtc` |
-| `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
+| `departureLocal` | string `YYYY-MM-DDTHH:mm` | ✓ | | as entered, in the origin airport's local time (FLT-03) |
+| `arrivalLocal` | string `YYYY-MM-DDTHH:mm` | ✓ | | as entered, in the destination airport's local time (FLT-03) |
+| `departureLocalDate` | string `YYYY-MM-DD` | ✓ | | date part of `departureLocal`; the flight-number uniqueness key |
+| `departureUtc` | Date | ✓ | | `departureLocal` in the origin airport's zone |
+| `arrivalUtc` | Date | ✓ | | `arrivalLocal` in the destination airport's zone; > `departureUtc` |
+| `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| CANCELLED \| DEPARTED` (FLT-30) |
 | `cabins` | `CabinInventory[]` | ✓ | `[]` | at most one entry per `cabinClass` (validated in a pre-validate hook) |
 | `cancelledAt` | Date \| null | | null | |
 | `cancellationReason` | string \| null | | null | |
@@ -377,23 +396,37 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 |---|---|---|---|
 | `_id` | ObjectId | ✓ | |
 | `cabinClass` | enum `ECONOMY \| PREMIUM_ECONOMY \| BUSINESS \| FIRST` | ✓ | |
-| `capacity` | int | ✓ | ≥ 0 |
+| `capacity` | int | ✓ | seat count, 1 to `MAX_CABIN_SEATS` (1000) |
 | `seatsAvailable` | int | ✓ | starts equal to `capacity` |
 | `heldCount` | int | ✓ | starts at 0 |
 | `confirmedCount` | int | ✓ | starts at 0 |
-| `fares` | `{ adultMinor: int, childMinor: int, infantMinor: int }` | ✓ | per-passenger price; child/infant default to adult if not provided **[VERIFY-18]** |
+| `priceMinor` | int | ✓ | the cabin price (> 0, ≤ `MAX_AMOUNT_MINOR`) set by the moderator (FLT-04/05) |
+| `fares` | `{ adultMinor: int, childMinor: int, infantMinor: int }` | ✓ | per-passenger price derived from `priceMinor`: adult = child = price, infant = ⌊10% of price⌋ **[VERIFY-18]** |
 | `currency` | string | ✓ | must equal `BOOKING_CURRENCY` |
+| `freeBagCount` | int | ✓ | free baggage allowance: bags per passenger, 0 to 10 (FLT-04) |
+| `maxWeightKgPerBag` | number | ✓ | maximum kg per bag, > 0 and ≤ 100 (FLT-04) |
 
 **Invariant (must hold after every write):** `capacity === seatsAvailable + heldCount + confirmedCount`, and every counter is ≥ 0.
 
 **Inventory operations.** All of them are single conditional updates on one flight document:
 - **Reserve n:**
-  `updateOne({ _id, status: { $in: ['SCHEDULED','DELAYED'] }, departureUtc: { $gt: now }, cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: n } } } }, { $inc: { 'cabins.$.seatsAvailable': -n, 'cabins.$.heldCount': n } })`
+  `updateOne({ _id, status: 'SCHEDULED', departureUtc: { $gt: now }, cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: n } } } }, { $inc: { 'cabins.$.seatsAvailable': -n, 'cabins.$.heldCount': n } })`
   If `modifiedCount === 0`, return 409 `INSUFFICIENT_INVENTORY`.
 - **Release hold n:** `heldCount -= n`, `seatsAvailable += n`.
 - **Confirm n:** `heldCount -= n`, `confirmedCount += n`.
 - **Cancel confirmed n:** `confirmedCount -= n`. Then `seatsAvailable += n` only if the flight is not `CANCELLED` and has not departed.
 - **Moderator capacity change (FLT-05):** conditional on `newCapacity >= heldCount + confirmedCount`. Set `capacity = new` and `seatsAvailable = new - held - confirmed`.
+
+**API (FLT-03, FLT-04, FLT-05, FLT-30)**
+- Only the airline moderator assigned to the flight's airline creates and edits it; anyone else (admins included) → 403. A moderator with no airline → 403.
+- `POST /api/flights`: `{ flightNumber, originAirportId, destinationAirportId, departureLocal, arrivalLocal }`; the airline is the moderator's own (an `airlineId` in the body → 400). Rejected with 400 on the named field: an airport not in the list, identical airports (`destinationAirportId`), a local time that does not exist (a calendar date that does not exist, or a time the clocks skip on a DST change), a departure in the past (`departureLocal`), an arrival not after the departure in UTC (`arrivalLocal`). A local time that occurs twice (DST overlap) is the earlier instant. A flight number the airline already uses on the same local departure date → 409 `FLIGHT_NUMBER_TAKEN` (also when two requests race).
+- `GET /api/flights/:id` (public): a Scheduled flight past its departure time is recorded and returned as `DEPARTED`.
+- `POST /api/flights/:id/cabins` (FLT-04): `{ cabinClass, capacity, priceMinor, freeBagCount, maxWeightKgPerBag }`, all required. A class the flight already has → 409 `CABIN_CLASS_TAKEN`; the push is conditional on the class being absent, so parallel requests add it once.
+- `PATCH /api/flights/:id` (FLT-05): any of `departureLocal`, `arrivalLocal`, `originAirportId`, `destinationAirportId`, `cabins: [{ cabinId, capacity?, priceMinor? }]`; anything else (flight number, baggage, cabin class) → 400; nothing to change → 400. The merged schedule is validated as on creation. Changing an airport while any cabin has a held or confirmed seat → 409 `FLIGHT_HAS_BOOKINGS`. A seat count below the cabin's held + confirmed seats → 409 `INSUFFICIENT_INVENTORY` on `capacity`. A price change updates `priceMinor` and `fares` only; bookings keep their own snapshot. A time change sets `lastScheduleChangeAt` and, after it is saved, calls the `FLIGHT_BOOKING_NOTIFIER` hook (the in-app notification to Confirmed bookings is wired by FLT-22/23).
+- `PATCH /api/flights/:id/cabins/:cabinId`: `{ capacity?, priceMinor? }`, the same as one `cabins` entry.
+- Every edit is one conditional update (Scheduled, departure in the future, seat-count and no-booking guards evaluated at write time), so it cannot overwrite a parallel hold. A flight that is not Scheduled, or is past its departure time → 409 `INVALID_STATE_TRANSITION`.
+- Response: `{ id, airlineId, flightNumber, originAirportId, destinationAirportId, departureLocal, arrivalLocal, originTimeZone, destinationTimeZone, departureUtcOffset, arrivalUtcOffset, departureLocalDate, departureUtc, arrivalUtc, status, cabins: [{ id, cabinClass, capacity, seatsAvailable, priceMinor, fares, currency, freeBagCount, maxWeightKgPerBag }], lastScheduleChangeAt, createdAt, updatedAt }` (no held/confirmed counters).
+- **GEN-06 (times in each airport's local time zone):** `departureLocal` is in `originTimeZone`, `arrivalLocal` in `destinationTimeZone` (IANA zones from the airport list, FLT-02, looked up at response time with `ReferenceDataService.findAirportTimeZones`; not stored on the flight). `departureUtcOffset` / `arrivalUtcOffset` are the zone's offset at that instant (`±HH:mm`), so `local + offset = UTC` and a local time the clocks repeat is unambiguous. An airport missing from the list → 500 `INTERNAL_ERROR` (never guessed). The `FLIGHT_BOOKING_NOTIFIER` payload carries `previous/newDepartureLocal`, `previous/newArrivalLocal`, `originTimeZone` and `destinationTimeZone` next to the UTC instants. The admin booking list (ACC-17) adds, on flight items, `travelStartLocal/TimeZone/UtcOffset` (first departure, its origin's zone) and `travelEndLocal/TimeZone/UtcOffset` (last arrival, its destination's zone), from the segment snapshots.
 
 **Schedule change / cancellation (FLT-05, FLT-06)**
 1. Find the affected bookings via `flight_bookings` `{ 'segments.flightId': id, status: { $in: ['PENDING_PAYMENT','CONFIRMED'] } }`.
@@ -413,8 +446,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 **Indexes**
 - `{ originAirportId: 1, destinationAirportId: 1, status: 1, departureUtc: 1 }`
 - `{ airlineId: 1, departureUtc: -1 }`
-- `{ airlineId: 1, flightNumber: 1, departureUtc: 1 }` unique
-- `{ status: 1, departureUtc: 1 }` (completion job)
+- `{ airlineId: 1, flightNumber: 1, departureLocalDate: 1 }` unique (FLT-03)
+- `{ status: 1, departureUtc: 1 }` (marking Scheduled flights Departed, FLT-30)
 
 ---
 
@@ -427,6 +460,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`), so concurrent workers cannot apply the same transition twice.
 
 ### 5.2 `flight_holds` — `FlightHold` (one per checkout)
+Creating a hold requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 | Field             | Type                                                                                                                        | Req | Default  | Notes                                                    |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------- | --- | -------- | -------------------------------------------------------- |
 | `userId`          | ObjectId(User)                                                                                                              | ✓   |          |                                                          |
@@ -607,6 +642,8 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 ## 7. Hotel booking, reviews, payments
 
 ### 7.1 `hotel_bookings` — `HotelBooking`
+Creating a reservation requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → COMPLETED | CANCELLED`.
 
 | Field | Type | Req | Default | Notes |
@@ -668,6 +705,8 @@ Retry on `TransientTransactionError`. (Atlas runs a replica set, so transactions
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
 ### 7.3 `payments` — `Payment`
+Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+
 State machine: `PENDING → PROCESSING → SUCCEEDED | FAILED | CANCELED`; `PENDING → EXPIRED`.
 
 | Field | Type | Req | Default | Notes |
@@ -775,7 +814,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
 
-**`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
+**`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `dayId` (ObjectId of one of `days`; required by the ITN-16 routes, optional on older documents) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
 
 **Top-level subdocument routes** (`PATCH|DELETE /api/activities/:id`, `/api/budgets/:id`, `/api/transport-costs/:id`)
 - Locate the parent with `{ 'days.activities._id': id }` (and the equivalents).
@@ -881,7 +920,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
@@ -916,4 +955,5 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | 21  | Passenger document fields                                                        |
 | 22  | Hotel search filters and amenities list                                          |
 | 23  | Review submission window                                                         |
+| 24  | Email verification link lifetime (24 h) and resend cooldown (60 s) (ACC-02)     |
 

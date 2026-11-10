@@ -2,6 +2,10 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 
 import { Image, ImageSchema } from '../../../common/schemas/image.schema';
+import {
+  Moderation,
+  ModerationSchema,
+} from '../../../common/schemas/moderation.schema';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import {
   CURRENCY_REGEX,
@@ -131,6 +135,11 @@ export class TransportCost {
   @Prop({ type: String, ref: 'City', required: true })
   toCityId: string;
 
+  // The day the trip is taken on. Optional here for older documents; the service requires it.
+  // SERVICE-RULE: dayId must be the _id of one of the itinerary's days.
+  @Prop({ type: MongooseSchema.Types.ObjectId })
+  dayId?: Types.ObjectId;
+
   @Prop({ type: String, enum: Object.values(TransportMode) })
   mode?: TransportMode;
 
@@ -237,6 +246,11 @@ export class Itinerary {
 
   @Prop({ type: ClonedFromSchema, default: null })
   clonedFrom: ClonedFrom | null;
+
+  // GEN-10: a hidden itinerary is left out of the public search and page and cannot be cloned;
+  // its owner still sees it.
+  @Prop({ type: ModerationSchema, required: true, default: () => ({}) })
+  moderation: Moderation;
 }
 
 export type ItineraryDocument = HydratedDocument<Itinerary>;

@@ -33,6 +33,7 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
+import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
@@ -106,8 +107,13 @@ export class ItinerariesController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Edit the title, countries or start date (ITN-01)' })
-  @ApiOkResponse({ description: `Returns ${ITINERARY_SHAPE}. Only the fields sent change.` })
+  @ApiOperation({
+    summary:
+      'Edit the title, countries, start date or visibility (ITN-01, ITN-20)',
+  })
+  @ApiOkResponse({
+    description: `Returns ${ITINERARY_SHAPE}. Only the fields sent change. A PUBLIC itinerary appears in the public search; setting PRIVATE removes it immediately.`,
+  })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation.',
@@ -121,13 +127,18 @@ export class ItinerariesController {
     if (
       dto.title === undefined &&
       dto.countryIds === undefined &&
-      dto.startDate === undefined
+      dto.startDate === undefined &&
+      dto.visibility === undefined
     ) {
       throw new BadRequestException({
         statusCode: HttpStatus.BAD_REQUEST,
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
-        details: { body: ['Provide at least one of title, countryIds or startDate'] },
+        details: {
+          body: [
+            'Provide at least one of title, countryIds, startDate or visibility',
+          ],
+        },
       });
     }
     return this.itinerariesService.update(current.id, id, dto);
@@ -167,6 +178,23 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addDay(current.id, id, dto);
+  }
+
+  @Post(':id/transport-costs')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Add a transport cost to an itinerary (ITN-16)' })
+  @ApiCreatedResponse({ description: 'Returns the full itinerary, as GET /api/itineraries/:id does.' })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details names the invalid field: fromCityId/toCityId (unknown, not in the itinerary countries, not in days, or equal), dayId (not a day of this itinerary), mode, amountMinor (whole number, 0 or more) or currency (3 letters).',
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  addTransportCost(
+    @Param('id') id: string,
+    @Body() dto: CreateTransportCostDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addTransportCost(current.id, id, dto);
   }
 
   @Post(':id/days/:dayId/activities')

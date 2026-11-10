@@ -58,6 +58,89 @@ describe('UsersService', () => {
       email: input.email,
       passwordHash: input.passwordHash,
       termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+      emailVerification: null,
+    });
+  });
+
+  describe('email verification (ACC-02)', () => {
+    const id = new Types.ObjectId();
+    const record = {
+      tokenHash: 'h',
+      expiresAt: new Date('2030-01-02T00:00:00Z'),
+      sentAt: new Date('2030-01-01T00:00:00Z'),
+    };
+
+    it('stores the first link with the new account', async () => {
+      userModel.create.mockResolvedValue({ _id: 'x' });
+
+      await service.createTraveler({ ...input, emailVerification: record });
+
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerification: record }),
+      );
+    });
+
+    it('verifies only an active, unverified account with a live matching link', async () => {
+      const now = new Date('2030-01-01T12:00:00Z');
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.verifyEmail('h', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        {
+          'emailVerification.tokenHash': 'h',
+          'emailVerification.expiresAt': { $gt: now },
+          emailVerifiedAt: null,
+          status: AccountStatus.ACTIVE,
+        },
+        { $set: { emailVerifiedAt: now, emailVerification: null } },
+      );
+    });
+
+    it('reports a link that matched nothing', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+
+      await expect(service.verifyEmail('h', new Date())).resolves.toBe(false);
+    });
+
+    it('replaces the link only after the cooldown, on an active unverified account', async () => {
+      const resendAfter = new Date('2030-01-01T00:59:00Z');
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(
+        service.replaceEmailVerification(id, record, resendAfter),
+      ).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: id,
+          status: AccountStatus.ACTIVE,
+          emailVerifiedAt: null,
+          $or: [
+            { emailVerification: null },
+            { 'emailVerification.sentAt': { $lte: resendAfter } },
+          ],
+        },
+        { $set: { emailVerification: record } },
+      );
+    });
+
+    it('loads emailVerifiedAt for the auth guard', async () => {
+      const select = jest.fn();
+      const chain = query(null);
+      userModel.findById.mockReturnValue({
+        ...chain,
+        select: (...args: unknown[]) => {
+          select(...args);
+          return chain;
+        },
+      });
+
+      await service.findForAuth(id);
+
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerifiedAt: 1 }),
+      );
     });
   });
 

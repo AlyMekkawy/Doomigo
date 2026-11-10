@@ -6,7 +6,12 @@ import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module'
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { BlogModule } from '../blog/blog.module';
+import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { AdminAccountsController } from './admin-accounts.controller';
+import { AdminReportsController } from './admin-reports.controller';
+import { ContentReportsService } from './content-reports.service';
+import { ReportsController } from './reports.controller';
 import { AdminBookingsController } from './admin-bookings.controller';
 import { AdminProvidersController } from './admin-providers.controller';
 import { AdministrationController } from './administration.controller';
@@ -26,6 +31,9 @@ import {
     // ACC-13: a new moderator's airline or hotel must exist and be active.
     FlightsModule,
     HotelsModule,
+    // GEN-09 / GEN-10: reports reach posts, comments, reviews and itineraries through these.
+    BlogModule,
+    ItinerariesModule,
     // GEN-01: account suspension / reactivation notifications (ACC-16, ACC-15).
     NotificationsModule,
     MongooseModule.forFeature([
@@ -38,8 +46,10 @@ import {
     AdminAccountsController,
     AdminBookingsController,
     AdminProvidersController,
+    AdminReportsController,
+    ReportsController,
   ],
-  providers: [AdministrationService, AuditService],
+  providers: [AdministrationService, AuditService, ContentReportsService],
   exports: [AuditService],
 })
 export class AdministrationModule {}
