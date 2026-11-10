@@ -1285,10 +1285,59 @@ describe('BlogService', () => {
           lean: jest.fn().mockReturnThis(),
           ...execOf(deleted),
         });
+        commentModel.find.mockReturnValue({
+          lean: jest.fn().mockReturnThis(),
+          ...execOf(commentRows),
+        });
         commentModel.deleteMany.mockReturnValue(execOf({ deletedCount: 2 }));
         likeModel.deleteMany.mockReturnValue(execOf({ deletedCount: 3 }));
         storageService.delete.mockResolvedValue(undefined);
       };
+      const commentRows = [
+        { _id: new Types.ObjectId() },
+        { _id: new Types.ObjectId() },
+      ];
+
+      // GEN-10 / SCHEMA §9: the post's and its comments' reports are closed in the same
+      // transaction, through the handler the administration module registers.
+      it('hands the post and its comments to the report handler, inside the transaction', async () => {
+        arrangeExisting({});
+        arrangeCascade();
+        const handler = jest.fn().mockResolvedValue(undefined);
+        service.onContentRemoved(handler);
+
+        await service.remove(ownerId, postId.toHexString());
+
+        expect(commentModel.find).toHaveBeenCalledWith(
+          { postId },
+          { _id: 1 },
+          { session },
+        );
+        expect(handler).toHaveBeenCalledWith(
+          [
+            { type: 'BLOG_POST', ids: [postId] },
+            { type: 'COMMENT', ids: commentRows.map((row) => row._id) },
+          ],
+          session,
+        );
+        expect(handler.mock.invocationCallOrder[0]).toBeLessThan(
+          session.commitTransaction.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('rolls the delete back when closing the reports fails', async () => {
+        arrangeExisting({});
+        arrangeCascade();
+        service.onContentRemoved(
+          jest.fn().mockRejectedValue(new Error('reports down')),
+        );
+
+        await expect(
+          service.remove(ownerId, postId.toHexString()),
+        ).rejects.toThrow('reports down');
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+        expect(storageService.delete).not.toHaveBeenCalled();
+      });
 
       it('deletes the post, its comments, likes and image files', async () => {
         arrangeExisting({
@@ -1609,10 +1658,15 @@ describe('BlogService', () => {
 
     it.each([
       ['the post is no longer visible', { post: null }],
-      ['the post author is deactivated', { postAuthorStatus: AccountStatus.DEACTIVATED }],
+      [
+        'the post author is deactivated',
+        { postAuthorStatus: AccountStatus.DEACTIVATED },
+      ],
       [
         'the comment was hidden by a moderator',
-        { comment: { postId, authorUserId: me, moderation: { isHidden: true } } },
+        {
+          comment: { postId, authorUserId: me, moderation: { isHidden: true } },
+        },
       ],
     ])('lets the author delete their comment when %s', async (_name, state) => {
       arrangeManage(state as Parameters<typeof arrangeManage>[0]);
@@ -1622,6 +1676,45 @@ describe('BlogService', () => {
       expect(commentModel.deleteOne).toHaveBeenCalled();
       expect(model.findOne).not.toHaveBeenCalled();
       expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    // GEN-10: hiding already took the comment out of commentCount.
+    it('does not decrement commentCount again for a comment a moderator hid', async () => {
+      arrangeManage({
+        comment: { postId, authorUserId: me, moderation: { isHidden: true } },
+      });
+
+      await remove();
+
+      expect(model.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('hands the deleted comment to the report handler, inside the transaction', async () => {
+      arrangeManage();
+      const handler = jest.fn().mockResolvedValue(undefined);
+      service.onContentRemoved(handler);
+
+      await remove();
+
+      expect(handler).toHaveBeenCalledWith(
+        [{ type: 'COMMENT', ids: [commentId] }],
+        session,
+      );
+      expect(handler.mock.invocationCallOrder[0]).toBeLessThan(
+        session.commitTransaction.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not call the report handler when nothing was deleted', async () => {
+      arrangeManage();
+      commentModel.deleteOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
+      });
+      const handler = jest.fn();
+      service.onContentRemoved(handler);
+
+      await expect(remove()).rejects.toBeInstanceOf(NotFoundException);
+      expect(handler).not.toHaveBeenCalled();
     });
 
     it("refuses to edit the author's comment once a moderator hid it (403)", async () => {
@@ -1635,7 +1728,11 @@ describe('BlogService', () => {
 
     it("hides another user's hidden comment behind 404 for both edit and delete (GEN-10)", async () => {
       arrangeManage({
-        comment: { postId, authorUserId: other, moderation: { isHidden: true } },
+        comment: {
+          postId,
+          authorUserId: other,
+          moderation: { isHidden: true },
+        },
       });
 
       await expect(edit()).rejects.toBeInstanceOf(NotFoundException);

@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
+import { withTransaction } from '../../common/database/with-transaction';
 import type {
+  ContentRemovedHandler,
   ModerationDeleteResult,
   ModerationHideInput,
   ModerationTarget,
@@ -126,7 +128,10 @@ const unknownCountries = (codes: string[]) =>
   fieldError('countryIds', `Unknown country code(s): ${codes.join(', ')}`);
 
 const dayLimitReached = () =>
-  fieldError('days', `An itinerary can have at most ${MAX_ITINERARY_DAYS} days`);
+  fieldError(
+    'days',
+    `An itinerary can have at most ${MAX_ITINERARY_DAYS} days`,
+  );
 
 // What addDay/updateDay need to validate a change before writing it.
 interface StoredDayContext {
@@ -195,7 +200,9 @@ const imageNotFound = () =>
   });
 
 const storageKeysOf = (activities: StoredActivityImages[] = []): string[] =>
-  activities.flatMap((activity) => (activity.images ?? []).map((image) => image.storageKey));
+  activities.flatMap((activity) =>
+    (activity.images ?? []).map((image) => image.storageKey),
+  );
 
 const findActivity = (
   days: { activities?: StoredActivityImages[] }[],
@@ -348,7 +355,10 @@ const toActivityView = (activity: Activity): ActivityView => ({
   attractionId: activity.attractionId ?? null,
   startTime: activity.startTime ?? null,
   cost: activity.cost
-    ? { amountMinor: activity.cost.amountMinor, currency: activity.cost.currency }
+    ? {
+        amountMinor: activity.cost.amountMinor,
+        currency: activity.cost.currency,
+      }
     : null,
   images: (activity.images ?? []).map(toImageView),
 });
@@ -381,10 +391,15 @@ const sumByCurrency = (days: ItineraryDayView[]): CurrencyAmount[] => {
   const totals = new Map<string, number>();
   const amounts: CurrencyAmount[] = days.flatMap((day) => [
     ...day.budgetEntries,
-    ...day.activities.flatMap((activity) => (activity.cost ? [activity.cost] : [])),
+    ...day.activities.flatMap((activity) =>
+      activity.cost ? [activity.cost] : [],
+    ),
   ]);
   for (const amount of amounts) {
-    totals.set(amount.currency, (totals.get(amount.currency) ?? 0) + amount.amountMinor);
+    totals.set(
+      amount.currency,
+      (totals.get(amount.currency) ?? 0) + amount.amountMinor,
+    );
   }
   return [...totals.keys()]
     .sort()
@@ -445,7 +460,9 @@ export const toDetail = (itinerary: StoredDetail): ItineraryDetail => {
     days,
     cityGroups: toCityGroups(days),
     transportCosts: (itinerary.transportCosts ?? []).map(toTransportCostView),
-    clonedFrom: itinerary.clonedFrom ? toClonedFromView(itinerary.clonedFrom) : null,
+    clonedFrom: itinerary.clonedFrom
+      ? toClonedFromView(itinerary.clonedFrom)
+      : null,
     createdAt: itinerary.createdAt,
     updatedAt: itinerary.updatedAt,
   };
@@ -460,6 +477,14 @@ export class ItinerariesService {
     private readonly imageUploadService: ImageUploadService,
     private readonly storageService: StorageService,
   ) {}
+
+  // GEN-10 / SCHEMA §9: set by the administration module, which closes the OPEN reports on
+  // itineraries deleted by their owner. Unset (no administration module), nothing to close.
+  private contentRemoved: ContentRemovedHandler | null = null;
+
+  onContentRemoved(handler: ContentRemovedHandler): void {
+    this.contentRemoved = handler;
+  }
 
   // SCHEMA.md §10.2: removing an image subdocument also deletes its stored file. Best
   // effort, as in HotelsService: the database is the source of truth, so a file that
@@ -596,7 +621,12 @@ export class ItinerariesService {
     if (!isValidObjectId(id)) return null;
     const itinerary = await this.itineraryModel
       .findById(id)
-      .select({ ownerUserId: 1, title: 1, visibility: 1, 'moderation.isHidden': 1 })
+      .select({
+        ownerUserId: 1,
+        title: 1,
+        visibility: 1,
+        'moderation.isHidden': 1,
+      })
       .lean<{
         _id: Types.ObjectId;
         ownerUserId: Types.ObjectId;
@@ -686,13 +716,32 @@ export class ItinerariesService {
 
   // ITN-01: a hard delete (SCHEMA.md §10.2). Clones are separate documents with their
   // own clonedFrom snapshot and copied images, so they are left as they are.
+  // SCHEMA §9 / GEN-10: the itinerary's OPEN reports are resolved in the same transaction.
   async remove(ownerUserId: string, id: string): Promise<void> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
-    const deleted = await this.itineraryModel
-      .findOneAndDelete({ _id: id, ownerUserId })
-      .select({ 'days.activities.images.storageKey': 1 })
-      .lean<{ days?: { activities?: StoredActivityImages[] }[] }>()
-      .exec();
+    const deleteOwned = (session?: ClientSession) =>
+      this.itineraryModel
+        .findOneAndDelete(
+          { _id: id, ownerUserId },
+          ...(session ? [{ session }] : []),
+        )
+        .select({ 'days.activities.images.storageKey': 1 })
+        .lean<{
+          _id: Types.ObjectId;
+          days?: { activities?: StoredActivityImages[] }[];
+        }>()
+        .exec();
+
+    const handler = this.contentRemoved;
+    const deleted = handler
+      ? await withTransaction(this.itineraryModel.db, async (session) => {
+          const removed = await deleteOwned(session);
+          if (removed) {
+            await handler([{ type: 'ITINERARY', ids: [removed._id] }], session);
+          }
+          return removed;
+        })
+      : await deleteOwned();
     if (!deleted) throw itineraryNotFound();
     await this.deleteStoredFiles(
       (deleted.days ?? []).flatMap((day) => storageKeysOf(day.activities)),
@@ -764,7 +813,8 @@ export class ItinerariesService {
     const dayObjectId = new Types.ObjectId(dayId);
     const changes: Record<string, { $literal: string | null }> = {};
     if (dto.cityId !== undefined) changes.cityId = { $literal: dto.cityId };
-    if (dto.notes !== undefined) changes.notes = { $literal: dto.notes || null };
+    if (dto.notes !== undefined)
+      changes.notes = { $literal: dto.notes || null };
 
     // Pipeline updates skip schema validators: the city is checked above and the notes by
     // the DTO.
@@ -837,7 +887,9 @@ export class ItinerariesService {
       .lean<StoredRemovalContext>()
       .exec();
     if (!before) {
-      const owned = await this.itineraryModel.exists({ _id: id, ownerUserId }).exec();
+      const owned = await this.itineraryModel
+        .exists({ _id: id, ownerUserId })
+        .exec();
       throw owned ? dayNotFound() : itineraryNotFound();
     }
 
@@ -900,9 +952,14 @@ export class ItinerariesService {
       .exec();
     if (updated) return toDetail(updated);
 
-    const owned = await this.itineraryModel.exists({ _id: id, ownerUserId }).exec();
+    const owned = await this.itineraryModel
+      .exists({ _id: id, ownerUserId })
+      .exec();
     if (!owned) throw itineraryNotFound();
-    throw fieldError('dayIds', 'dayIds must list every day of the itinerary exactly once');
+    throw fieldError(
+      'dayIds',
+      'dayIds must list every day of the itinerary exactly once',
+    );
   }
 
   // ITN-10: appends an activity to a day. The filter only matches while the day has
@@ -940,7 +997,10 @@ export class ItinerariesService {
               attractionId: null,
               startTime: dto.startTime ?? null,
               cost: dto.cost
-                ? { amountMinor: dto.cost.amountMinor, currency: dto.cost.currency }
+                ? {
+                    amountMinor: dto.cost.amountMinor,
+                    currency: dto.cost.currency,
+                  }
                 : null,
               images: [],
             },
@@ -959,7 +1019,8 @@ export class ItinerariesService {
       .lean<{ days: { _id: Types.ObjectId }[] }>()
       .exec();
     if (!itinerary) throw itineraryNotFound();
-    if (!itinerary.days.some((day) => day._id.toString() === dayId)) throw dayNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId))
+      throw dayNotFound();
     throw fieldError(
       'activities',
       `A day can have at most ${MAX_ACTIVITIES_PER_DAY} activities`,
@@ -980,7 +1041,8 @@ export class ItinerariesService {
     const path = (field: string) => `days.$[d].activities.$[a].${field}`;
     const fields: Record<string, unknown> = {};
     if (dto.title !== undefined) fields[path('title')] = dto.title;
-    if (dto.description !== undefined) fields[path('description')] = dto.description || null;
+    if (dto.description !== undefined)
+      fields[path('description')] = dto.description || null;
     if (dto.startTime !== undefined) fields[path('startTime')] = dto.startTime;
     if (dto.cost !== undefined) {
       fields[path('cost')] = dto.cost
@@ -993,7 +1055,10 @@ export class ItinerariesService {
         { ownerUserId, 'days.activities._id': objectId },
         { $set: fields },
         {
-          arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+          arrayFilters: [
+            { 'd.activities._id': objectId },
+            { 'a._id': objectId },
+          ],
           returnDocument: 'after',
           runValidators: true,
         },
@@ -1007,7 +1072,10 @@ export class ItinerariesService {
   // ITN-10; ITN-12 also deletes the activity's image files. The pull returns the document
   // as it was just before, so the files deleted are exactly the images removed with the
   // activity, including one attached a moment earlier (SCHEMA.md §10.2).
-  async removeActivity(ownerUserId: string, activityId: string): Promise<ItineraryDetail> {
+  async removeActivity(
+    ownerUserId: string,
+    activityId: string,
+  ): Promise<ItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     const objectId = new Types.ObjectId(activityId);
 
@@ -1021,7 +1089,10 @@ export class ItinerariesService {
         'days.activities._id': 1,
         'days.activities.images.storageKey': 1,
       })
-      .lean<{ _id: Types.ObjectId; days: { activities?: StoredActivityImages[] }[] }>()
+      .lean<{
+        _id: Types.ObjectId;
+        days: { activities?: StoredActivityImages[] }[];
+      }>()
       .exec();
     if (!before) throw activityNotFound();
 
@@ -1043,7 +1114,10 @@ export class ItinerariesService {
     const objectId = new Types.ObjectId(activityId);
     const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
 
-    const saved = await this.imageUploadService.processUpload(file, owned.images?.length ?? 0);
+    const saved = await this.imageUploadService.processUpload(
+      file,
+      owned.images?.length ?? 0,
+    );
     const image = { _id: new Types.ObjectId(), ...saved };
 
     let updated: StoredDetail | null;
@@ -1061,7 +1135,10 @@ export class ItinerariesService {
           },
           { $push: { 'days.$[d].activities.$[a].images': image } },
           {
-            arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+            arrayFilters: [
+              { 'd.activities._id': objectId },
+              { 'a._id': objectId },
+            ],
             returnDocument: 'after',
             runValidators: true,
           },
@@ -1096,18 +1173,27 @@ export class ItinerariesService {
     const imageObjectId = new Types.ObjectId(imageId);
 
     const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
-    const image = (owned.images ?? []).find((stored) => stored._id?.toString() === imageId);
+    const image = (owned.images ?? []).find(
+      (stored) => stored._id?.toString() === imageId,
+    );
     if (!image) throw imageNotFound();
 
     const updated = await this.itineraryModel
       .findOneAndUpdate(
         {
           ownerUserId,
-          'days.activities': { $elemMatch: { _id: objectId, 'images._id': imageObjectId } },
+          'days.activities': {
+            $elemMatch: { _id: objectId, 'images._id': imageObjectId },
+          },
         },
-        { $pull: { 'days.$[d].activities.$[a].images': { _id: imageObjectId } } },
         {
-          arrayFilters: [{ 'd.activities._id': objectId }, { 'a._id': objectId }],
+          $pull: { 'days.$[d].activities.$[a].images': { _id: imageObjectId } },
+        },
+        {
+          arrayFilters: [
+            { 'd.activities._id': objectId },
+            { 'a._id': objectId },
+          ],
           returnDocument: 'after',
         },
       )
@@ -1133,7 +1219,8 @@ export class ItinerariesService {
       })
       .lean<{ days: { activities?: StoredActivityImages[] }[] }>()
       .exec();
-    const activity = itinerary && findActivity(itinerary.days, activityId.toString());
+    const activity =
+      itinerary && findActivity(itinerary.days, activityId.toString());
     if (!activity) throw activityNotFound();
     return activity;
   }
@@ -1329,7 +1416,10 @@ export class ItinerariesService {
   ): Promise<void> {
     if (!cost) return;
     if (!(await this.referenceDataService.isSupportedCurrency(cost.currency))) {
-      throw fieldError('cost.currency', `Unsupported currency: ${cost.currency}`);
+      throw fieldError(
+        'cost.currency',
+        `Unsupported currency: ${cost.currency}`,
+      );
     }
   }
 
@@ -1358,7 +1448,9 @@ export class ItinerariesService {
         : [];
     });
     if (outside.length > 0) {
-      const removed = [...new Set(outside.map((day) => day.country))].join(', ');
+      const removed = [...new Set(outside.map((day) => day.country))].join(
+        ', ',
+      );
       const days = outside.map((day) => day.dayNumber).join(', ');
       throw fieldError(
         'countryIds',
@@ -1384,7 +1476,10 @@ export class ItinerariesService {
     const city = await this.referenceDataService.findCityById(cityId);
     if (!city) throw fieldError(field, 'City does not exist');
     if (!countryIds.includes(city.countryCode)) {
-      throw fieldError(field, "The city is not in one of the itinerary's countries");
+      throw fieldError(
+        field,
+        "The city is not in one of the itinerary's countries",
+      );
     }
   }
 }

@@ -212,12 +212,12 @@ Every check-and-extend (guard `touch` by session id, silent refresh by token has
 | `reviewedBy` | ObjectId(User) \| null | | null | |
 | `reviewedAt` | Date \| null | | null | |
 
-Rules: users cannot report their own content. Resolving a report writes an AuditLog entry. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action.
+Rules: users cannot report their own content, and report an item at most once (GEN-09), also after that report was resolved (409 `ALREADY_REPORTED`). Resolving a report writes an AuditLog entry (`REPORT_RESOLVED`), one per report resolved. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action. Content deleted by its author (a post, a comment, an itinerary), or along with a deleted post (its comments), resolves its `OPEN` reports as `DELETED` in the same transaction, audited with actor role `SYSTEM`.
 
 **Indexes**
 - `{ status: 1, createdAt: -1 }`
 - `{ targetType: 1, targetId: 1 }`
-- `{ reporterUserId: 1, targetType: 1, targetId: 1 }` unique, `partialFilterExpression: { status: 'OPEN' }`
+- `{ reporterUserId: 1, targetType: 1, targetId: 1 }` unique (name `one_report_per_user_and_item`; any status)
 
 ### 2.3 `audit_logs` — model `AuditLog` (append-only; no updates, no deletes)
 | Field | Type | Req | Notes |

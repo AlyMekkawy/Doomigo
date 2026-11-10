@@ -7,7 +7,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Connection, Model, Types, isValidObjectId } from 'mongoose';
+import {
+  ClientSession,
+  Connection,
+  Model,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import { withTransaction } from '../../common/database/with-transaction';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
@@ -15,6 +21,7 @@ import type {
   ModerationAdapter,
   ModerationDeleteResult,
   ModerationTarget,
+  RemovedContent,
 } from '../../common/moderation/moderation-target';
 import { MAX_REPORT_EXCERPT_LENGTH } from '../../config/business.constants';
 import { BlogService } from '../blog/blog.service';
@@ -22,6 +29,8 @@ import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { ItinerariesService } from '../itineraries/itineraries.service';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
+import { AccountStatus } from '../users/users.enums';
+import { UsersService } from '../users/users.service';
 import {
   AuditAction,
   AuditActorRole,
@@ -120,10 +129,18 @@ export class ContentReportsService {
     private readonly auditService: AuditService,
     private readonly notificationsService: NotificationsService,
     @InjectConnection() private readonly connection: Connection,
+    private readonly usersService: UsersService,
     blogService: BlogService,
     hotelBookingsService: HotelBookingsService,
     itinerariesService: ItinerariesService,
   ) {
+    // SCHEMA §9: content deleted by its author (or along with a deleted post) resolves its
+    // OPEN reports, inside the deleting transaction.
+    const closeReports = (removed: RemovedContent[], session: ClientSession) =>
+      this.closeReportsOnRemovedContent(removed, session);
+    blogService.onContentRemoved(closeReports);
+    itinerariesService.onContentRemoved(closeReports);
+
     this.adapters = {
       [ReportTargetType.BLOG_POST]: {
         find: (id) => blogService.findPostForModeration(id),
@@ -155,12 +172,25 @@ export class ContentReportsService {
     };
   }
 
-  // GEN-09: a registered user reports an item they can see, other than their own.
-  // Unknown, hidden and not-public items are the same 404. One OPEN report per user and
-  // item (unique index); reporting again after it was resolved is allowed.
-  async createReport(userId: string, dto: CreateReportDto): Promise<ReportView> {
+  // GEN-09: a registered user reports an item they can see, other than their own, at most
+  // once per item: the unique index covers every report, open or resolved, so reporting the
+  // same item again (also after a dismissal) is 409. Unknown, hidden and not-public items are
+  // the same 404.
+  async createReport(
+    userId: string,
+    dto: CreateReportDto,
+  ): Promise<ReportView> {
     const target = await this.adapters[dto.targetType].find(dto.targetId);
     if (!target || !target.isReportable) throw notFound('Content not found');
+    // ACC-12: a deactivated user's posts and public itineraries are hidden from other users.
+    // (Their comments and reviews stay visible as "Deleted user", so those stay reportable.)
+    if (
+      (dto.targetType === ReportTargetType.BLOG_POST ||
+        dto.targetType === ReportTargetType.ITINERARY) &&
+      !(await this.isActiveUser(target.ownerId))
+    ) {
+      throw notFound('Content not found');
+    }
 
     if (target.ownerId.toString() === userId) {
       throw new ForbiddenException({
@@ -194,7 +224,9 @@ export class ContentReportsService {
   }
 
   // GEN-10: open reports by default, newest first.
-  async listReports(query: ListReportsQueryDto): Promise<Paginated<ReportView>> {
+  async listReports(
+    query: ListReportsQueryDto,
+  ): Promise<Paginated<ReportView>> {
     const filter: Record<string, unknown> = { status: query.status };
     if (query.targetType) filter.targetType = query.targetType;
 
@@ -230,7 +262,9 @@ export class ContentReportsService {
       this.connection,
       async (session) => {
         const report = await this.reportModel
-          .findOne({ _id: reportId, status: ReportStatus.OPEN }, null, { session })
+          .findOne({ _id: reportId, status: ReportStatus.OPEN }, null, {
+            session,
+          })
           .lean<StoredReport>()
           .exec();
         if (!report) {
@@ -267,11 +301,17 @@ export class ContentReportsService {
             admin,
             note,
             session,
+            undefined,
+            // Audited just below, with the admin's own resolution.
+            report._id,
           );
           effective = outcome.effective;
           afterCommit = outcome.afterCommit;
           if (outcome.applied) {
-            notifyOwner = { ownerId: report.targetOwnerId, action: effective as Removal };
+            notifyOwner = {
+              ownerId: report.targetOwnerId,
+              action: effective as Removal,
+            };
           }
         }
 
@@ -349,20 +389,108 @@ export class ContentReportsService {
     );
   }
 
-  private resolution(action: ResolutionAction, adminId: string, note?: string) {
+  // adminId null: resolved by the system (the content was deleted by its author).
+  private resolution(
+    action: ResolutionAction,
+    adminId: string | null,
+    note?: string,
+  ) {
     return {
       $set: {
         status: ReportStatus.RESOLVED,
         resolutionAction: action,
         resolutionNote: note ?? null,
-        reviewedBy: new Types.ObjectId(adminId),
+        reviewedBy: adminId ? new Types.ObjectId(adminId) : null,
         reviewedAt: new Date(),
       },
     };
   }
 
+  // ACC-12: a missing or deactivated account counts as inactive.
+  private async isActiveUser(userId: Types.ObjectId): Promise<boolean> {
+    const id = userId.toString();
+    const user = (await this.usersService.findPublicAuthorsByIds([id])).get(id);
+    return !!user && user.status !== AccountStatus.DEACTIVATED;
+  }
+
+  // Resolves the OPEN reports on one item and writes one REPORT_RESOLVED audit entry per
+  // report (SCHEMA §2.2: resolving a report writes an AuditLog entry), except `skip`, which
+  // the caller audits itself. Returns how many were resolved.
+  private async closeOpenReports(
+    type: ReportTargetType,
+    targetIds: Types.ObjectId[],
+    action: ResolutionAction,
+    actor: { admin: Actor | null; note?: string; cause?: string },
+    session: ClientSession,
+    skip?: Types.ObjectId,
+  ): Promise<number> {
+    if (targetIds.length === 0) return 0;
+    const open = await this.reportModel
+      .find(
+        {
+          targetType: type,
+          targetId: { $in: targetIds },
+          status: ReportStatus.OPEN,
+        },
+        { _id: 1, targetId: 1 },
+        { session },
+      )
+      .lean<{ _id: Types.ObjectId; targetId: Types.ObjectId }[]>()
+      .exec();
+    if (open.length === 0) return 0;
+
+    await this.reportModel
+      .updateMany(
+        { _id: { $in: open.map((r) => r._id) }, status: ReportStatus.OPEN },
+        this.resolution(action, actor.admin?.id ?? null, actor.note),
+        { session },
+      )
+      .exec();
+
+    for (const report of open) {
+      if (skip && report._id.equals(skip)) continue;
+      await this.auditService.record(
+        {
+          actorUserId: actor.admin?.id ?? null,
+          actorRole: actor.admin ? AuditActorRole.ADMIN : AuditActorRole.SYSTEM,
+          action: AuditAction.REPORT_RESOLVED,
+          targetType: 'CONTENT_REPORT',
+          targetId: report._id,
+          metadata: {
+            action,
+            contentType: type,
+            contentId: report.targetId.toString(),
+            ...(actor.note && { note: actor.note }),
+            ...(actor.cause && { cause: actor.cause }),
+          },
+          ip: actor.admin?.ip ?? null,
+        },
+        session,
+      );
+    }
+    return open.length;
+  }
+
+  // SCHEMA §9: content deleted by its author, or along with a deleted post, closes its OPEN
+  // reports as DELETED. Runs in the deleting transaction (registered on the owning services).
+  private async closeReportsOnRemovedContent(
+    removed: RemovedContent[],
+    session: ClientSession,
+  ): Promise<void> {
+    for (const { type, ids } of removed) {
+      await this.closeOpenReports(
+        type as ReportTargetType,
+        ids,
+        ResolutionAction.DELETED,
+        { admin: null, cause: 'CONTENT_DELETED' },
+        session,
+      );
+    }
+  }
+
   // Hides or deletes the item and resolves every OPEN report on it. A deleted item (or one
-  // that is already gone) closes its reports as DELETED. Writes CONTENT_HIDDEN / CONTENT_DELETED.
+  // that is already gone) closes its reports as DELETED. Writes CONTENT_HIDDEN / CONTENT_DELETED,
+  // and REPORT_RESOLVED for every report it closes other than `auditedReportId`.
   private async removeContent(
     type: ReportTargetType,
     id: string,
@@ -371,6 +499,7 @@ export class ContentReportsService {
     note: string | undefined,
     session: ClientSession,
     known?: ModerationTarget,
+    auditedReportId?: Types.ObjectId,
   ): Promise<{
     applied: boolean;
     effective: Removal;
@@ -386,7 +515,11 @@ export class ContentReportsService {
     if (!target) {
       effective = ResolutionAction.DELETED;
     } else if (action === ResolutionAction.HIDDEN) {
-      applied = await adapter.hide(id, { adminId: admin.id, reason: note }, session);
+      applied = await adapter.hide(
+        id,
+        { adminId: admin.id, reason: note },
+        session,
+      );
     } else {
       const removed = await adapter.remove(id, session);
       applied = removed !== null;
@@ -394,17 +527,14 @@ export class ContentReportsService {
       if (!removed) effective = ResolutionAction.DELETED;
     }
 
-    await this.reportModel
-      .updateMany(
-        {
-          targetType: type,
-          targetId: new Types.ObjectId(id),
-          status: ReportStatus.OPEN,
-        },
-        this.resolution(effective, admin.id, note),
-        { session },
-      )
-      .exec();
+    await this.closeOpenReports(
+      type,
+      [new Types.ObjectId(id)],
+      effective,
+      { admin, note },
+      session,
+      auditedReportId,
+    );
 
     if (applied && target) {
       await this.auditService.record(
@@ -455,7 +585,7 @@ export class ContentReportsService {
         type: NotificationType.CONTENT_MODERATED,
         title: hidden ? 'Content hidden' : 'Content removed',
         message: hidden
-          ? `Your ${label} was hidden by a moderator. Only you can still see it.`
+          ? `Your ${label} was hidden by a moderator. Other users can no longer see it.`
           : `Your ${label} was removed by a moderator.`,
       });
     } catch (error) {

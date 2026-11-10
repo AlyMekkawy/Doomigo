@@ -24,6 +24,25 @@ export interface ModerationHideInput {
   reason?: string | null;
 }
 
+// GEN-10 / SCHEMA §9: items deleted outside an admin action (by their own author, or along
+// with a deleted parent, e.g. a post's comments). Values match ReportTargetType.
+export type RemovedContentType =
+  'BLOG_POST' | 'COMMENT' | 'REVIEW' | 'ITINERARY';
+
+export interface RemovedContent {
+  type: RemovedContentType;
+  ids: Types.ObjectId[];
+}
+
+// Registered by the administration module (ContentReportsService) on the owning services, so
+// they can close the OPEN reports on what they delete without importing that module (which
+// imports them). Runs inside the deleting transaction, so the delete and the report updates
+// commit together (SCHEMA §10.1).
+export type ContentRemovedHandler = (
+  removed: RemovedContent[],
+  session: ClientSession,
+) => Promise<void>;
+
 // Implemented by the owning services; see ContentModerationService for the lookup by type.
 export interface ModerationAdapter {
   // The item as an admin sees it (hidden included); null if it does not exist.

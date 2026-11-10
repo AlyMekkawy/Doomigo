@@ -16,7 +16,12 @@ jest.setTimeout(120_000);
 
 const PASSWORD = 'secret123';
 const at = new Date(Date.UTC(2026, 9, 1));
-const visible = { isHidden: false, hiddenAt: null, hiddenBy: null, reason: null };
+const visible = {
+  isHidden: false,
+  hiddenAt: null,
+  hiddenBy: null,
+  reason: null,
+};
 
 describe('Content reports and moderation (e2e)', () => {
   let testApp: TestApp;
@@ -62,7 +67,11 @@ describe('Content reports and moderation (e2e)', () => {
       .patch(`/api/admin/content/${type}/${id.toString()}/hide`)
       .set('Cookie', cookie)
       .send({ reason: 'rule 3' });
-  const del = (type: string, id: Types.ObjectId | string, cookie = adminCookie) =>
+  const del = (
+    type: string,
+    id: Types.ObjectId | string,
+    cookie = adminCookie,
+  ) =>
     http()
       .delete(`/api/admin/content/${type}/${id.toString()}`)
       .set('Cookie', cookie);
@@ -110,14 +119,13 @@ describe('Content reports and moderation (e2e)', () => {
       password: PASSWORD,
       name: 'Other',
     });
-    [adminCookie, authorCookie, reporterCookie, otherCookie] = await Promise.all(
-      [
+    [adminCookie, authorCookie, reporterCookie, otherCookie] =
+      await Promise.all([
         login('admin@example.com'),
         login('author@example.com'),
         login('reporter@example.com'),
         login('other@example.com'),
-      ],
-    );
+      ]);
 
     postId = new Types.ObjectId();
     await col('blog_posts').insertOne({
@@ -230,7 +238,9 @@ describe('Content reports and moderation (e2e)', () => {
     });
 
     it('rejects a second open report by the same user, but not by another', async () => {
-      expect((await report(reporterCookie, 'BLOG_POST', postId)).status).toBe(201);
+      expect((await report(reporterCookie, 'BLOG_POST', postId)).status).toBe(
+        201,
+      );
 
       const again = await report(reporterCookie, 'BLOG_POST', postId, 'HATE');
       expect(again.status).toBe(409);
@@ -276,9 +286,9 @@ describe('Content reports and moderation (e2e)', () => {
 
   describe('GET /api/admin/reports', () => {
     it('is admin only', async () => {
-      expect((await adminGet('/api/admin/reports', reporterCookie)).status).toBe(
-        403,
-      );
+      expect(
+        (await adminGet('/api/admin/reports', reporterCookie)).status,
+      ).toBe(403);
       expect((await http().get('/api/admin/reports')).status).toBe(401);
     });
 
@@ -289,10 +299,9 @@ describe('Content reports and moderation (e2e)', () => {
       const all = await adminGet('/api/admin/reports');
       expect(all.status).toBe(200);
       expect(all.body).toMatchObject({ page: 1, total: 2 });
-      expect(all.body.items.map((r: { targetType: string }) => r.targetType)).toEqual([
-        'COMMENT',
-        'BLOG_POST',
-      ]);
+      expect(
+        all.body.items.map((r: { targetType: string }) => r.targetType),
+      ).toEqual(['COMMENT', 'BLOG_POST']);
 
       const posts = await adminGet('/api/admin/reports?targetType=BLOG_POST');
       expect(posts.body.total).toBe(1);
@@ -320,7 +329,9 @@ describe('Content reports and moderation (e2e)', () => {
       expect(
         await col('audit_logs').countDocuments({ action: 'REPORT_RESOLVED' }),
       ).toBe(1);
-      expect(await col('notifications').countDocuments({ userId: author })).toBe(0);
+      expect(
+        await col('notifications').countDocuments({ userId: author }),
+      ).toBe(0);
     });
 
     it('hides the content, resolves the other open reports on it and notifies the owner', async () => {
@@ -339,15 +350,32 @@ describe('Content reports and moderation (e2e)', () => {
       expect(open.body.total).toBe(0);
       const resolved = await adminGet('/api/admin/reports?status=RESOLVED');
       expect(
-        resolved.body.items.map((r: { resolutionAction: string }) => r.resolutionAction),
+        resolved.body.items.map(
+          (r: { resolutionAction: string }) => r.resolutionAction,
+        ),
       ).toEqual(['HIDDEN', 'HIDDEN']);
-      expect(await col('audit_logs').countDocuments({ action: 'CONTENT_HIDDEN' })).toBe(1);
-      const notes = await col('notifications').find({ userId: author }).toArray();
+      expect(
+        await col('audit_logs').countDocuments({ action: 'CONTENT_HIDDEN' }),
+      ).toBe(1);
+      // SCHEMA §2.2: one REPORT_RESOLVED entry per resolved report, not only the one acted on.
+      const resolvedAudits = await col('audit_logs')
+        .find({ action: 'REPORT_RESOLVED' })
+        .toArray();
+      expect(resolvedAudits).toHaveLength(2);
+      expect(new Set(resolvedAudits.map((a) => a.targetId.toString()))).toEqual(
+        new Set(resolved.body.items.map((r: { id: string }) => r.id)),
+      );
+      const notes = await col('notifications')
+        .find({ userId: author })
+        .toArray();
       expect(notes).toHaveLength(1);
       expect(notes[0].type).toBe('CONTENT_MODERATED');
+      expect(notes[0].message).toContain('Other users can no longer see it');
 
       // Hidden: gone from the public list and page, still open for the author.
-      expect((await http().get(`/api/posts/${postId.toString()}`)).status).toBe(404);
+      expect((await http().get(`/api/posts/${postId.toString()}`)).status).toBe(
+        404,
+      );
       const mine = await http()
         .get(`/api/posts/mine/${postId.toString()}`)
         .set('Cookie', authorCookie);
@@ -363,7 +391,9 @@ describe('Content reports and moderation (e2e)', () => {
       expect(res.status).toBe(200);
       expect(await col('blog_posts').countDocuments({ _id: postId })).toBe(0);
       expect(await col('comments').countDocuments({ postId })).toBe(0);
-      expect(await col('audit_logs').countDocuments({ action: 'CONTENT_DELETED' })).toBe(1);
+      expect(
+        await col('audit_logs').countDocuments({ action: 'CONTENT_DELETED' }),
+      ).toBe(1);
     });
 
     it('deletes a comment and lowers the post comment count', async () => {
@@ -372,7 +402,9 @@ describe('Content reports and moderation (e2e)', () => {
       expect((await resolve(body.id, { action: 'DELETED' })).status).toBe(200);
 
       expect(await col('comments').countDocuments({ _id: commentId })).toBe(0);
-      expect((await col('blog_posts').findOne({ _id: postId }))?.commentCount).toBe(0);
+      expect(
+        (await col('blog_posts').findOne({ _id: postId }))?.commentCount,
+      ).toBe(0);
     });
 
     it('hiding a review takes it out of the hotel rating', async () => {
@@ -388,7 +420,8 @@ describe('Content reports and moderation (e2e)', () => {
       const a = await report(reporterCookie, 'ITINERARY', itineraryId);
       expect((await resolve(a.body.id, { action: 'HIDDEN' })).status).toBe(200);
       expect(
-        (await http().get(`/api/itineraries/public/${itineraryId.toString()}`)).status,
+        (await http().get(`/api/itineraries/public/${itineraryId.toString()}`))
+          .status,
       ).toBe(404);
       const search = await http().get('/api/itineraries/public/search');
       expect(search.body.total).toBe(0);
@@ -410,23 +443,30 @@ describe('Content reports and moderation (e2e)', () => {
       expect(again.body.code).toBe('INVALID_STATE_TRANSITION');
 
       expect(
-        (await resolve(new Types.ObjectId().toString(), { action: 'HIDDEN' })).status,
+        (await resolve(new Types.ObjectId().toString(), { action: 'HIDDEN' }))
+          .status,
       ).toBe(404);
       expect((await resolve('nope', { action: 'HIDDEN' })).status).toBe(404);
     });
 
     it('is admin only and validates the action', async () => {
       const { body } = await report(reporterCookie, 'BLOG_POST', postId);
-      expect((await resolve(body.id, { action: 'HIDDEN' }, reporterCookie)).status).toBe(
-        403,
-      );
+      expect(
+        (await resolve(body.id, { action: 'HIDDEN' }, reporterCookie)).status,
+      ).toBe(403);
       expect((await resolve(body.id, { action: 'BAN' })).status).toBe(400);
     });
 
-    it('allows a new report after the earlier one was resolved', async () => {
+    it('does not allow a second report after the earlier one was resolved (GEN-09: at most once)', async () => {
       const { body } = await report(reporterCookie, 'BLOG_POST', postId);
       await resolve(body.id, { action: 'DISMISSED' });
-      expect((await report(reporterCookie, 'BLOG_POST', postId)).status).toBe(201);
+
+      const again = await report(reporterCookie, 'BLOG_POST', postId);
+      expect(again.status).toBe(409);
+      expect(again.body.code).toBe('ALREADY_REPORTED');
+      expect(
+        await col('content_reports').countDocuments({ targetId: postId }),
+      ).toBe(1);
     });
   });
 
@@ -463,6 +503,184 @@ describe('Content reports and moderation (e2e)', () => {
       expect((await del('USER', postId)).status).toBe(400);
       expect((await del('BLOG_POST', new Types.ObjectId())).status).toBe(404);
       expect(await col('blog_posts').countDocuments({ _id: postId })).toBe(1);
+    });
+
+    it('writes REPORT_RESOLVED for every report a direct hide closes', async () => {
+      await report(reporterCookie, 'COMMENT', commentId);
+      await report(otherCookie, 'COMMENT', commentId);
+
+      expect((await hide('COMMENT', commentId)).status).toBe(204);
+
+      expect(
+        await col('content_reports').countDocuments({ status: 'OPEN' }),
+      ).toBe(0);
+      const audits = await col('audit_logs')
+        .find({ action: 'REPORT_RESOLVED' })
+        .toArray();
+      expect(audits).toHaveLength(2);
+      expect(audits.every((a) => a.actorRole === 'ADMIN')).toBe(true);
+    });
+
+    it("closes the reports on a deleted post's comments too", async () => {
+      await report(reporterCookie, 'COMMENT', commentId);
+
+      expect((await del('BLOG_POST', postId)).status).toBe(204);
+
+      expect(
+        await col('content_reports').findOne({ targetId: commentId }),
+      ).toMatchObject({ status: 'RESOLVED', resolutionAction: 'DELETED' });
+    });
+  });
+
+  // SCHEMA §9: "Deleting a post (by the author or an admin) … resolves its open reports."
+  describe('content deleted by its author', () => {
+    const closedAsDeleted = async (targetId: Types.ObjectId) => {
+      const stored = await col('content_reports').findOne({ targetId });
+      expect(stored).toMatchObject({
+        status: 'RESOLVED',
+        resolutionAction: 'DELETED',
+        reviewedBy: null,
+      });
+      const audit = await col('audit_logs').findOne({
+        action: 'REPORT_RESOLVED',
+        targetId: stored?._id,
+      });
+      expect(audit).toMatchObject({ actorRole: 'SYSTEM', actorUserId: null });
+    };
+
+    it("resolves the post's reports and its comments' reports when the author deletes the post", async () => {
+      await report(reporterCookie, 'BLOG_POST', postId);
+      await report(reporterCookie, 'COMMENT', commentId);
+
+      const res = await http()
+        .delete(`/api/posts/${postId.toString()}`)
+        .set('Cookie', authorCookie);
+
+      expect(res.status).toBe(204);
+      expect((await adminGet('/api/admin/reports')).body.total).toBe(0);
+      await closedAsDeleted(postId);
+      await closedAsDeleted(commentId);
+    });
+
+    it("resolves a comment's reports when its author deletes it", async () => {
+      await report(reporterCookie, 'COMMENT', commentId);
+
+      const res = await http()
+        .delete(`/api/comments/${commentId.toString()}`)
+        .set('Cookie', authorCookie);
+
+      expect(res.status).toBe(204);
+      await closedAsDeleted(commentId);
+    });
+
+    it("resolves an itinerary's reports when its owner deletes it", async () => {
+      await report(reporterCookie, 'ITINERARY', itineraryId);
+
+      const res = await http()
+        .delete(`/api/itineraries/${itineraryId.toString()}`)
+        .set('Cookie', authorCookie);
+
+      expect(res.status).toBe(204);
+      await closedAsDeleted(itineraryId);
+    });
+
+    it("leaves other items' reports open", async () => {
+      await report(reporterCookie, 'ITINERARY', itineraryId);
+
+      await http()
+        .delete(`/api/comments/${commentId.toString()}`)
+        .set('Cookie', authorCookie);
+
+      expect(
+        await col('content_reports').findOne({ targetId: itineraryId }),
+      ).toMatchObject({ status: 'OPEN' });
+    });
+  });
+
+  describe('what can be reported', () => {
+    it('rejects a comment on a post readers cannot open, with 404', async () => {
+      await col('blog_posts').updateOne(
+        { _id: postId },
+        { $set: { status: 'DRAFT', publishedAt: null } },
+      );
+      expect((await report(reporterCookie, 'COMMENT', commentId)).status).toBe(
+        404,
+      );
+
+      await col('blog_posts').updateOne(
+        { _id: postId },
+        {
+          $set: {
+            status: 'PUBLISHED',
+            publishedAt: at,
+            'moderation.isHidden': true,
+          },
+        },
+      );
+      expect((await report(reporterCookie, 'COMMENT', commentId)).status).toBe(
+        404,
+      );
+      expect(await col('content_reports').countDocuments({})).toBe(0);
+    });
+
+    it('rejects posts, itineraries and comments of a deactivated author whose content is hidden (ACC-12)', async () => {
+      await col('users').updateOne(
+        { _id: author },
+        { $set: { status: 'DEACTIVATED' } },
+      );
+
+      expect((await report(reporterCookie, 'BLOG_POST', postId)).status).toBe(
+        404,
+      );
+      expect(
+        (await report(reporterCookie, 'ITINERARY', itineraryId)).status,
+      ).toBe(404);
+      // The comment sits on that author's post, which readers cannot open either.
+      expect((await report(reporterCookie, 'COMMENT', commentId)).status).toBe(
+        404,
+      );
+      // Reviews stay visible as "Deleted user" (ACC-12), so they can still be reported.
+      expect((await report(reporterCookie, 'REVIEW', reviewId)).status).toBe(
+        201,
+      );
+    });
+  });
+
+  describe('comment counts (GEN-10)', () => {
+    const commentCount = async () =>
+      (await col('blog_posts').findOne({ _id: postId }))?.commentCount;
+
+    it('takes a hidden comment out of the public commentCount, once', async () => {
+      expect((await hide('COMMENT', commentId)).status).toBe(204);
+      expect(await commentCount()).toBe(0);
+
+      // Deleting it afterwards does not count it out again.
+      expect((await del('COMMENT', commentId)).status).toBe(204);
+      expect(await commentCount()).toBe(0);
+    });
+
+    it('matches the comments readers see on the post page', async () => {
+      const second = new Types.ObjectId();
+      await col('comments').insertOne({
+        _id: second,
+        postId,
+        authorUserId: other,
+        body: 'second',
+        moderation: visible,
+        editedAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+      await col('blog_posts').updateOne(
+        { _id: postId },
+        { $set: { commentCount: 2 } },
+      );
+
+      await hide('COMMENT', second);
+
+      const page = await http().get(`/api/posts/${postId.toString()}`);
+      expect(page.body.commentCount).toBe(page.body.comments.total);
+      expect(page.body.commentCount).toBe(1);
     });
   });
 });
