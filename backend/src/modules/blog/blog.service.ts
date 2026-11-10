@@ -424,7 +424,32 @@ export class BlogService {
       authorUserId: { $nin: deactivatedIds },
     };
     if (query.tag) filter.tags = query.tag;
+    return this.queryPostList(filter, page, limit);
+  }
 
+  // BLG-12: one author's published, not hidden posts, newest first. The caller has already
+  // checked that the author exists and is not deactivated.
+  async listPublishedByAuthor(
+    authorId: string,
+    page: number,
+    limit: number,
+  ): Promise<Paginated<PostListItem>> {
+    return this.queryPostList(
+      {
+        status: BlogPostStatus.PUBLISHED,
+        'moderation.isHidden': false,
+        authorUserId: new Types.ObjectId(authorId),
+      },
+      page,
+      limit,
+    );
+  }
+
+  private async queryPostList(
+    filter: QueryFilter<BlogPost>,
+    page: number,
+    limit: number,
+  ): Promise<Paginated<PostListItem>> {
     const [posts, total] = await Promise.all([
       this.postModel
         .find(filter)

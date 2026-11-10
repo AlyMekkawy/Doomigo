@@ -4,6 +4,8 @@ import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { UsersModule } from '../users/users.module';
+import { AuthorsController } from './authors.controller';
+import { AuthorsService } from './authors.service';
 import { BlogImagesController } from './blog-images.controller';
 import { BlogImagesService } from './blog-images.service';
 import { BlogController } from './blog.controller';
@@ -35,8 +37,9 @@ import { Like, LikeSchema } from './schemas/like.schema';
     TagsController,
     CommentsController,
     BlogImagesController,
+    AuthorsController,
   ],
-  providers: [BlogService, BlogImagesService],
+  providers: [BlogService, BlogImagesService, AuthorsService],
   exports: [BlogService],
 })
 export class BlogModule {}
