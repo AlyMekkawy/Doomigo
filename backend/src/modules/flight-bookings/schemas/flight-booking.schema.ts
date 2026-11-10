@@ -14,6 +14,7 @@ import {
   CancellationPolicy,
   CancellationPolicySchema,
 } from '../../../common/schemas/cancellation-policy.schema';
+import { bookingLifecyclePlugin } from '../../../common/booking/booking-lifecycle';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import {
   CURRENCY_REGEX,
@@ -38,13 +39,6 @@ import {
   PassengerCountsSchema,
 } from './passenger-counts.schema';
 
-// COMPLETED belongs to the hotel booking state machine.
-const FLIGHT_BOOKING_STATUSES = [
-  BookingStatus.PENDING_PAYMENT,
-  BookingStatus.CONFIRMED,
-  BookingStatus.EXPIRED,
-  BookingStatus.CANCELLED,
-];
 
 @Schema({ _id: false })
 export class FlightSnapshot {
@@ -236,7 +230,7 @@ export const AirlinePolicySnapshotSchema = SchemaFactory.createForClass(
 );
 
 // SERVICE-RULE: holdId must reference an ACTIVE hold owned by the user and not already linked; passengerCounts and tripType are copied from it.
-// SERVICE-RULE: every status change is a conditional update on the current status; other transitions return 409 INVALID_STATE_TRANSITION.
+// SERVICE-RULE: GEN-11 lifecycle (common/booking/booking-lifecycle.ts): PENDING_PAYMENT -> CONFIRMED -> COMPLETED, PENDING_PAYMENT -> EXPIRED, CONFIRMED -> CANCELLED. Every status change is a conditional update on the current status (bookingLifecyclePlugin rejects any other write); a disallowed request returns 409 INVALID_STATE_TRANSITION.
 // SERVICE-RULE: confirmation and cancellation run in one transaction per SCHEMA.md §5.3 and §10.1.
 // SERVICE-RULE: bookingReference and ticket numbers are assigned only at confirmation.
 // SERVICE-RULE: bookings are never deleted.
@@ -275,7 +269,7 @@ export class FlightBooking {
 
   @Prop({
     type: String,
-    enum: FLIGHT_BOOKING_STATUSES,
+    enum: Object.values(BookingStatus),
     required: true,
     default: BookingStatus.PENDING_PAYMENT,
   })
@@ -286,6 +280,10 @@ export class FlightBooking {
 
   @Prop({ type: Date, default: null })
   confirmedAt: Date | null;
+
+  // GEN-11: set when the booking becomes COMPLETED (its last segment has arrived).
+  @Prop({ type: Date, default: null })
+  completedAt: Date | null;
 
   @Prop({ type: String, enum: Object.values(PaymentStatus), default: null })
   paymentStatus: PaymentStatus | null;
@@ -312,6 +310,7 @@ export class FlightBooking {
 
 export type FlightBookingDocument = HydratedDocument<FlightBooking>;
 export const FlightBookingSchema = SchemaFactory.createForClass(FlightBooking);
+FlightBookingSchema.plugin(bookingLifecyclePlugin);
 
 const calendarDateInZone = (instant: Date, timeZone: string) =>
   new Intl.DateTimeFormat('en-CA', {
@@ -411,3 +410,5 @@ FlightBookingSchema.index({ userId: 1, createdAt: -1 });
 FlightBookingSchema.index({ 'segments.flightId': 1, status: 1 });
 FlightBookingSchema.index({ holdId: 1 }, { unique: true });
 FlightBookingSchema.index({ status: 1, createdAt: -1 });
+// GEN-11 completion sweep: Confirmed bookings whose segments have all arrived.
+FlightBookingSchema.index({ status: 1, 'segments.flightSnapshot.arrivalUtc': 1 });

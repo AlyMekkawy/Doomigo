@@ -2,8 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types } from 'mongoose';
 
+import { bookingTransition } from '../../common/booking/booking-lifecycle';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { utcToLocalDateTime } from '../flights/utils/flight-time.util';
 import { AvailabilityStatus } from '../hotels/hotels.enums';
 import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
@@ -22,6 +24,16 @@ export interface HotelReviewResponse {
   authorName: string;
   createdAt: Date;
   editedAt: Date | null;
+}
+
+const MAX_UTC_OFFSET_MS = 14 * 3_600_000;
+
+// GEN-11: what the completion sweep reads of a Confirmed reservation.
+interface StoredStay {
+  _id: Types.ObjectId;
+  hotelId: Types.ObjectId;
+  checkOutDate: string;
+  policySnapshot: { checkOutTime: string; timeZone: string } | null;
 }
 
 export interface HotelDetailsWithReviews extends HotelDetails {
@@ -99,6 +111,60 @@ export class HotelBookingsService {
     private readonly hotelsService: HotelsService,
     private readonly usersService: UsersService,
   ) {}
+
+  // GEN-11, SCHEMA §7.1: Confirmed -> Completed once the stay has ended, i.e. the hotel's local
+  // time is past checkOutDate at checkOutTime (from the booking's policy snapshot, else the
+  // hotel's current values). The REVIEW_ELIGIBLE notification belongs to HTL-23.
+  async completeFinishedStays(
+    now = new Date(),
+  ): Promise<{ completed: number }> {
+    // No time zone is more than 14 hours ahead of UTC, so a stay checking out after this UTC
+    // date cannot have ended anywhere yet.
+    const latestCheckOut = new Date(now.getTime() + MAX_UTC_OFFSET_MS)
+      .toISOString()
+      .slice(0, 10);
+    const candidates = await this.hotelBookingModel
+      .find({
+        status: BookingStatus.CONFIRMED,
+        checkOutDate: { $lte: latestCheckOut },
+      })
+      .select({ hotelId: 1, checkOutDate: 1, policySnapshot: 1 })
+      .lean<StoredStay[]>()
+      .exec();
+    if (candidates.length === 0) return { completed: 0 };
+
+    const missing = candidates
+      .filter((stay) => !stay.policySnapshot)
+      .map((stay) => stay.hotelId);
+    const hotelRules =
+      missing.length > 0
+        ? await this.hotelsService.findCheckOutRules(missing)
+        : new Map<string, { checkOutTime: string; timeZone: string }>();
+
+    const ended = candidates.filter((stay) => {
+      const rule =
+        stay.policySnapshot ?? hotelRules.get(stay.hotelId.toString());
+      if (!rule) return false;
+      // Both sides are local wall-clock times in the hotel's zone (YYYY-MM-DDTHH:mm).
+      return (
+        utcToLocalDateTime(now, rule.timeZone) >=
+        `${stay.checkOutDate}T${rule.checkOutTime}`
+      );
+    });
+    if (ended.length === 0) return { completed: 0 };
+
+    const { filter, set } = bookingTransition(
+      BookingStatus.CONFIRMED,
+      BookingStatus.COMPLETED,
+    );
+    const result = await this.hotelBookingModel
+      .updateMany(
+        { _id: { $in: ended.map((stay) => stay._id) }, ...filter },
+        { $set: { ...set, completedAt: now } },
+      )
+      .exec();
+    return { completed: result.modifiedCount };
+  }
 
   async getHotelDetails(
     id: string,

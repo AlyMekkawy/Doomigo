@@ -94,6 +94,7 @@ Refund rule:
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_INTERVAL_MS` (`HOLD_SWEEP_CRON`) | every minute (60 000 ms) | |
+| `BOOKING_COMPLETION_SWEEP_INTERVAL_MS` | 15 minutes | GEN-11: Confirmed → Completed sweeps |
 | `STATUS_HISTORY_MAX` | 20 | |
 
 ---
@@ -416,7 +417,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 2. Notify each owner (`FLIGHT_SCHEDULE_CHANGED` / `FLIGHT_CANCELLED`) and write AuditLog.
 3. On flight cancellation:
    - Confirmed bookings → `CANCELLED` (`cancelledBy: 'AIRLINE'`) with a **100% refund**. **[VERIFY-19]**
-   - Pending bookings → `CANCELLED`, and their holds are released.
+   - Pending Payment bookings → `EXPIRED` (GEN-11 has no Pending Payment → Cancelled), and their holds are released (`releaseReason: 'FLIGHT_CANCELLED'`).
 
 **Search (FLT-11, FLT-12, FLT-15)**
 - Each requested date is a calendar date at the **origin airport**. Convert `[date 00:00, date+1 00:00)` in `originAirport.timeZone` to a UTC range.
@@ -438,9 +439,11 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
 ### 5.1 State machines
 - **FlightHold:** `ACTIVE → CONSUMED | EXPIRED | RELEASED`
-- **FlightBooking:** `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → CANCELLED`
-- Any other transition is a 409 `INVALID_STATE_TRANSITION`.
-- Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`), so concurrent workers cannot apply the same transition twice.
+- **FlightBooking and HotelBooking (GEN-11):** `PENDING_PAYMENT → CONFIRMED → COMPLETED`; `PENDING_PAYMENT → EXPIRED` (hold timeout); `CONFIRMED → CANCELLED` (user or provider cancellation). Bookings are created `PENDING_PAYMENT`; `EXPIRED`, `CANCELLED` and `COMPLETED` are final. A Pending Payment booking is never Cancelled: abandoning it or cancelling its flight releases the hold and the booking becomes `EXPIRED`.
+- Any other transition is a 409 `INVALID_STATE_TRANSITION` (`invalidBookingTransition` / `assertBookingTransition` in `src/common/booking/booking-lifecycle.ts`).
+- Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`, built with `bookingTransition(from, to)`), so concurrent workers cannot apply the same transition twice.
+- `bookingLifecyclePlugin` (on both booking schemas) enforces this at write time: a query update that writes `status` must filter on `status` with only allowed source statuses, `document.save()` cannot change an existing booking's status, and a new booking must be `PENDING_PAYMENT`. A violation is a programming error (500).
+- **Flight completion (GEN-11):** every `BOOKING_COMPLETION_SWEEP_INTERVAL_MS`, one `updateMany` sets `CONFIRMED → COMPLETED` (and `completedAt`) for bookings whose every segment has arrived.
 
 ### 5.2 `flight_holds` — `FlightHold` (one per checkout)
 | Field             | Type                                                                                                                        | Req | Default  | Notes                                                    |
@@ -488,6 +491,7 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 | `status`             | enum `BookingStatus`                                                             | ✓   | `PENDING_PAYMENT` |                                                                      |
 | `bookingReference`   | string \| null                                                                   |     | null              | 6 chars `[A-Z0-9]`; assigned **only at confirmation**                |
 | `confirmedAt`        | Date \| null                                                                     |     | null              |                                                                      |
+| `completedAt`        | Date \| null                                                                     |     | null              | set at `CONFIRMED → COMPLETED` (GEN-11)                              |
 | `paymentStatus`      | enum `PaymentStatus` \| null                                                     |     | null              | copy of the latest payment's status                                  |
 | `latestPaymentId`    | ObjectId(Payment) \| null                                                        |     | null              |                                                                      |
 | `cancelledAt`        | Date \| null                                                                     |     | null              |                                                                      |
@@ -531,7 +535,8 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 
 **Cancellation (FLT-26):**
 - `CONFIRMED`: compute the refund from the snapshotted `cancellationPolicy` (first departure). Then cancel the confirmed inventory, create the Refund (§7.5), and notify.
-- `PENDING_PAYMENT`: release the hold; no refund.
+- `PENDING_PAYMENT`: not a cancellation (GEN-11). Releasing the hold early (`releaseReason: 'USER_CANCELLED'`) makes the booking `EXPIRED`; no refund, since nothing was paid.
+- Any other status → 409 `INVALID_STATE_TRANSITION`.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
@@ -540,6 +545,7 @@ Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
 - `{ 'segments.flightId': 1, status: 1 }` (FLT-29 bookings and passenger export, flight cancellation)
 - `{ holdId: 1 }` unique
 - `{ status: 1, createdAt: -1 }` (admin listing, ACC-17)
+- `{ status: 1, 'segments.flightSnapshot.arrivalUtc': 1 }` (completion sweep, GEN-11)
 
 ---
 
@@ -626,7 +632,7 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 ## 7. Hotel booking, reviews, payments
 
 ### 7.1 `hotel_bookings` — `HotelBooking`
-State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → COMPLETED | CANCELLED`.
+State machine (GEN-11, §5.1): `PENDING_PAYMENT → CONFIRMED | EXPIRED`; `CONFIRMED → COMPLETED | CANCELLED`.
 
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
@@ -660,7 +666,7 @@ Retry on `TransientTransactionError`. (Atlas runs a replica set, so transactions
 - **Expiry sweep:** for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its rows back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`.
 - **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
-- **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
+- **Complete (GEN-11):** every `BOOKING_COMPLETION_SWEEP_INTERVAL_MS`, `CONFIRMED → COMPLETED` (and `completedAt`) once the hotel's local time is past `checkOutDate` at `checkOutTime` (from `policySnapshot`, else the hotel's current values), as one conditional `updateMany`. The `REVIEW_ELIGIBLE` notification is sent by HTL-23.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, partial `$type: 'string'`

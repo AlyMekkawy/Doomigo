@@ -9,6 +9,7 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, QueryFilter, Types } from 'mongoose';
 
+import { bookingTransition } from '../../common/booking/booking-lifecycle';
 import { withTransaction } from '../../common/database/with-transaction';
 import { BookingStatus, CabinClass } from '../../common/enums/shared.enums';
 import { FLIGHT_HOLD_MINUTES } from '../../config/business.constants';
@@ -362,12 +363,17 @@ export class FlightBookingsService {
         }
       }
 
+      // GEN-11: Pending Payment -> Expired. A booking already Confirmed is left alone.
       let expiredBookingId: Types.ObjectId | null = null;
       if (hold.bookingId) {
+        const { filter, set } = bookingTransition(
+          BookingStatus.PENDING_PAYMENT,
+          BookingStatus.EXPIRED,
+        );
         const result = await this.flightBookingModel
           .updateOne(
-            { _id: hold.bookingId, status: BookingStatus.PENDING_PAYMENT },
-            { $set: { status: BookingStatus.EXPIRED } },
+            { _id: hold.bookingId, ...filter },
+            { $set: set },
             { session },
           )
           .exec();
@@ -375,6 +381,30 @@ export class FlightBookingsService {
       }
       return { userId: hold.userId, expiredBookingId };
     });
+  }
+
+  // GEN-11: Confirmed -> Completed once every segment has arrived. One conditional update: a
+  // booking cancelled meanwhile is no longer CONFIRMED and is not touched.
+  async completeFinishedBookings(
+    now = new Date(),
+  ): Promise<{ completed: number }> {
+    const { filter, set } = bookingTransition(
+      BookingStatus.CONFIRMED,
+      BookingStatus.COMPLETED,
+    );
+    const result = await this.flightBookingModel
+      .updateMany(
+        {
+          ...filter,
+          'segments.flightSnapshot.arrivalUtc': { $lte: now },
+          segments: {
+            $not: { $elemMatch: { 'flightSnapshot.arrivalUtc': { $gt: now } } },
+          },
+        },
+        { $set: { ...set, completedAt: now } },
+      )
+      .exec();
+    return { completed: result.modifiedCount };
   }
 
   private async notifyBookingExpired(

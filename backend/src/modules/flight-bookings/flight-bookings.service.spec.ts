@@ -52,7 +52,12 @@ const snapshot = (airlineId: Types.ObjectId, airlineName: string, dep: string, a
 
 describe('FlightBookingsService', () => {
   let service: FlightBookingsService;
-  const model = { find: jest.fn(), countDocuments: jest.fn(), updateOne: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    updateOne: jest.fn(),
+    updateMany: jest.fn(),
+  };
   const holdModel = { create: jest.fn(), find: jest.fn(), findOneAndUpdate: jest.fn() };
   const flightsService = {
     findBookableFlights: jest.fn(),
@@ -258,6 +263,28 @@ describe('FlightBookingsService', () => {
       expect(status).toBe(400);
       expect(body.details).toEqual({ items: [expect.any(String)] });
       expect(flightsService.reserveSeats).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completeFinishedBookings (GEN-11)', () => {
+    it('moves Confirmed bookings whose every segment has arrived to Completed, in one conditional update', async () => {
+      const now = new Date('2026-11-10T12:00:00Z');
+      model.updateMany.mockReturnValue(chain({ modifiedCount: 2 }));
+
+      await expect(service.completeFinishedBookings(now)).resolves.toEqual({
+        completed: 2,
+      });
+
+      expect(model.updateMany).toHaveBeenCalledWith(
+        {
+          status: BookingStatus.CONFIRMED,
+          'segments.flightSnapshot.arrivalUtc': { $lte: now },
+          segments: {
+            $not: { $elemMatch: { 'flightSnapshot.arrivalUtc': { $gt: now } } },
+          },
+        },
+        { $set: { status: BookingStatus.COMPLETED, completedAt: now } },
+      );
     });
   });
 

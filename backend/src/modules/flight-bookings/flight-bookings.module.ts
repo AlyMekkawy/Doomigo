@@ -6,6 +6,7 @@ import { FlightsModule } from '../flights/flights.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { FlightBookingsController } from './flight-bookings.controller';
 import { FlightBookingsService } from './flight-bookings.service';
+import { FlightBookingCompletionSweeper } from './flight-booking-completion.sweeper';
 import { FlightHoldsSweeper } from './flight-holds.sweeper';
 import {
   FlightBooking,
@@ -27,7 +28,11 @@ import { FlightHold, FlightHoldSchema } from './schemas/flight-hold.schema';
     ]),
   ],
   controllers: [FlightBookingsController],
-  providers: [FlightBookingsService, FlightHoldsSweeper],
+  providers: [
+    FlightBookingsService,
+    FlightHoldsSweeper,
+    FlightBookingCompletionSweeper,
+  ],
   exports: [FlightBookingsService],
 })
 export class FlightBookingsModule {}

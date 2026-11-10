@@ -370,3 +370,13 @@ Prompt: Implement FLT-22 seat hold booking Requirement When a user proceeds to p
 
 How the output was used: Generated the plan, FLIGHT_HOLD_MINUTES = 10 and HOLD_SWEEP_INTERVAL_MS constants, FlightsService.findBookableFlights/reserveSeats/releaseHeldSeats (conditional inventory updates per SCHEMA.md 4.2), CreateFlightHoldDto, FlightBookingsService.createHold (one transaction, no partial round-trip holds) and expireDueHolds (conditional ACTIVE -> EXPIRED, seat release, Pending Payment booking -> Expired, BOOKING_EXPIRED notification after commit), the FlightHoldsSweeper timer, the POST /api/flight-bookings/hold route, SCHEMA.md updates, unit tests and a 17-case black-box e2e suite including a parallel-request oversell test (test/flight-hold.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
 ================================================
+
+Date: 2026-11-10
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-11 (depends on FLT-22, HTL-18, PAY-01)
+
+Prompt: Implement GEN-11 Requirement Flight bookings and hotel reservations shall follow the lifecycle Pending Payment -> Confirmed -> Completed, with Pending Payment -> Expired (hold timeout) and Confirmed -> Cancelled (user or provider cancellation) as the only other transitions. Dependencies FLT-22, HTL-18, PAY-01. Requirement ID: GEN-11, Module: Cross-cutting, Actors: System. Approved decisions: stack on the FLT-22 branch; follow GEN-11 strictly (no Pending Payment -> Cancelled; SCHEMA.md updated); flight bookings gain COMPLETED with completion sweeps for flights and hotels (REVIEW_ELIGIBLE left to HTL-23).
+
+How the output was used: Generated the shared lifecycle module (common/booking/booking-lifecycle.ts: transition table, 409 INVALID_STATE_TRANSITION helpers, conditional-transition builder and a Mongoose plugin that rejects any status write that is not an allowed conditional transition), applied it to the flight and hotel booking schemas, added COMPLETED and completedAt to flight bookings, the flight (all segments arrived) and hotel (check-out passed in the hotel zone) completion sweeps, a shared IntervalJob base for the sweepers, HotelsService.findCheckOutRules, SCHEMA.md updates, unit tests and a black-box e2e suite (test/booking-lifecycle.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+================================================

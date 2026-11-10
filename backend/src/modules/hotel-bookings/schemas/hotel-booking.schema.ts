@@ -9,6 +9,7 @@ import {
   CancellationPolicy,
   CancellationPolicySchema,
 } from '../../../common/schemas/cancellation-policy.schema';
+import { bookingLifecyclePlugin } from '../../../common/booking/booking-lifecycle';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import {
   CURRENCY_REGEX,
@@ -89,7 +90,7 @@ export const HotelPolicySnapshotSchema =
 
 // SERVICE-RULE: every room must belong to hotelId, and checkInDate must be >= today in hotel.timeZone.
 // SERVICE-RULE: create, expire, confirm and cancel run in transactions per SCHEMA.md §7.1 and §10.1; a partial room hold returns 409 ROOMS_UNAVAILABLE.
-// SERVICE-RULE: every status change is a conditional update on the current status; other transitions return 409 INVALID_STATE_TRANSITION.
+// SERVICE-RULE: GEN-11 lifecycle (common/booking/booking-lifecycle.ts): PENDING_PAYMENT -> CONFIRMED -> COMPLETED, PENDING_PAYMENT -> EXPIRED, CONFIRMED -> CANCELLED. Every status change is a conditional update on the current status (bookingLifecyclePlugin rejects any other write); a disallowed request returns 409 INVALID_STATE_TRANSITION.
 // SERVICE-RULE: bookings are never deleted.
 @Schema({ timestamps: true, collection: 'hotel_bookings', toJSON: baseToJSON })
 export class HotelBooking {
@@ -172,6 +173,7 @@ export class HotelBooking {
 
 export type HotelBookingDocument = HydratedDocument<HotelBooking>;
 export const HotelBookingSchema = SchemaFactory.createForClass(HotelBooking);
+HotelBookingSchema.plugin(bookingLifecyclePlugin);
 
 HotelBookingSchema.pre('validate', function () {
   if (

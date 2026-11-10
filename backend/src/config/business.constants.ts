@@ -12,6 +12,8 @@ export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
 export const FLIGHT_HOLD_MINUTES = 10;
 // SCHEMA §5.2 HOLD_SWEEP_CRON: expired holds are released every minute.
 export const HOLD_SWEEP_INTERVAL_MS = 60_000;
+// GEN-11: how often Confirmed bookings whose travel or stay has ended are marked Completed.
+export const BOOKING_COMPLETION_SWEEP_INTERVAL_MS = 15 * 60_000;
 // FLT-04: upper bounds of a cabin category, so out-of-range values are a 400, never a 500.
 export const MAX_CABIN_SEATS = 1000;
 export const MAX_FREE_BAGS = 10;

@@ -22,9 +22,15 @@ const chain = (result: unknown) => ({
 
 describe('HotelBookingsService', () => {
   let service: HotelBookingsService;
-  const model = { find: jest.fn(), countDocuments: jest.fn(), exists: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    exists: jest.fn(),
+    updateMany: jest.fn(),
+  };
   const reviewModel = { find: jest.fn(), countDocuments: jest.fn() };
   const hotelsService = {
+    findCheckOutRules: jest.fn(),
     getDetails: jest.fn(),
     findRoomForDeletion: jest.fn(),
     listRoomNights: jest.fn(),
@@ -45,6 +51,84 @@ describe('HotelBookingsService', () => {
     }).compile();
 
     service = module.get(HotelBookingsService);
+  });
+
+  describe('completeFinishedStays (GEN-11)', () => {
+    // 2026-11-10 10:00 UTC is 12:00 in Cairo (UTC+2) and 2026-11-09 23:00 in Pago Pago (UTC-11).
+    const now = new Date('2026-11-10T10:00:00Z');
+    const stay = (
+      checkOutDate: string,
+      policySnapshot: { checkOutTime: string; timeZone: string } | null,
+      hotelId = new Types.ObjectId(),
+    ) => ({ _id: new Types.ObjectId(), hotelId, checkOutDate, policySnapshot });
+    const cairo = (checkOutTime: string) => ({
+      checkOutTime,
+      timeZone: 'Africa/Cairo',
+    });
+
+    it('completes Confirmed stays whose local check-out time has passed, conditionally', async () => {
+      const ended = stay('2026-11-10', cairo('11:59'));
+      const exactlyNow = stay('2026-11-10', cairo('12:00'));
+      const later = stay('2026-11-10', cairo('12:01'));
+      const earlierDay = stay('2026-11-09', cairo('23:59'));
+      const notYetInPagoPago = stay('2026-11-10', {
+        checkOutTime: '11:00',
+        timeZone: 'Pacific/Pago_Pago',
+      });
+      const find = chain([ended, exactlyNow, later, earlierDay, notYetInPagoPago]);
+      model.find.mockReturnValue(find);
+      model.updateMany.mockReturnValue(chain({ modifiedCount: 3 }));
+
+      await expect(service.completeFinishedStays(now)).resolves.toEqual({
+        completed: 3,
+      });
+
+      // Candidates: Confirmed, checking out no later than the date in UTC+14 (2026-11-11).
+      expect(model.find).toHaveBeenCalledWith({
+        status: BookingStatus.CONFIRMED,
+        checkOutDate: { $lte: '2026-11-11' },
+      });
+      expect(model.updateMany).toHaveBeenCalledWith(
+        {
+          _id: { $in: [ended._id, exactlyNow._id, earlierDay._id] },
+          status: BookingStatus.CONFIRMED,
+        },
+        { $set: { status: BookingStatus.COMPLETED, completedAt: now } },
+      );
+      expect(hotelsService.findCheckOutRules).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the hotel's own check-out rule when the booking has no snapshot", async () => {
+      const hotelId = new Types.ObjectId();
+      const unknownHotel = new Types.ObjectId();
+      const fallback = stay('2026-11-10', null, hotelId);
+      const orphan = stay('2026-11-01', null, unknownHotel);
+      model.find.mockReturnValue(chain([fallback, orphan]));
+      hotelsService.findCheckOutRules.mockResolvedValue(
+        new Map([[hotelId.toString(), cairo('11:00')]]),
+      );
+      model.updateMany.mockReturnValue(chain({ modifiedCount: 1 }));
+
+      await service.completeFinishedStays(now);
+
+      expect(hotelsService.findCheckOutRules).toHaveBeenCalledWith([
+        hotelId,
+        unknownHotel,
+      ]);
+      expect(model.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: { $in: [fallback._id] } }),
+        expect.anything(),
+      );
+    });
+
+    it('writes nothing when no stay has ended', async () => {
+      model.find.mockReturnValue(chain([stay('2026-11-10', cairo('18:00'))]));
+
+      await expect(service.completeFinishedStays(now)).resolves.toEqual({
+        completed: 0,
+      });
+      expect(model.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('listForAdmin (ACC-17)', () => {

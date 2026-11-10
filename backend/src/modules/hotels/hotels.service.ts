@@ -1117,6 +1117,24 @@ export class HotelsService {
     );
   }
 
+  // GEN-11: each hotel's current check-out time and time zone, keyed by id (any active state), for
+  // completing stays whose booking has no policy snapshot.
+  async findCheckOutRules(
+    hotelIds: Types.ObjectId[],
+  ): Promise<Map<string, { checkOutTime: string; timeZone: string }>> {
+    const hotels = await this.hotelModel
+      .find({ _id: { $in: hotelIds } })
+      .select({ checkOutTime: 1, timeZone: 1 })
+      .lean<{ _id: Types.ObjectId; checkOutTime: string; timeZone: string }[]>()
+      .exec();
+    return new Map(
+      hotels.map((hotel) => [
+        hotel._id.toString(),
+        { checkOutTime: hotel.checkOutTime, timeZone: hotel.timeZone },
+      ]),
+    );
+  }
+
   async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
     if (!isValidObjectId(id)) throw hotelNotFound();
 
