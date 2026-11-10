@@ -1143,4 +1143,165 @@ export class FlightsService {
   private async deleteStoredFile(storageKey: string): Promise<void> {
     await Promise.allSettled([this.storageService.delete(storageKey)]);
   }
+
+  // ==========================================
+  // FLT-22: seat holds (called by flight-bookings, which owns flight_holds)
+  // ==========================================
+
+  // FLT-22: what a hold needs to validate its items, read in the hold's transaction.
+  // ACC-15: airlineActive is read here (not written), so a hold made at the very moment an
+  // airline is deactivated can still get through; FLT-23 re-checks before confirming.
+  async findFlightsForHold(
+    ids: string[],
+    session: import('mongoose').ClientSession,
+  ): Promise<Map<string, FlightForHold>> {
+    const valid = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (valid.length === 0) return new Map();
+    const flights = await this.flightModel
+      .find({ _id: { $in: valid } })
+      .select({
+        airlineId: 1,
+        originAirportId: 1,
+        destinationAirportId: 1,
+        departureUtc: 1,
+        arrivalUtc: 1,
+        status: 1,
+        'cabins._id': 1,
+        'cabins.cabinClass': 1,
+      })
+      .session(session)
+      .lean<
+        {
+          _id: Types.ObjectId;
+          airlineId: Types.ObjectId;
+          originAirportId: string;
+          destinationAirportId: string;
+          departureUtc: Date;
+          arrivalUtc: Date;
+          status: FlightStatus;
+          cabins: { _id: Types.ObjectId; cabinClass: CabinClass }[];
+        }[]
+      >()
+      .exec();
+    const activeAirlines = new Set(
+      (
+        await this.airlineModel
+          .find({
+            _id: { $in: flights.map((flight) => flight.airlineId) },
+            isActive: true,
+          })
+          .select({ _id: 1 })
+          .session(session)
+          .lean<{ _id: Types.ObjectId }[]>()
+          .exec()
+      ).map((airline) => airline._id.toString()),
+    );
+    return new Map(
+      flights.map((flight) => [
+        flight._id.toString(),
+        {
+          id: flight._id.toString(),
+          airlineActive: activeAirlines.has(flight.airlineId.toString()),
+          originAirportId: flight.originAirportId,
+          destinationAirportId: flight.destinationAirportId,
+          departureUtc: flight.departureUtc,
+          arrivalUtc: flight.arrivalUtc,
+          status: flight.status,
+          cabins: flight.cabins.map((cabin) => ({
+            id: cabin._id.toString(),
+            cabinClass: cabin.cabinClass,
+          })),
+        },
+      ]),
+    );
+  }
+
+  // FLT-22: SCHEMA.md §4.2 "Reserve n", as one conditional update: it only matches while the
+  // flight is Scheduled, has not departed and the cabin still has n seats, so parallel holds
+  // can never take more seats than are available.
+  async reserveSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    now: Date,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          status: FlightStatus.SCHEDULED,
+          departureUtc: { $gt: now },
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              seatsAvailable: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': -seatCount,
+            'cabins.$.heldCount': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'INSUFFICIENT_INVENTORY',
+        message: 'Not enough seats are available on this flight',
+      });
+    }
+  }
+
+  // FLT-22: SCHEMA.md §4.2 "Release hold n" (heldCount -= n, seatsAvailable += n). Only
+  // matches while at least n seats are held, so no counter can go below 0; a mismatch means
+  // the data is inconsistent, and the caller's transaction is aborted.
+  async releaseSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              heldCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': seatCount,
+            'cabins.$.heldCount': -seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot release ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+}
+
+// FLT-22: one flight as the hold sees it (findFlightsForHold).
+export interface FlightForHold {
+  id: string;
+  airlineActive: boolean;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: { id: string; cabinClass: CabinClass }[];
 }

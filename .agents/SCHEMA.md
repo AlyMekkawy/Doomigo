@@ -78,7 +78,7 @@ Refund rule:
 ### 0.5 Business constants (`business.constants.ts`)
 | Constant | Default | Tag |
 |---|---|---|
-| `FLIGHT_HOLD_MINUTES` | 15 | [VERIFY-5] |
+| `FLIGHT_HOLD_MINUTES` | 10 | FLT-22 |
 | `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
 | `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
 | `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
