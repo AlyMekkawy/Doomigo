@@ -1534,4 +1534,204 @@ describe('Itineraries ITN-01 (e2e)', () => {
       });
     });
   });
+
+  describe('Transport costs (ITN-16)', () => {
+    let id: string;
+    let cairoDay: string;
+    let dubaiDay: string;
+
+    const addCost = (body: object, cookie = owner, itineraryId = id) =>
+      http()
+        .post(`/api/itineraries/${itineraryId}/transport-costs`)
+        .set('Cookie', cookie)
+        .send(body);
+    const editCost = (costId: string, body: object, cookie = owner) =>
+      http().patch(`/api/transport-costs/${costId}`).set('Cookie', cookie).send(body);
+    const deleteCost = (costId: string, cookie = owner) =>
+      http().delete(`/api/transport-costs/${costId}`).set('Cookie', cookie);
+    const valid = () => ({
+      fromCityId: 'cairo',
+      toCityId: 'dubai',
+      dayId: dubaiDay,
+      mode: 'FLIGHT',
+      description: '  Morning flight  ',
+      amountMinor: 18000,
+      currency: 'usd',
+    });
+    const detail = async () =>
+      (await http().get(`/api/itineraries/${id}`).set('Cookie', owner)).body;
+
+    beforeEach(async () => {
+      id = (await create(VALID, owner)).body.id;
+      const addDay = (cityId: string) =>
+        http().post(`/api/itineraries/${id}/days`).set('Cookie', owner).send({ cityId });
+      await addDay('cairo');
+      await addDay('cairo');
+      const res = await addDay('dubai');
+      cairoDay = res.body.days[0].id;
+      dubaiDay = res.body.days[2].id;
+    });
+
+    it('requires a session for every route', async () => {
+      const someId = new Types.ObjectId().toString();
+      expect((await http().post(`/api/itineraries/${id}/transport-costs`).send(valid())).status).toBe(401);
+      expect((await http().patch(`/api/transport-costs/${someId}`).send({ amountMinor: 1 })).status).toBe(401);
+      expect((await http().delete(`/api/transport-costs/${someId}`)).status).toBe(401);
+    });
+
+    it('adds a cost with mode, cities, amount, currency and day, shown on the itinerary', async () => {
+      const res = await addCost(valid());
+
+      expect(res.status).toBe(201);
+      expect(res.body.transportCosts).toEqual([
+        {
+          id: expect.any(String),
+          fromCityId: 'cairo',
+          toCityId: 'dubai',
+          dayId: dubaiDay,
+          mode: 'FLIGHT',
+          description: 'Morning flight',
+          amountMinor: 18000,
+          currency: 'USD',
+        },
+      ]);
+      expect((await detail()).transportCosts).toEqual(res.body.transportCosts);
+    });
+
+    it('accepts a cost without mode or description, and a zero amount', async () => {
+      const { mode: _m, description: _d, ...minimal } = valid();
+      const res = await addCost({ ...minimal, amountMinor: 0 });
+
+      expect(res.status).toBe(201);
+      expect(res.body.transportCosts[0]).toMatchObject({
+        mode: null,
+        description: null,
+        amountMinor: 0,
+      });
+    });
+
+    it.each([
+      ['the same city twice', { toCityId: 'cairo' }, 'toCityId'],
+      ['an unknown city', { toCityId: 'atlantis' }, 'toCityId'],
+      ['a city with no day in the itinerary', { toCityId: 'alexandria' }, 'toCityId'],
+      ['a day of another itinerary', { dayId: new Types.ObjectId().toString() }, 'dayId'],
+      ['a malformed day id', { dayId: 'day-1' }, 'dayId'],
+      ['a missing day', { dayId: undefined }, 'dayId'],
+      ['an unknown mode', { mode: 'ROCKET' }, 'mode'],
+      ['a negative amount', { amountMinor: -1 }, 'amountMinor'],
+      ['a fractional amount', { amountMinor: 1.5 }, 'amountMinor'],
+      ['an amount over the maximum', { amountMinor: 1_000_000_000_001 }, 'amountMinor'],
+      ['a malformed currency', { currency: 'US' }, 'currency'],
+      ['an unsupported currency (GEN-12)', { currency: 'ZZZ' }, 'currency'],
+      ['a description over 500 characters', { description: 'd'.repeat(501) }, 'description'],
+      ['an unknown field', { seats: 2 }, 'seats'],
+    ])('rejects %s and adds nothing', async (_name, change, field) => {
+      expectFieldError(await addCost({ ...valid(), ...change }), field);
+      expect((await detail()).transportCosts).toEqual([]);
+    });
+
+    it("returns 404 for someone else's or an unknown itinerary and adds nothing", async () => {
+      const intruder = await signIn('intruder@example.com');
+
+      expect((await addCost(valid(), intruder)).status).toBe(404);
+      expect((await addCost(valid(), owner, new Types.ObjectId().toString())).status).toBe(404);
+      expect((await addCost(valid(), owner, 'not-an-id')).status).toBe(404);
+      expect((await detail()).transportCosts).toEqual([]);
+    });
+
+    it('edits only the fields sent; an empty description clears it', async () => {
+      const costId = (await addCost(valid())).body.transportCosts[0].id;
+
+      const res = await editCost(costId, { amountMinor: 20000, description: '', mode: 'BUS' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.transportCosts[0]).toEqual({
+        id: costId,
+        fromCityId: 'cairo',
+        toCityId: 'dubai',
+        dayId: dubaiDay,
+        mode: 'BUS',
+        description: null,
+        amountMinor: 20000,
+        currency: 'USD',
+      });
+    });
+
+    it('moves a cost to another day and reverses its direction', async () => {
+      const costId = (await addCost(valid())).body.transportCosts[0].id;
+
+      const res = await editCost(costId, { dayId: cairoDay, fromCityId: 'dubai', toCityId: 'cairo' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.transportCosts[0]).toMatchObject({
+        dayId: cairoDay,
+        fromCityId: 'dubai',
+        toCityId: 'cairo',
+      });
+    });
+
+    it('validates the edited cost as a whole and changes nothing on error', async () => {
+      const costId = (await addCost(valid())).body.transportCosts[0].id;
+
+      expectFieldError(await editCost(costId, { toCityId: 'cairo' }), 'toCityId');
+      expectFieldError(await editCost(costId, { dayId: new Types.ObjectId().toString() }), 'dayId');
+      expectFieldError(await editCost(costId, { currency: 'ZZZ' }), 'currency');
+      expectFieldError(await editCost(costId, { amountMinor: -5 }), 'amountMinor');
+      expectFieldError(await editCost(costId, {}), 'body');
+      expect((await detail()).transportCosts[0]).toMatchObject({
+        toCityId: 'dubai',
+        amountMinor: 18000,
+        currency: 'USD',
+      });
+    });
+
+    it("returns 404 when editing or deleting someone else's or an unknown cost", async () => {
+      const costId = (await addCost(valid())).body.transportCosts[0].id;
+      const intruder = await signIn('intruder@example.com');
+
+      expect((await editCost(costId, { amountMinor: 1 }, intruder)).status).toBe(404);
+      expect((await deleteCost(costId, intruder)).status).toBe(404);
+      expect((await editCost(new Types.ObjectId().toString(), { amountMinor: 1 })).status).toBe(404);
+      expect((await deleteCost('not-an-id')).status).toBe(404);
+      expect((await detail()).transportCosts).toHaveLength(1);
+    });
+
+    it('deletes a cost (204); deleting it again is 404', async () => {
+      const costId = (await addCost(valid())).body.transportCosts[0].id;
+
+      expect((await deleteCost(costId)).status).toBe(204);
+      expect((await detail()).transportCosts).toEqual([]);
+      expect((await deleteCost(costId)).status).toBe(404);
+    });
+
+    it("removes a cost when its day is deleted, keeping the other day's costs", async () => {
+      // A second Cairo -> Dubai trip on the first Cairo day; both cities keep their days.
+      await addCost({ ...valid(), dayId: cairoDay, description: 'On day 1' });
+      await addCost({ ...valid(), dayId: dubaiDay, description: 'On day 3' });
+      const secondCairoDay = (await detail()).days[1].id;
+
+      const res = await http()
+        .delete(`/api/itineraries/${id}/days/${cairoDay}`)
+        .set('Cookie', owner);
+
+      expect(res.status).toBe(200);
+      expect(res.body.days.map((d: { id: string }) => d.id)).toEqual([secondCairoDay, dubaiDay]);
+      expect(res.body.transportCosts.map((c: { description: string }) => c.description)).toEqual([
+        'On day 3',
+      ]);
+    });
+
+    it("keeps a cost's day when days are reordered (the day id stays the same)", async () => {
+      await addCost(valid());
+      const days = (await detail()).days.map((d: { id: string }) => d.id);
+
+      const res = await http()
+        .patch(`/api/itineraries/${id}/days/reorder`)
+        .set('Cookie', owner)
+        .send({ dayIds: [...days].reverse() });
+
+      expect(res.status).toBe(200);
+      expect(res.body.transportCosts[0].dayId).toBe(dubaiDay);
+    });
+  });
 });

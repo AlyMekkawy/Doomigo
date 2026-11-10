@@ -49,7 +49,11 @@ import {
 } from '../modules/reference-data/schemas/country.schema';
 import { User, UserSchema } from '../modules/users/schemas/user.schema';
 import { seedCommunity } from './community.seed';
-import { seedAirlines, seedFlights } from './flights.seed';
+import {
+  backfillFlightLocalTimes,
+  seedAirlines,
+  seedFlights,
+} from './flights.seed';
 import { seedHotels } from './hotels.seed';
 import { seedReferenceData } from './reference-data.seed';
 import { SeedReport, log } from './seed.utils';
@@ -132,6 +136,12 @@ const main = async () => {
       Like: mongoose.model(Like.name, LikeSchema),
       Itinerary: mongoose.model(Itinerary.name, ItinerarySchema),
     };
+    // Flights stored before FLT-03 local times get them first, so the unique index on the local
+    // departure date can be built.
+    const backfilled = await backfillFlightLocalTimes(models);
+    if (backfilled > 0)
+      log(`flights: ${backfilled} given local times (FLT-03)`);
+
     // Builds missing indexes only; never drops any (unlike syncIndexes).
     await Promise.all(Object.values(models).map((model) => model.init()));
 

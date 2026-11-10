@@ -244,6 +244,8 @@ Related Requirement: BLG-04 (depends on BLG-01)
 Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
 
 How the output was used: Generated the plan, UpdatePostDto (only the fields sent change, same rules as BLG-01), BlogService.update (publishedAt kept after the first publish, slug kept) and BlogService.remove (hard delete cascading to comments, likes and stored image files), the PATCH and DELETE /api/posts/:id routes, the MediaModule import, unit tests and a 25-case black-box e2e suite (blog-edit-delete.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+================================================
+Date: 2026-11-08
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-01
@@ -251,6 +253,8 @@ Related Requirement: FLT-01
 Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
 
 How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+================================================
+
 Date: 2026-11-07
 Student: Mohab Khaled
 Tool: Claude
@@ -259,7 +263,7 @@ Related Requirement: FLT-02
 Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
-
+================================================
 
 Date: 2026-11-09
 Student: Mahmoud Wael
@@ -309,4 +313,50 @@ Related Requirement: BLG-10, GEN-08
 Prompt: BLG-10 (issue #84): "allow an author to attach images to a post under the shared media-upload rule (GEN-08) and remove them." Spec 8.9: POST /api/posts/:id/images, DELETE /api/posts/:id/images/:imageId. Review my plan against the code (author only, @ImageUpload() with ImageUploadService.processUpload, StorageService.delete on removal, the same non-author status and body as BLG-04): what is wrong or missing, how the 5-image cap stays correct when two uploads arrive at once, the order of the database update and the file save/delete and what happens if one fails, whether drafts and published posts both allow images, and how airlines/hotels wire the same pipeline. Keep changes in blog.service.ts and blog.controller.ts minimal because teammates are working on BLG-04/06/07/08. Approved: new BlogImagesController and BlogImagesService, following the ITN-12 activity-image pattern. Follow-ups: update the blog-create e2e test now that posts return images; then (agreed with the BLG-04 owner) fix the BLG-04 remove() race by taking the image storage keys from the document actually deleted, keeping BLG-04's behaviour and status codes.
 
 How the output was used: Generated BlogImagesService (ownership checked with BLG-04's 404/403 before any file is stored; file saved, then pushed with a filter that only matches while the post has fewer than 5 images, so concurrent uploads cannot make a sixth, and the saved file deleted again if the push does not happen; removal pulls the image first and deletes its file after, best effort), BlogImagesController (login required, @ImageUpload(), Swagger), the exported postNotFound/postForbidden and the images list (id, url, mimeType, sizeBytes, uploadedAt) on BlogPostView, the module wiring, unit tests and a black-box e2e suite (blog-images.e2e-spec.ts: drafts and published posts, 401/403/404, type and size errors, the sixth image, concurrent uploads and deletes, files on disk). Ran unit and e2e tests, tsc, oxlint and a Swagger check; temporarily removed the 5-image filter to confirm the concurrent-upload test fails without it. Also updated blog-create.e2e-spec.ts (a created post now returns images: [], and the label of the rejected images-in-create case), and fixed BlogService.remove(): findOneAndDelete inside the transaction returns the deleted post's storage keys, and exactly those files are deleted after commit (best effort), so an image attached between the ownership check and the delete is no longer left on disk; the BLG-04 unit tests now mock findOneAndDelete, plus a new test showing the files come from the deleted document (it fails with the old logic). Reviewed before keeping.
+================================================
+
+Date: 2026-11-09
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-08 (depends on BLG-01)
+
+Prompt: Implement BLG-08: "The system shall allow an author to add up to 5 tags (max 30 characters each) to a post and edit them later. Tags are searchable and clickable to list matching posts." Endpoints PATCH /api/posts/:id and GET /api/tags/:tag/posts; depends on BLG-01 only; test properly. Plan first; keep all changes on the BLG-08 branch. Follow-up after review: rebase onto develop (BLG-04), remove the duplicate PATCH route, updateTags, UpdatePostTagsDto and the copied view, and make GET /api/tags/:tag/posts reuse the GET /api/posts?tag= filter instead of copying it.
+
+How the output was used: Generated the plan, then after the review: tags are edited through the existing BLG-04 PATCH /api/posts/:id (no new route or DTO); TagParamDto is PickType(ListPostsQueryDto, ['tag']) and TagsController calls BlogService.listPublished(Object.assign(query, { tag })), so the clickable tag route is an alias of ?tag= (same normalisation, blank tag lists everything). Unit tests and a black-box e2e suite (blog-tags.e2e-spec.ts) covering tag edits through the shared PATCH and the alias matching ?tag=. Ran lint, unit tests, e2e tests and build; reviewed before submission.
+Date: 2026-11-08
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06 (depends on BLG-01)
+
+Prompt: Implement BLG-06: "The system shall allow a user to like a post once and remove the like, showing the like count." The endpoint for this ticket is /api/posts; the dependency is BLG-01. Test properly.
+
+How the output was used: Generated BlogService.like/unlike (a duplicate like returns 200 with the current count and does not increment; unlike decrements only when a like was deleted), POST and DELETE /api/posts/:id/like returning { postId, liked, likeCount }, unit tests and a black-box e2e suite (idempotent repeat, multiple users, count shown on the post page and list, unlike/never-liked, parallel same-user and multi-user likes, 404 cases, 401). Ran lint, build, unit and e2e tests; reviewed before keeping.
+
+Date: 2026-11-09
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-06
+
+Prompt: Address the team lead's review of BLG-06: use withTransaction (SCHEMA §10.1) instead of the branch's own runInTransaction, rebase onto develop, accept only duplicate keys from the { postId, userId } index, let users remove their like from a post that was hidden, unpublished or whose author was deactivated, and share one visibility helper with getPublished.
+
+How the output was used: Rebased onto develop, deleted run-in-transaction.ts and its spec, rewrote like/unlike on withTransaction (2 s retry deadline with backoff; a failed abort keeps the original 404/duplicate error), added isDuplicateKeyOn (also used by create() for slugs) and findVisiblePost (used by getPublished and like). unlike deletes the user's own like regardless of post state and only checks visibility when there was no like to remove. Updated unit tests and the e2e suite (20 parallel likers, unlike after hide/draft/deactivation); reviewed before keeping.
+
+Date: 2026-11-08
+Student: Mahmoud Samir
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: ITN-16
+
+Prompt: The system shall allow a user to add, edit and delete a transport cost entry (mode, from-city, to-city, amount, currency, day). POST /api/itineraries/:id/transport-costs, PATCH /api/transport-costs/:id, DELETE /api/transport-costs/:id.
+
+How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
+================================================
+
+Date: 2026-11-08
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-03, FLT-04, FLT-05, FLT-30
+
+Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FLT-05, FLT-30). Update Flight and CabinInventory schemas with FlightStatus (SCHEDULED, DEPARTED, CANCELLED), compound uniqueness on (airlineId, flightNumber, departureLocalDate), seat counters, fares, and baggage constraints. Implement localDateTimeToUtc and extractLocalDate helpers using native Intl.DateTimeFormat. Implement DTOs (CreateFlightDto, CreateCabinDto, UpdateCabinDto, UpdateFlightDto, FlightResponseDto) with validation. Implement FlightsService and FlightsController endpoints: POST /api/flights (moderator ownership, airport lookups, UTC conversion, future check, duplicate flight-number prevention), GET /api/flights/:id (public read, lazy DEPARTED sync), POST /api/flights/:id/cabins (unique category, inventory initialization), PATCH /api/flights/:id/cabins/:cabinId (concurrency-safe capacity guard against active bookings), PATCH /api/flights/:id (schedule and airport changes, airport modification guard when bookings exist, schedule change notification hook). Add unit tests and 24-case black-box e2e test suite.
+
+How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================

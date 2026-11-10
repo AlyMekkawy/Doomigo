@@ -7,7 +7,9 @@ import { UsersModule } from '../users/users.module';
 import { BlogImagesController } from './blog-images.controller';
 import { BlogImagesService } from './blog-images.service';
 import { BlogController } from './blog.controller';
+import { CommentsController } from './comments.controller';
 import { BlogService } from './blog.service';
+import { TagsController } from './tags.controller';
 import { BlogPost, BlogPostSchema } from './schemas/blog-post.schema';
 import { Comment, CommentSchema } from './schemas/comment.schema';
 import { Like, LikeSchema } from './schemas/like.schema';
@@ -19,7 +21,7 @@ import { Like, LikeSchema } from './schemas/like.schema';
       { name: Comment.name, schema: CommentSchema },
       { name: Like.name, schema: LikeSchema },
     ]),
-    // JwtAuthGuard for create / mine / edit / delete; UsersService for author names (BLG-02, ACC-12).
+    // JwtAuthGuard for create / mine / edit / delete / comment / like; UsersService for author names (BLG-02, ACC-12).
     AuthModule,
     UsersModule,
     // StorageService: a deleted post's image files are removed too (BLG-04).
@@ -28,7 +30,12 @@ import { Like, LikeSchema } from './schemas/like.schema';
     // ItinerariesService: the itinerary linked from a post (BLG-13).
     ItinerariesModule,
   ],
-  controllers: [BlogController, BlogImagesController],
+  controllers: [
+    BlogController,
+    TagsController,
+    CommentsController,
+    BlogImagesController,
+  ],
   providers: [BlogService, BlogImagesService],
   exports: [BlogService],
 })

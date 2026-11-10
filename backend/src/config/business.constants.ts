@@ -8,6 +8,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_AVAILABILITY_RANGE_DAYS = 366;
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
+// FLT-04: upper bounds of a cabin category, so out-of-range values are a 400, never a 500.
+export const MAX_CABIN_SEATS = 1000;
+export const MAX_FREE_BAGS = 10;
+export const MAX_BAG_WEIGHT_KG = 100;
 export const MAX_ITINERARY_DAYS = 60; // ITN-05 (VERIFY-11 resolved)
 export const MAX_ACTIVITIES_PER_DAY = 30;
 export const MAX_TAGS_PER_POST = 5;
@@ -31,6 +35,10 @@ export const MAX_ACTIVITY_DESCRIPTION_LENGTH = 2000;
 // ITN-10: one money amount in minor units. Summing every amount in a full itinerary stays
 // far below Number.MAX_SAFE_INTEGER, so budget subtotals stay exact.
 export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
+// ITN-16: free-text description of a transport cost (e.g. "Morning train").
+export const MAX_TRANSPORT_COST_DESCRIPTION_LENGTH = 500;
+// ITN-16: transport costs per itinerary, so the document stays bounded.
+export const MAX_TRANSPORT_COSTS = 100;
 // ITN-05: free-text notes per day; bounded so 60 days stay far below MongoDB's 16 MB limit.
 export const MAX_ITINERARY_DAY_NOTES_LENGTH = 2000;
 // ITN-01: an itinerary may span several countries, not an unbounded list.
