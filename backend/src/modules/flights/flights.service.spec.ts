@@ -91,6 +91,8 @@ describe('FlightsService', () => {
     create: jest.fn(),
     findById: jest.fn(),
     findOne: jest.fn(),
+    findOneAndUpdate: jest.fn(),
+    updateOne: jest.fn(),
     updateMany: jest.fn(),
   };
 
@@ -449,25 +451,43 @@ describe('FlightsService', () => {
   // ==========================================
 
   describe('findFlightById (FLT-03, FLT-30)', () => {
-    it('returns flight and lazily updates status to DEPARTED if departureUtc <= now', async () => {
-      const pastFlight: any = {
-        _id: new Types.ObjectId(),
-        flightNumber: 'MS777',
-        departureUtc: new Date(Date.now() - 3600000),
-        status: FlightStatus.SCHEDULED,
-        save: jest.fn().mockResolvedValue(true),
-      };
-
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(pastFlight),
+    it('records DEPARTED with one conditional update once departureUtc has passed (FLT-30)', async () => {
+      const id = new Types.ObjectId().toString();
+      const departed = { _id: id, status: FlightStatus.DEPARTED };
+      flightModel.findOneAndUpdate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(departed),
       });
 
-      const result = await service.findFlightById(pastFlight._id.toString());
-      expect(result.status).toBe(FlightStatus.DEPARTED);
-      expect(pastFlight.save).toHaveBeenCalled();
+      const result = await service.findFlightById(id);
+
+      expect(result).toBe(departed);
+      const [filter, update] = flightModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({
+        _id: id,
+        status: FlightStatus.SCHEDULED,
+        departureUtc: { $lte: expect.any(Date) },
+      });
+      expect(update).toEqual({ $set: { status: FlightStatus.DEPARTED } });
+      expect(flightModel.findById).not.toHaveBeenCalled();
+    });
+
+    it('returns a future flight unchanged', async () => {
+      const id = new Types.ObjectId().toString();
+      const scheduled = { _id: id, status: FlightStatus.SCHEDULED };
+      flightModel.findOneAndUpdate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      flightModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(scheduled),
+      });
+
+      await expect(service.findFlightById(id)).resolves.toBe(scheduled);
     });
 
     it('throws NotFoundException for non-existent flight', async () => {
+      flightModel.findOneAndUpdate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(null),
+      });
       flightModel.findById.mockReturnValue({
         exec: jest.fn().mockResolvedValue(null),
       });

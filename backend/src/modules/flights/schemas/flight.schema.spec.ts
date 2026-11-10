@@ -10,9 +10,8 @@ describe('FlightSchema', () => {
   beforeAll(async () => {
     // Use mongoose.model directly for schema validation tests
     const mongoose = await import('mongoose');
-    flightModel =
-      mongoose.models.FlightTest ||
-      mongoose.model<FlightDocument>('FlightTest', FlightSchema);
+    flightModel = (mongoose.models.FlightTest ??
+      mongoose.model('FlightTest', FlightSchema)) as unknown as Model<FlightDocument>;
   });
 
   const validFlightData = () => ({

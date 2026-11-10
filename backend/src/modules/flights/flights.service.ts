@@ -137,6 +137,17 @@ const moderatorForbidden = (
     message,
   });
 
+// FLT-30: only a Scheduled flight can be changed.
+const flightNotEditable = (status: FlightStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message:
+      status === FlightStatus.DEPARTED
+        ? 'This flight has departed and can no longer be edited'
+        : `Only Scheduled flights can be edited; this flight is ${status}`,
+  });
+
 const nothingToChange = () =>
   new BadRequestException({
     statusCode: HttpStatus.BAD_REQUEST,
@@ -399,26 +410,29 @@ export class FlightsService {
   }
 
   /**
-   * FLT-03, FLT-30: Retrieve flight by ID with lazy DEPARTED status synchronization.
+   * FLT-03, FLT-30: Retrieve flight by ID. A Scheduled flight whose departure time has passed is
+   * Departed: the status is recorded with one conditional update (never a full-document save),
+   * so a concurrent change to the flight cannot be overwritten.
    */
   async findFlightById(id: string): Promise<FlightDocument> {
     if (!isValidObjectId(id)) {
       throw flightNotFound();
     }
 
+    const now = new Date();
+    const departed = await this.flightModel
+      .findOneAndUpdate(
+        { _id: id, status: FlightStatus.SCHEDULED, departureUtc: { $lte: now } },
+        { $set: { status: FlightStatus.DEPARTED } },
+        { returnDocument: 'after' },
+      )
+      .exec();
+    if (departed) return departed;
+
     const flight = await this.flightModel.findById(id).exec();
     if (!flight) {
       throw flightNotFound();
     }
-
-    if (
-      flight.status === FlightStatus.SCHEDULED &&
-      flight.departureUtc.getTime() <= Date.now()
-    ) {
-      flight.status = FlightStatus.DEPARTED;
-      await flight.save();
-    }
-
     return flight;
   }
 
@@ -442,7 +456,7 @@ export class FlightsService {
       userRole,
     );
 
-    this.assertFlightIsEditable(flight);
+    await this.assertFlightIsEditable(flight);
 
     const duplicateCabin = flight.cabins.find(
       (c) => c.cabinClass === dto.cabinClass,
@@ -506,7 +520,7 @@ export class FlightsService {
       userRole,
     );
 
-    this.assertFlightIsEditable(flight);
+    await this.assertFlightIsEditable(flight);
 
     const cabin = flight.cabins.find((c) => c._id.toString() === cabinId);
     if (!cabin) {
@@ -567,7 +581,7 @@ export class FlightsService {
       userRole,
     );
 
-    this.assertFlightIsEditable(flight);
+    await this.assertFlightIsEditable(flight);
 
     const originChanging =
       dto.originAirportId &&
@@ -884,25 +898,25 @@ export class FlightsService {
     return flight;
   }
 
-  private assertFlightIsEditable(flight: FlightDocument): void {
-    if (flight.departureUtc.getTime() <= Date.now()) {
-      if (flight.status === FlightStatus.SCHEDULED) {
-        flight.status = FlightStatus.DEPARTED;
-        void flight.save();
-      }
-      throw new ConflictException({
-        statusCode: HttpStatus.CONFLICT,
-        code: 'FLIGHT_DEPARTED',
-        message: 'Cannot edit a departed flight',
-      });
+  // FLT-30: only Scheduled flights are editable; a flight past its departure time is Departed.
+  // Its status is recorded with an awaited conditional update, never a fire-and-forget save.
+  private async assertFlightIsEditable(flight: FlightDocument): Promise<void> {
+    const now = new Date();
+    if (
+      flight.status === FlightStatus.SCHEDULED &&
+      flight.departureUtc.getTime() <= now.getTime()
+    ) {
+      await this.flightModel
+        .updateOne(
+          { _id: flight._id, status: FlightStatus.SCHEDULED, departureUtc: { $lte: now } },
+          { $set: { status: FlightStatus.DEPARTED } },
+        )
+        .exec();
+      throw flightNotEditable(FlightStatus.DEPARTED);
     }
 
     if (flight.status !== FlightStatus.SCHEDULED) {
-      throw new ConflictException({
-        statusCode: HttpStatus.CONFLICT,
-        code: 'FLIGHT_NOT_EDITABLE',
-        message: `Flight cannot be edited because its status is ${flight.status}`,
-      });
+      throw flightNotEditable(flight.status);
     }
   }
 }

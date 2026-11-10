@@ -642,7 +642,38 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
         });
 
       expect(res.status).toBe(409);
-      expect(res.body.code).toBe('FLIGHT_DEPARTED');
+      expect(res.body.code).toBe('INVALID_STATE_TRANSITION');
+    });
+
+    it('records DEPARTED when someone tries to edit a Scheduled flight past its departure time (FLT-30)', async () => {
+      const flightModel = connection.model('Flight');
+      const overdue = await flightModel.create({
+        airlineId: new Types.ObjectId(airlineId),
+        flightNumber: 'MS990',
+        originAirportId: 'CAI',
+        destinationAirportId: 'LHR',
+        departureLocal: '2024-02-01T10:00',
+        arrivalLocal: '2024-02-01T14:30',
+        departureLocalDate: '2024-02-01',
+        departureUtc: new Date('2024-02-01T08:00:00.000Z'),
+        arrivalUtc: new Date('2024-02-01T14:30:00.000Z'),
+        status: FlightStatus.SCHEDULED,
+        cabins: [],
+      });
+
+      const res = await http()
+        .patch(`/api/flights/${overdue._id}`)
+        .set('Cookie', assignedModCookie)
+        .send({ departureLocal: '2030-01-01T10:00' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('INVALID_STATE_TRANSITION');
+      const stored = await flightModel.findById(overdue._id).lean<{ status: string }>();
+      expect(stored?.status).toBe(FlightStatus.DEPARTED);
+    });
+
+    it('only uses the three FLT-30 statuses', () => {
+      expect(Object.values(FlightStatus).sort()).toEqual(['CANCELLED', 'DEPARTED', 'SCHEDULED']);
     });
   });
 });
