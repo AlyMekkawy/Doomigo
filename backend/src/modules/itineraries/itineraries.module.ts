@@ -31,6 +31,7 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
   ],
   providers: [ItinerariesService, PublicItinerariesService],
   // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
-  exports: [ItinerariesService],
+  // BLG-12: the author page lists an author's public itineraries.
+  exports: [ItinerariesService, PublicItinerariesService],
 })
 export class ItinerariesModule {}

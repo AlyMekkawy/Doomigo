@@ -660,6 +660,18 @@ export class UsersService {
     );
   }
 
+  // BLG-12: public author page data (name, join date, status); never the email.
+  async findPublicAuthor(
+    id: string,
+  ): Promise<{ name: string; status: AccountStatus; createdAt: Date } | null> {
+    if (!isValidObjectId(id)) return null;
+    return this.userModel
+      .findById(id)
+      .select({ name: 1, status: 1, createdAt: 1 })
+      .lean<{ name: string; status: AccountStatus; createdAt: Date }>()
+      .exec();
+  }
+
   // ACC-12: ids of deactivated accounts, so their content can be left out of public reads.
   async findDeactivatedUserIds(): Promise<Types.ObjectId[]> {
     const users = await this.userModel

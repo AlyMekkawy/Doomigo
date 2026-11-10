@@ -133,6 +133,32 @@ export class PublicItinerariesService {
     if (countryId !== undefined) filter.countryIds = countryId;
     if (cityId !== undefined) filter['days.cityId'] = cityId;
 
+    return this.queryPublicSummaries(filter, page, limit);
+  }
+
+  // BLG-12: one owner's PUBLIC, not hidden itineraries, most recently published first.
+  // The caller has already checked that the owner exists and is not deactivated.
+  listPublicByOwner(
+    ownerId: string,
+    page: number,
+    limit: number,
+  ): Promise<Paginated<PublicItinerarySummary>> {
+    return this.queryPublicSummaries(
+      {
+        visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
+        ownerUserId: new Types.ObjectId(ownerId),
+      },
+      page,
+      limit,
+    );
+  }
+
+  private async queryPublicSummaries(
+    filter: Record<string, unknown>,
+    page: number,
+    limit: number,
+  ): Promise<Paginated<PublicItinerarySummary>> {
     const [rows, total] = await Promise.all([
       this.itineraryModel
         .aggregate<StoredPublicSummary>([
