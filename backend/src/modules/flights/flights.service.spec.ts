@@ -83,6 +83,7 @@ describe('FlightsService', () => {
   const airlineModel = {
     create: jest.fn(),
     exists: jest.fn(),
+    find: jest.fn(),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
   };
@@ -90,6 +91,7 @@ describe('FlightsService', () => {
   const flightModel = {
     create: jest.fn(),
     exists: jest.fn(),
+    find: jest.fn(),
     findById: jest.fn(),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
@@ -1249,6 +1251,125 @@ describe('FlightsService', () => {
           $set: { status: FlightStatus.DEPARTED },
         }),
       );
+    });
+  });
+
+  describe('seat inventory for holds (FLT-22)', () => {
+    const session = {} as never;
+    const flightId = new Types.ObjectId();
+    const cabinId = new Types.ObjectId();
+    const updated = (modifiedCount: number) => ({
+      exec: jest.fn().mockResolvedValue({ modifiedCount }),
+    });
+    const lean = (result: unknown) => {
+      const chain = {
+        select: jest.fn(),
+        lean: jest.fn(),
+        exec: jest.fn().mockResolvedValue(result),
+      };
+      chain.select.mockReturnValue(chain);
+      chain.lean.mockReturnValue(chain);
+      return chain;
+    };
+
+    it('reserves seats with one conditional update guarded on status, departure and seats left', async () => {
+      flightModel.updateOne.mockReturnValue(updated(1));
+
+      await expect(
+        service.reserveSeats({ flightId, cabinId, seatCount: 3 }, session),
+      ).resolves.toBe(true);
+
+      const [filter, update, options] = flightModel.updateOne.mock.calls[0];
+      expect(filter).toEqual({
+        _id: flightId,
+        status: FlightStatus.SCHEDULED,
+        departureUtc: { $gt: expect.any(Date) },
+        cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: 3 } } },
+      });
+      expect(update).toEqual({
+        $inc: { 'cabins.$.seatsAvailable': -3, 'cabins.$.heldCount': 3 },
+      });
+      expect(options).toEqual({ session });
+    });
+
+    it('reports a reservation that matched nothing', async () => {
+      flightModel.updateOne.mockReturnValue(updated(0));
+
+      await expect(
+        service.reserveSeats({ flightId, cabinId, seatCount: 3 }, session),
+      ).resolves.toBe(false);
+    });
+
+    it('releases held seats back to available, only if the cabin holds them', async () => {
+      flightModel.updateOne.mockReturnValue(updated(1));
+
+      await expect(
+        service.releaseHeldSeats({ flightId, cabinId, seatCount: 2 }, session),
+      ).resolves.toBe(true);
+
+      expect(flightModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: flightId,
+          cabins: { $elemMatch: { _id: cabinId, heldCount: { $gte: 2 } } },
+        },
+        { $inc: { 'cabins.$.seatsAvailable': 2, 'cabins.$.heldCount': -2 } },
+        { session },
+      );
+    });
+
+    it('returns only flights of active airlines, skipping malformed ids', async () => {
+      const activeAirline = new Types.ObjectId();
+      const inactiveAirline = new Types.ObjectId();
+      const otherFlightId = new Types.ObjectId();
+      const departureUtc = new Date('2026-12-01T08:00:00Z');
+      const arrivalUtc = new Date('2026-12-01T13:00:00Z');
+      flightModel.find.mockReturnValue(
+        lean([
+          {
+            _id: flightId,
+            airlineId: activeAirline,
+            flightNumber: 'MS777',
+            originAirportId: 'CAI',
+            destinationAirportId: 'LHR',
+            departureUtc,
+            arrivalUtc,
+            status: FlightStatus.SCHEDULED,
+            cabins: [{ _id: cabinId, cabinClass: CabinClass.ECONOMY }],
+          },
+          {
+            _id: otherFlightId,
+            airlineId: inactiveAirline,
+            cabins: [],
+          },
+        ]),
+      );
+      airlineModel.find.mockReturnValue(lean([{ _id: activeAirline }]));
+
+      const flights = await service.findBookableFlights([
+        flightId.toString(),
+        otherFlightId.toString(),
+        'not-an-id',
+      ]);
+
+      expect(flightModel.find).toHaveBeenCalledWith({
+        _id: { $in: [flightId.toString(), otherFlightId.toString()] },
+      });
+      expect(airlineModel.find).toHaveBeenCalledWith({
+        _id: { $in: [activeAirline, inactiveAirline] },
+        isActive: true,
+      });
+      expect([...flights.keys()]).toEqual([flightId.toString()]);
+      expect(flights.get(flightId.toString())).toEqual({
+        id: flightId.toString(),
+        airlineId: activeAirline.toString(),
+        flightNumber: 'MS777',
+        originAirportId: 'CAI',
+        destinationAirportId: 'LHR',
+        departureUtc,
+        arrivalUtc,
+        status: FlightStatus.SCHEDULED,
+        cabins: [{ id: cabinId.toString(), cabinClass: CabinClass.ECONOMY }],
+      });
     });
   });
 });

@@ -8,6 +8,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_AVAILABILITY_RANGE_DAYS = 366;
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
+// FLT-22: seats are held for 10 minutes while the user pays (VERIFY-5 resolved for flights).
+export const FLIGHT_HOLD_MINUTES = 10;
+// SCHEMA §5.2 HOLD_SWEEP_CRON: expired holds are released every minute.
+export const HOLD_SWEEP_INTERVAL_MS = 60_000;
 // FLT-04: upper bounds of a cabin category, so out-of-range values are a 400, never a 500.
 export const MAX_CABIN_SEATS = 1000;
 export const MAX_FREE_BAGS = 10;

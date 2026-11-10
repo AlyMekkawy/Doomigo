@@ -360,3 +360,13 @@ Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FL
 
 How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================
+
+Date: 2026-11-10
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-22 (depends on FLT-11, GEN-11)
+
+Prompt: Implement FLT-22 seat hold booking Requirement When a user proceeds to payment, the system shall atomically reserve the requested seats only if enough remain, creating a booking in Pending Payment status held for 10 minutes. If payment does not succeed within the hold, the booking becomes Expired and the seats are released. Concurrent requests shall never result in more seats booked than available. Dependencies FLT-11, GEN-11. method: POST endpoint: /api/flight-bookings/hold. Plan first. Approved decision: the endpoint creates the seat hold only (SCHEMA.md 5.2); the Pending Payment booking is created from the hold by the FLT-19 endpoint, and the expiry sweep expires a linked Pending Payment booking.
+
+How the output was used: Generated the plan, FLIGHT_HOLD_MINUTES = 10 and HOLD_SWEEP_INTERVAL_MS constants, FlightsService.findBookableFlights/reserveSeats/releaseHeldSeats (conditional inventory updates per SCHEMA.md 4.2), CreateFlightHoldDto, FlightBookingsService.createHold (one transaction, no partial round-trip holds) and expireDueHolds (conditional ACTIVE -> EXPIRED, seat release, Pending Payment booking -> Expired, BOOKING_EXPIRED notification after commit), the FlightHoldsSweeper timer, the POST /api/flight-bookings/hold route, SCHEMA.md updates, unit tests and a 17-case black-box e2e suite including a parallel-request oversell test (test/flight-hold.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+================================================

@@ -78,7 +78,7 @@ Refund rule:
 ### 0.5 Business constants (`business.constants.ts`)
 | Constant | Default | Tag |
 |---|---|---|
-| `FLIGHT_HOLD_MINUTES` | 15 | [VERIFY-5] |
+| `FLIGHT_HOLD_MINUTES` | 10 | FLT-22 (VERIFY-5 resolved for flights) |
 | `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
 | `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
 | `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
@@ -93,7 +93,7 @@ Refund rule:
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
-| `HOLD_SWEEP_CRON` | every minute | |
+| `HOLD_SWEEP_INTERVAL_MS` (`HOLD_SWEEP_CRON`) | every minute (60 000 ms) | |
 | `STATUS_HISTORY_MAX` | 20 | |
 
 ---
@@ -460,8 +460,11 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - If any reservation fails, abort the whole transaction (no partial holds).
 - Retry on `TransientTransactionError`.
 - ROUND_TRIP validation: the return's origin is the outbound's destination and vice versa, and the return departs after the outbound arrives.
+- Traveler only (others 403; guests 401). Body: `{ tripType, items: [{ direction, flightId, cabinId }], passengerCounts: { adults, children, infants } }`. ONE_WAY has one OUTBOUND item; ROUND_TRIP has one OUTBOUND and one RETURN item. Each item holds `adults + children` seats (infants take none, FLT-12).
+- 400 `VALIDATION_FAILED`: bad body, wrong items for the trip type, or a round trip that fails the check above (`details.items`). 404 `NOT_FOUND`: unknown flight, cabin not on that flight, or inactive airline. 409 `INSUFFICIENT_INVENTORY`: not enough seats, or the flight is not Scheduled or has departed.
+- Response 201: `{ id, tripType, items: [{ direction, flightId, cabinId, cabinClass, seatCount }], passengerCounts, status: 'ACTIVE', expiresAt, createdAt }`. `items[0]` is always the outbound leg.
 
-**Expiry sweep (cron `HOLD_SWEEP_CRON`, also run lazily when a hold is read)**
+**Expiry sweep (every `HOLD_SWEEP_INTERVAL_MS` via an in-process timer, `FlightHoldsSweeper`; also run lazily when a hold is read)**
 - For each `{ status: 'ACTIVE', expiresAt: { $lte: now } }`, run a transaction:
   1. Conditional update `ACTIVE → EXPIRED`. If it matched nothing, stop.
   2. Release inventory for every item.
@@ -910,7 +913,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
+| 5   | Hold durations (flight, hotel) — **resolved for flights**: 10 min (FLT-22)      |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |

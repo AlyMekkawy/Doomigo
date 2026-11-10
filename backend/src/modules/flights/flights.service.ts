@@ -10,7 +10,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
 
 import { CabinClass } from '../../common/enums/shared.enums';
 import { detectImageType } from '../../common/media/detect-image-type';
@@ -324,6 +324,38 @@ interface ResolvedSchedule {
   departureLocalDate: string;
   departureUtc: Date;
   arrivalUtc: Date;
+}
+
+// FLT-22: one cabin's seats taken by, or returned from, a hold.
+export interface SeatInventoryItem {
+  flightId: Types.ObjectId | string;
+  cabinId: Types.ObjectId | string;
+  seatCount: number;
+}
+
+// FLT-22: what a seat hold needs to know about a flight before reserving on it.
+export interface BookableFlight {
+  id: string;
+  airlineId: string;
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: { id: string; cabinClass: CabinClass }[];
+}
+
+interface StoredBookableFlight {
+  _id: Types.ObjectId;
+  airlineId: Types.ObjectId;
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: { _id: Types.ObjectId; cabinClass: CabinClass }[];
 }
 
 // FLT-04: what a cabin category shows. The held and confirmed counters stay internal.
@@ -655,6 +687,127 @@ export class FlightsService {
       )
       .exec();
     return { modifiedCount: result.modifiedCount };
+  }
+
+  // ==========================================
+  // FLT-22: seat inventory for holds (SCHEMA §4.2)
+  // ==========================================
+
+  // FLT-22: the flights a hold can be placed on, keyed by id. Flights that do not exist or whose
+  // airline is inactive are left out. Status and departure are returned so the caller can explain
+  // a rejection; the atomic guard is reserveSeats.
+  async findBookableFlights(
+    ids: string[],
+  ): Promise<Map<string, BookableFlight>> {
+    const flights = await this.flightModel
+      .find({ _id: { $in: ids.filter((id) => isValidObjectId(id)) } })
+      .select({
+        airlineId: 1,
+        flightNumber: 1,
+        originAirportId: 1,
+        destinationAirportId: 1,
+        departureUtc: 1,
+        arrivalUtc: 1,
+        status: 1,
+        'cabins._id': 1,
+        'cabins.cabinClass': 1,
+      })
+      .lean<StoredBookableFlight[]>()
+      .exec();
+    const activeAirlines = await this.airlineModel
+      .find({
+        _id: { $in: flights.map((flight) => flight.airlineId) },
+        isActive: true,
+      })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const active = new Set(activeAirlines.map((a) => a._id.toString()));
+
+    return new Map(
+      flights
+        .filter((flight) => active.has(flight.airlineId.toString()))
+        .map((flight) => [
+          flight._id.toString(),
+          {
+            id: flight._id.toString(),
+            airlineId: flight.airlineId.toString(),
+            flightNumber: flight.flightNumber,
+            originAirportId: flight.originAirportId,
+            destinationAirportId: flight.destinationAirportId,
+            departureUtc: flight.departureUtc,
+            arrivalUtc: flight.arrivalUtc,
+            status: flight.status,
+            cabins: flight.cabins.map((cabin) => ({
+              id: cabin._id.toString(),
+              cabinClass: cabin.cabinClass,
+            })),
+          },
+        ]),
+    );
+  }
+
+  // FLT-22, SCHEMA §4.2 "Reserve n": one conditional update moves n seats from available to held,
+  // only while the flight is Scheduled, has not departed and the cabin still has n seats. Two
+  // concurrent reservations can never both take the last seats. Returns false when nothing was
+  // reserved.
+  async reserveSeats(
+    item: SeatInventoryItem,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: item.flightId,
+          status: FlightStatus.SCHEDULED,
+          departureUtc: { $gt: new Date() },
+          cabins: {
+            $elemMatch: {
+              _id: item.cabinId,
+              seatsAvailable: { $gte: item.seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': -item.seatCount,
+            'cabins.$.heldCount': item.seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount === 1;
+  }
+
+  // FLT-22, SCHEMA §4.2 "Release hold n": n held seats return to available, keeping
+  // capacity === seatsAvailable + heldCount + confirmedCount. Returns false when the cabin does
+  // not hold n seats (nothing is changed).
+  async releaseHeldSeats(
+    item: SeatInventoryItem,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: item.flightId,
+          cabins: {
+            $elemMatch: {
+              _id: item.cabinId,
+              heldCount: { $gte: item.seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': item.seatCount,
+            'cabins.$.heldCount': -item.seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount === 1;
   }
 
   // ==========================================
