@@ -70,6 +70,8 @@ The seed is a development tool: it refuses to run with `NODE_ENV=production`, an
 
 Re-running the seed is safe: it skips what already exists.
 
+Databases that already hold flights from before FLT-03's local times: run `npm run seed` once before starting the new API. It fills in `departureLocal`, `arrivalLocal` and `departureLocalDate` (from the UTC times and the airports' time zones) and each cabin's `priceMinor`, so the unique index on airline, flight number and local departure date can be built. It changes nothing else. The old unique index on `{ airlineId, flightNumber, departureUtc }` can stay: the new index is stricter, so the old one never rejects anything new. To remove it anyway: `db.flights.dropIndex('airlineId_1_flightNumber_1_departureUtc_1')`.
+
 ## Project layout
 
 ```text

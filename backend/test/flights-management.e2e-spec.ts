@@ -3,7 +3,14 @@ import request from 'supertest';
 
 import { CabinClass, Role } from '../src/common/enums/shared.enums';
 import { FlightStatus } from '../src/modules/flights/flights.enums';
+import { localDateTimeToUtc } from '../src/modules/flights/utils/flight-time.util';
 import { ProviderType } from '../src/modules/users/users.enums';
+import {
+  backfillFlightLocalTimes,
+  seedAirlines,
+  seedFlights,
+} from '../src/seed/flights.seed';
+import { AnyModel, SeedReport } from '../src/seed/seed.utils';
 import { cookieHeader } from './utils/cookies';
 import { TestApp, createTestApp, insertUser } from './utils/test-app';
 
@@ -1361,6 +1368,153 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
       const stored = await storedFlight(id);
       expect(stored.status).toBe(FlightStatus.DEPARTED);
       expect(stored.departureLocal).toBe('2024-02-01T10:00');
+    });
+  });
+
+  // ==========================================
+  // Seed data (FLT-03, FLT-04)
+  // ==========================================
+
+  describe('seeded flights (FLT-03, FLT-04)', () => {
+    const models = () => ({
+      Flight: flights() as AnyModel,
+      Airport: connection.model('Airport') as AnyModel,
+    });
+
+    beforeAll(async () => {
+      await connection.model('Airport').create([
+        {
+          _id: 'JFK',
+          name: 'John F. Kennedy',
+          cityId: 'new-york',
+          countryCode: 'US',
+          timeZone: 'America/New_York',
+        },
+        {
+          _id: 'CDG',
+          name: 'Charles de Gaulle',
+          cityId: 'paris',
+          countryCode: 'FR',
+          timeZone: 'Europe/Paris',
+        },
+        {
+          _id: 'FRA',
+          name: 'Frankfurt',
+          cityId: 'frankfurt',
+          countryCode: 'DE',
+          timeZone: 'Europe/Berlin',
+        },
+        {
+          _id: 'HND',
+          name: 'Haneda',
+          cityId: 'tokyo',
+          countryCode: 'JP',
+          timeZone: 'Asia/Tokyo',
+        },
+      ]);
+    });
+
+    it('stores local times, the local date, prices and baggage that match the rules, and re-runs safely', async () => {
+      const report = new SeedReport();
+      const airlineIds = await seedAirlines(
+        connection.model('Airline') as AnyModel,
+        report,
+      );
+      await seedFlights(models(), airlineIds, report);
+
+      const filter = { airlineId: { $in: Object.values(airlineIds) } };
+      const seeded = await flights().find(filter).lean<any[]>();
+      expect(seeded).toHaveLength(30 * 12);
+
+      const zones = new Map(
+        (await connection.model('Airport').find().lean<any[]>()).map((a) => [
+          a._id,
+          a.timeZone,
+        ]),
+      );
+      for (const flight of seeded) {
+        expect(
+          localDateTimeToUtc(
+            flight.departureLocal,
+            zones.get(flight.originAirportId),
+          ),
+        ).toEqual(flight.departureUtc);
+        expect(
+          localDateTimeToUtc(
+            flight.arrivalLocal,
+            zones.get(flight.destinationAirportId),
+          ),
+        ).toEqual(flight.arrivalUtc);
+        expect(flight.departureLocalDate).toBe(
+          flight.departureLocal.slice(0, 10),
+        );
+        for (const cabin of flight.cabins) {
+          expect(cabin.priceMinor).toBe(cabin.fares.adultMinor);
+          expect(cabin.fares.childMinor).toBe(cabin.priceMinor);
+          expect(cabin.fares.infantMinor).toBe(
+            Math.floor(cabin.priceMinor * 0.1),
+          );
+          expect(cabin.freeBagCount).toBeGreaterThanOrEqual(1);
+          expect(cabin.maxWeightKgPerBag).toBeGreaterThan(0);
+        }
+        await expect(
+          flights().hydrate(flight).validate(),
+        ).resolves.toBeUndefined();
+      }
+
+      await seedFlights(models(), airlineIds, new SeedReport());
+      expect(await flights().countDocuments(filter)).toBe(30 * 12);
+
+      const res = await http().get(`/api/flights/${seeded[0]._id.toString()}`);
+      expect(res.status).toBe(200);
+      expect(res.body.departureLocal).toBe(seeded[0].departureLocal);
+    });
+
+    it('gives flights stored without local times their local times and cabin prices, once', async () => {
+      const _id = new Types.ObjectId();
+      const cabinId = new Types.ObjectId();
+      await flights().collection.insertOne({
+        _id,
+        airlineId: new Types.ObjectId(airlineId),
+        flightNumber: nextNumber(),
+        originAirportId: 'CAI',
+        destinationAirportId: 'LHR',
+        // 00:30 on 2 December in Cairo; 03:30 on 2 December in London.
+        departureUtc: new Date('2030-12-01T22:30:00.000Z'),
+        arrivalUtc: new Date('2030-12-02T03:30:00.000Z'),
+        status: FlightStatus.SCHEDULED,
+        cabins: [
+          {
+            _id: cabinId,
+            cabinClass: CabinClass.ECONOMY,
+            capacity: 10,
+            seatsAvailable: 8,
+            heldCount: 2,
+            confirmedCount: 0,
+            fares: { adultMinor: 5000, childMinor: 3750, infantMinor: 500 },
+            currency: 'USD',
+            freeBagCount: 1,
+            maxWeightKgPerBag: 23,
+          },
+        ],
+      });
+
+      expect(await backfillFlightLocalTimes(models())).toBe(1);
+
+      const stored = await storedFlight(_id.toString());
+      expect(stored).toMatchObject({
+        departureLocal: '2030-12-02T00:30',
+        arrivalLocal: '2030-12-02T03:30',
+        departureLocalDate: '2030-12-02',
+      });
+      expect(stored.cabins[0]).toMatchObject({
+        _id: cabinId,
+        priceMinor: 5000,
+        heldCount: 2,
+        seatsAvailable: 8,
+        fares: { adultMinor: 5000, childMinor: 3750, infantMinor: 500 },
+      });
+      expect(await backfillFlightLocalTimes(models())).toBe(0);
     });
   });
 });
