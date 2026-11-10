@@ -32,6 +32,7 @@ import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
 import { CreateCommentDto } from './dto/create-comment.dto';
+import { UpdateCommentDto } from './dto/update-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import type { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import type { UpdatePostDto } from './dto/update-post.dto';
@@ -178,6 +179,36 @@ const postNotFound = () =>
     code: 'NOT_FOUND',
     message: 'Post not found',
   });
+
+// BLG-07: unknown or malformed comment id.
+const commentNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Comment not found',
+  });
+
+// BLG-07: the comment exists, but belongs to someone else.
+const commentForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'You can only change your own comments',
+  });
+
+// BLG-07 / GEN-10: the author still sees a comment a moderator hid, but cannot edit it.
+const hiddenCommentLocked = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'A comment hidden by a moderator cannot be edited; you can delete it',
+  });
+
+interface OwnComment {
+  postId: Types.ObjectId;
+  authorUserId: Types.ObjectId;
+  moderation?: { isHidden?: boolean };
+}
 
 // BLG-04: the post exists, but belongs to someone else.
 const postForbidden = () =>
@@ -783,6 +814,101 @@ export class BlogService {
     if (!post) throw postNotFound();
     if (post.authorUserId.toString() !== authorId) throw postForbidden();
     return post;
+  }
+
+  // BLG-07: the caller's own comment, whatever the state of the comment or its post.
+  // Unknown or malformed id -> 404; someone else's comment -> 403, except a comment hidden by
+  // moderation, which stays 404 for everyone but its author (GEN-10: hidden content is
+  // visible only to its author and admins).
+  private async findOwnComment(
+    commentId: string,
+    userId: string,
+    session?: ClientSession,
+  ): Promise<OwnComment> {
+    if (!isValidObjectId(commentId)) throw commentNotFound();
+
+    const comment = await this.commentModel
+      .findOne(
+        { _id: commentId },
+        { postId: 1, authorUserId: 1, 'moderation.isHidden': 1 },
+        { session },
+      )
+      .lean<OwnComment>()
+      .exec();
+    if (!comment) throw commentNotFound();
+
+    if (comment.authorUserId.toString() !== userId) {
+      throw comment.moderation?.isHidden ? commentNotFound() : commentForbidden();
+    }
+    return comment;
+  }
+
+  // BLG-07: the author edits their comment while it can be seen: the post is public (BLG-02:
+  // published, not hidden, active author) and the comment is not hidden by moderation, so a
+  // moderator's decision cannot be edited around. editedAt is set.
+  async updateComment(
+    commentId: string,
+    userId: string,
+    dto: UpdateCommentDto,
+  ): Promise<PostCommentItem> {
+    const comment = await this.findOwnComment(commentId, userId);
+    if (comment.moderation?.isHidden) throw hiddenCommentLocked();
+    await this.findVisiblePost(comment.postId.toString(), { authorUserId: 1 });
+
+    const updated = await this.commentModel
+      .findOneAndUpdate(
+        {
+          _id: commentId,
+          authorUserId: new Types.ObjectId(userId),
+          'moderation.isHidden': false,
+        },
+        { $set: { body: dto.body, editedAt: new Date() } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredComment>()
+      .exec();
+    // Deleted, or hidden by a moderator, between the check and the write.
+    if (!updated) throw commentNotFound();
+
+    const author = (
+      await this.usersService.findPublicAuthorsByIds([userId])
+    ).get(userId);
+    return {
+      id: updated._id.toString(),
+      author: { id: userId, name: author?.name ?? DELETED_USER_NAME },
+      body: updated.body,
+      createdAt: updated.createdAt,
+      editedAt: updated.editedAt ?? null,
+    };
+  }
+
+  // BLG-07: the author can always delete their own comment (hard delete), even after the post
+  // was hidden, unpublished or its author deactivated, or the comment was hidden, as a user can
+  // always remove their own like (BLG-06). commentCount drops in the same transaction.
+  async deleteComment(commentId: string, userId: string): Promise<void> {
+    if (!isValidObjectId(commentId)) throw commentNotFound();
+
+    await withTransaction(this.connection, async (session) => {
+      const { postId } = await this.findOwnComment(commentId, userId, session);
+      const deleted = await this.commentModel
+        .deleteOne(
+          { _id: commentId, authorUserId: new Types.ObjectId(userId) },
+          { session },
+        )
+        .exec();
+      // Already deleted by a parallel request: nothing more to undo.
+      if (deleted.deletedCount === 0) throw commentNotFound();
+
+      // Last write of the transaction, as in addComment. The guard keeps the counter from
+      // going below zero should it ever have drifted.
+      await this.postModel
+        .updateOne(
+          { _id: postId, commentCount: { $gt: 0 } },
+          { $inc: { commentCount: -1 } },
+          { session },
+        )
+        .exec();
+    });
   }
 
   private toView(post: BlogPostDocument): BlogPostView {
