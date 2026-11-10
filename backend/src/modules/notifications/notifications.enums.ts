@@ -16,3 +16,17 @@ export enum NotificationType {
   CONTENT_MODERATED = 'CONTENT_MODERATED',
   REVIEW_ELIGIBLE = 'REVIEW_ELIGIBLE',
 }
+
+// GEN-01-b: the GEN-01 notifications are also sent by email. GEN-01 lists booking
+// confirmation, cancellation and refund, flight schedule change, and account or provider
+// suspension; the other types stay in-app only.
+export const EMAILED_NOTIFICATION_TYPES: ReadonlySet<NotificationType> =
+  new Set([
+    NotificationType.BOOKING_CONFIRMED,
+    NotificationType.BOOKING_CANCELLED,
+    NotificationType.FLIGHT_CANCELLED,
+    NotificationType.REFUND_ISSUED,
+    NotificationType.FLIGHT_SCHEDULE_CHANGED,
+    NotificationType.ACCOUNT_SUSPENDED,
+    NotificationType.PROVIDER_DEACTIVATED,
+  ]);

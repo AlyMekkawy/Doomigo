@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Types } from 'mongoose';
 
-import { MailService } from '../../common/mail/mail.service';
+import { MailService, escapeHtml } from '../../common/mail/mail.service';
 import {
   EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS,
   EMAIL_VERIFICATION_TTL_HOURS,
@@ -135,12 +135,3 @@ export class EmailVerificationService {
     });
   }
 }
-
-const escapeHtml = (value: string) =>
-  value.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        char
-      ]!,
-  );

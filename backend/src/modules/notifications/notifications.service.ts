@@ -1,11 +1,21 @@
-import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
 import { Paginated } from '../../common/dto/pagination-query.dto';
+import { MailService, escapeHtml } from '../../common/mail/mail.service';
 import { BookingType } from '../payments/payments.enums';
 import { ProviderType } from '../users/users.enums';
-import { NotificationType } from './notifications.enums';
+import { UsersService } from '../users/users.service';
+import {
+  EMAILED_NOTIFICATION_TYPES,
+  NotificationType,
+} from './notifications.enums';
 import { Notification } from './schemas/notification.schema';
 
 /*
@@ -88,9 +98,13 @@ const toView = (row: StoredNotification): NotificationView => ({
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     @InjectModel(Notification.name)
     private readonly notificationModel: Model<Notification>,
+    private readonly mailService: MailService,
+    private readonly usersService: UsersService,
   ) {}
 
   async notify(userId: UserId, input: NotifyInput): Promise<void> {
@@ -98,6 +112,7 @@ export class NotificationsService {
       userId: toObjectId(userId),
       ...input,
     });
+    await this.email([userId.toString()], input);
   }
 
   // One insert for events with many recipients (schedule change, provider deactivation).
@@ -107,6 +122,58 @@ export class NotificationsService {
     await this.notificationModel.insertMany(
       unique.map((id) => ({ userId: toObjectId(id), ...input })),
     );
+    await this.email(unique, input);
+  }
+
+  // GEN-01-b: the GEN-01 notifications are also emailed, after the in-app notification is
+  // stored. Best effort: a mail that cannot be sent is logged and never fails or undoes the
+  // notification. Recipients without an account are skipped.
+  private async email(userIds: string[], input: NotifyInput): Promise<void> {
+    if (!EMAILED_NOTIFICATION_TYPES.has(input.type)) return;
+    let recipients: Map<string, { name: string; email: string }>;
+    try {
+      recipients = await this.usersService.findSummariesByIds(userIds);
+    } catch (error) {
+      this.logger.error(
+        `Notification emails (${input.type}) were not sent: the recipients could not be loaded`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      return;
+    }
+
+    const link = `${this.mailService.appUrl}/notifications`;
+    const results = await Promise.allSettled(
+      [...recipients.values()]
+        .filter((recipient) => recipient.email)
+        .map((recipient) =>
+          this.mailService.send({
+            to: recipient.email,
+            subject: input.title,
+            text: [
+              `Hi ${recipient.name},`,
+              '',
+              input.message,
+              '',
+              `See your notifications: ${link}`,
+            ].join('\n'),
+            html: [
+              `<p>Hi ${escapeHtml(recipient.name)},</p>`,
+              `<p>${escapeHtml(input.message)}</p>`,
+              `<p><a href="${escapeHtml(link)}">See your notifications</a></p>`,
+            ].join('\n'),
+          }),
+        ),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.error(
+          `A notification email (${input.type}) could not be sent`,
+          result.reason instanceof Error
+            ? result.reason.stack
+            : String(result.reason),
+        );
+      }
+    }
   }
 
   async listForUser(

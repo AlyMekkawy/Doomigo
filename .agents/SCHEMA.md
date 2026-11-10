@@ -181,7 +181,7 @@ Only the owning module's service writes to a collection. Other modules call that
 
 **Email verification (ACC-02)**
 - Registration stores the first link with the new account and emails `<APP_URL>/verify-email?token=<token>`: 32 random bytes, base64url, valid `EMAIL_VERIFICATION_TTL_HOURS`. A mail failure is logged and does not undo the registration; the user can resend.
-- Mail goes through `MailService` (`common/mail`, nodemailer over SMTP: env `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`; `SMTP_HOST` is required in production). Without `SMTP_HOST`, the mail is written to the server log. E2E tests never send mail.
+- Mail goes through `MailService` (`common/mail`, nodemailer over SMTP: env `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`; `SMTP_HOST` is required in production). Without `SMTP_HOST`: in development the mail goes to an Ethereal test inbox created on the first send, and each mail's preview link is written to the server log (GEN-01-b); if Ethereal cannot be reached, and always in tests, the mail is only written to the server log. E2E tests never send mail.
 - **`POST /api/auth/verify-email { token }`**, public, 204. The frontend page posts the token from the link; the API never verifies on a GET, so mail scanners cannot use the link up. One conditional update on `{ emailVerification.tokenHash, emailVerification.expiresAt > now, emailVerifiedAt: null, status: ACTIVE }` sets `emailVerifiedAt` and clears `emailVerification`, so each link works once. Unknown, expired, replaced or used → 400 `INVALID_VERIFICATION_TOKEN`; malformed → 400 `VALIDATION_FAILED` on `details.token`.
 - **`POST /api/auth/verify-email/resend`**, any logged-in user, 204. Issues a new link, which makes the previous one invalid. Already verified → 409 `EMAIL_ALREADY_VERIFIED`. Within `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` of the last link → 429 `VERIFICATION_RECENTLY_SENT` with `details.retryAfterSeconds`. The cooldown is part of the conditional update, so parallel requests send at most one mail.
 - `GET /api/auth/me`, login, reset-password and register responses include `emailVerified: boolean`. `JwtAuthGuard` loads it on every request, so a verification takes effect without a new login.
@@ -262,6 +262,8 @@ Rules: users cannot report their own content, and report an item at most once (G
 `NotificationType`: `BOOKING_CONFIRMED, BOOKING_CANCELLED, BOOKING_EXPIRED, PAYMENT_FAILED, REFUND_ISSUED, FLIGHT_SCHEDULE_CHANGED, FLIGHT_CANCELLED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PASSWORD_RESET_BY_ADMIN, CONTENT_MODERATED, REVIEW_ELIGIBLE`. **[VERIFY-16]**
 
 Endpoints to add (PDF §8.10 allows extra endpoints): `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`.
+
+**Email (GEN-01-b).** The GEN-01 notifications are also emailed to the recipient's account email, through `MailService`, once the in-app notification is stored: `BOOKING_CONFIRMED`, `BOOKING_CANCELLED`, `FLIGHT_CANCELLED`, `REFUND_ISSUED`, `FLIGHT_SCHEDULE_CHANGED`, `ACCOUNT_SUSPENDED`, `PROVIDER_DEACTIVATED` (`EMAILED_NOTIFICATION_TYPES`). The other types stay in-app only. Subject = `title`; the body holds `message` and a link to `<APP_URL>/notifications`. Sending is best effort: a mail that cannot be sent is logged and never fails or undoes the notification. Moderator invitations (GEN-01-b) are sent by the ACC-13 moderator creation, as a login link without the temporary password.
 
 **Indexes:** `{ userId: 1, readAt: 1, createdAt: -1 }`
 
