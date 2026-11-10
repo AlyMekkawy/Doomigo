@@ -68,6 +68,23 @@ export class TermsConsent {
 
 export const TermsConsentSchema = SchemaFactory.createForClass(TermsConsent);
 
+// ACC-02: the pending verification link. Only the SHA-256 hash of the emailed token is
+// stored, like refresh tokens; a new link replaces the old one.
+@Schema({ _id: false })
+export class EmailVerification {
+  @Prop({ type: String, required: true })
+  tokenHash: string;
+
+  @Prop({ type: Date, required: true })
+  expiresAt: Date;
+
+  @Prop({ type: Date, required: true })
+  sentAt: Date;
+}
+
+export const EmailVerificationSchema =
+  SchemaFactory.createForClass(EmailVerification);
+
 // SERVICE-RULE: ADMIN accounts come only from the seed script; registration DTOs never accept role.
 // SERVICE-RULE: deactivation sets deactivatedAt, increments tokenVersion and keeps the email reserved.
 // SERVICE-RULE: follow the auth contract in SCHEMA.md §2.1 for login lockout, tokenVersion and the status check on every request.
@@ -122,6 +139,13 @@ export class User {
   // null only for seeded accounts that never went through registration.
   @Prop({ type: TermsConsentSchema, default: null })
   termsConsent: TermsConsent | null;
+
+  // ACC-02: set once the user follows the emailed link; booking requires it.
+  @Prop({ type: Date, default: null })
+  emailVerifiedAt: Date | null;
+
+  @Prop({ type: EmailVerificationSchema, default: null, select: false })
+  emailVerification: EmailVerification | null;
 
   @Prop({
     type: Number,
@@ -185,3 +209,7 @@ UserSchema.pre('validate', function () {
 UserSchema.index({ email: 1 }, { unique: true }); // TODO(VERIFY-13)
 UserSchema.index({ role: 1, status: 1, createdAt: -1 });
 UserSchema.index({ 'moderatorAssignment.providerId': 1 });
+UserSchema.index(
+  { 'emailVerification.tokenHash': 1 },
+  { partialFilterExpression: { 'emailVerification.tokenHash': { $type: 'string' } } },
+);

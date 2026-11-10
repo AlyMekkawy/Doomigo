@@ -69,6 +69,20 @@ describe('JwtAuthGuard', () => {
   });
 
   describe('valid access token', () => {
+    it('attaches emailVerified from the freshly loaded account (ACC-02)', async () => {
+      usersService.findForAuth.mockResolvedValue({
+        ...activeUser,
+        emailVerifiedAt: new Date(),
+      });
+      const { ctx, req } = context();
+
+      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+
+      expect(req.user).toEqual(
+        expect.objectContaining({ emailVerified: true }),
+      );
+    });
+
     it('allows a live session, slides it and attaches the user', async () => {
       const { ctx, req, res } = context();
 
@@ -83,6 +97,7 @@ describe('JwtAuthGuard', () => {
         id: claims.sub,
         role: Role.TRAVELER,
         sessionId: 'sid-1',
+        emailVerified: false,
       });
       expect(res.cookie).not.toHaveBeenCalled();
     });
@@ -189,6 +204,7 @@ describe('JwtAuthGuard', () => {
           id: claims.sub,
           role: Role.TRAVELER,
           sessionId: 'sid-1',
+          emailVerified: false,
         });
       },
     );

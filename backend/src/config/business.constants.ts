@@ -90,3 +90,8 @@ export const MAX_ACCOUNT_SEARCH_LENGTH = 100;
 export const TRANSACTION_RETRY_DEADLINE_MS = 2000;
 export const TRANSACTION_RETRY_BASE_DELAY_MS = 20;
 export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;
+
+// ACC-02: a verification link stays valid this long, and a new one can be requested
+// only after the cooldown, so the resend endpoint cannot be used to flood an inbox.
+export const EMAIL_VERIFICATION_TTL_HOURS = 24; // TODO(VERIFY-24)
+export const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60; // TODO(VERIFY-24)

@@ -113,6 +113,7 @@ describe('POST /api/auth/login (e2e)', () => {
         name: 'Some User',
         email: 'user@example.com',
         role,
+        emailVerified: true, // ACC-02: fixtures are verified by default
       });
       const body = JSON.stringify(res.body);
       expect(body).not.toContain('passwordHash');

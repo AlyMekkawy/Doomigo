@@ -117,6 +117,7 @@ Keep constants/enums near the feature that owns them. Add a shared utility to `c
 - Users may access only their own private bookings, profiles, and private itineraries unless an explicit administrative rule permits otherwise.
 - Session/token transport for the frontend must use secure `httpOnly` cookies, **not** browser-accessible `localStorage` or `sessionStorage`.
 - Enforce account status and session expiry. Keep generic credential errors for invalid login, and implement the specified suspension behavior.
+- **ACC-02 email verification:** a new account must verify its email before booking. Every endpoint that creates a hold, a booking or a payment adds `EmailVerifiedGuard` after `JwtAuthGuard` and `RolesGuard` (403 `EMAIL_NOT_VERIFIED`). Outgoing mail goes only through `MailService` in `common/mail`.
 - Administrative moderation, suspension, and sensitive actions should generate audit records where required.
 - Do not log passwords, access tokens, payment secrets, or sensitive personal data.
 
