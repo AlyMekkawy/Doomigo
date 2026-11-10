@@ -3,9 +3,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { StorageService } from '../../common/media/storage.service';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersService } from '../users/users.service';
-import { FlightsService } from './flights.service';
+import { FLIGHT_BOOKING_NOTIFIER, FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
+import { Flight } from './schemas/flight.schema';
 
 // ACC-13 / ACC-15: provider methods used by the admin moderator and provider routes.
 // Kept apart from flights.service.spec.ts.
@@ -22,8 +24,12 @@ describe('FlightsService provider methods (ACC-13, ACC-15)', () => {
       providers: [
         FlightsService,
         { provide: getModelToken(Airline.name), useValue: airlineModel },
+        // Not used by these methods; FlightsService needs them to be constructed.
+        { provide: getModelToken(Flight.name), useValue: {} },
+        { provide: ReferenceDataService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: StorageService, useValue: {} },
+        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: {} },
       ],
     }).compile();
 
