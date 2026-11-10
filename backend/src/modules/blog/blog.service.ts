@@ -22,6 +22,11 @@ import type {
 } from '../../common/dto/pagination-query.dto';
 import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
+import type {
+  ModerationDeleteResult,
+  ModerationHideInput,
+  ModerationTarget,
+} from '../../common/moderation/moderation-target';
 import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
 import { Visibility } from '../itineraries/itineraries.enums';
 import {
@@ -494,6 +499,7 @@ export class BlogService {
     const itinerary =
       linked &&
       linked.visibility === Visibility.PUBLIC &&
+      !linked.isHidden &&
       linkedOwner &&
       linkedOwner.status !== AccountStatus.DEACTIVATED
         ? { id: linked.id, title: linked.title }
@@ -759,9 +765,8 @@ export class BlogService {
         .exec();
       return post;
     });
-    // TODO(reporting ticket): resolve the post's OPEN content reports with action DELETED
-    // (SCHEMA §9.1). ContentReport is owned by AdministrationModule and reports cannot be
-    // created yet.
+    // GEN-10: the post's OPEN reports are left as they are; an admin resolves them, and a
+    // report whose target no longer exists is closed as DELETED (ContentReportsService).
 
     // Best effort: a storage failure must not undo or fail an already-committed delete.
     await Promise.allSettled(
@@ -782,7 +787,9 @@ export class BlogService {
     const linked = await this.itinerariesService.findLinkSummary(itineraryId);
     if (!linked) throw itineraryNotFound();
     if (linked.ownerUserId === authorId) return;
-    if (linked.visibility !== Visibility.PUBLIC) throw itineraryNotFound();
+    if (linked.visibility !== Visibility.PUBLIC || linked.isHidden) {
+      throw itineraryNotFound();
+    }
 
     const owner = (
       await this.usersService.findPublicAuthorsByIds([linked.ownerUserId])
@@ -924,6 +931,148 @@ export class BlogService {
         )
         .exec();
     });
+  }
+
+  // GEN-09 / GEN-10: moderation entry points for the administration module. They skip the
+  // author checks and run in the caller's transaction.
+
+  async findPostForModeration(id: string): Promise<ModerationTarget | null> {
+    if (!isValidObjectId(id)) return null;
+    const post = await this.postModel
+      .findById(id, {
+        authorUserId: 1,
+        title: 1,
+        status: 1,
+        'moderation.isHidden': 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        authorUserId: Types.ObjectId;
+        title: string;
+        status: BlogPostStatus;
+        moderation?: { isHidden?: boolean };
+      }>()
+      .exec();
+    if (!post) return null;
+    const isHidden = post.moderation?.isHidden ?? false;
+    return {
+      id: post._id,
+      ownerId: post.authorUserId,
+      excerpt: post.title,
+      isHidden,
+      isReportable: !isHidden && post.status === BlogPostStatus.PUBLISHED,
+    };
+  }
+
+  async hidePost(
+    id: string,
+    { adminId, reason }: ModerationHideInput,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.postModel
+      .updateOne(
+        { _id: id, 'moderation.isHidden': { $ne: true } },
+        {
+          $set: {
+            'moderation.isHidden': true,
+            'moderation.hiddenAt': new Date(),
+            'moderation.hiddenBy': new Types.ObjectId(adminId),
+            'moderation.reason': reason ?? null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount > 0;
+  }
+
+  // Same cascade as remove(): comments and likes go with the post; image files after commit.
+  async removePostForModeration(
+    id: string,
+    session: ClientSession,
+  ): Promise<ModerationDeleteResult | null> {
+    const post = await this.postModel
+      .findOneAndDelete(
+        { _id: id },
+        { session, projection: { 'images.storageKey': 1 } },
+      )
+      .lean<{ images?: { storageKey: string }[] }>()
+      .exec();
+    if (!post) return null;
+    await this.commentModel.deleteMany({ postId: id }, { session }).exec();
+    await this.likeModel.deleteMany({ postId: id }, { session }).exec();
+    return {
+      afterCommit: async () => {
+        await Promise.allSettled(
+          (post.images ?? []).map((image) =>
+            this.storageService.delete(image.storageKey),
+          ),
+        );
+      },
+    };
+  }
+
+  async findCommentForModeration(id: string): Promise<ModerationTarget | null> {
+    if (!isValidObjectId(id)) return null;
+    const comment = await this.commentModel
+      .findById(id, { authorUserId: 1, body: 1, 'moderation.isHidden': 1 })
+      .lean<{
+        _id: Types.ObjectId;
+        authorUserId: Types.ObjectId;
+        body: string;
+        moderation?: { isHidden?: boolean };
+      }>()
+      .exec();
+    if (!comment) return null;
+    const isHidden = comment.moderation?.isHidden ?? false;
+    return {
+      id: comment._id,
+      ownerId: comment.authorUserId,
+      excerpt: comment.body,
+      isHidden,
+      isReportable: !isHidden,
+    };
+  }
+
+  async hideComment(
+    id: string,
+    { adminId, reason }: ModerationHideInput,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.commentModel
+      .updateOne(
+        { _id: id, 'moderation.isHidden': { $ne: true } },
+        {
+          $set: {
+            'moderation.isHidden': true,
+            'moderation.hiddenAt': new Date(),
+            'moderation.hiddenBy': new Types.ObjectId(adminId),
+            'moderation.reason': reason ?? null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount > 0;
+  }
+
+  async removeCommentForModeration(
+    id: string,
+    session: ClientSession,
+  ): Promise<ModerationDeleteResult | null> {
+    const comment = await this.commentModel
+      .findOneAndDelete({ _id: id }, { session, projection: { postId: 1 } })
+      .lean<{ postId: Types.ObjectId }>()
+      .exec();
+    if (!comment) return null;
+    await this.postModel
+      .updateOne(
+        { _id: comment.postId, commentCount: { $gt: 0 } },
+        { $inc: { commentCount: -1 } },
+        { session },
+      )
+      .exec();
+    return {};
   }
 
   private toView(post: BlogPostDocument): BlogPostView {

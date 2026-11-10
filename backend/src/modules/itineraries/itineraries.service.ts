@@ -5,7 +5,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
+import type {
+  ModerationDeleteResult,
+  ModerationHideInput,
+  ModerationTarget,
+} from '../../common/moderation/moderation-target';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
@@ -76,6 +81,8 @@ export interface ItineraryLinkSummary {
   ownerUserId: string;
   title: string;
   visibility: Visibility;
+  // GEN-10: hidden by moderation, so it is not shown on public post pages.
+  isHidden: boolean;
 }
 
 // Exported so the blog reports an itinerary it cannot link in the same way (BLG-13).
@@ -585,18 +592,17 @@ export class ItinerariesService {
   // BLG-13: what the blog needs to decide whether an itinerary can be linked from a post
   // and shown on its public page. Null for a malformed or unknown id. The caller applies the
   // visibility rules (ACC-11, ITN-20) and the owner-status rule (ACC-12).
-  // TODO(GEN-10): once itineraries can be hidden by moderation, return that flag too so a
-  // hidden itinerary is not shown on public post pages.
   async findLinkSummary(id: string): Promise<ItineraryLinkSummary | null> {
     if (!isValidObjectId(id)) return null;
     const itinerary = await this.itineraryModel
       .findById(id)
-      .select({ ownerUserId: 1, title: 1, visibility: 1 })
+      .select({ ownerUserId: 1, title: 1, visibility: 1, 'moderation.isHidden': 1 })
       .lean<{
         _id: Types.ObjectId;
         ownerUserId: Types.ObjectId;
         title: string;
         visibility: Visibility;
+        moderation?: { isHidden?: boolean };
       }>()
       .exec();
     if (!itinerary) return null;
@@ -605,7 +611,77 @@ export class ItinerariesService {
       ownerUserId: itinerary.ownerUserId.toString(),
       title: itinerary.title,
       visibility: itinerary.visibility,
+      isHidden: itinerary.moderation?.isHidden ?? false,
     };
+  }
+
+  // GEN-09 / GEN-10: moderation entry points for the administration module.
+  async findForModeration(id: string): Promise<ModerationTarget | null> {
+    if (!isValidObjectId(id)) return null;
+    const itinerary = await this.itineraryModel
+      .findById(id, {
+        ownerUserId: 1,
+        title: 1,
+        visibility: 1,
+        'moderation.isHidden': 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        ownerUserId: Types.ObjectId;
+        title: string;
+        visibility: Visibility;
+        moderation?: { isHidden?: boolean };
+      }>()
+      .exec();
+    if (!itinerary) return null;
+    const isHidden = itinerary.moderation?.isHidden ?? false;
+    return {
+      id: itinerary._id,
+      ownerId: itinerary.ownerUserId,
+      excerpt: itinerary.title,
+      isHidden,
+      // Only a PUBLIC itinerary can be seen by other users, so only that one can be reported.
+      isReportable: !isHidden && itinerary.visibility === Visibility.PUBLIC,
+    };
+  }
+
+  async hideForModeration(
+    id: string,
+    { adminId, reason }: ModerationHideInput,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.itineraryModel
+      .updateOne(
+        { _id: id, 'moderation.isHidden': { $ne: true } },
+        {
+          $set: {
+            'moderation.isHidden': true,
+            'moderation.hiddenAt': new Date(),
+            'moderation.hiddenBy': new Types.ObjectId(adminId),
+            'moderation.reason': reason ?? null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount > 0;
+  }
+
+  // Same hard delete as remove(); the activity image files go after the commit.
+  async removeForModeration(
+    id: string,
+    session: ClientSession,
+  ): Promise<ModerationDeleteResult | null> {
+    const deleted = await this.itineraryModel
+      .findOneAndDelete({ _id: id }, { session })
+      .select({ 'days.activities.images.storageKey': 1 })
+      .lean<{ days?: { activities?: StoredActivityImages[] }[] }>()
+      .exec();
+    if (!deleted) return null;
+    const keys = (deleted.days ?? []).flatMap((day) =>
+      storageKeysOf(day.activities),
+    );
+    return { afterCommit: () => this.deleteStoredFiles(keys) };
   }
 
   // ITN-01: a hard delete (SCHEMA.md §10.2). Clones are separate documents with their

@@ -110,6 +110,7 @@ export class PublicItinerariesService {
     // aggregate does not cast, so the filter uses the stored types directly.
     const filter: Record<string, unknown> = {
       visibility: Visibility.PUBLIC,
+      'moderation.isHidden': { $ne: true },
       ownerUserId: { $nin: deactivatedIds },
     };
     if (q !== undefined) {
@@ -303,7 +304,11 @@ export class PublicItinerariesService {
   }> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const itinerary = await this.itineraryModel
-      .findOne({ _id: id, visibility: Visibility.PUBLIC })
+      .findOne({
+        _id: id,
+        visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
+      })
       .lean<StoredDetail>()
       .exec();
     if (!itinerary) throw itineraryNotFound();

@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, QueryFilter, Types } from 'mongoose';
+import { ClientSession, Model, QueryFilter, Types } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import type {
+  ModerationDeleteResult,
+  ModerationHideInput,
+  ModerationTarget,
+} from '../../common/moderation/moderation-target';
 import { AvailabilityStatus } from '../hotels/hotels.enums';
 import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
@@ -99,6 +104,87 @@ export class HotelBookingsService {
     private readonly hotelsService: HotelsService,
     private readonly usersService: UsersService,
   ) {}
+
+  // GEN-09 / GEN-10: moderation entry points for the administration module.
+  async findReviewForModeration(id: string): Promise<ModerationTarget | null> {
+    if (!Types.ObjectId.isValid(id)) return null;
+    const review = await this.reviewModel
+      .findById(id, { authorUserId: 1, text: 1, 'moderation.isHidden': 1 })
+      .lean<{
+        _id: Types.ObjectId;
+        authorUserId: Types.ObjectId;
+        text: string;
+        moderation?: { isHidden?: boolean };
+      }>()
+      .exec();
+    if (!review) return null;
+    const isHidden = review.moderation?.isHidden ?? false;
+    return {
+      id: review._id,
+      ownerId: review.authorUserId,
+      excerpt: review.text,
+      isHidden,
+      isReportable: !isHidden,
+    };
+  }
+
+  async hideReview(
+    id: string,
+    { adminId, reason }: ModerationHideInput,
+    session: ClientSession,
+  ): Promise<boolean> {
+    const review = await this.reviewModel
+      .findOneAndUpdate(
+        { _id: id, 'moderation.isHidden': { $ne: true } },
+        {
+          $set: {
+            'moderation.isHidden': true,
+            'moderation.hiddenAt': new Date(),
+            'moderation.hiddenBy': new Types.ObjectId(adminId),
+            'moderation.reason': reason ?? null,
+          },
+        },
+        { session, projection: { hotelId: 1 } },
+      )
+      .lean<{ hotelId: Types.ObjectId }>()
+      .exec();
+    if (!review) return false;
+    await this.recomputeHotelRating(review.hotelId, session);
+    return true;
+  }
+
+  async removeReviewForModeration(
+    id: string,
+    session: ClientSession,
+  ): Promise<ModerationDeleteResult | null> {
+    const review = await this.reviewModel
+      .findOneAndDelete({ _id: id }, { session, projection: { hotelId: 1 } })
+      .lean<{ hotelId: Types.ObjectId }>()
+      .exec();
+    if (!review) return null;
+    await this.recomputeHotelRating(review.hotelId, session);
+    return {};
+  }
+
+  // The hotel's avgRating and reviewCount count visible reviews only (review.schema.ts).
+  private async recomputeHotelRating(
+    hotelId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<void> {
+    const [stats] = await this.reviewModel
+      .aggregate<{ count: number; avg: number }>([
+        { $match: { hotelId, 'moderation.isHidden': { $ne: true } } },
+        { $group: { _id: null, count: { $sum: 1 }, avg: { $avg: '$rating' } } },
+      ])
+      .session(session)
+      .exec();
+    await this.hotelsService.setReviewStats(
+      hotelId,
+      stats?.count ?? 0,
+      stats ? Math.round(stats.avg * 10) / 10 : 0,
+      session,
+    );
+  }
 
   async getHotelDetails(
     id: string,

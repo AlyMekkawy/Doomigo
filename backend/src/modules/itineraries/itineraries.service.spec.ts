@@ -398,12 +398,14 @@ describe('ItinerariesService', () => {
         ownerUserId: OWNER_ID,
         title: 'Cairo trip',
         visibility: Visibility.PRIVATE,
+        isHidden: false,
       });
       expect(model.findById).toHaveBeenCalledWith(ITINERARY_ID);
       expect(chain.select).toHaveBeenCalledWith({
         ownerUserId: 1,
         title: 1,
         visibility: 1,
+        'moderation.isHidden': 1,
       });
     });
 

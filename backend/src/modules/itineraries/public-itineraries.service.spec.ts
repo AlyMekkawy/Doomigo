@@ -85,6 +85,7 @@ describe('PublicItinerariesService', () => {
 
       const filter = {
         visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
         ownerUserId: { $nin: [DEACTIVATED_ID] },
       };
       const pipeline = model.aggregate.mock.calls[0][0];
@@ -173,6 +174,7 @@ describe('PublicItinerariesService', () => {
 
       const filter = {
         visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
         ownerUserId: { $nin: [] },
         $or: [
           { title: { $regex: 'Nile \\(a\\+\\)\\+\\$', $options: 'i' } },
@@ -203,6 +205,7 @@ describe('PublicItinerariesService', () => {
 
       expect(model.countDocuments).toHaveBeenCalledWith({
         visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
         ownerUserId: { $nin: [] },
         $or: [
           { title: { $regex: 'zzz', $options: 'i' } },
@@ -220,6 +223,7 @@ describe('PublicItinerariesService', () => {
 
       expect(model.countDocuments).toHaveBeenCalledWith({
         visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
         ownerUserId: { $nin: [] },
       });
     });
@@ -307,6 +311,7 @@ describe('PublicItinerariesService', () => {
       expect(model.findOne).toHaveBeenCalledWith({
         _id: ITINERARY_ID.toString(),
         visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
       });
       expect(result.author).toEqual({ id: AUTHOR_ID.toString(), name: 'Mona' });
       expect(result.days[0]).toMatchObject({
