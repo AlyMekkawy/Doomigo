@@ -30,8 +30,8 @@ describe('AdminAccountsController', () => {
     adminReactivate: jest.fn(),
     adminCreateModerator: jest.fn(),
   };
-  const flightsService = { isActiveAirline: jest.fn() };
-  const hotelsService = { isActiveHotel: jest.fn() };
+  const flightsService = { claimActiveAirline: jest.fn() };
+  const hotelsService = { claimActiveHotel: jest.fn() };
   const notificationsService = { notify: jest.fn() };
   const auditService = { record: jest.fn() };
   const usersService = { listAccounts: jest.fn() };
@@ -318,13 +318,16 @@ describe('AdminAccountsController', () => {
     };
 
     it('checks the hotel, creates the account and audits it in one transaction, never exposing the password', async () => {
-      hotelsService.isActiveHotel.mockResolvedValue(true);
+      hotelsService.claimActiveHotel.mockResolvedValue(true);
       authService.adminCreateModerator.mockResolvedValue(created);
 
       const body = await controller.createModerator(dto, admin, req);
 
-      expect(hotelsService.isActiveHotel).toHaveBeenCalledWith(providerId);
-      expect(flightsService.isActiveAirline).not.toHaveBeenCalled();
+      expect(hotelsService.claimActiveHotel).toHaveBeenCalledWith(
+        providerId,
+        session,
+      );
+      expect(flightsService.claimActiveAirline).not.toHaveBeenCalled();
       expect(authService.adminCreateModerator).toHaveBeenCalledWith(
         {
           name: 'Hana Hotel',
@@ -370,7 +373,7 @@ describe('AdminAccountsController', () => {
     });
 
     it('checks an airline moderator against the airlines', async () => {
-      flightsService.isActiveAirline.mockResolvedValue(true);
+      flightsService.claimActiveAirline.mockResolvedValue(true);
       authService.adminCreateModerator.mockResolvedValue({
         ...created,
         role: Role.AIRLINE_MODERATOR,
@@ -382,8 +385,11 @@ describe('AdminAccountsController', () => {
         req,
       );
 
-      expect(flightsService.isActiveAirline).toHaveBeenCalledWith(providerId);
-      expect(hotelsService.isActiveHotel).not.toHaveBeenCalled();
+      expect(flightsService.claimActiveAirline).toHaveBeenCalledWith(
+        providerId,
+        session,
+      );
+      expect(hotelsService.claimActiveHotel).not.toHaveBeenCalled();
       expect(body.provider).toEqual({
         type: ProviderType.AIRLINE,
         id: providerId,
@@ -396,8 +402,8 @@ describe('AdminAccountsController', () => {
     ] as const)(
       'rejects a missing, inactive or wrong-type provider for %s with 400 and creates nothing',
       async (role, message) => {
-        hotelsService.isActiveHotel.mockResolvedValue(false);
-        flightsService.isActiveAirline.mockResolvedValue(false);
+        hotelsService.claimActiveHotel.mockResolvedValue(false);
+        flightsService.claimActiveAirline.mockResolvedValue(false);
 
         const error = (await controller
           .createModerator({ ...dto, role }, admin, req)
@@ -410,14 +416,15 @@ describe('AdminAccountsController', () => {
           message: 'Validation failed',
           details: { providerId: [message] },
         });
-        expect(connection.startSession).not.toHaveBeenCalled();
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(session.commitTransaction).not.toHaveBeenCalled();
         expect(authService.adminCreateModerator).not.toHaveBeenCalled();
         expect(auditService.record).not.toHaveBeenCalled();
       },
     );
 
     it('does not audit an account that could not be created (e.g. email taken)', async () => {
-      hotelsService.isActiveHotel.mockResolvedValue(true);
+      hotelsService.claimActiveHotel.mockResolvedValue(true);
       authService.adminCreateModerator.mockRejectedValue(
         new ConflictException({ code: 'EMAIL_TAKEN' }),
       );
@@ -430,7 +437,7 @@ describe('AdminAccountsController', () => {
     });
 
     it('rolls the account back when its audit entry cannot be written (GEN-07)', async () => {
-      hotelsService.isActiveHotel.mockResolvedValue(true);
+      hotelsService.claimActiveHotel.mockResolvedValue(true);
       authService.adminCreateModerator.mockResolvedValue(created);
       auditService.record.mockRejectedValue(new Error('audit insert failed'));
 
@@ -439,6 +446,62 @@ describe('AdminAccountsController', () => {
       );
       expect(session.abortTransaction).toHaveBeenCalledTimes(1);
       expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  // PR #168 review: the provider check must be part of the creation transaction.
+  describe('createModerator provider claim inside the transaction (ACC-13)', () => {
+    const providerId = new Types.ObjectId().toString();
+    const dto = {
+      name: 'Hana Hotel',
+      email: 'hana@example.com',
+      role: Role.HOTEL_MODERATOR as const,
+      providerId,
+      temporaryPassword: 'Temp1234',
+    };
+    const req = { ip: '10.0.0.1' } as never;
+
+    it('claims the provider with the transaction session, after the transaction starts and before the account is created', async () => {
+      hotelsService.claimActiveHotel.mockResolvedValue(true);
+      authService.adminCreateModerator.mockResolvedValue({
+        _id: new Types.ObjectId(),
+        name: 'Hana Hotel',
+        email: 'hana@example.com',
+        role: Role.HOTEL_MODERATOR,
+        status: AccountStatus.ACTIVE,
+        createdAt: new Date(),
+      });
+
+      await controller.createModerator(dto, admin, req);
+
+      expect(hotelsService.claimActiveHotel).toHaveBeenCalledWith(
+        providerId,
+        session,
+      );
+      const [started] = session.startTransaction.mock.invocationCallOrder;
+      const [claimed] = hotelsService.claimActiveHotel.mock.invocationCallOrder;
+      const [createdAt] =
+        authService.adminCreateModerator.mock.invocationCallOrder;
+      expect(started).toBeLessThan(claimed);
+      expect(claimed).toBeLessThan(createdAt);
+    });
+
+    it('aborts the transaction and creates nothing when the claim matches no active provider', async () => {
+      hotelsService.claimActiveHotel.mockResolvedValue(false);
+
+      const error = (await controller
+        .createModerator(dto, admin, req)
+        .catch((caught: unknown) => caught)) as BadRequestException;
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.getResponse()).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: { providerId: ['Hotel does not exist'] },
+      });
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(authService.adminCreateModerator).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
     });
   });
 });

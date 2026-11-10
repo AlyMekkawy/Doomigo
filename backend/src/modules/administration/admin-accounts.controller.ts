@@ -160,14 +160,18 @@ export class AdminAccountsController {
   ): Promise<CreatedModeratorResponse> {
     const airline = dto.role === Role.AIRLINE_MODERATOR;
     const providerType = airline ? ProviderType.AIRLINE : ProviderType.HOTEL;
-    // Looked up through the owning modules, among providers of the role's type only.
-    const providerExists = airline
-      ? await this.flightsService.isActiveAirline(dto.providerId)
-      : await this.hotelsService.isActiveHotel(dto.providerId);
-    if (!providerExists) throw providerNotFound(providerType);
 
     // GEN-07: the account and its audit entry commit together, or neither does.
     const user = await withTransaction(this.connection, async (session) => {
+      // The provider must be active when this commits. The claim is a write on the provider
+      // in this transaction (through its owning module), so it conflicts with a concurrent
+      // ACC-15 deactivation: either the deactivation wins and this 400s, or this commits
+      // first and the deactivation then finds and notifies the new moderator.
+      const claimed = airline
+        ? await this.flightsService.claimActiveAirline(dto.providerId, session)
+        : await this.hotelsService.claimActiveHotel(dto.providerId, session);
+      if (!claimed) throw providerNotFound(providerType);
+
       const created = await this.authService.adminCreateModerator(
         {
           name: dto.name,

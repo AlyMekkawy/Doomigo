@@ -1259,15 +1259,6 @@ export class HotelsService {
     return new Map(hotels.map((hotel) => [hotel._id.toString(), hotel.name]));
   }
 
-  // ACC-13: whether an active hotel has this id, for assigning a moderator to it.
-  async isActiveHotel(id: string): Promise<boolean> {
-    if (!isValidObjectId(id)) return false;
-    return (
-      (await this.hotelModel.exists({ _id: id, isActive: true }).exec()) !==
-      null
-    );
-  }
-
   // ACC-15: an admin deactivates (active = false) or reactivates the hotel. One
   // conditional update on the expected current state, so of two requests at once only one
   // changes it; the other gets INVALID_STATE. `session`: the caller's transaction (GEN-07:
@@ -1301,5 +1292,24 @@ export class HotelsService {
     return result.matchedCount === 1
       ? { outcome: 'CHANGED', name: current.name }
       : { outcome: 'INVALID_STATE' };
+  }
+
+  // ACC-13: inside the moderator-creation transaction, claims an active hotel with a real
+  // write (updatedAt changes), so a concurrent deactivation (ACC-15, also a write) conflicts
+  // with it and one of the two transactions is retried, seeing the other's result. A read,
+  // or an update that changes nothing, would not conflict. Returns whether it matched.
+  async claimActiveHotel(
+    id: string,
+    session: import('mongoose').ClientSession,
+  ): Promise<boolean> {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.hotelModel
+      .updateOne(
+        { _id: id, isActive: true },
+        { $set: { updatedAt: new Date() } },
+        { session },
+      )
+      .exec();
+    return result.matchedCount === 1;
   }
 }

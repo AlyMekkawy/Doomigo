@@ -10,19 +10,14 @@ import { Hotel } from './schemas/hotel.schema';
 import { RoomAvailability } from './schemas/room-availability.schema';
 import { Room } from './schemas/room.schema';
 
-// ACC-13: the lookup used when an admin assigns a moderator to a hotel. Kept apart from
-// hotels.service.spec.ts.
-describe('HotelsService.isActiveHotel (ACC-13)', () => {
+// ACC-13 / ACC-15: provider methods used by the admin moderator and provider routes.
+// Kept apart from hotels.service.spec.ts.
+describe('HotelsService provider methods (ACC-13, ACC-15)', () => {
   let service: HotelsService;
   const hotelModel = {
-    exists: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
   };
-  const existsReturning = (value: unknown) =>
-    hotelModel.exists.mockReturnValue({
-      exec: jest.fn().mockResolvedValue(value),
-    });
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -40,27 +35,6 @@ describe('HotelsService.isActiveHotel (ACC-13)', () => {
     }).compile();
 
     service = module.get(HotelsService);
-  });
-
-  it('is true for an active hotel, looked up by id and isActive', async () => {
-    const id = new Types.ObjectId().toString();
-    existsReturning({ _id: id });
-
-    await expect(service.isActiveHotel(id)).resolves.toBe(true);
-    expect(hotelModel.exists).toHaveBeenCalledWith({ _id: id, isActive: true });
-  });
-
-  it('is false for an unknown or inactive hotel', async () => {
-    existsReturning(null);
-
-    await expect(
-      service.isActiveHotel(new Types.ObjectId().toString()),
-    ).resolves.toBe(false);
-  });
-
-  it('is false for a malformed id, without querying', async () => {
-    await expect(service.isActiveHotel('not-an-id')).resolves.toBe(false);
-    expect(hotelModel.exists).not.toHaveBeenCalled();
   });
 
   describe('setHotelActive (ACC-15)', () => {
@@ -148,6 +122,39 @@ describe('HotelsService.isActiveHotel (ACC-13)', () => {
         },
       );
       expect(hotelModel.findById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('claimActiveHotel (ACC-13)', () => {
+    const id = new Types.ObjectId().toString();
+    const session = {} as import('mongoose').ClientSession;
+    const updateMatching = (matchedCount: number) =>
+      hotelModel.updateOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ matchedCount }),
+      });
+
+    it('really writes the active hotel in the given session, so it conflicts with a deactivation', async () => {
+      updateMatching(1);
+
+      await expect(service.claimActiveHotel(id, session)).resolves.toBe(true);
+      expect(hotelModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, isActive: true },
+        { $set: { updatedAt: expect.any(Date) } },
+        { session },
+      );
+    });
+
+    it('is false for an unknown or inactive hotel', async () => {
+      updateMatching(0);
+
+      await expect(service.claimActiveHotel(id, session)).resolves.toBe(false);
+    });
+
+    it('is false for a malformed id, without writing', async () => {
+      await expect(
+        service.claimActiveHotel('not-an-id', session),
+      ).resolves.toBe(false);
+      expect(hotelModel.updateOne).not.toHaveBeenCalled();
     });
   });
 });

@@ -7,19 +7,14 @@ import { UsersService } from '../users/users.service';
 import { FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
 
-// ACC-13: the lookup used when an admin assigns a moderator to an airline. Kept apart from
-// flights.service.spec.ts.
-describe('FlightsService.isActiveAirline (ACC-13)', () => {
+// ACC-13 / ACC-15: provider methods used by the admin moderator and provider routes.
+// Kept apart from flights.service.spec.ts.
+describe('FlightsService provider methods (ACC-13, ACC-15)', () => {
   let service: FlightsService;
   const airlineModel = {
-    exists: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
   };
-  const existsReturning = (value: unknown) =>
-    airlineModel.exists.mockReturnValue({
-      exec: jest.fn().mockResolvedValue(value),
-    });
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -33,30 +28,6 @@ describe('FlightsService.isActiveAirline (ACC-13)', () => {
     }).compile();
 
     service = module.get(FlightsService);
-  });
-
-  it('is true for an active airline, looked up by id and isActive', async () => {
-    const id = new Types.ObjectId().toString();
-    existsReturning({ _id: id });
-
-    await expect(service.isActiveAirline(id)).resolves.toBe(true);
-    expect(airlineModel.exists).toHaveBeenCalledWith({
-      _id: id,
-      isActive: true,
-    });
-  });
-
-  it('is false for an unknown or inactive airline', async () => {
-    existsReturning(null);
-
-    await expect(
-      service.isActiveAirline(new Types.ObjectId().toString()),
-    ).resolves.toBe(false);
-  });
-
-  it('is false for a malformed id, without querying', async () => {
-    await expect(service.isActiveAirline('not-an-id')).resolves.toBe(false);
-    expect(airlineModel.exists).not.toHaveBeenCalled();
   });
 
   describe('setAirlineActive (ACC-15)', () => {
@@ -144,6 +115,41 @@ describe('FlightsService.isActiveAirline (ACC-13)', () => {
         outcome: 'NOT_FOUND',
       });
       expect(airlineModel.findById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('claimActiveAirline (ACC-13)', () => {
+    const id = new Types.ObjectId().toString();
+    const session = {} as import('mongoose').ClientSession;
+    const updateMatching = (matchedCount: number) =>
+      airlineModel.updateOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({ matchedCount }),
+      });
+
+    it('really writes the active airline in the given session, so it conflicts with a deactivation', async () => {
+      updateMatching(1);
+
+      await expect(service.claimActiveAirline(id, session)).resolves.toBe(true);
+      expect(airlineModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, isActive: true },
+        { $set: { updatedAt: expect.any(Date) } },
+        { session },
+      );
+    });
+
+    it('is false for an unknown or inactive airline', async () => {
+      updateMatching(0);
+
+      await expect(service.claimActiveAirline(id, session)).resolves.toBe(
+        false,
+      );
+    });
+
+    it('is false for a malformed id, without writing', async () => {
+      await expect(
+        service.claimActiveAirline('not-an-id', session),
+      ).resolves.toBe(false);
+      expect(airlineModel.updateOne).not.toHaveBeenCalled();
     });
   });
 });

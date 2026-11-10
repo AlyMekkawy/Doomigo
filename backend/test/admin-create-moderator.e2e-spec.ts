@@ -325,4 +325,75 @@ describe('POST /api/admin/moderators (e2e, ACC-13)', () => {
       expect(res.body.details[field]).toBeDefined();
     });
   });
+
+  // PR #168 review: creating a moderator and deactivating its provider at the same time.
+  describe('provider deactivated before or during creation (ACC-13 + ACC-15)', () => {
+    const insertActiveHotel = async () => {
+      const id = new Types.ObjectId();
+      await connection.collection('hotels').insertOne({
+        _id: id,
+        name: 'Race Hotel',
+        cityId: 'cairo',
+        address: '1 Corniche St',
+        timeZone: 'Africa/Cairo',
+        checkInTime: '14:00',
+        checkOutTime: '12:00',
+        isActive: true,
+      });
+      return id;
+    };
+    const deactivate = (id: Types.ObjectId) =>
+      http()
+        .patch(`/api/admin/providers/hotel/${id.toString()}/deactivate`)
+        .set('Cookie', adminCookie)
+        .send({});
+    const deactivationNotices = (userId: unknown) =>
+      connection
+        .collection('notifications')
+        .countDocuments({ userId, type: 'PROVIDER_DEACTIVATED' });
+
+    it('rejects a moderator for a hotel that was just deactivated with 400', async () => {
+      const id = await insertActiveHotel();
+      expect((await deactivate(id)).status).toBe(200);
+      const body = hotelModerator({ providerId: id.toString() });
+      const auditsBefore = (await auditEntries()).length;
+
+      const res = await create(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body.details.providerId).toEqual(['Hotel does not exist']);
+      expect(await storedUser(body.email)).toBeNull();
+      expect((await auditEntries()).length).toBe(auditsBefore);
+    });
+
+    it('never leaves a moderator on a deactivated hotel without the deactivation notice', async () => {
+      const outcomes: number[] = [];
+      for (let run = 0; run < 10; run += 1) {
+        const id = await insertActiveHotel();
+        const body = hotelModerator({ providerId: id.toString() });
+
+        const [created, deactivated] = await Promise.all([
+          create(body),
+          deactivate(id),
+        ]);
+
+        expect(deactivated.status).toBe(200);
+        outcomes.push(created.status);
+        const user = await storedUser(body.email);
+        if (created.status === 400) {
+          // The deactivation won: nothing was created.
+          expect(user).toBeNull();
+        } else {
+          // The creation won: the moderator exists and was told about the deactivation.
+          expect(created.status).toBe(201);
+          expect(user).not.toBeNull();
+          expect(await deactivationNotices(user!._id)).toBe(1);
+        }
+      }
+      // Every run ended in one of the two allowed outcomes.
+      expect(outcomes.every((status) => status === 201 || status === 400)).toBe(
+        true,
+      );
+    });
+  });
 });
