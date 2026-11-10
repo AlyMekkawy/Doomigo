@@ -9,6 +9,7 @@ import { Types } from 'mongoose';
 
 import { CabinClass, Role } from '../../common/enums/shared.enums';
 import { AuthenticatedUser, JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { CreateFlightDto } from './dto/create-flight.dto';
@@ -23,7 +24,7 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
 
   const mockService = {
     createFlight: jest.fn(),
-    findFlightById: jest.fn(),
+    getFlight: jest.fn(),
     addCabin: jest.fn(),
     updateCabin: jest.fn(),
     updateFlight: jest.fn(),
@@ -91,7 +92,6 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
       expect(mockService.createFlight).toHaveBeenCalledWith(
         dto,
         moderatorUser.id,
-        Role.AIRLINE_MODERATOR,
       );
       expect(result).toEqual(mockFlight);
     });
@@ -119,17 +119,17 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
 
   describe('GET /api/flights/:id (findOne)', () => {
     it('returns flight by ID', async () => {
-      mockService.findFlightById.mockResolvedValue(mockFlight);
+      mockService.getFlight.mockResolvedValue(mockFlight);
 
       const id = mockFlight._id.toString();
       const result = await controller.findOne(id);
 
-      expect(mockService.findFlightById).toHaveBeenCalledWith(id);
+      expect(mockService.getFlight).toHaveBeenCalledWith(id);
       expect(result).toEqual(mockFlight);
     });
 
     it('propagates NotFoundException if flight does not exist', async () => {
-      mockService.findFlightById.mockRejectedValue(new NotFoundException());
+      mockService.getFlight.mockRejectedValue(new NotFoundException());
 
       await expect(controller.findOne('non-existent-id')).rejects.toThrow(
         NotFoundException,
@@ -156,7 +156,6 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
         flightId,
         dto,
         moderatorUser.id,
-        Role.AIRLINE_MODERATOR,
       );
       expect(result).toEqual(mockFlight);
     });
@@ -196,7 +195,6 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
         cabinId,
         dto,
         moderatorUser.id,
-        Role.AIRLINE_MODERATOR,
       );
       expect(result).toEqual(mockFlight);
     });
@@ -233,7 +231,6 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
         flightId,
         dto,
         moderatorUser.id,
-        Role.AIRLINE_MODERATOR,
       );
       expect(result).toEqual(mockFlight);
     });
@@ -258,6 +255,31 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
       await expect(
         controller.updateFlight(flightId, dto, moderatorUser),
       ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  // FLT-03 / FLT-04 / FLT-05: only airline moderators create and edit flights; anyone can read one.
+  describe('route access', () => {
+    const handlerOf = (name: keyof FlightsController) =>
+      Object.getOwnPropertyDescriptor(FlightsController.prototype, name)!
+        .value as object;
+
+    it.each(['create', 'addCabin', 'updateCabin', 'updateFlight'] as const)(
+      '%s is for airline moderators only',
+      (handler) => {
+        expect(Reflect.getMetadata(ROLES_KEY, handlerOf(handler))).toEqual([
+          Role.AIRLINE_MODERATOR,
+        ]);
+      },
+    );
+
+    it('GET /flights/:id is public', () => {
+      expect(
+        Reflect.getMetadata(ROLES_KEY, handlerOf('findOne')),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata('__guards__', handlerOf('findOne')),
+      ).toBeUndefined();
     });
   });
 });

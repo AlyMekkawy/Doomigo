@@ -1,47 +1,42 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsInt, IsNumber, IsOptional, Min } from 'class-validator';
+import { IsInt, Max, Min, ValidateIf } from 'class-validator';
 
+import {
+  MAX_AMOUNT_MINOR,
+  MAX_CABIN_SEATS,
+} from '../../../config/business.constants';
+
+const isProvided = (_object: object, value: unknown) => value !== undefined;
+
+// FLT-05: of a cabin, only its price and its seat count can be edited. A seat count cannot go
+// below the seats already booked or held; a price change does not affect existing bookings.
 export class UpdateCabinDto {
   @ApiPropertyOptional({
     example: 190,
-    description:
-      'Updated total seat capacity (cannot be reduced below heldCount + confirmedCount)',
+    minimum: 1,
+    maximum: MAX_CABIN_SEATS,
+    description: 'New seat count; not below the seats already booked or held',
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'capacity must be an integer' })
-  @Min(1, { message: 'capacity must be at least 1' })
+  @ValidateIf(isProvided)
+  @IsInt({ message: 'capacity must be a whole number' })
+  @Min(1, { message: 'capacity must be greater than 0' })
+  @Max(MAX_CABIN_SEATS, {
+    message: `capacity must be at most ${MAX_CABIN_SEATS}`,
+  })
   capacity?: number;
 
   @ApiPropertyOptional({
     example: 28000,
+    minimum: 1,
+    maximum: MAX_AMOUNT_MINOR,
     description:
-      'Updated base fare in minor currency units (e.g. 28000 = $280.00)',
+      'New adult fare in minor units (> 0); existing bookings keep their price',
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'priceMinor must be an integer' })
-  @Min(1, { message: 'priceMinor must be at least 1' })
+  @ValidateIf(isProvided)
+  @IsInt({ message: 'priceMinor must be a whole number of minor units' })
+  @Min(1, { message: 'priceMinor must be greater than 0' })
+  @Max(MAX_AMOUNT_MINOR, {
+    message: `priceMinor must be at most ${MAX_AMOUNT_MINOR}`,
+  })
   priceMinor?: number;
-
-  @ApiPropertyOptional({
-    example: 2,
-    description: 'Updated free checked bags included per passenger',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'freeBagCount must be an integer' })
-  @Min(0, { message: 'freeBagCount must be >= 0' })
-  freeBagCount?: number;
-
-  @ApiPropertyOptional({
-    example: 32,
-    description: 'Updated maximum weight per bag in kg',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({}, { message: 'maxWeightKgPerBag must be a number' })
-  @Min(0.1, { message: 'maxWeightKgPerBag must be greater than 0' })
-  maxWeightKgPerBag?: number;
 }

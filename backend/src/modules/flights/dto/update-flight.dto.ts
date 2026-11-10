@@ -1,82 +1,34 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
-  IsInt,
   IsMongoId,
-  IsNumber,
   IsOptional,
   IsString,
   Matches,
-  Min,
   ValidateNested,
 } from 'class-validator';
 
 import { toUppercase, trim } from './create-airline.dto';
+import { UpdateCabinDto } from './update-cabin.dto';
 
-export class UpdateFlightCabinItemDto {
-  @ApiPropertyOptional({
+// FLT-05: one cabin's new price and/or seat count, inside a flight edit.
+export class UpdateFlightCabinItemDto extends UpdateCabinDto {
+  @ApiProperty({
     example: '672d2427a1b2c3d4e5f6a7b8',
-    description: 'Cabin ObjectId to update',
+    description: 'Id of the cabin to change (cabins[].id)',
   })
   @Transform(trim)
-  @IsMongoId({ message: 'cabinId must be a valid MongoDB ObjectId' })
+  @IsMongoId({ message: 'cabinId must be a cabin id' })
   cabinId: string;
-
-  @ApiPropertyOptional({
-    example: 190,
-    description: 'Updated seat capacity',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'capacity must be an integer' })
-  @Min(1, { message: 'capacity must be at least 1' })
-  capacity?: number;
-
-  @ApiPropertyOptional({
-    example: 28000,
-    description: 'Updated base adult fare minor units',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'priceMinor must be an integer' })
-  @Min(1, { message: 'priceMinor must be at least 1' })
-  priceMinor?: number;
-
-  @ApiPropertyOptional({
-    example: 2,
-    description: 'Updated free bag count',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'freeBagCount must be an integer' })
-  @Min(0, { message: 'freeBagCount must be >= 0' })
-  freeBagCount?: number;
-
-  @ApiPropertyOptional({
-    example: 25,
-    description: 'Updated max weight per bag (kg)',
-  })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({}, { message: 'maxWeightKgPerBag must be a number' })
-  @Min(0.1, { message: 'maxWeightKgPerBag must be greater than 0' })
-  maxWeightKgPerBag?: number;
 }
 
+// FLT-05: a moderator edits departure/arrival times, cabin prices and cabin seat counts of their own
+// Scheduled flight. Airports can be changed only while the flight has no booking. The flight number
+// and the baggage allowance cannot be edited.
 export class UpdateFlightDto {
-  @ApiPropertyOptional({
-    example: 'MS778',
-    description: 'Flight number (2–8 alphanumeric characters)',
-  })
-  @Transform(toUppercase)
-  @IsOptional()
-  @IsString({ message: 'flightNumber must be a string' })
-  @Matches(/^[A-Za-z0-9]{2,8}$/, {
-    message: 'flightNumber must be 2 to 8 alphanumeric characters',
-  })
-  flightNumber?: string;
-
   @ApiPropertyOptional({
     example: 'CAI',
     description:
@@ -129,10 +81,13 @@ export class UpdateFlightDto {
 
   @ApiPropertyOptional({
     type: [UpdateFlightCabinItemDto],
-    description: 'Optional batch updates to flight cabins',
+    description:
+      'Price and/or seat-count changes, one entry per cabin (at most one per cabin class)',
   })
   @IsOptional()
-  @IsArray()
+  @IsArray({ message: 'cabins must be a list' })
+  @ArrayNotEmpty({ message: 'cabins cannot be empty' })
+  @ArrayMaxSize(4, { message: 'a flight has at most 4 cabins' })
   @ValidateNested({ each: true })
   @Type(() => UpdateFlightCabinItemDto)
   cabins?: UpdateFlightCabinItemDto[];

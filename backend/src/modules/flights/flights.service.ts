@@ -12,7 +12,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
-import { Role } from '../../common/enums/shared.enums';
+import { CabinClass } from '../../common/enums/shared.enums';
 import { detectImageType } from '../../common/media/detect-image-type';
 import {
   imageTooLarge,
@@ -35,7 +35,11 @@ import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightStatus } from './flights.enums';
 import { Airline, AirlineDocument } from './schemas/airline.schema';
-import { CabinInventory, Flight, FlightDocument } from './schemas/flight.schema';
+import {
+  CabinInventory,
+  Flight,
+  FlightDocument,
+} from './schemas/flight.schema';
 import { extractLocalDate, localDateTimeToUtc } from './utils/flight-time.util';
 
 export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
@@ -158,6 +162,249 @@ const nothingToChange = () =>
 
 const isDuplicateKey = (error: unknown): boolean =>
   (error as { code?: number })?.code === MONGO_DUPLICATE_KEY;
+
+// GEN-02: a problem with one request field.
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { [field]: [message] },
+  });
+
+// FLT-03: the airline already uses this flight number on that departure date.
+const flightNumberTaken = (
+  flightNumber: string,
+  departureLocalDate: string,
+) => {
+  const message = `Flight ${flightNumber} already departs on ${departureLocalDate}`;
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'FLIGHT_NUMBER_TAKEN',
+    message,
+    details: { flightNumber: [message] },
+  });
+};
+
+// FLT-04: each cabin category at most once per flight.
+const cabinClassTaken = (cabinClass: string) => {
+  const message = `This flight already has a ${cabinClass} cabin`;
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'CABIN_CLASS_TAKEN',
+    message,
+    details: { cabinClass: [message] },
+  });
+};
+
+// FLT-05: airports cannot change once the flight has any booking.
+const flightHasBookings = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'FLIGHT_HAS_BOOKINGS',
+    message: 'The airports cannot be changed: this flight already has bookings',
+  });
+
+// FLT-05: seat counts cannot go below the seats already booked or held.
+const seatsBelowBooked = (capacity: number, taken: number) => {
+  const message = `The seat count cannot be ${capacity}: ${taken} seats are already booked or held`;
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INSUFFICIENT_INVENTORY',
+    message,
+    details: { capacity: [message] },
+  });
+};
+
+// The flight changed between the checks and the write; nothing was saved.
+const flightChangedMeanwhile = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'CONFLICT',
+    message:
+      'The flight changed while this request ran; nothing was saved, please try again',
+  });
+
+// FLT-12: adults and children pay the cabin fare, infants 10% of it (rounded down).
+export const faresFor = (priceMinor: number) => ({
+  adultMinor: priceMinor,
+  childMinor: priceMinor,
+  infantMinor: Math.floor(priceMinor * 0.1),
+});
+
+// A cabin holding at least one booked or held seat.
+const BOOKED_CABIN = {
+  $or: [{ heldCount: { $gt: 0 } }, { confirmedCount: { $gt: 0 } }],
+};
+
+const hasBookings = (flight: { cabins: CabinInventory[] }): boolean =>
+  flight.cabins.some((cabin) => cabin.heldCount + cabin.confirmedCount > 0);
+
+// FLT-30: only a Scheduled flight that has not departed yet can be written to.
+const editableFilter = (id: Types.ObjectId) => ({
+  _id: id,
+  status: FlightStatus.SCHEDULED,
+  departureUtc: { $gt: new Date() },
+});
+
+// FLT-05, evaluated at write time: the new seat count covers the seats booked or held now.
+const capacityGuard = (cabinId: string, capacity: number) => ({
+  $anyElementTrue: [
+    {
+      $map: {
+        input: '$cabins',
+        as: 'cabin',
+        in: {
+          $and: [
+            { $eq: ['$$cabin._id', new Types.ObjectId(cabinId)] },
+            {
+              $gte: [
+                capacity,
+                { $add: ['$$cabin.heldCount', '$$cabin.confirmedCount'] },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  ],
+});
+
+// The cabins with each change applied; seatsAvailable is recomputed from the counters as they
+// are at write time, so a hold placed in parallel is never lost.
+const applyCabinChanges = (
+  changes: { cabinId: string; capacity?: number; priceMinor?: number }[],
+) => ({
+  $map: {
+    input: '$cabins',
+    as: 'cabin',
+    in: {
+      $switch: {
+        branches: changes.map((change) => ({
+          case: { $eq: ['$$cabin._id', new Types.ObjectId(change.cabinId)] },
+          // oxlint-disable-next-line unicorn/no-thenable -- MongoDB $switch branch syntax
+          then: {
+            $mergeObjects: [
+              '$$cabin',
+              {
+                ...(change.capacity !== undefined && {
+                  capacity: change.capacity,
+                  seatsAvailable: {
+                    $subtract: [
+                      change.capacity,
+                      { $add: ['$$cabin.heldCount', '$$cabin.confirmedCount'] },
+                    ],
+                  },
+                }),
+                ...(change.priceMinor !== undefined && {
+                  priceMinor: change.priceMinor,
+                  fares: faresFor(change.priceMinor),
+                }),
+              },
+            ],
+          },
+        })),
+        default: '$$cabin',
+      },
+    },
+  },
+});
+
+// Values written by a pipeline update are wrapped so nothing is read as an expression.
+const literals = (values: object) =>
+  Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [key, { $literal: value }]),
+  );
+
+interface ResolvedSchedule {
+  originAirportId: string;
+  destinationAirportId: string;
+  departureLocal: string;
+  arrivalLocal: string;
+  departureLocalDate: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+}
+
+// FLT-04: what a cabin category shows. The held and confirmed counters stay internal.
+export interface FlightCabinResponse {
+  id: string;
+  cabinClass: CabinClass;
+  capacity: number;
+  seatsAvailable: number;
+  priceMinor: number;
+  fares: { adultMinor: number; childMinor: number; infantMinor: number };
+  currency: string;
+  freeBagCount: number;
+  maxWeightKgPerBag: number;
+}
+
+// FLT-03 / FLT-30: a flight with its times in each airport's local time and in UTC.
+export interface FlightResponse {
+  id: string;
+  airlineId: string;
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureLocal: string;
+  arrivalLocal: string;
+  departureLocalDate: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: FlightCabinResponse[];
+  lastScheduleChangeAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// FLT-30: a Scheduled flight past its departure time shows as Departed.
+const effectiveStatus = (flight: {
+  status: FlightStatus;
+  departureUtc: Date;
+}) =>
+  flight.status === FlightStatus.SCHEDULED &&
+  flight.departureUtc.getTime() <= Date.now()
+    ? FlightStatus.DEPARTED
+    : flight.status;
+
+export const toFlightResponse = (flight: FlightDocument): FlightResponse => {
+  const { createdAt, updatedAt } = flight as FlightDocument & {
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  return {
+    id: flight._id.toString(),
+    airlineId: flight.airlineId.toString(),
+    flightNumber: flight.flightNumber,
+    originAirportId: flight.originAirportId,
+    destinationAirportId: flight.destinationAirportId,
+    departureLocal: flight.departureLocal,
+    arrivalLocal: flight.arrivalLocal,
+    departureLocalDate: flight.departureLocalDate,
+    departureUtc: flight.departureUtc,
+    arrivalUtc: flight.arrivalUtc,
+    status: effectiveStatus(flight),
+    cabins: flight.cabins.map((cabin) => ({
+      id: cabin._id.toString(),
+      cabinClass: cabin.cabinClass,
+      capacity: cabin.capacity,
+      seatsAvailable: cabin.seatsAvailable,
+      priceMinor: cabin.fares.adultMinor,
+      fares: {
+        adultMinor: cabin.fares.adultMinor,
+        childMinor: cabin.fares.childMinor,
+        infantMinor: cabin.fares.infantMinor,
+      },
+      currency: cabin.currency,
+      freeBagCount: cabin.freeBagCount,
+      maxWeightKgPerBag: cabin.maxWeightKgPerBag,
+    })),
+    lastScheduleChangeAt: flight.lastScheduleChangeAt ?? null,
+    createdAt,
+    updatedAt,
+  };
+};
 
 const toLogoResponse = (logo: Image): AirlineLogoResponse => ({
   id: logo._id.toString(),
@@ -301,112 +548,71 @@ export class FlightsService {
   }
 
   // ==========================================
-  // FLT-03, FLT-30: Flight Creation & Lookup
+  // FLT-03: create a flight
   // ==========================================
 
-  /**
-   * FLT-03: Create a new flight.
-   * Enforces role authorization (assigned airline moderator or admin), airport lookups via FLT-02,
-   * local-to-UTC conversion, departure time in the future, arrival after departure, and same-day duplicate check.
-   */
+  // FLT-03: the moderator's airline gets a flight with a number, departure and arrival airports
+  // from the predefined list (FLT-02), and departure / arrival date-times entered in each airport's
+  // local time and stored in UTC. Rejected: identical airports, an arrival not after the departure
+  // (compared in UTC), a departure in the past, and a flight number the airline already uses on the
+  // same departure date (the local date at the departure airport).
   async createFlight(
     dto: CreateFlightDto,
-    userId: string,
-    userRole?: Role,
-  ): Promise<FlightDocument> {
-    const airlineId = await this.resolveTargetAirlineId(
-      dto.airlineId,
-      userId,
-      userRole,
-    );
-
-    const airline = await this.airlineModel
-      .findOne({ _id: airlineId, isActive: true })
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    const airlineId = await this.assignedAirlineId(moderatorUserId);
+    const airlineActive = await this.airlineModel
+      .exists({ _id: airlineId, isActive: true })
       .exec();
-    if (!airline) {
-      throw new NotFoundException({
-        statusCode: HttpStatus.NOT_FOUND,
-        code: 'AIRLINE_NOT_FOUND',
-        message: 'Airline not found or inactive',
-      });
-    }
+    if (!airlineActive) throw airlineNotFound();
 
-    const originCode = dto.originAirportId.trim().toUpperCase();
-    const destCode = dto.destinationAirportId.trim().toUpperCase();
+    const schedule = await this.resolveSchedule({
+      originAirportId: dto.originAirportId,
+      destinationAirportId: dto.destinationAirportId,
+      departureLocal: dto.departureLocal,
+      arrivalLocal: dto.arrivalLocal,
+    });
 
-    if (originCode === destCode) {
-      throw new BadRequestException({
-        statusCode: HttpStatus.BAD_REQUEST,
-        code: 'VALIDATION_FAILED',
-        message: 'originAirportId and destinationAirportId must differ',
-      });
-    }
-
-    const originAirport =
-      await this.referenceDataService.findAirportById(originCode);
-    const destAirport =
-      await this.referenceDataService.findAirportById(destCode);
-
-    const departureUtc = localDateTimeToUtc(
-      dto.departureLocal,
-      originAirport.timeZone,
-    );
-    const arrivalUtc = localDateTimeToUtc(
-      dto.arrivalLocal,
-      destAirport.timeZone,
-    );
-    const departureLocalDate = extractLocalDate(dto.departureLocal);
-
-    const now = new Date();
-    if (departureUtc.getTime() <= now.getTime()) {
-      throw new BadRequestException({
-        statusCode: HttpStatus.BAD_REQUEST,
-        code: 'VALIDATION_FAILED',
-        message: 'Departure time must be in the future',
-      });
-    }
-
-    if (arrivalUtc.getTime() <= departureUtc.getTime()) {
-      throw new BadRequestException({
-        statusCode: HttpStatus.BAD_REQUEST,
-        code: 'VALIDATION_FAILED',
-        message: 'Arrival time must be after departure time (compared in UTC)',
-      });
-    }
-
-    const flightNumber = dto.flightNumber.trim().toUpperCase();
-    const existing = await this.flightModel
-      .findOne({
-        airlineId: new Types.ObjectId(airlineId),
+    const flightNumber = dto.flightNumber;
+    const taken = await this.flightModel
+      .exists({
+        airlineId,
         flightNumber,
-        departureLocalDate,
+        departureLocalDate: schedule.departureLocalDate,
       })
       .exec();
-
-    if (existing) {
-      throw new ConflictException({
-        statusCode: HttpStatus.CONFLICT,
-        code: 'FLIGHT_NUMBER_EXISTS',
-        message: `Flight ${flightNumber} already departs on ${departureLocalDate} for this airline`,
-      });
+    if (taken) {
+      throw flightNumberTaken(flightNumber, schedule.departureLocalDate);
     }
 
-    return this.flightModel.create({
-      airlineId: new Types.ObjectId(airlineId),
-      flightNumber,
-      originAirportId: originCode,
-      destinationAirportId: destCode,
-      departureLocal: dto.departureLocal.trim(),
-      arrivalLocal: dto.arrivalLocal.trim(),
-      departureLocalDate,
-      departureUtc,
-      arrivalUtc,
-      status: FlightStatus.SCHEDULED,
-      cabins: [],
-      lastScheduleChangeAt: null,
-      cancelledAt: null,
-      cancellationReason: null,
-    });
+    try {
+      const flight = await this.flightModel.create({
+        airlineId,
+        flightNumber,
+        ...schedule,
+        status: FlightStatus.SCHEDULED,
+        cabins: [],
+        lastScheduleChangeAt: null,
+        cancelledAt: null,
+        cancellationReason: null,
+      });
+      return toFlightResponse(flight);
+    } catch (error) {
+      // A parallel request took the same number and date first (unique index).
+      if (isDuplicateKey(error)) {
+        throw flightNumberTaken(flightNumber, schedule.departureLocalDate);
+      }
+      throw error;
+    }
+  }
+
+  // ==========================================
+  // FLT-03, FLT-30: read a flight
+  // ==========================================
+
+  // Public flight details. A Scheduled flight whose departure time has passed is Departed (FLT-30).
+  async getFlight(id: string): Promise<FlightResponse> {
+    return toFlightResponse(await this.findFlightById(id));
   }
 
   /**
@@ -422,7 +628,11 @@ export class FlightsService {
     const now = new Date();
     const departed = await this.flightModel
       .findOneAndUpdate(
-        { _id: id, status: FlightStatus.SCHEDULED, departureUtc: { $lte: now } },
+        {
+          _id: id,
+          status: FlightStatus.SCHEDULED,
+          departureUtc: { $lte: now },
+        },
         { $set: { status: FlightStatus.DEPARTED } },
         { returnDocument: 'after' },
       )
@@ -436,360 +646,381 @@ export class FlightsService {
     return flight;
   }
 
+  // FLT-30: records Departed for every Scheduled flight whose departure time has passed.
+  async syncDepartedStatus(): Promise<{ modifiedCount: number }> {
+    const result = await this.flightModel
+      .updateMany(
+        { status: FlightStatus.SCHEDULED, departureUtc: { $lte: new Date() } },
+        { $set: { status: FlightStatus.DEPARTED } },
+      )
+      .exec();
+    return { modifiedCount: result.modifiedCount };
+  }
+
   // ==========================================
-  // FLT-04: Cabin Inventory Addition
+  // FLT-04: cabin categories
   // ==========================================
 
-  /**
-   * FLT-04: Add a cabin category to an existing flight.
-   * Enforces single cabin per category, positive capacity & price, non-departed check, and ownership.
-   */
+  // FLT-04: adds a cabin category from {Economy, Premium Economy, Business, First}, each used at
+  // most once per flight. One conditional update: the class is pushed only if the flight does not
+  // have it yet and is still Scheduled and in the future, so parallel requests cannot add a class
+  // twice.
   async addCabin(
     flightId: string,
     dto: CreateCabinDto,
-    userId: string,
-    userRole?: Role,
-  ): Promise<FlightDocument> {
-    const flight = await this.findAndVerifyFlightOwnership(
-      flightId,
-      userId,
-      userRole,
-    );
-
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    const flight = await this.findOwnedFlight(flightId, moderatorUserId);
     await this.assertFlightIsEditable(flight);
-
-    const duplicateCabin = flight.cabins.find(
-      (c) => c.cabinClass === dto.cabinClass,
-    );
-    if (duplicateCabin) {
-      throw new ConflictException({
-        statusCode: HttpStatus.CONFLICT,
-        code: 'CABIN_CLASS_EXISTS',
-        message: `Cabin class ${dto.cabinClass} already exists on this flight`,
-      });
+    if (flight.cabins.some((cabin) => cabin.cabinClass === dto.cabinClass)) {
+      throw cabinClassTaken(dto.cabinClass);
     }
 
-    const currency = getBookingCurrency();
-    const priceMinor = dto.priceMinor;
-    const fares = {
-      adultMinor: priceMinor,
-      childMinor: priceMinor,
-      infantMinor: Math.floor(priceMinor * 0.1),
-    };
-
-    const newCabin: Partial<CabinInventory> = {
+    const cabin = {
       _id: new Types.ObjectId(),
       cabinClass: dto.cabinClass,
       capacity: dto.capacity,
       seatsAvailable: dto.capacity,
       heldCount: 0,
       confirmedCount: 0,
-      priceMinor,
-      fares: fares as any,
-      currency,
-      freeBagCount: dto.freeBagCount ?? 0,
-      maxWeightKgPerBag: dto.maxWeightKgPerBag ?? 23,
+      priceMinor: dto.priceMinor,
+      fares: faresFor(dto.priceMinor),
+      currency: getBookingCurrency(),
+      freeBagCount: dto.freeBagCount,
+      maxWeightKgPerBag: dto.maxWeightKgPerBag,
     };
 
-    flight.cabins.push(newCabin as CabinInventory);
-    return flight.save();
+    const updated = await this.flightModel
+      .findOneAndUpdate(
+        {
+          ...editableFilter(flight._id),
+          'cabins.cabinClass': { $ne: dto.cabinClass },
+        },
+        { $push: { cabins: cabin } },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .exec();
+    if (updated) return toFlightResponse(updated);
+
+    // Nothing matched: work out why from the flight as it is now.
+    const now = await this.findFlightById(flightId);
+    await this.assertFlightIsEditable(now);
+    throw cabinClassTaken(dto.cabinClass);
   }
 
-  // ==========================================
-  // FLT-04, FLT-05: Cabin Inventory Update
-  // ==========================================
-
-  /**
-   * FLT-04, FLT-05: Edit a specific cabin's seat capacity or pricing.
-   * Concurrency-safe: capacity cannot be reduced below heldCount + confirmedCount.
-   */
+  // FLT-04 / FLT-05: changes one cabin's price and/or seat count.
   async updateCabin(
     flightId: string,
     cabinId: string,
     dto: UpdateCabinDto,
-    userId: string,
-    userRole?: Role,
-  ): Promise<FlightDocument> {
-    if (!isValidObjectId(cabinId)) {
-      throw cabinNotFound();
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    if (dto.capacity === undefined && dto.priceMinor === undefined) {
+      throw nothingToChange();
     }
-
-    const flight = await this.findAndVerifyFlightOwnership(
+    if (!isValidObjectId(cabinId)) throw cabinNotFound();
+    return this.updateFlight(
       flightId,
-      userId,
-      userRole,
+      {
+        cabins: [
+          { cabinId, capacity: dto.capacity, priceMinor: dto.priceMinor },
+        ],
+      },
+      moderatorUserId,
     );
-
-    await this.assertFlightIsEditable(flight);
-
-    const cabin = flight.cabins.find((c) => c._id.toString() === cabinId);
-    if (!cabin) {
-      throw cabinNotFound();
-    }
-
-    if (dto.capacity !== undefined) {
-      const activeBookings = cabin.heldCount + cabin.confirmedCount;
-      if (dto.capacity < activeBookings) {
-        throw new ConflictException({
-          statusCode: HttpStatus.CONFLICT,
-          code: 'INSUFFICIENT_INVENTORY',
-          message: `Cannot reduce cabin capacity to ${dto.capacity}; ${activeBookings} seats are currently held or confirmed`,
-        });
-      }
-      cabin.capacity = dto.capacity;
-      cabin.seatsAvailable = dto.capacity - activeBookings;
-    }
-
-    if (dto.priceMinor !== undefined) {
-      cabin.priceMinor = dto.priceMinor;
-      cabin.fares.adultMinor = dto.priceMinor;
-      cabin.fares.childMinor = dto.priceMinor;
-      cabin.fares.infantMinor = Math.floor(dto.priceMinor * 0.1);
-    }
-
-    if (dto.freeBagCount !== undefined) {
-      cabin.freeBagCount = dto.freeBagCount;
-    }
-
-    if (dto.maxWeightKgPerBag !== undefined) {
-      cabin.maxWeightKgPerBag = dto.maxWeightKgPerBag;
-    }
-
-    return flight.save();
   }
 
   // ==========================================
-  // FLT-05, FLT-30: Flight Update & Schedule Change
+  // FLT-05: edit a flight
   // ==========================================
 
-  /**
-   * FLT-05: Update flight schedule, flight number, airports, and optional cabin details.
-   * Enforces:
-   * - Cannot edit if DEPARTED or CANCELLED (FLT-30).
-   * - Airports cannot change if any booking exists on the flight.
-   * - Triggers optional schedule change notification hook for passengers with confirmed bookings.
-   */
+  // FLT-05: the moderator edits the departure/arrival times, cabin prices and cabin seat counts of
+  // their own Scheduled flight, and its airports while it has no booking (held or confirmed seat).
+  // - Seat counts cannot go below the seats already booked or held.
+  // - A price change only updates the cabin's fares; bookings keep the fare they were made at.
+  // - Any time change notifies passengers with Confirmed bookings, after the change is saved.
+  // Everything is one conditional update, so the checks still hold at the moment of writing even
+  // while bookings change the seat counters in parallel.
   async updateFlight(
     flightId: string,
     dto: UpdateFlightDto,
-    userId: string,
-    userRole?: Role,
-  ): Promise<FlightDocument> {
-    const flight = await this.findAndVerifyFlightOwnership(
-      flightId,
-      userId,
-      userRole,
-    );
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    const scheduleFields = [
+      'originAirportId',
+      'destinationAirportId',
+      'departureLocal',
+      'arrivalLocal',
+    ] as const;
+    const changesSchedule = scheduleFields.some((f) => dto[f] !== undefined);
+    if (!changesSchedule && !dto.cabins?.length) throw nothingToChange();
 
+    const cabinChanges = dto.cabins ?? [];
+    const ids = cabinChanges.map((change) => change.cabinId);
+    if (new Set(ids).size !== ids.length) {
+      throw fieldError('cabins', 'Each cabin can appear only once');
+    }
+    for (const change of cabinChanges) {
+      if (change.capacity === undefined && change.priceMinor === undefined) {
+        throw fieldError(
+          'cabins',
+          `Cabin ${change.cabinId}: nothing to change`,
+        );
+      }
+    }
+
+    const flight = await this.findOwnedFlight(flightId, moderatorUserId);
     await this.assertFlightIsEditable(flight);
-
-    const originChanging =
-      dto.originAirportId &&
-      dto.originAirportId.trim().toUpperCase() !== flight.originAirportId;
-    const destChanging =
-      dto.destinationAirportId &&
-      dto.destinationAirportId.trim().toUpperCase() !==
-        flight.destinationAirportId;
-
-    if (originChanging || destChanging) {
-      const totalBookings = flight.cabins.reduce(
-        (sum, c) => sum + c.heldCount + c.confirmedCount,
-        0,
-      );
-      if (totalBookings > 0) {
-        throw new ConflictException({
-          statusCode: HttpStatus.CONFLICT,
-          code: 'FLIGHT_HAS_BOOKINGS',
-          message:
-            'Airports cannot be changed once the flight has existing holds or bookings',
-        });
+    for (const change of cabinChanges) {
+      if (!flight.cabins.some((c) => c._id.toString() === change.cabinId)) {
+        throw cabinNotFound();
       }
     }
 
-    const needsScheduleRecompute =
-      dto.departureLocal !== undefined ||
-      dto.arrivalLocal !== undefined ||
-      dto.originAirportId !== undefined ||
-      dto.destinationAirportId !== undefined;
+    const airportsChanging =
+      (dto.originAirportId !== undefined &&
+        dto.originAirportId !== flight.originAirportId) ||
+      (dto.destinationAirportId !== undefined &&
+        dto.destinationAirportId !== flight.destinationAirportId);
+    if (airportsChanging && hasBookings(flight)) throw flightHasBookings();
 
-    const newOriginCode =
-      dto.originAirportId?.trim().toUpperCase() ?? flight.originAirportId;
-    const newDestCode =
-      dto.destinationAirportId?.trim().toUpperCase() ??
-      flight.destinationAirportId;
-    const newDepLocal = dto.departureLocal?.trim() ?? flight.departureLocal;
-    const newArrLocal = dto.arrivalLocal?.trim() ?? flight.arrivalLocal;
-    const newFlightNumber =
-      dto.flightNumber?.trim().toUpperCase() ?? flight.flightNumber;
+    // The new schedule, validated as a whole as on creation.
+    const schedule = changesSchedule
+      ? await this.resolveSchedule({
+          originAirportId: dto.originAirportId ?? flight.originAirportId,
+          destinationAirportId:
+            dto.destinationAirportId ?? flight.destinationAirportId,
+          departureLocal: dto.departureLocal ?? flight.departureLocal,
+          arrivalLocal: dto.arrivalLocal ?? flight.arrivalLocal,
+        })
+      : null;
+    const timesChanged =
+      schedule !== null &&
+      (schedule.departureUtc.getTime() !== flight.departureUtc.getTime() ||
+        schedule.arrivalUtc.getTime() !== flight.arrivalUtc.getTime());
 
-    if (newOriginCode === newDestCode) {
-      throw new BadRequestException({
-        statusCode: HttpStatus.BAD_REQUEST,
-        code: 'VALIDATION_FAILED',
-        message: 'originAirportId and destinationAirportId must differ',
-      });
-    }
-
-    let newDepUtc = flight.departureUtc;
-    let newArrUtc = flight.arrivalUtc;
-    let newDepLocalDate = flight.departureLocalDate;
-
-    if (needsScheduleRecompute) {
-      const originAirport =
-        await this.referenceDataService.findAirportById(newOriginCode);
-      const destAirport =
-        await this.referenceDataService.findAirportById(newDestCode);
-
-      newDepUtc = localDateTimeToUtc(newDepLocal, originAirport.timeZone);
-      newArrUtc = localDateTimeToUtc(newArrLocal, destAirport.timeZone);
-      newDepLocalDate = extractLocalDate(newDepLocal);
-
-      const now = new Date();
-      if (newDepUtc.getTime() <= now.getTime()) {
-        throw new BadRequestException({
-          statusCode: HttpStatus.BAD_REQUEST,
-          code: 'VALIDATION_FAILED',
-          message: 'Departure time must be in the future',
-        });
-      }
-
-      if (newArrUtc.getTime() <= newDepUtc.getTime()) {
-        throw new BadRequestException({
-          statusCode: HttpStatus.BAD_REQUEST,
-          code: 'VALIDATION_FAILED',
-          message:
-            'Arrival time must be after departure time (compared in UTC)',
-        });
-      }
-    }
-
-    const duplicateKeyChanging =
-      newFlightNumber !== flight.flightNumber ||
-      newDepLocalDate !== flight.departureLocalDate;
-
-    if (duplicateKeyChanging) {
-      const conflict = await this.flightModel
-        .findOne({
+    if (
+      schedule &&
+      schedule.departureLocalDate !== flight.departureLocalDate &&
+      (await this.flightModel
+        .exists({
           _id: { $ne: flight._id },
           airlineId: flight.airlineId,
-          flightNumber: newFlightNumber,
-          departureLocalDate: newDepLocalDate,
+          flightNumber: flight.flightNumber,
+          departureLocalDate: schedule.departureLocalDate,
+        })
+        .exec())
+    ) {
+      throw flightNumberTaken(flight.flightNumber, schedule.departureLocalDate);
+    }
+
+    const filter: Record<string, unknown> = { ...editableFilter(flight._id) };
+    const guards = cabinChanges
+      .filter((change) => change.capacity !== undefined)
+      .map((change) => capacityGuard(change.cabinId, change.capacity!));
+    if (guards.length) filter.$expr = { $and: guards };
+    if (airportsChanging)
+      filter.cabins = { $not: { $elemMatch: BOOKED_CABIN } };
+
+    const pipeline: Record<string, unknown>[] = [];
+    if (schedule) {
+      pipeline.push({
+        $set: {
+          ...literals(schedule),
+          ...(timesChanged && { lastScheduleChangeAt: '$$NOW' }),
+        },
+      });
+    }
+    if (cabinChanges.length) {
+      pipeline.push({ $set: { cabins: applyCabinChanges(cabinChanges) } });
+    }
+
+    let updated: FlightDocument | null;
+    try {
+      updated = await this.flightModel
+        .findOneAndUpdate(filter, pipeline, {
+          returnDocument: 'after',
+          updatePipeline: true,
         })
         .exec();
-
-      if (conflict) {
-        throw new ConflictException({
-          statusCode: HttpStatus.CONFLICT,
-          code: 'FLIGHT_NUMBER_EXISTS',
-          message: `Another flight with number ${newFlightNumber} already departs on ${newDepLocalDate} for this airline`,
-        });
-      }
-    }
-
-    const timesChanged =
-      flight.departureUtc.getTime() !== newDepUtc.getTime() ||
-      flight.arrivalUtc.getTime() !== newArrUtc.getTime();
-
-    const oldDepUtc = flight.departureUtc;
-    const oldArrUtc = flight.arrivalUtc;
-
-    flight.originAirportId = newOriginCode;
-    flight.destinationAirportId = newDestCode;
-    flight.departureLocal = newDepLocal;
-    flight.arrivalLocal = newArrLocal;
-    flight.departureLocalDate = newDepLocalDate;
-    flight.departureUtc = newDepUtc;
-    flight.arrivalUtc = newArrUtc;
-    flight.flightNumber = newFlightNumber;
-
-    if (timesChanged) {
-      flight.lastScheduleChangeAt = new Date();
-
-      if (this.bookingNotifier) {
-        try {
-          await this.bookingNotifier.notifyScheduleChange({
-            flightId: flight._id.toString(),
-            flightNumber: flight.flightNumber,
-            previousDepartureUtc: oldDepUtc,
-            newDepartureUtc: flight.departureUtc,
-            previousArrivalUtc: oldArrUtc,
-            newArrivalUtc: flight.arrivalUtc,
-          });
-        } catch (err) {
-          this.logger.error(
-            `Failed to trigger schedule change notification: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-    }
-
-    if (dto.cabins && dto.cabins.length > 0) {
-      for (const cabinUpdate of dto.cabins) {
-        const cabin = flight.cabins.find(
-          (c) => c._id.toString() === cabinUpdate.cabinId,
+    } catch (error) {
+      if (isDuplicateKey(error) && schedule) {
+        throw flightNumberTaken(
+          flight.flightNumber,
+          schedule.departureLocalDate,
         );
-        if (!cabin) {
-          throw new NotFoundException({
-            statusCode: HttpStatus.NOT_FOUND,
-            code: 'NOT_FOUND',
-            message: `Cabin ${cabinUpdate.cabinId} not found on this flight`,
-          });
-        }
-
-        if (cabinUpdate.capacity !== undefined) {
-          const activeBookings = cabin.heldCount + cabin.confirmedCount;
-          if (cabinUpdate.capacity < activeBookings) {
-            throw new ConflictException({
-              statusCode: HttpStatus.CONFLICT,
-              code: 'INSUFFICIENT_INVENTORY',
-              message: `Cannot reduce cabin capacity to ${cabinUpdate.capacity}; ${activeBookings} seats are currently held or confirmed`,
-            });
-          }
-          cabin.capacity = cabinUpdate.capacity;
-          cabin.seatsAvailable = cabinUpdate.capacity - activeBookings;
-        }
-
-        if (cabinUpdate.priceMinor !== undefined) {
-          cabin.priceMinor = cabinUpdate.priceMinor;
-          cabin.fares.adultMinor = cabinUpdate.priceMinor;
-          cabin.fares.childMinor = cabinUpdate.priceMinor;
-          cabin.fares.infantMinor = Math.floor(cabinUpdate.priceMinor * 0.1);
-        }
-
-        if (cabinUpdate.freeBagCount !== undefined) {
-          cabin.freeBagCount = cabinUpdate.freeBagCount;
-        }
-
-        if (cabinUpdate.maxWeightKgPerBag !== undefined) {
-          cabin.maxWeightKgPerBag = cabinUpdate.maxWeightKgPerBag;
-        }
       }
+      throw error;
+    }
+    if (!updated) {
+      await this.explainRejectedUpdate(
+        flightId,
+        cabinChanges,
+        airportsChanging,
+      );
     }
 
-    return flight.save();
+    if (timesChanged && this.bookingNotifier) {
+      await this.notifyScheduleChange(flight, updated!);
+    }
+    return toFlightResponse(updated!);
   }
 
   // ==========================================
-  // FLT-30: Batch Departed Status Sync
+  // Flight helpers
   // ==========================================
 
-  /**
-   * FLT-30: Transitions all SCHEDULED flights with departureUtc <= now to DEPARTED.
-   */
-  async syncDepartedStatus(): Promise<{ modifiedCount: number }> {
-    const result = await this.flightModel
-      .updateMany(
-        {
-          status: FlightStatus.SCHEDULED,
-          departureUtc: { $lte: new Date() },
-        },
-        {
-          $set: { status: FlightStatus.DEPARTED },
-        },
-      )
-      .exec();
+  // The airports exist in the predefined list (FLT-02) and differ; the local date-times are real
+  // and exist in each airport's zone; the departure is in the future and the arrival after it.
+  private async resolveSchedule(input: {
+    originAirportId: string;
+    destinationAirportId: string;
+    departureLocal: string;
+    arrivalLocal: string;
+  }): Promise<ResolvedSchedule> {
+    if (input.originAirportId === input.destinationAirportId) {
+      throw fieldError(
+        'destinationAirportId',
+        'Departure and arrival airports must be different',
+      );
+    }
+    const airports = await this.referenceDataService.validateAirportsExist({
+      originAirportId: input.originAirportId,
+      destinationAirportId: input.destinationAirportId,
+    });
 
-    return { modifiedCount: result.modifiedCount };
+    const departureUtc = localDateTimeToUtc(
+      input.departureLocal,
+      airports.originAirportId.timeZone,
+      'departureLocal',
+    );
+    const arrivalUtc = localDateTimeToUtc(
+      input.arrivalLocal,
+      airports.destinationAirportId.timeZone,
+      'arrivalLocal',
+    );
+    if (departureUtc.getTime() <= Date.now()) {
+      throw fieldError('departureLocal', 'The departure must be in the future');
+    }
+    if (arrivalUtc.getTime() <= departureUtc.getTime()) {
+      throw fieldError(
+        'arrivalLocal',
+        'The arrival must be after the departure (compared in UTC)',
+      );
+    }
+
+    return {
+      originAirportId: input.originAirportId,
+      destinationAirportId: input.destinationAirportId,
+      departureLocal: input.departureLocal,
+      arrivalLocal: input.arrivalLocal,
+      departureLocalDate: extractLocalDate(
+        input.departureLocal,
+        'departureLocal',
+      ),
+      departureUtc,
+      arrivalUtc,
+    };
+  }
+
+  // The flight exists and belongs to the moderator's airline.
+  private async findOwnedFlight(
+    flightId: string,
+    moderatorUserId: string,
+  ): Promise<FlightDocument> {
+    const airlineId = await this.assignedAirlineId(moderatorUserId);
+    const flight = await this.findFlightById(flightId);
+    if (!flight.airlineId.equals(airlineId)) {
+      throw moderatorForbidden(
+        'You can only manage flights of your own airline',
+      );
+    }
+    return flight;
+  }
+
+  private async assignedAirlineId(
+    moderatorUserId: string,
+  ): Promise<Types.ObjectId> {
+    const assigned = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.AIRLINE,
+    );
+    if (!assigned)
+      throw moderatorForbidden('You are not assigned to an airline');
+    return new Types.ObjectId(assigned);
+  }
+
+  // FLT-30: only Scheduled flights are editable; a flight past its departure time is Departed.
+  // Its status is recorded with an awaited conditional update, never a fire-and-forget save.
+  private async assertFlightIsEditable(flight: FlightDocument): Promise<void> {
+    const now = new Date();
+    if (
+      flight.status === FlightStatus.SCHEDULED &&
+      flight.departureUtc.getTime() <= now.getTime()
+    ) {
+      await this.flightModel
+        .updateOne(
+          {
+            _id: flight._id,
+            status: FlightStatus.SCHEDULED,
+            departureUtc: { $lte: now },
+          },
+          { $set: { status: FlightStatus.DEPARTED } },
+        )
+        .exec();
+      throw flightNotEditable(FlightStatus.DEPARTED);
+    }
+
+    if (flight.status !== FlightStatus.SCHEDULED) {
+      throw flightNotEditable(flight.status);
+    }
+  }
+
+  // The conditional update matched nothing: report why, from the flight as it is now.
+  private async explainRejectedUpdate(
+    flightId: string,
+    cabinChanges: { cabinId: string; capacity?: number }[],
+    airportsChanging: boolean,
+  ): Promise<never> {
+    const flight = await this.findFlightById(flightId);
+    await this.assertFlightIsEditable(flight);
+    if (airportsChanging && hasBookings(flight)) throw flightHasBookings();
+    for (const change of cabinChanges) {
+      const cabin = flight.cabins.find(
+        (c) => c._id.toString() === change.cabinId,
+      );
+      if (!cabin) throw cabinNotFound();
+      if (change.capacity !== undefined) {
+        const taken = cabin.heldCount + cabin.confirmedCount;
+        if (change.capacity < taken)
+          throw seatsBelowBooked(change.capacity, taken);
+      }
+    }
+    // The flight changed between the check and the write in a way that is fine now.
+    throw flightChangedMeanwhile();
+  }
+
+  // FLT-05: passengers with Confirmed bookings hear about any time change. Called only once the
+  // change is saved; a failure is logged and does not undo the change.
+  private async notifyScheduleChange(
+    before: FlightDocument,
+    after: FlightDocument,
+  ): Promise<void> {
+    try {
+      await this.bookingNotifier!.notifyScheduleChange({
+        flightId: after._id.toString(),
+        flightNumber: after.flightNumber,
+        previousDepartureUtc: before.departureUtc,
+        newDepartureUtc: after.departureUtc,
+        previousArrivalUtc: before.arrivalUtc,
+        newArrivalUtc: after.arrivalUtc,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight ${after._id.toString()} schedule changed, but notifying passengers failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // ==========================================
@@ -830,93 +1061,5 @@ export class FlightsService {
 
   private async deleteStoredFile(storageKey: string): Promise<void> {
     await Promise.allSettled([this.storageService.delete(storageKey)]);
-  }
-
-  private async resolveTargetAirlineId(
-    dtoAirlineId: string | undefined,
-    userId: string,
-    userRole?: Role,
-  ): Promise<string> {
-    if (userRole === Role.AIRLINE_MODERATOR) {
-      const assignedId = await this.usersService.findAssignedProviderId(
-        userId,
-        ProviderType.AIRLINE,
-      );
-      if (!assignedId) {
-        throw moderatorForbidden('You are not assigned to any airline');
-      }
-      if (dtoAirlineId && dtoAirlineId !== assignedId) {
-        throw moderatorForbidden(
-          'You can only create flights for your assigned airline',
-        );
-      }
-      return assignedId;
-    }
-
-    if (userRole === Role.ADMIN) {
-      if (!dtoAirlineId) {
-        throw new BadRequestException({
-          statusCode: HttpStatus.BAD_REQUEST,
-          code: 'VALIDATION_FAILED',
-          message: 'airlineId is required for administrator flight creation',
-        });
-      }
-      return dtoAirlineId;
-    }
-
-    throw moderatorForbidden('Only airline moderators can manage flights');
-  }
-
-  private async findAndVerifyFlightOwnership(
-    flightId: string,
-    userId: string,
-    userRole?: Role,
-  ): Promise<FlightDocument> {
-    if (!isValidObjectId(flightId)) {
-      throw flightNotFound();
-    }
-
-    const flight = await this.flightModel.findById(flightId).exec();
-    if (!flight) {
-      throw flightNotFound();
-    }
-
-    if (userRole === Role.AIRLINE_MODERATOR) {
-      const assignedId = await this.usersService.findAssignedProviderId(
-        userId,
-        ProviderType.AIRLINE,
-      );
-      if (!assignedId || assignedId !== flight.airlineId.toString()) {
-        throw moderatorForbidden(
-          'You can only manage flights for your assigned airline',
-        );
-      }
-    } else if (userRole !== Role.ADMIN) {
-      throw moderatorForbidden('Only airline moderators can manage flights');
-    }
-
-    return flight;
-  }
-
-  // FLT-30: only Scheduled flights are editable; a flight past its departure time is Departed.
-  // Its status is recorded with an awaited conditional update, never a fire-and-forget save.
-  private async assertFlightIsEditable(flight: FlightDocument): Promise<void> {
-    const now = new Date();
-    if (
-      flight.status === FlightStatus.SCHEDULED &&
-      flight.departureUtc.getTime() <= now.getTime()
-    ) {
-      await this.flightModel
-        .updateOne(
-          { _id: flight._id, status: FlightStatus.SCHEDULED, departureUtc: { $lte: now } },
-          { $set: { status: FlightStatus.DEPARTED } },
-        )
-        .exec();
-      throw flightNotEditable(FlightStatus.DEPARTED);
-    }
-
-    if (flight.status !== FlightStatus.SCHEDULED) {
-      throw flightNotEditable(flight.status);
-    }
   }
 }

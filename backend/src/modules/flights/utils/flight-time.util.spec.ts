@@ -44,9 +44,9 @@ describe('FlightTimeUtil', () => {
     });
 
     it('rejects non-leap year February 29 (2026)', () => {
-      expect(() =>
-        localDateTimeToUtc('2026-02-29T10:00', 'UTC'),
-      ).toThrow(BadRequestException);
+      expect(() => localDateTimeToUtc('2026-02-29T10:00', 'UTC')).toThrow(
+        BadRequestException,
+      );
     });
 
     it('rejects non-existent calendar date 2026-02-30', () => {
@@ -56,15 +56,15 @@ describe('FlightTimeUtil', () => {
     });
 
     it('rejects non-existent calendar date 2026-04-31 (April has 30 days)', () => {
-      expect(() =>
-        localDateTimeToUtc('2026-04-31T10:00', 'UTC'),
-      ).toThrow(BadRequestException);
+      expect(() => localDateTimeToUtc('2026-04-31T10:00', 'UTC')).toThrow(
+        BadRequestException,
+      );
     });
 
     it('rejects invalid month 13', () => {
-      expect(() =>
-        localDateTimeToUtc('2026-13-01T10:00', 'UTC'),
-      ).toThrow(BadRequestException);
+      expect(() => localDateTimeToUtc('2026-13-01T10:00', 'UTC')).toThrow(
+        BadRequestException,
+      );
     });
 
     it('rejects invalid hours or minutes', () => {
@@ -103,12 +103,16 @@ describe('FlightTimeUtil', () => {
 
     it('reports every problem on the given request field (GEN-02)', () => {
       expect(
-        errorOf(() => localDateTimeToUtc('2027-02-30T10:00', 'UTC', 'departureLocal')),
+        errorOf(() =>
+          localDateTimeToUtc('2027-02-30T10:00', 'UTC', 'departureLocal'),
+        ),
       ).toEqual({
         statusCode: 400,
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
-        details: { departureLocal: [expect.stringContaining('not a real date')] },
+        details: {
+          departureLocal: [expect.stringContaining('not a real date')],
+        },
       });
       expect(
         errorOf(() => localDateTimeToUtc('bad', 'UTC', 'arrivalLocal')),
@@ -124,37 +128,45 @@ describe('FlightTimeUtil', () => {
       expect(
         errorOf(() => localDateTimeToUtc(local, zone, 'departureLocal')),
       ).toMatchObject({
-        details: { departureLocal: [expect.stringContaining('does not exist')] },
+        details: {
+          departureLocal: [expect.stringContaining('does not exist')],
+        },
       });
     });
 
     it('accepts the minutes either side of a skipped hour', () => {
-      expect(localDateTimeToUtc('2027-03-28T00:59', 'Europe/London').toISOString()).toBe(
-        '2027-03-28T00:59:00.000Z',
-      );
-      expect(localDateTimeToUtc('2027-03-28T02:00', 'Europe/London').toISOString()).toBe(
-        '2027-03-28T01:00:00.000Z',
-      );
+      expect(
+        localDateTimeToUtc('2027-03-28T00:59', 'Europe/London').toISOString(),
+      ).toBe('2027-03-28T00:59:00.000Z');
+      expect(
+        localDateTimeToUtc('2027-03-28T02:00', 'Europe/London').toISOString(),
+      ).toBe('2027-03-28T01:00:00.000Z');
     });
 
     it('takes the first occurrence of a time the clocks repeat (earlier instant)', () => {
       // London clocks go back 02:00 BST -> 01:00 GMT on 2027-10-31: 01:30 happens twice.
-      expect(localDateTimeToUtc('2027-10-31T01:30', 'Europe/London').toISOString()).toBe(
-        '2027-10-31T00:30:00.000Z',
-      );
+      expect(
+        localDateTimeToUtc('2027-10-31T01:30', 'Europe/London').toISOString(),
+      ).toBe('2027-10-31T00:30:00.000Z');
       // New York: 2027-11-07 01:30 happens at 05:30Z (EDT) and 06:30Z (EST).
-      expect(localDateTimeToUtc('2027-11-07T01:30', 'America/New_York').toISOString()).toBe(
-        '2027-11-07T05:30:00.000Z',
-      );
+      expect(
+        localDateTimeToUtc(
+          '2027-11-07T01:30',
+          'America/New_York',
+        ).toISOString(),
+      ).toBe('2027-11-07T05:30:00.000Z');
     });
 
     it('converts across a date line: local date and UTC date can differ', () => {
-      expect(localDateTimeToUtc('2027-01-01T00:30', 'Asia/Tokyo').toISOString()).toBe(
-        '2026-12-31T15:30:00.000Z',
-      );
-      expect(localDateTimeToUtc('2027-01-01T23:30', 'America/New_York').toISOString()).toBe(
-        '2027-01-02T04:30:00.000Z',
-      );
+      expect(
+        localDateTimeToUtc('2027-01-01T00:30', 'Asia/Tokyo').toISOString(),
+      ).toBe('2026-12-31T15:30:00.000Z');
+      expect(
+        localDateTimeToUtc(
+          '2027-01-01T23:30',
+          'America/New_York',
+        ).toISOString(),
+      ).toBe('2027-01-02T04:30:00.000Z');
     });
 
     it('accepts midnight and the last minute of a day', () => {
@@ -177,9 +189,16 @@ describe('FlightTimeUtil', () => {
     });
 
     it('round-trips with localDateTimeToUtc for ordinary times', () => {
-      for (const zone of ['Africa/Cairo', 'Asia/Dubai', 'Europe/London', 'America/New_York']) {
+      for (const zone of [
+        'Africa/Cairo',
+        'Asia/Dubai',
+        'Europe/London',
+        'America/New_York',
+      ]) {
         const local = '2027-08-20T18:45';
-        expect(utcToLocalDateTime(localDateTimeToUtc(local, zone), zone)).toBe(local);
+        expect(utcToLocalDateTime(localDateTimeToUtc(local, zone), zone)).toBe(
+          local,
+        );
       }
     });
   });
@@ -191,9 +210,7 @@ describe('FlightTimeUtil', () => {
     });
 
     it('rejects malformed string or empty input', () => {
-      expect(() => extractLocalDate('2026-11-20')).toThrow(
-        BadRequestException,
-      );
+      expect(() => extractLocalDate('2026-11-20')).toThrow(BadRequestException);
       expect(() => extractLocalDate('')).toThrow(BadRequestException);
     });
   });

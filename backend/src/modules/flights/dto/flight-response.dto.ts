@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
 
 import { CabinClass } from '../../../common/enums/shared.enums';
 import { FlightStatus } from '../flights.enums';
@@ -16,7 +16,7 @@ export class CabinFaresResponseDto {
 
 export class CabinInventoryResponseDto {
   @ApiProperty({ example: '672d2427a1b2c3d4e5f6a7b8' })
-  _id: string;
+  id: string;
 
   @ApiProperty({ enum: CabinClass, example: CabinClass.ECONOMY })
   cabinClass: CabinClass;
@@ -26,12 +26,6 @@ export class CabinInventoryResponseDto {
 
   @ApiProperty({ example: 180 })
   seatsAvailable: number;
-
-  @ApiProperty({ example: 0 })
-  heldCount: number;
-
-  @ApiProperty({ example: 0 })
-  confirmedCount: number;
 
   @ApiProperty({ example: 25000 })
   priceMinor: number;
@@ -51,7 +45,7 @@ export class CabinInventoryResponseDto {
 
 export class FlightResponseDto {
   @ApiProperty({ example: '672d2427a1b2c3d4e5f6a7b8' })
-  _id: string;
+  id: string;
 
   @ApiProperty({ example: '672d2427a1b2c3d4e5f6a7b8' })
   airlineId: string;
@@ -86,18 +80,12 @@ export class FlightResponseDto {
   @ApiProperty({ type: [CabinInventoryResponseDto] })
   cabins: CabinInventoryResponseDto[];
 
-  @ApiPropertyOptional({ example: null, nullable: true })
-  cancelledAt?: Date | null;
+  @ApiProperty({ example: null, nullable: true })
+  lastScheduleChangeAt: Date | null;
 
-  @ApiPropertyOptional({ example: null, nullable: true })
-  cancellationReason?: string | null;
+  @ApiProperty()
+  createdAt: Date;
 
-  @ApiPropertyOptional({ example: null, nullable: true })
-  lastScheduleChangeAt?: Date | null;
-
-  @ApiPropertyOptional()
-  createdAt?: Date;
-
-  @ApiPropertyOptional()
-  updatedAt?: Date;
+  @ApiProperty()
+  updatedAt: Date;
 }

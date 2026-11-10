@@ -9,7 +9,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
-import { CabinClass, Role } from '../../common/enums/shared.enums';
+import { CabinClass } from '../../common/enums/shared.enums';
 import { StorageService } from '../../common/media/storage.service';
 import { MAX_IMAGE_BYTES } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
@@ -89,6 +89,7 @@ describe('FlightsService', () => {
 
   const flightModel = {
     create: jest.fn(),
+    exists: jest.fn(),
     findById: jest.fn(),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
@@ -98,7 +99,7 @@ describe('FlightsService', () => {
 
   const usersService = { findAssignedProviderId: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
-  const referenceDataService = { findAirportById: jest.fn() };
+  const referenceDataService = { validateAirportsExist: jest.fn() };
 
   const notifyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
@@ -190,9 +191,9 @@ describe('FlightsService', () => {
 
     it('rejects an unsupported image type with 400', async () => {
       const gif = Buffer.from('GIF89a...');
-      await expect(
-        service.createAirline(dto, { buffer: gif }),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.createAirline(dto, { buffer: gif })).rejects.toThrow(
+        BadRequestException,
+      );
       expect(storageService.save).not.toHaveBeenCalled();
     });
 
@@ -206,9 +207,9 @@ describe('FlightsService', () => {
     it('deletes the stored logo when the database insert fails', async () => {
       airlineModel.create.mockRejectedValue(new Error('db down'));
 
-      await expect(
-        service.createAirline(dto, { buffer: PNG }),
-      ).rejects.toThrow('db down');
+      await expect(service.createAirline(dto, { buffer: PNG })).rejects.toThrow(
+        'db down',
+      );
       expect(storageService.delete).toHaveBeenCalledWith('new-logo.png');
     });
 
@@ -312,155 +313,320 @@ describe('FlightsService', () => {
   });
 
   // ==========================================
-  // FLT-03, FLT-30: Flight Creation Tests
+  // FLT-03, FLT-04, FLT-05, FLT-30: flights
   // ==========================================
 
-  describe('createFlight (FLT-03, FLT-30)', () => {
-    const createFlightPayload = {
-      flightNumber: 'MS777',
-      originAirportId: 'CAI',
-      destinationAirportId: 'LHR',
-      departureLocal: '2026-11-20T10:00',
-      arrivalLocal: '2026-11-20T14:30',
-    };
+  const CAIRO = { iataCode: 'CAI', timeZone: 'Africa/Cairo' };
+  const LONDON = { iataCode: 'LHR', timeZone: 'Europe/London' };
+  const DUBAI = { iataCode: 'DXB', timeZone: 'Asia/Dubai' };
+  const AIRPORTS: Record<string, { iataCode: string; timeZone: string }> = {
+    CAI: CAIRO,
+    LHR: LONDON,
+    DXB: DUBAI,
+  };
 
-    const mockOriginAirport = {
-      id: 'CAI',
-      iataCode: 'CAI',
-      name: 'Cairo International',
-      timeZone: 'Africa/Cairo',
-    };
+  // Cairo is UTC+2 and London UTC+0 in November 2030.
+  const createPayload = {
+    flightNumber: 'MS777',
+    originAirportId: 'CAI',
+    destinationAirportId: 'LHR',
+    departureLocal: '2030-11-20T10:00',
+    arrivalLocal: '2030-11-20T14:30',
+  };
 
-    const mockDestAirport = {
-      id: 'LHR',
-      iataCode: 'LHR',
-      name: 'Heathrow Airport',
-      timeZone: 'Europe/London',
-    };
+  const cabinOf = (fields: Record<string, unknown> = {}) => ({
+    _id: new Types.ObjectId(),
+    cabinClass: CabinClass.ECONOMY,
+    capacity: 150,
+    seatsAvailable: 150,
+    heldCount: 0,
+    confirmedCount: 0,
+    priceMinor: 20000,
+    fares: { adultMinor: 20000, childMinor: 20000, infantMinor: 2000 },
+    currency: 'USD',
+    freeBagCount: 1,
+    maxWeightKgPerBag: 23,
+    ...fields,
+  });
 
+  const flightOf = (fields: Record<string, unknown> = {}): any => ({
+    _id: new Types.ObjectId(),
+    airlineId,
+    flightNumber: 'MS777',
+    originAirportId: 'CAI',
+    destinationAirportId: 'LHR',
+    departureLocal: '2030-11-20T10:00',
+    arrivalLocal: '2030-11-20T14:30',
+    departureLocalDate: '2030-11-20',
+    departureUtc: new Date('2030-11-20T08:00:00.000Z'),
+    arrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
+    status: FlightStatus.SCHEDULED,
+    cabins: [],
+    lastScheduleChangeAt: null,
+    createdAt: at,
+    updatedAt: at,
+    ...fields,
+  });
+
+  // The flight as stored, and what the conditional write returns (null: the filter matched nothing).
+  let current: any;
+  let written: any;
+
+  const arrangeFlights = () => {
+    current = flightOf();
+    written = undefined;
+    usersService.findAssignedProviderId.mockResolvedValue(airlineId.toString());
+    airlineModel.exists.mockReturnValue(query({ _id: airlineId }));
+    flightModel.exists.mockReturnValue(query(null));
+    flightModel.findById.mockImplementation(() => query(current));
+    flightModel.updateOne.mockReturnValue(query({ modifiedCount: 1 }));
+    // findFlightById's "record Departed" update matches nothing for a future flight.
+    flightModel.findOneAndUpdate.mockImplementation(
+      (_filter: unknown, update: { $set?: { status?: string } }) =>
+        query(
+          update?.$set?.status === FlightStatus.DEPARTED
+            ? null
+            : written === undefined
+              ? current
+              : written,
+        ),
+    );
+    referenceDataService.validateAirportsExist.mockImplementation(
+      (codes: Record<string, string>) =>
+        Promise.resolve(
+          Object.fromEntries(
+            Object.entries(codes).map(([field, code]) => [
+              field,
+              AIRPORTS[code],
+            ]),
+          ),
+        ),
+    );
+  };
+
+  // The conditional write: [filter, update, options].
+  const writeCall = () =>
+    flightModel.findOneAndUpdate.mock.calls.find(
+      ([, update]) =>
+        (update as { $set?: { status?: string } })?.$set?.status !==
+        FlightStatus.DEPARTED,
+    ) as [Record<string, any>, any, Record<string, unknown>] | undefined;
+
+  describe('createFlight (FLT-03)', () => {
     beforeEach(() => {
-      usersService.findAssignedProviderId.mockResolvedValue(
-        airlineId.toString(),
+      arrangeFlights();
+      flightModel.create.mockImplementation((doc: Record<string, unknown>) =>
+        Promise.resolve(flightOf({ ...doc })),
       );
-      airlineModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(stored()),
-      });
-      referenceDataService.findAirportById.mockImplementation(
-        (code: string) => {
-          if (code === 'CAI') return Promise.resolve(mockOriginAirport);
-          if (code === 'LHR') return Promise.resolve(mockDestAirport);
-          return Promise.reject(new NotFoundException('Airport not found'));
-        },
-      );
-      flightModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
     });
 
-    it('creates a flight with correct UTC conversion and SCHEDULED status', async () => {
-      const flight = await service.createFlight(
-        createFlightPayload,
-        moderatorId,
-        Role.AIRLINE_MODERATOR,
-      );
+    it("stores the local times, their UTC instants and the local departure date for the moderator's airline", async () => {
+      const flight = await service.createFlight(createPayload, moderatorId);
 
+      expect(usersService.findAssignedProviderId).toHaveBeenCalledWith(
+        moderatorId,
+        expect.anything(),
+      );
       expect(flightModel.create).toHaveBeenCalledWith(
         expect.objectContaining({
+          airlineId,
           flightNumber: 'MS777',
           originAirportId: 'CAI',
           destinationAirportId: 'LHR',
-          departureLocal: '2026-11-20T10:00',
-          arrivalLocal: '2026-11-20T14:30',
-          departureLocalDate: '2026-11-20',
-          departureUtc: new Date('2026-11-20T08:00:00.000Z'),
-          arrivalUtc: new Date('2026-11-20T14:30:00.000Z'),
+          departureLocal: '2030-11-20T10:00',
+          arrivalLocal: '2030-11-20T14:30',
+          departureLocalDate: '2030-11-20',
+          departureUtc: new Date('2030-11-20T08:00:00.000Z'),
+          arrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
           status: FlightStatus.SCHEDULED,
           cabins: [],
         }),
       );
-      expect(flight).toBeDefined();
+      expect(flight).toMatchObject({
+        airlineId: airlineId.toString(),
+        status: FlightStatus.SCHEDULED,
+        departureUtc: new Date('2030-11-20T08:00:00.000Z'),
+        cabins: [],
+      });
+      expect(flight.id).toEqual(expect.any(String));
     });
 
-    it('rejects if origin and destination airports are identical', async () => {
-      await expect(
+    it('accepts an arrival earlier in local time when it is later in UTC', async () => {
+      // 10:00 in Cairo is 08:00Z; 09:00 in London is 09:00Z.
+      await service.createFlight(
+        { ...createPayload, arrivalLocal: '2030-11-20T09:00' },
+        moderatorId,
+      );
+      expect(flightModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          arrivalUtc: new Date('2030-11-20T09:00:00.000Z'),
+        }),
+      );
+    });
+
+    it('rejects an arrival at the same UTC instant as the departure on arrivalLocal', async () => {
+      // 10:00 in Cairo and 08:00 in London are both 08:00Z.
+      const response = await responseOf(
         service.createFlight(
-          { ...createFlightPayload, destinationAirportId: 'CAI' },
+          { ...createPayload, arrivalLocal: '2030-11-20T08:00' },
           moderatorId,
-          Role.AIRLINE_MODERATOR,
         ),
-      ).rejects.toThrow(BadRequestException);
+      );
+      expect(response).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: {
+          arrivalLocal: [expect.stringContaining('after the departure')],
+        },
+      });
+      expect(flightModel.create).not.toHaveBeenCalled();
     });
 
-    it('rejects if departure time is in the past', async () => {
-      await expect(
+    it('rejects an arrival later in local time but earlier in UTC', async () => {
+      // 10:00 in London is 10:00Z; 13:30 in Dubai is 09:30Z.
+      const response = await responseOf(
         service.createFlight(
           {
-            ...createFlightPayload,
+            ...createPayload,
+            originAirportId: 'LHR',
+            destinationAirportId: 'DXB',
+            departureLocal: '2030-11-20T10:00',
+            arrivalLocal: '2030-11-20T13:30',
+          },
+          moderatorId,
+        ),
+      );
+      expect(response.details).toHaveProperty('arrivalLocal');
+    });
+
+    it('rejects identical airports on destinationAirportId before looking them up', async () => {
+      const response = await responseOf(
+        service.createFlight(
+          { ...createPayload, destinationAirportId: 'CAI' },
+          moderatorId,
+        ),
+      );
+      expect(response).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: { destinationAirportId: [expect.any(String)] },
+      });
+      expect(referenceDataService.validateAirportsExist).not.toHaveBeenCalled();
+    });
+
+    it('passes an unknown-airport 400 from the airport list through unchanged', async () => {
+      const unknown = new BadRequestException({
+        statusCode: 400,
+        code: 'VALIDATION_FAILED',
+        details: { destinationAirportId: ['Unknown airport'] },
+      });
+      referenceDataService.validateAirportsExist.mockRejectedValue(unknown);
+
+      await expect(
+        service.createFlight(
+          { ...createPayload, destinationAirportId: 'ZZZ' },
+          moderatorId,
+        ),
+      ).rejects.toBe(unknown);
+      expect(flightModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a departure in the past on departureLocal', async () => {
+      const response = await responseOf(
+        service.createFlight(
+          {
+            ...createPayload,
             departureLocal: '2020-01-01T10:00',
             arrivalLocal: '2020-01-01T14:00',
           },
           moderatorId,
-          Role.AIRLINE_MODERATOR,
         ),
-      ).rejects.toThrow(BadRequestException);
+      );
+      expect(response.details).toEqual({
+        departureLocal: ['The departure must be in the future'],
+      });
     });
 
-    it('rejects if arrival time is before or equal to departure time in UTC', async () => {
-      await expect(
+    it('rejects a local departure time the clocks skip (DST gap) on departureLocal', async () => {
+      // London moves from 01:00 to 02:00 on 30 March 2031.
+      const response = await responseOf(
         service.createFlight(
           {
-            ...createFlightPayload,
-            departureLocal: '2026-11-20T14:00',
-            arrivalLocal: '2026-11-20T10:00',
+            ...createPayload,
+            originAirportId: 'LHR',
+            destinationAirportId: 'CAI',
+            departureLocal: '2031-03-30T01:30',
+            arrivalLocal: '2031-03-30T09:00',
           },
           moderatorId,
-          Role.AIRLINE_MODERATOR,
         ),
-      ).rejects.toThrow(BadRequestException);
+      );
+      expect(response.details).toHaveProperty('departureLocal');
+      expect(flightModel.create).not.toHaveBeenCalled();
     });
 
-    it('rejects duplicate flight number on same departure date for same airline', async () => {
-      flightModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
+    it('rejects a flight number the airline already uses on that local departure date', async () => {
+      flightModel.exists.mockReturnValue(query({ _id: new Types.ObjectId() }));
+
+      const response = await responseOf(
+        service.createFlight(createPayload, moderatorId),
+      );
+      expect(response).toMatchObject({
+        statusCode: 409,
+        code: 'FLIGHT_NUMBER_TAKEN',
+        details: { flightNumber: [expect.stringContaining('2030-11-20')] },
       });
+      expect(flightModel.exists).toHaveBeenCalledWith({
+        airlineId,
+        flightNumber: 'MS777',
+        departureLocalDate: '2030-11-20',
+      });
+      expect(flightModel.create).not.toHaveBeenCalled();
+    });
+
+    it('turns a duplicate-key race on create into 409 FLIGHT_NUMBER_TAKEN', async () => {
+      flightModel.create.mockRejectedValue(duplicateKey());
+
+      const response = await responseOf(
+        service.createFlight(createPayload, moderatorId),
+      );
+      expect(response).toMatchObject({ code: 'FLIGHT_NUMBER_TAKEN' });
+    });
+
+    it('rethrows any other database error', async () => {
+      const failure = new Error('connection lost');
+      flightModel.create.mockRejectedValue(failure);
 
       await expect(
-        service.createFlight(
-          createFlightPayload,
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+        service.createFlight(createPayload, moderatorId),
+      ).rejects.toBe(failure);
     });
 
-    it('rejects if moderator has no assigned airline', async () => {
+    it('rejects a moderator with no assigned airline with 403', async () => {
       usersService.findAssignedProviderId.mockResolvedValue(null);
 
       await expect(
-        service.createFlight(
-          createFlightPayload,
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
+        service.createFlight(createPayload, moderatorId),
       ).rejects.toThrow(ForbiddenException);
+      expect(flightModel.create).not.toHaveBeenCalled();
+    });
+
+    it("rejects with 404 when the moderator's airline is inactive", async () => {
+      airlineModel.exists.mockReturnValue(query(null));
+
+      await expect(
+        service.createFlight(createPayload, moderatorId),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 
-  // ==========================================
-  // FLT-03, FLT-30: Flight Lookup Tests
-  // ==========================================
+  describe('findFlightById / getFlight (FLT-03, FLT-30)', () => {
+    beforeEach(arrangeFlights);
 
-  describe('findFlightById (FLT-03, FLT-30)', () => {
-    it('records DEPARTED with one conditional update once departureUtc has passed (FLT-30)', async () => {
+    it('records DEPARTED with one conditional update once departureUtc has passed', async () => {
       const id = new Types.ObjectId().toString();
-      const departed = { _id: id, status: FlightStatus.DEPARTED };
-      flightModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(departed),
-      });
+      const departed = flightOf({ status: FlightStatus.DEPARTED });
+      flightModel.findOneAndUpdate.mockReturnValue(query(departed));
 
-      const result = await service.findFlightById(id);
-
-      expect(result).toBe(departed);
+      await expect(service.findFlightById(id)).resolves.toBe(departed);
       const [filter, update] = flightModel.findOneAndUpdate.mock.calls[0];
       expect(filter).toEqual({
         _id: id,
@@ -472,315 +638,594 @@ describe('FlightsService', () => {
     });
 
     it('returns a future flight unchanged', async () => {
-      const id = new Types.ObjectId().toString();
-      const scheduled = { _id: id, status: FlightStatus.SCHEDULED };
-      flightModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(scheduled),
-      });
-
-      await expect(service.findFlightById(id)).resolves.toBe(scheduled);
+      await expect(
+        service.findFlightById(current._id.toString()),
+      ).resolves.toBe(current);
     });
 
-    it('throws NotFoundException for non-existent flight', async () => {
-      flightModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
+    it('throws 404 for a malformed id without touching the database', async () => {
+      await expect(service.findFlightById('not-an-id')).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(flightModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
 
+    it('throws 404 for a flight that does not exist', async () => {
+      current = null;
       await expect(
         service.findFlightById(new Types.ObjectId().toString()),
       ).rejects.toThrow(NotFoundException);
     });
+
+    it('shows cabins without the internal held and confirmed counters', async () => {
+      current = flightOf({
+        cabins: [
+          cabinOf({ heldCount: 3, confirmedCount: 2, seatsAvailable: 145 }),
+        ],
+      });
+
+      const flight = await service.getFlight(current._id.toString());
+
+      expect(flight.cabins).toEqual([
+        {
+          id: current.cabins[0]._id.toString(),
+          cabinClass: CabinClass.ECONOMY,
+          capacity: 150,
+          seatsAvailable: 145,
+          priceMinor: 20000,
+          fares: { adultMinor: 20000, childMinor: 20000, infantMinor: 2000 },
+          currency: 'USD',
+          freeBagCount: 1,
+          maxWeightKgPerBag: 23,
+        },
+      ]);
+      expect(flight).not.toHaveProperty('_id');
+    });
   });
 
-  // ==========================================
-  // FLT-04: Cabin Management Tests
-  // ==========================================
-
   describe('addCabin (FLT-04)', () => {
-    const createCabinDto: CreateCabinDto = {
+    const dto: CreateCabinDto = {
       cabinClass: CabinClass.ECONOMY,
       capacity: 180,
-      priceMinor: 25000,
+      priceMinor: 25005,
       freeBagCount: 1,
       maxWeightKgPerBag: 23,
     };
 
-    let scheduledFlight: any;
-
     beforeEach(() => {
-      scheduledFlight = {
-        _id: new Types.ObjectId(),
-        airlineId,
-        departureUtc: new Date(Date.now() + 86400000 * 5),
-        status: FlightStatus.SCHEDULED,
-        cabins: [],
-        save: jest.fn().mockImplementation(function (this: any) {
-          return Promise.resolve(this);
-        }),
-      };
-
-      usersService.findAssignedProviderId.mockResolvedValue(
-        airlineId.toString(),
+      arrangeFlights();
+      flightModel.findOneAndUpdate.mockImplementation(
+        (_filter: unknown, update: any) =>
+          query(
+            update?.$set?.status === FlightStatus.DEPARTED
+              ? null
+              : written === undefined
+                ? {
+                    ...current,
+                    cabins: [...current.cabins, update.$push.cabins],
+                  }
+                : written,
+          ),
       );
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(scheduledFlight),
-      });
     });
 
-    it('adds cabin to flight with initialized inventory counters', async () => {
-      const result = await service.addCabin(
-        scheduledFlight._id.toString(),
-        createCabinDto,
+    it('pushes the cabin only if the flight is still Scheduled, in the future and without that class', async () => {
+      const flight = await service.addCabin(
+        current._id.toString(),
+        dto,
         moderatorId,
-        Role.AIRLINE_MODERATOR,
       );
 
-      expect(result.cabins).toHaveLength(1);
-      const cabin = result.cabins[0];
-      expect(cabin.cabinClass).toBe(CabinClass.ECONOMY);
-      expect(cabin.capacity).toBe(180);
-      expect(cabin.seatsAvailable).toBe(180);
-      expect(cabin.heldCount).toBe(0);
-      expect(cabin.confirmedCount).toBe(0);
-      expect(cabin.fares.adultMinor).toBe(25000);
-      expect(cabin.fares.infantMinor).toBe(2500);
-    });
-
-    it('rejects adding duplicate cabin class to the same flight', async () => {
-      scheduledFlight.cabins.push({
-        _id: new Types.ObjectId(),
-        cabinClass: CabinClass.ECONOMY,
-        capacity: 100,
+      const [filter, update, options] = writeCall()!;
+      expect(filter).toEqual({
+        _id: current._id,
+        status: FlightStatus.SCHEDULED,
+        departureUtc: { $gt: expect.any(Date) },
+        'cabins.cabinClass': { $ne: CabinClass.ECONOMY },
       });
-
-      await expect(
-        service.addCabin(
-          scheduledFlight._id.toString(),
-          createCabinDto,
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+      expect(update.$push.cabins).toMatchObject({
+        cabinClass: CabinClass.ECONOMY,
+        capacity: 180,
+        seatsAvailable: 180,
+        heldCount: 0,
+        confirmedCount: 0,
+        fares: { adultMinor: 25005, childMinor: 25005, infantMinor: 2500 },
+        freeBagCount: 1,
+        maxWeightKgPerBag: 23,
+      });
+      expect(options).toMatchObject({
+        returnDocument: 'after',
+        runValidators: true,
+      });
+      expect(flight.cabins).toEqual([
+        expect.objectContaining({
+          cabinClass: CabinClass.ECONOMY,
+          capacity: 180,
+          seatsAvailable: 180,
+          priceMinor: 25005,
+        }),
+      ]);
     });
 
-    it('rejects adding cabin if flight is departed or cancelled', async () => {
-      scheduledFlight.status = FlightStatus.CANCELLED;
+    it('rejects a class the flight already has with 409 CABIN_CLASS_TAKEN on cabinClass', async () => {
+      current = flightOf({ cabins: [cabinOf()] });
+
+      const response = await responseOf(
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      );
+      expect(response).toMatchObject({
+        code: 'CABIN_CLASS_TAKEN',
+        details: { cabinClass: [expect.any(String)] },
+      });
+      expect(writeCall()).toBeUndefined();
+    });
+
+    it('reports CABIN_CLASS_TAKEN when a parallel request added the class first', async () => {
+      written = null;
+      flightModel.findById
+        .mockReturnValueOnce(query(current))
+        .mockReturnValueOnce(
+          query(flightOf({ _id: current._id, cabins: [cabinOf()] })),
+        );
+
+      const response = await responseOf(
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      );
+      expect(response).toMatchObject({ code: 'CABIN_CLASS_TAKEN' });
+    });
+
+    it('reports INVALID_STATE_TRANSITION when the flight was cancelled while adding', async () => {
+      written = null;
+      flightModel.findById
+        .mockReturnValueOnce(query(current))
+        .mockReturnValueOnce(
+          query(flightOf({ _id: current._id, status: FlightStatus.CANCELLED })),
+        );
+
+      const response = await responseOf(
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      );
+      expect(response).toMatchObject({ code: 'INVALID_STATE_TRANSITION' });
+    });
+
+    it('rejects a Cancelled flight with 409 INVALID_STATE_TRANSITION', async () => {
+      current = flightOf({ status: FlightStatus.CANCELLED });
+
+      const response = await responseOf(
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      );
+      expect(response).toMatchObject({
+        code: 'INVALID_STATE_TRANSITION',
+        message: expect.stringContaining('CANCELLED'),
+      });
+      expect(writeCall()).toBeUndefined();
+    });
+
+    it('rejects a Scheduled flight whose departure has passed and records it as DEPARTED', async () => {
+      current = flightOf({ departureUtc: new Date(Date.now() - 60_000) });
+      // The record-Departed update in findFlightById lost the race to this read.
+      const response = await responseOf(
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      );
+      expect(response).toMatchObject({
+        code: 'INVALID_STATE_TRANSITION',
+        message: expect.stringContaining('departed'),
+      });
+      expect(flightModel.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: current._id,
+          status: FlightStatus.SCHEDULED,
+        }),
+        { $set: { status: FlightStatus.DEPARTED } },
+      );
+    });
+
+    it("rejects another airline's flight with 403", async () => {
+      current = flightOf({ airlineId: new Types.ObjectId() });
 
       await expect(
-        service.addCabin(
-          scheduledFlight._id.toString(),
-          createCabinDto,
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+        service.addCabin(current._id.toString(), dto, moderatorId),
+      ).rejects.toThrow(ForbiddenException);
+      expect(writeCall()).toBeUndefined();
     });
   });
 
-  // ==========================================
-  // FLT-04, FLT-05: Update Cabin Tests
-  // ==========================================
-
-  describe('updateCabin (FLT-04, FLT-05)', () => {
-    let flightWithCabin: any;
-    let cabinId: string;
+  describe('updateCabin (FLT-05)', () => {
+    let cabin: any;
 
     beforeEach(() => {
-      cabinId = new Types.ObjectId().toString();
-      flightWithCabin = {
-        _id: new Types.ObjectId(),
-        airlineId,
-        departureUtc: new Date(Date.now() + 86400000 * 5),
-        status: FlightStatus.SCHEDULED,
-        cabins: [
-          {
-            _id: new Types.ObjectId(cabinId),
-            cabinClass: CabinClass.ECONOMY,
-            capacity: 150,
-            seatsAvailable: 130,
-            heldCount: 10,
-            confirmedCount: 10,
-            priceMinor: 20000,
-            fares: { adultMinor: 20000, childMinor: 20000, infantMinor: 2000 },
-            freeBagCount: 1,
-            maxWeightKgPerBag: 23,
-          },
-        ],
-        save: jest.fn().mockImplementation(function (this: any) {
-          return Promise.resolve(this);
-        }),
-      };
-
-      usersService.findAssignedProviderId.mockResolvedValue(
-        airlineId.toString(),
-      );
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(flightWithCabin),
+      arrangeFlights();
+      cabin = cabinOf({
+        heldCount: 10,
+        confirmedCount: 10,
+        seatsAvailable: 130,
       });
+      current = flightOf({ cabins: [cabin] });
     });
 
-    it('updates capacity and recomputes seatsAvailable', async () => {
-      const result = await service.updateCabin(
-        flightWithCabin._id.toString(),
-        cabinId,
-        { capacity: 180 },
-        moderatorId,
-        Role.AIRLINE_MODERATOR,
-      );
-
-      const cabin = result.cabins[0];
-      expect(cabin.capacity).toBe(180);
-      expect(cabin.seatsAvailable).toBe(160);
-    });
-
-    it('rejects capacity reduction below heldCount + confirmedCount', async () => {
+    it('rejects a change with neither capacity nor priceMinor with 400 before reading the flight', async () => {
       await expect(
         service.updateCabin(
-          flightWithCabin._id.toString(),
-          cabinId,
-          { capacity: 15 },
+          current._id.toString(),
+          cabin._id.toString(),
+          {},
           moderatorId,
-          Role.AIRLINE_MODERATOR,
         ),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toThrow(BadRequestException);
+      expect(flightModel.findById).not.toHaveBeenCalled();
     });
 
-    it('updates priceMinor and updates fares', async () => {
-      const result = await service.updateCabin(
-        flightWithCabin._id.toString(),
-        cabinId,
-        { priceMinor: 30000 },
+    it('rejects a malformed cabin id with 404', async () => {
+      await expect(
+        service.updateCabin(
+          current._id.toString(),
+          'nope',
+          { capacity: 10 },
+          moderatorId,
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects a cabin the flight does not have with 404', async () => {
+      await expect(
+        service.updateCabin(
+          current._id.toString(),
+          new Types.ObjectId().toString(),
+          { capacity: 10 },
+          moderatorId,
+        ),
+      ).rejects.toThrow(NotFoundException);
+      expect(writeCall()).toBeUndefined();
+    });
+
+    it('guards the new seat count against the booked and held seats at write time', async () => {
+      await service.updateCabin(
+        current._id.toString(),
+        cabin._id.toString(),
+        { capacity: 20 },
         moderatorId,
-        Role.AIRLINE_MODERATOR,
       );
 
-      const cabin = result.cabins[0];
-      expect(cabin.priceMinor).toBe(30000);
-      expect(cabin.fares.adultMinor).toBe(30000);
-      expect(cabin.fares.infantMinor).toBe(3000);
+      const [filter, pipeline, options] = writeCall()!;
+      expect(filter.status).toBe(FlightStatus.SCHEDULED);
+      expect(JSON.stringify(filter.$expr)).toContain(
+        '"$gte":[20,{"$add":["$$cabin.heldCount","$$cabin.confirmedCount"]}]',
+      );
+      expect(JSON.stringify(pipeline)).toContain(
+        '"seatsAvailable":{"$subtract":[20,{"$add":["$$cabin.heldCount","$$cabin.confirmedCount"]}]}',
+      );
+      expect(options).toMatchObject({
+        updatePipeline: true,
+        returnDocument: 'after',
+      });
+    });
+
+    it('sets the price and all three fares, leaving bookings untouched', async () => {
+      await service.updateCabin(
+        current._id.toString(),
+        cabin._id.toString(),
+        { priceMinor: 30009 },
+        moderatorId,
+      );
+
+      const [filter, pipeline] = writeCall()!;
+      expect(filter.$expr).toBeUndefined();
+      const set = JSON.stringify(pipeline);
+      expect(set).toContain('"priceMinor":30009');
+      expect(set).toContain(
+        '"fares":{"adultMinor":30009,"childMinor":30009,"infantMinor":3000}',
+      );
+      expect(set).not.toContain('heldCount":');
+    });
+
+    it('reports 409 INSUFFICIENT_INVENTORY on capacity when holds grew before the write', async () => {
+      written = null;
+      flightModel.findById
+        .mockReturnValueOnce(query(current))
+        .mockReturnValueOnce(
+          query({ ...current, cabins: [{ ...cabin, heldCount: 15 }] }),
+        );
+
+      const response = await responseOf(
+        service.updateCabin(
+          current._id.toString(),
+          cabin._id.toString(),
+          { capacity: 22 },
+          moderatorId,
+        ),
+      );
+      expect(response).toMatchObject({
+        statusCode: 409,
+        code: 'INSUFFICIENT_INVENTORY',
+        details: { capacity: [expect.stringContaining('25 seats')] },
+      });
+    });
+
+    it('reports 409 INSUFFICIENT_INVENTORY when the seat count is below the seats taken now', async () => {
+      written = null;
+      const response = await responseOf(
+        service.updateCabin(
+          current._id.toString(),
+          cabin._id.toString(),
+          { capacity: 19 },
+          moderatorId,
+        ),
+      );
+      expect(response).toMatchObject({ code: 'INSUFFICIENT_INVENTORY' });
+    });
+
+    it('reports a 409 conflict when the write missed but the flight looks fine now', async () => {
+      written = null;
+      const response = await responseOf(
+        service.updateCabin(
+          current._id.toString(),
+          cabin._id.toString(),
+          { capacity: 40 },
+          moderatorId,
+        ),
+      );
+      expect(response).toMatchObject({ statusCode: 409, code: 'CONFLICT' });
     });
   });
 
-  // ==========================================
-  // FLT-05, FLT-30: Update Flight Tests
-  // ==========================================
-
   describe('updateFlight (FLT-05, FLT-30)', () => {
-    let flight: any;
+    beforeEach(arrangeFlights);
 
-    beforeEach(() => {
-      flight = {
-        _id: new Types.ObjectId(),
-        airlineId,
-        flightNumber: 'MS777',
-        originAirportId: 'CAI',
-        destinationAirportId: 'LHR',
-        departureLocal: '2026-11-20T10:00',
-        arrivalLocal: '2026-11-20T14:30',
-        departureLocalDate: '2026-11-20',
-        departureUtc: new Date('2026-11-20T08:00:00.000Z'),
-        arrivalUtc: new Date('2026-11-20T14:30:00.000Z'),
+    const update = (dto: UpdateFlightDto) =>
+      service.updateFlight(current._id.toString(), dto, moderatorId);
+
+    it('rejects an empty change with 400', async () => {
+      await expect(update({})).rejects.toThrow(BadRequestException);
+      expect(flightModel.findById).not.toHaveBeenCalled();
+    });
+
+    it('rejects the same cabin listed twice on cabins', async () => {
+      const id = new Types.ObjectId().toString();
+      const response = await responseOf(
+        update({
+          cabins: [
+            { cabinId: id, capacity: 10 },
+            { cabinId: id, priceMinor: 10 },
+          ],
+        }),
+      );
+      expect(response.details).toHaveProperty('cabins');
+    });
+
+    it('rejects a cabin entry with nothing to change on cabins', async () => {
+      const response = await responseOf(
+        update({ cabins: [{ cabinId: new Types.ObjectId().toString() }] }),
+      );
+      expect(response.details).toHaveProperty('cabins');
+    });
+
+    it('moves the times, records lastScheduleChangeAt and notifies only after the write', async () => {
+      const order: string[] = [];
+      written = flightOf({
+        _id: current._id,
+        departureLocal: '2030-11-20T12:00',
+        departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+        arrivalLocal: '2030-11-20T16:30',
+        arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+        lastScheduleChangeAt: new Date(),
+      });
+      const write = flightModel.findOneAndUpdate.getMockImplementation()!;
+      flightModel.findOneAndUpdate.mockImplementation((...args: any[]) => {
+        if (Array.isArray(args[1])) order.push('write');
+        return write(...args);
+      });
+      notifyMock.mockImplementation(() => {
+        order.push('notify');
+      });
+
+      const flight = await update({
+        departureLocal: '2030-11-20T12:00',
+        arrivalLocal: '2030-11-20T16:30',
+      });
+
+      const [filter, pipeline] = writeCall()!;
+      expect(filter).toEqual({
+        _id: current._id,
         status: FlightStatus.SCHEDULED,
-        cabins: [],
-        save: jest.fn().mockImplementation(function (this: any) {
-          return Promise.resolve(this);
-        }),
-      };
-
-      usersService.findAssignedProviderId.mockResolvedValue(
-        airlineId.toString(),
-      );
-      flightModel.findById.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(flight),
+        departureUtc: { $gt: expect.any(Date) },
       });
-      flightModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
+      expect(pipeline[0].$set).toMatchObject({
+        departureLocal: { $literal: '2030-11-20T12:00' },
+        departureUtc: { $literal: new Date('2030-11-20T10:00:00.000Z') },
+        arrivalUtc: { $literal: new Date('2030-11-20T16:30:00.000Z') },
+        departureLocalDate: { $literal: '2030-11-20' },
+        lastScheduleChangeAt: '$$NOW',
       });
-
-      referenceDataService.findAirportById.mockImplementation(
-        (code: string) => {
-          if (code === 'CAI') {
-            return Promise.resolve({
-              id: 'CAI',
-              iataCode: 'CAI',
-              timeZone: 'Africa/Cairo',
-            });
-          }
-          if (code === 'LHR') {
-            return Promise.resolve({
-              id: 'LHR',
-              iataCode: 'LHR',
-              timeZone: 'Europe/London',
-            });
-          }
-          return Promise.reject(new NotFoundException('Airport not found'));
-        },
-      );
+      expect(order).toEqual(['write', 'notify']);
+      expect(notifyMock).toHaveBeenCalledWith({
+        flightId: current._id.toString(),
+        flightNumber: 'MS777',
+        previousDepartureUtc: new Date('2030-11-20T08:00:00.000Z'),
+        newDepartureUtc: new Date('2030-11-20T10:00:00.000Z'),
+        previousArrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
+        newArrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+      });
+      expect(flight.departureLocal).toBe('2030-11-20T12:00');
     });
 
-    it('updates departureLocal, recomputes UTC, and triggers notification hook', async () => {
-      const updateDto: UpdateFlightDto = {
-        departureLocal: '2026-11-20T12:00',
-      };
+    it('does not stamp lastScheduleChangeAt or notify when the times sent are the current ones', async () => {
+      await update({ departureLocal: '2030-11-20T10:00' });
 
-      const result = await service.updateFlight(
-        flight._id.toString(),
-        updateDto,
-        moderatorId,
-        Role.AIRLINE_MODERATOR,
-      );
+      const [, pipeline] = writeCall()!;
+      expect(pipeline[0].$set).not.toHaveProperty('lastScheduleChangeAt');
+      expect(notifyMock).not.toHaveBeenCalled();
+    });
 
-      expect(result.departureLocal).toBe('2026-11-20T12:00');
-      expect(result.departureUtc).toEqual(
-        new Date('2026-11-20T10:00:00.000Z'),
+    it('does not notify on a price-only change', async () => {
+      const cabin = cabinOf();
+      current = flightOf({ cabins: [cabin] });
+
+      await update({
+        cabins: [{ cabinId: cabin._id.toString(), priceMinor: 100 }],
+      });
+
+      const [, pipeline] = writeCall()!;
+      expect(pipeline).toHaveLength(1);
+      expect(pipeline[0].$set).toHaveProperty('cabins');
+      expect(notifyMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the saved change when notifying fails', async () => {
+      written = flightOf({
+        _id: current._id,
+        departureUtc: new Date('2030-11-20T09:00:00.000Z'),
+      });
+      notifyMock.mockRejectedValue(new Error('inbox down'));
+
+      await expect(
+        update({ departureLocal: '2030-11-20T11:00' }),
+      ).resolves.toMatchObject({
+        departureUtc: new Date('2030-11-20T09:00:00.000Z'),
+      });
+    });
+
+    it('does not notify when the write is rejected', async () => {
+      written = null;
+      flightModel.findById
+        .mockReturnValueOnce(query(current))
+        .mockReturnValueOnce(
+          query({ ...current, status: FlightStatus.CANCELLED }),
+        );
+
+      await expect(
+        update({ departureLocal: '2030-11-20T11:00' }),
+      ).rejects.toThrow(ConflictException);
+      expect(notifyMock).not.toHaveBeenCalled();
+    });
+
+    it('validates the merged schedule: an arrival before the new departure is rejected on arrivalLocal', async () => {
+      const response = await responseOf(
+        update({ departureLocal: '2030-11-20T18:00' }),
       );
-      expect(result.lastScheduleChangeAt).toBeDefined();
-      expect(notifyMock).toHaveBeenCalledWith(
+      expect(response.details).toHaveProperty('arrivalLocal');
+      expect(writeCall()).toBeUndefined();
+    });
+
+    it('rejects an airport change on a flight with any booking with 409 FLIGHT_HAS_BOOKINGS', async () => {
+      current = flightOf({
+        cabins: [cabinOf({ heldCount: 1, seatsAvailable: 149 })],
+      });
+
+      const response = await responseOf(
+        update({ destinationAirportId: 'DXB' }),
+      );
+      expect(response).toMatchObject({ code: 'FLIGHT_HAS_BOOKINGS' });
+      expect(writeCall()).toBeUndefined();
+    });
+
+    it('changes the airports of a flight without bookings only if it still has none at write time', async () => {
+      current = flightOf({ cabins: [cabinOf()] });
+
+      await update({
+        destinationAirportId: 'DXB',
+        arrivalLocal: '2030-11-20T18:30',
+      });
+
+      const [filter, pipeline] = writeCall()!;
+      expect(filter.cabins).toEqual({
+        $not: {
+          $elemMatch: {
+            $or: [{ heldCount: { $gt: 0 } }, { confirmedCount: { $gt: 0 } }],
+          },
+        },
+      });
+      expect(pipeline[0].$set.destinationAirportId).toEqual({
+        $literal: 'DXB',
+      });
+    });
+
+    it('reports FLIGHT_HAS_BOOKINGS when a booking arrived before the airport change was written', async () => {
+      written = null;
+      flightModel.findById
+        .mockReturnValueOnce(query(current))
+        .mockReturnValueOnce(
+          query({ ...current, cabins: [cabinOf({ confirmedCount: 1 })] }),
+        );
+
+      const response = await responseOf(
+        update({
+          destinationAirportId: 'DXB',
+          arrivalLocal: '2030-11-20T18:30',
+        }),
+      );
+      expect(response).toMatchObject({ code: 'FLIGHT_HAS_BOOKINGS' });
+    });
+
+    it('allows resending the current airports on a booked flight', async () => {
+      current = flightOf({
+        cabins: [cabinOf({ confirmedCount: 2, seatsAvailable: 148 })],
+      });
+
+      await update({
+        originAirportId: 'CAI',
+        departureLocal: '2030-11-20T11:00',
+      });
+
+      const [filter] = writeCall()!;
+      expect(filter).not.toHaveProperty('cabins');
+    });
+
+    it('rejects a new departure date on which the flight number is taken with 409', async () => {
+      flightModel.exists.mockReturnValue(query({ _id: new Types.ObjectId() }));
+
+      const response = await responseOf(
+        update({
+          departureLocal: '2030-11-21T10:00',
+          arrivalLocal: '2030-11-21T14:30',
+        }),
+      );
+      expect(response).toMatchObject({
+        code: 'FLIGHT_NUMBER_TAKEN',
+        details: { flightNumber: [expect.stringContaining('2030-11-21')] },
+      });
+      expect(flightModel.exists).toHaveBeenCalledWith(
         expect.objectContaining({
-          flightId: flight._id.toString(),
-          flightNumber: 'MS777',
+          _id: { $ne: current._id },
+          departureLocalDate: '2030-11-21',
         }),
       );
     });
 
-    it('rejects changing airports if any cabin has bookings', async () => {
-      flight.cabins = [
-        {
-          _id: new Types.ObjectId(),
-          cabinClass: CabinClass.ECONOMY,
-          capacity: 100,
-          heldCount: 1,
-          confirmedCount: 0,
-        },
-      ];
+    it('turns a duplicate-key race on the new date into 409 FLIGHT_NUMBER_TAKEN', async () => {
+      flightModel.findOneAndUpdate.mockImplementation((_f: unknown, u: any) =>
+        Array.isArray(u)
+          ? { exec: jest.fn().mockRejectedValue(duplicateKey()) }
+          : query(null),
+      );
 
-      await expect(
-        service.updateFlight(
-          flight._id.toString(),
-          { destinationAirportId: 'CDG' },
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+      const response = await responseOf(
+        update({
+          departureLocal: '2030-11-21T10:00',
+          arrivalLocal: '2030-11-21T14:30',
+        }),
+      );
+      expect(response).toMatchObject({ code: 'FLIGHT_NUMBER_TAKEN' });
     });
 
-    it('rejects update if flight is departed (FLT-30)', async () => {
-      flight.status = FlightStatus.DEPARTED;
+    it.each([FlightStatus.DEPARTED, FlightStatus.CANCELLED])(
+      'rejects editing a %s flight with 409 INVALID_STATE_TRANSITION',
+      async (status) => {
+        current = flightOf({ status });
+
+        const response = await responseOf(
+          update({ departureLocal: '2030-11-20T11:00' }),
+        );
+        expect(response).toMatchObject({ code: 'INVALID_STATE_TRANSITION' });
+        expect(writeCall()).toBeUndefined();
+      },
+    );
+
+    it("rejects another airline's flight with 403", async () => {
+      current = flightOf({ airlineId: new Types.ObjectId() });
 
       await expect(
-        service.updateFlight(
-          flight._id.toString(),
-          { flightNumber: 'MS778' },
-          moderatorId,
-          Role.AIRLINE_MODERATOR,
-        ),
-      ).rejects.toThrow(ConflictException);
+        update({ departureLocal: '2030-11-20T11:00' }),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 

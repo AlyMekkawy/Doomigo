@@ -1,9 +1,17 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsNumber, IsOptional, Min } from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsEnum, IsInt, IsNumber, Max, Min } from 'class-validator';
 
 import { CabinClass } from '../../../common/enums/shared.enums';
+import {
+  MAX_AMOUNT_MINOR,
+  MAX_BAG_WEIGHT_KG,
+  MAX_CABIN_SEATS,
+  MAX_FREE_BAGS,
+} from '../../../config/business.constants';
 
+// FLT-04: a cabin category from the fixed set {Economy, Premium Economy, Business, First}, each at
+// most once per flight, with a seat count (whole number > 0), a price (> 0), a free baggage
+// allowance (bag count) and a maximum weight (kg) per bag. Every field is required.
 export class CreateCabinDto {
   @ApiProperty({
     enum: CabinClass,
@@ -18,42 +26,55 @@ export class CreateCabinDto {
 
   @ApiProperty({
     example: 180,
-    description: 'Total seat capacity in this cabin (must be > 0)',
+    minimum: 1,
+    maximum: MAX_CABIN_SEATS,
+    description: 'Seat count (whole number > 0)',
   })
-  @Type(() => Number)
-  @IsInt({ message: 'capacity must be an integer' })
-  @Min(1, { message: 'capacity must be at least 1' })
+  @IsInt({ message: 'capacity must be a whole number' })
+  @Min(1, { message: 'capacity must be greater than 0' })
+  @Max(MAX_CABIN_SEATS, {
+    message: `capacity must be at most ${MAX_CABIN_SEATS}`,
+  })
   capacity: number;
 
   @ApiProperty({
     example: 25000,
-    description:
-      'Base adult fare in minor currency units (e.g. 25000 = $250.00)',
+    minimum: 1,
+    maximum: MAX_AMOUNT_MINOR,
+    description: 'Adult fare in minor units of the booking currency (> 0)',
   })
-  @Type(() => Number)
-  @IsInt({ message: 'priceMinor must be an integer' })
-  @Min(1, { message: 'priceMinor must be at least 1' })
+  @IsInt({ message: 'priceMinor must be a whole number of minor units' })
+  @Min(1, { message: 'priceMinor must be greater than 0' })
+  @Max(MAX_AMOUNT_MINOR, {
+    message: `priceMinor must be at most ${MAX_AMOUNT_MINOR}`,
+  })
   priceMinor: number;
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     example: 1,
-    default: 0,
-    description: 'Number of free checked bags included per passenger (>= 0)',
+    minimum: 0,
+    maximum: MAX_FREE_BAGS,
+    description: 'Free baggage allowance: bags per passenger',
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'freeBagCount must be an integer' })
-  @Min(0, { message: 'freeBagCount must be >= 0' })
-  freeBagCount?: number;
+  @IsInt({ message: 'freeBagCount must be a whole number' })
+  @Min(0, { message: 'freeBagCount cannot be negative' })
+  @Max(MAX_FREE_BAGS, {
+    message: `freeBagCount must be at most ${MAX_FREE_BAGS}`,
+  })
+  freeBagCount: number;
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     example: 23,
-    default: 23,
-    description: 'Maximum weight per bag in kilograms (> 0)',
+    maximum: MAX_BAG_WEIGHT_KG,
+    description: 'Maximum weight per bag in kg (> 0)',
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({}, { message: 'maxWeightKgPerBag must be a number' })
+  @IsNumber(
+    { allowNaN: false, allowInfinity: false },
+    { message: 'maxWeightKgPerBag must be a number' },
+  )
   @Min(0.1, { message: 'maxWeightKgPerBag must be greater than 0' })
-  maxWeightKgPerBag?: number;
+  @Max(MAX_BAG_WEIGHT_KG, {
+    message: `maxWeightKgPerBag must be at most ${MAX_BAG_WEIGHT_KG}`,
+  })
+  maxWeightKgPerBag: number;
 }

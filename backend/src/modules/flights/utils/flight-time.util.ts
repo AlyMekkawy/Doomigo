@@ -53,7 +53,9 @@ const fieldError = (field: string, message: string) =>
 
 // The wall-clock time an instant shows in the zone, as YYYY-MM-DDTHH:mm.
 export function utcToLocalDateTime(instant: Date, timeZone: string): string {
-  const wall = new Date(instant.getTime() + getTimeZoneOffsetMs(instant, timeZone));
+  const wall = new Date(
+    instant.getTime() + getTimeZoneOffsetMs(instant, timeZone),
+  );
   return wall.toISOString().slice(0, 16);
 }
 
@@ -98,7 +100,10 @@ export function localDateTimeToUtc(
     );
   }
   if (hour > 23 || minute > 59) {
-    throw fieldError(field, `${field} has an invalid time (${hourStr}:${minStr})`);
+    throw fieldError(
+      field,
+      `${field} has an invalid time (${hourStr}:${minStr})`,
+    );
   }
 
   try {
@@ -117,7 +122,9 @@ export function localDateTimeToUtc(
   ]);
   const matches = [...offsets]
     .map((offset) => new Date(wallClock - offset))
-    .filter((candidate) => utcToLocalDateTime(candidate, ianaTimeZone) === localIso)
+    .filter(
+      (candidate) => utcToLocalDateTime(candidate, ianaTimeZone) === localIso,
+    )
     .sort((a, b) => a.getTime() - b.getTime());
 
   if (matches.length === 0) {
@@ -132,7 +139,10 @@ export function localDateTimeToUtc(
 /**
  * Extracts the calendar date (YYYY-MM-DD) from a local date-time (YYYY-MM-DDTHH:mm).
  */
-export function extractLocalDate(localIso: string, field = 'localDateTime'): string {
+export function extractLocalDate(
+  localIso: string,
+  field = 'localDateTime',
+): string {
   const match =
     typeof localIso === 'string' ? LOCAL_DATE_TIME.exec(localIso) : null;
   if (!match) {

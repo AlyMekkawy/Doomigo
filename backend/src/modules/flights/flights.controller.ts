@@ -35,7 +35,7 @@ import { FlightResponseDto } from './dto/flight-response.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightsService } from './flights.service';
-import { FlightDocument } from './schemas/flight.schema';
+import type { FlightResponse } from './flights.service';
 
 @ApiTags('flights')
 @Controller('flights')
@@ -45,34 +45,35 @@ export class FlightsController {
   @Post()
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
+  @Roles(Role.AIRLINE_MODERATOR)
   @ApiOperation({ summary: 'Create a new flight schedule (FLT-03, FLT-30)' })
   @ApiCreatedResponse({
     description: 'Flight created successfully with SCHEDULED status',
     type: FlightResponseDto,
   })
   @ApiConflictResponse({
-    description: 'FLIGHT_NUMBER_EXISTS: same flight number on departure date',
+    description:
+      'FLIGHT_NUMBER_TAKEN: the airline already flies this number on that local departure date',
   })
   @ApiForbiddenResponse({
     description:
-      'FORBIDDEN: caller is not authorized or not assigned to the airline',
+      'FORBIDDEN: caller is not an airline moderator, or is not assigned to an airline',
   })
   @ApiUnauthorizedResponse({ description: 'No valid active session' })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid times, airports, or past departure',
+    description:
+      'VALIDATION_FAILED: unknown or identical airports, a local time that does not exist, a past departure, or an arrival not after departure',
   })
   create(
     @Body() dto: CreateFlightDto,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<FlightDocument> {
-    return this.flightsService.createFlight(dto, user.id, user.role);
+  ): Promise<FlightResponse> {
+    return this.flightsService.createFlight(dto, user.id);
   }
 
   @Get(':id')
   @ApiOperation({
-    summary:
-      'Get flight details with lazy DEPARTED status synchronization (FLT-03, FLT-30)',
+    summary: 'Get a flight with its cabins (FLT-03, FLT-04, FLT-30)',
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiOkResponse({
@@ -80,14 +81,14 @@ export class FlightsController {
     type: FlightResponseDto,
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
-  findOne(@Param('id') id: string): Promise<FlightDocument> {
-    return this.flightsService.findFlightById(id);
+  findOne(@Param('id') id: string): Promise<FlightResponse> {
+    return this.flightsService.getFlight(id);
   }
 
   @Post(':id/cabins')
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
+  @Roles(Role.AIRLINE_MODERATOR)
   @ApiOperation({
     summary: 'Add a cabin category to an existing flight (FLT-04)',
   })
@@ -98,10 +99,10 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'CABIN_CLASS_EXISTS: cabin class already configured, or flight is DEPARTED',
+      'CABIN_CLASS_TAKEN: the flight already has this cabin class; INVALID_STATE_TRANSITION: the flight is not Scheduled',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: moderator does not own this flight',
+    description: 'FORBIDDEN: the flight belongs to another airline',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
   @ApiBadRequestResponse({
@@ -111,17 +112,16 @@ export class FlightsController {
     @Param('id') id: string,
     @Body() dto: CreateCabinDto,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<FlightDocument> {
-    return this.flightsService.addCabin(id, dto, user.id, user.role);
+  ): Promise<FlightResponse> {
+    return this.flightsService.addCabin(id, dto, user.id);
   }
 
   @Patch(':id/cabins/:cabinId')
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
+  @Roles(Role.AIRLINE_MODERATOR)
   @ApiOperation({
-    summary:
-      'Edit cabin capacity or pricing with concurrency-safe inventory guards (FLT-04, FLT-05)',
+    summary: 'Edit a cabin price or seat count (FLT-05)',
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiParam({ name: 'cabinId', description: 'Cabin ObjectId' })
@@ -131,10 +131,10 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'INSUFFICIENT_INVENTORY: capacity reduced below active bookings, or flight departed',
+      'INSUFFICIENT_INVENTORY: seat count below seats booked or held; INVALID_STATE_TRANSITION: the flight is not Scheduled',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: moderator does not own this flight',
+    description: 'FORBIDDEN: the flight belongs to another airline',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight or cabin not found' })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
@@ -143,24 +143,18 @@ export class FlightsController {
     @Param('cabinId') cabinId: string,
     @Body() dto: UpdateCabinDto,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<FlightDocument> {
-    return this.flightsService.updateCabin(
-      id,
-      cabinId,
-      dto,
-      user.id,
-      user.role,
-    );
+  ): Promise<FlightResponse> {
+    return this.flightsService.updateCabin(id, cabinId, dto, user.id);
   }
 
   @Patch(':id')
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
+  @Roles(Role.AIRLINE_MODERATOR)
   @ApiBody({ type: UpdateFlightDto })
   @ApiOperation({
     summary:
-      'Edit flight schedule, flight number, airports, or cabins (FLT-05, FLT-30)',
+      'Edit times, airports (only without bookings), cabin prices and seat counts (FLT-05, FLT-30)',
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiOkResponse({
@@ -169,10 +163,10 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'FLIGHT_HAS_BOOKINGS (airport change with bookings), FLIGHT_NUMBER_EXISTS, or departed',
+      'FLIGHT_HAS_BOOKINGS, FLIGHT_NUMBER_TAKEN, INSUFFICIENT_INVENTORY, or INVALID_STATE_TRANSITION',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: moderator does not own this flight',
+    description: 'FORBIDDEN: the flight belongs to another airline',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
@@ -180,7 +174,7 @@ export class FlightsController {
     @Param('id') id: string,
     @Body() dto: UpdateFlightDto,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<FlightDocument> {
-    return this.flightsService.updateFlight(id, dto, user.id, user.role);
+  ): Promise<FlightResponse> {
+    return this.flightsService.updateFlight(id, dto, user.id);
   }
 }

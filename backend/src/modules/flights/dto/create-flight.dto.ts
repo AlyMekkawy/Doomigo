@@ -1,26 +1,13 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import {
-  IsMongoId,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  Matches,
-} from 'class-validator';
+import { IsNotEmpty, IsString, Matches } from 'class-validator';
 
 import { toUppercase, trim } from './create-airline.dto';
 
+// FLT-03: an airline moderator creates a flight for their own airline (taken from their
+// assignment, never from the request) with a flight number, departure and arrival airports, and
+// departure and arrival date-times entered in each airport's local time.
 export class CreateFlightDto {
-  @ApiPropertyOptional({
-    example: '672d2427a1b2c3d4e5f6a7b8',
-    description:
-      'Airline ObjectId. Optional for airline moderators (defaults to assigned provider).',
-  })
-  @Transform(trim)
-  @IsOptional()
-  @IsMongoId({ message: 'airlineId must be a valid MongoDB ObjectId' })
-  airlineId?: string;
-
   @ApiProperty({
     example: 'MS777',
     description:
