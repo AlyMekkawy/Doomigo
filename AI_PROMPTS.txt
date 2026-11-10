@@ -370,3 +370,13 @@ Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FL
 
 How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================
+
+Date: 2026-11-10
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-21 (PR #166 review fix)
+
+Prompt: Fix clone() in public-itineraries.service.ts (ITN-21) so cloned activities keep their cost and transport costs point to the clone's matching day, with e2e tests and a mutation check.
+
+How the output was used: Baseline before any change: unit 154/154; itineraries e2e 175/176 (one develop test already failing: "drops transport costs to a city the edit leaves without days"). The audit found two dropped fields: Activity.cost (counted in the cityGroups budgetSubtotals) and TransportCost.dayId (new from ITN-16; transport costs do not count in the budget subtotals). Generated the fix in clone() (cost copied as a new object; a source-to-clone day id map so a cost's dayId points at the clone's day at the same position, never the source's) and two e2e tests appended at the end of itineraries-public.e2e-spec.ts (activity costs and cityGroups budget subtotals equal the original's, with explicit expected amounts; a transport cost added through ITN-16 points at the clone's matching day). Mutation checks: removing the cost copy fails only the cost test, and copying the old dayId as-is fails only the dayId test; both restores were byte-identical. After: unit 154/154; e2e 177/178 with the same single pre-existing failure. Reviewed before keeping.
+================================================

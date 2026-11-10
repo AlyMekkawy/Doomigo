@@ -638,4 +638,129 @@ describe('Public itineraries ITN-21 (e2e)', () => {
       expect((await search(`?q=${'a'.repeat(100)}`)).status).toBe(200);
     });
   });
+
+  // PR #166 review: clone() dropped activity costs (so budget subtotals came out lower)
+  // and the ITN-16 dayId of transport costs.
+  describe('clone keeps activity costs and transport-cost days (PR #166 review)', () => {
+    type Detail = {
+      days: {
+        id: string;
+        cityId: string;
+        activities: { title: string; cost: unknown }[];
+      }[];
+      cityGroups: { cityId: string; budgetSubtotals: unknown[] }[];
+      transportCosts: { amountMinor: number; dayId: string | null }[];
+    };
+    const ownerView = async (id: string, cookie: string): Promise<Detail> => {
+      const res = await http()
+        .get(`/api/itineraries/${id}`)
+        .set('Cookie', cookie);
+      expect(res.status).toBe(200);
+      return res.body as Detail;
+    };
+    const addActivity = async (id: string, dayId: string, body: object) => {
+      const res = await http()
+        .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+        .set('Cookie', author.cookie)
+        .send(body);
+      expect(res.status).toBe(201);
+    };
+    const activityCosts = (detail: Detail) =>
+      detail.days.map((day) =>
+        day.activities.map((activity) => ({
+          title: activity.title,
+          cost: activity.cost,
+        })),
+      );
+    const subtotals = (detail: Detail) =>
+      detail.cityGroups.map((group) => ({
+        cityId: group.cityId,
+        budgetSubtotals: group.budgetSubtotals,
+      }));
+
+    it('copies every activity cost, so the budget subtotals equal the original', async () => {
+      // fillDays: Cairo with a 500.00 EGP budget entry and a cost-less activity, then
+      // Alexandria. One activity with a cost is added to each city through ITN-10.
+      const id = await create(author.cookie);
+      await fillDays(id);
+      const days = (await ownerView(id, author.cookie)).days;
+      await addActivity(id, days[0].id, {
+        title: 'Nile cruise',
+        cost: { amountMinor: 70000, currency: 'EGP' },
+      });
+      await addActivity(id, days[1].id, {
+        title: 'Library',
+        cost: { amountMinor: 1500, currency: 'USD' },
+      });
+      await publish(id, author.cookie);
+
+      const res = await clone(id, reader.cookie);
+      expect(res.status).toBe(201);
+      const original = await ownerView(id, author.cookie);
+      const copy = await ownerView(res.body.id as string, reader.cookie);
+
+      // Each activity's cost equals the original's.
+      expect(activityCosts(original)).toEqual([
+        [
+          { title: 'Egyptian Museum', cost: null },
+          {
+            title: 'Nile cruise',
+            cost: { amountMinor: 70000, currency: 'EGP' },
+          },
+        ],
+        [{ title: 'Library', cost: { amountMinor: 1500, currency: 'USD' } }],
+      ]);
+      expect(activityCosts(copy)).toEqual(activityCosts(original));
+
+      // The budget subtotals the app shows (cityGroups) equal the original's.
+      expect(subtotals(original)).toEqual([
+        {
+          cityId: 'cairo',
+          budgetSubtotals: [{ currency: 'EGP', amountMinor: 120000 }],
+        },
+        {
+          cityId: 'alexandria',
+          budgetSubtotals: [{ currency: 'USD', amountMinor: 1500 }],
+        },
+      ]);
+      expect(subtotals(copy)).toEqual(subtotals(original));
+      expect(subtotals(res.body as Detail)).toEqual(subtotals(original));
+    });
+
+    it("points a cloned transport cost at the clone's matching day, not the original's", async () => {
+      const id = await create(author.cookie);
+      await fillDays(id);
+      const originalDays = (await ownerView(id, author.cookie)).days;
+      const added = await http()
+        .post(`/api/itineraries/${id}/transport-costs`)
+        .set('Cookie', author.cookie)
+        .send({
+          fromCityId: 'cairo',
+          toCityId: 'alexandria',
+          dayId: originalDays[1].id,
+          mode: 'TRAIN',
+          amountMinor: 9000,
+          currency: 'EGP',
+        });
+      expect(added.status).toBe(201);
+      await publish(id, author.cookie);
+
+      const res = await clone(id, reader.cookie);
+      expect(res.status).toBe(201);
+      const copy = await ownerView(res.body.id as string, reader.cookie);
+
+      const onDay = copy.transportCosts.find(
+        (cost) => cost.amountMinor === 9000,
+      );
+      // The clone's day at the same position, in the same city.
+      expect(copy.days[1].cityId).toBe(originalDays[1].cityId);
+      expect(onDay?.dayId).toBe(copy.days[1].id);
+      expect(onDay?.dayId).not.toBe(originalDays[1].id);
+      // fillDays' cost has no day (as older documents); it stays without one.
+      const withoutDay = copy.transportCosts.find(
+        (cost) => cost.amountMinor === 20000,
+      );
+      expect(withoutDay?.dayId).toBeNull();
+    });
+  });
 });

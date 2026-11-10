@@ -203,6 +203,8 @@ export class PublicItinerariesService {
     const copiedKeys: string[] = [];
     try {
       const days = [];
+      // Source day id -> clone day id, so a transport cost keeps pointing at "its" day.
+      const dayIdMap = new Map<string, Types.ObjectId>();
       for (const day of itinerary.days ?? []) {
         const activities = [];
         for (const activity of day.activities ?? []) {
@@ -225,11 +227,20 @@ export class PublicItinerariesService {
             description: activity.description,
             attractionId: activity.attractionId ?? null,
             startTime: activity.startTime ?? null,
+            // ITN-10: the cost counts in the budget subtotals, so the clone needs it too.
+            cost: activity.cost
+              ? {
+                  amountMinor: activity.cost.amountMinor,
+                  currency: activity.cost.currency,
+                }
+              : null,
             images,
           });
         }
+        const newDayId = new Types.ObjectId();
+        dayIdMap.set(day._id.toString(), newDayId);
         days.push({
-          _id: new Types.ObjectId(),
+          _id: newDayId,
           cityId: day.cityId,
           notes: day.notes,
           activities,
@@ -258,6 +269,9 @@ export class PublicItinerariesService {
           _id: new Types.ObjectId(),
           fromCityId: cost.fromCityId,
           toCityId: cost.toCityId,
+          // ITN-16: the clone's matching day. Left unset (shown as null) when the source
+          // cost has none or its day is unknown; never pointed at the source's day.
+          dayId: cost.dayId ? dayIdMap.get(cost.dayId.toString()) : undefined,
           mode: cost.mode,
           description: cost.description,
           amountMinor: cost.amountMinor,
