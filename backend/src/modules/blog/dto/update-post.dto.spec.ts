@@ -58,6 +58,23 @@ describe('UpdatePostDto (BLG-04)', () => {
     expect((await parse({ status: 'ARCHIVED' })).fields).toEqual(['status']);
   });
 
+  it('accepts an itinerary id or null for itineraryId (BLG-13), and rejects anything else', async () => {
+    const id = '6650f1c2a1b2c3d4e5f60718';
+    const linked = await parse({ itineraryId: id });
+    expect(linked.fields).toEqual([]);
+    expect(linked.dto.itineraryId).toBe(id);
+
+    const unlinked = await parse({ itineraryId: null });
+    expect(unlinked.fields).toEqual([]);
+    expect(unlinked.dto.itineraryId).toBeNull();
+
+    expect((await parse({ itineraryId: 'nope' })).fields).toEqual([
+      'itineraryId',
+    ]);
+    expect((await parse({ itineraryId: '' })).fields).toEqual(['itineraryId']);
+    expect((await parse({ itineraryId: 42 })).fields).toEqual(['itineraryId']);
+  });
+
   it('rejects fields that cannot be edited here', async () => {
     expect((await parse({ images: [] })).fields).toEqual(['images']);
     expect((await parse({ slug: 'x' })).fields).toEqual(['slug']);

@@ -12,6 +12,7 @@ describe('HotelsController', () => {
   const hotelsService = {
     create: jest.fn(),
     updateHotel: jest.fn(),
+    updateHotelPolicies: jest.fn(),
     createRoom: jest.fn(),
     createRoomAvailability: jest.fn(),
     updateRoom: jest.fn(),
@@ -123,5 +124,15 @@ describe('HotelsController', () => {
       'user-id',
       body,
     );
+  });
+
+  it('sets the check-in and check-out times as the signed-in moderator (HTL-09)', async () => {
+    const policies = { hotelId: 'hotel-id' };
+    const body = { checkInTime: '15:00', checkOutTime: '11:00' };
+    const moderator = { id: 'user-id', role: Role.HOTEL_MODERATOR, sessionId: 'session-id' };
+    hotelsService.updateHotelPolicies.mockResolvedValue(policies);
+
+    await expect(controller.updatePolicies('hotel-id', moderator, body)).resolves.toBe(policies);
+    expect(hotelsService.updateHotelPolicies).toHaveBeenCalledWith('hotel-id', 'user-id', body);
   });
 });
