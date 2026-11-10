@@ -3,6 +3,10 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
+import {
+  LocalFlightTime,
+  toLocalFlightTime,
+} from '../flights/utils/flight-time.util';
 import { FlightBooking } from './schemas/flight-booking.schema';
 
 export interface AdminFlightBookingFilter {
@@ -20,6 +24,10 @@ export interface AdminFlightBookingRow {
   airlines: { id: string; name: string }[];
   travelStart: Date;
   travelEnd: Date;
+  // GEN-06: the first departure in its origin airport's local time, the last arrival in its
+  // destination airport's local time (zones from the booking's flight snapshots).
+  travelStartLocal: LocalFlightTime;
+  travelEndLocal: LocalFlightTime;
   amount: { totalMinor: number; currency: string };
   status: BookingStatus;
   createdAt: Date;
@@ -33,6 +41,8 @@ interface StoredAdminFlightBooking {
     flightSnapshot: {
       airlineId: Types.ObjectId;
       airlineName: string;
+      originTimeZone: string;
+      destinationTimeZone: string;
       departureUtc: Date;
       arrivalUtc: Date;
     };
@@ -48,16 +58,29 @@ const toAdminRow = (row: StoredAdminFlightBooking): AdminFlightBookingRow => {
   for (const snapshot of snapshots) {
     airlines.set(snapshot.airlineId.toString(), snapshot.airlineName);
   }
-  const departures = snapshots.map((s) => s.departureUtc.getTime());
-  const arrivals = snapshots.map((s) => s.arrivalUtc.getTime());
+  // The segment that departs first and the one that arrives last (a round trip's two legs).
+  const first = snapshots.reduce((a, b) =>
+    b.departureUtc.getTime() < a.departureUtc.getTime() ? b : a,
+  );
+  const last = snapshots.reduce((a, b) =>
+    b.arrivalUtc.getTime() > a.arrivalUtc.getTime() ? b : a,
+  );
 
   return {
     id: row._id.toString(),
     userId: row.userId.toString(),
     reference: row.bookingReference ?? null,
     airlines: [...airlines].map(([id, name]) => ({ id, name })),
-    travelStart: new Date(Math.min(...departures)),
-    travelEnd: new Date(Math.max(...arrivals)),
+    travelStart: first.departureUtc,
+    travelEnd: last.arrivalUtc,
+    travelStartLocal: toLocalFlightTime(
+      first.departureUtc,
+      first.originTimeZone,
+    ),
+    travelEndLocal: toLocalFlightTime(
+      last.arrivalUtc,
+      last.destinationTimeZone,
+    ),
     amount: {
       totalMinor: row.priceSnapshot.totalMinor,
       currency: row.priceSnapshot.currency,
@@ -97,6 +120,8 @@ export class FlightBookingsService {
           bookingReference: 1,
           'segments.flightSnapshot.airlineId': 1,
           'segments.flightSnapshot.airlineName': 1,
+          'segments.flightSnapshot.originTimeZone': 1,
+          'segments.flightSnapshot.destinationTimeZone': 1,
           'segments.flightSnapshot.departureUtc': 1,
           'segments.flightSnapshot.arrivalUtc': 1,
           'priceSnapshot.totalMinor': 1,

@@ -382,6 +382,13 @@ How the output was used: Updated Flight and CabinInventory schemas with flight.s
 ================================================
 
 Date: 2026-11-10
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-06 (depends on FLT-02, FLT-03)
+
+Prompt: Implement GEN-06: the system should show flight times in each airport's local time zone. The dependencies are FLT-02 and FLT-03. Test properly and look at all files; do not commit anything.
+
+How the output was used: Added utcOffset and toLocalFlightTime to flight-time.util.ts and ReferenceDataService.findAirportTimeZones; every flight response (POST/GET/PATCH /api/flights, cabins) now returns originTimeZone, destinationTimeZone, departureUtcOffset and arrivalUtcOffset next to the local and UTC times; the FLT-05 schedule-change notifier payload carries the local times and zones; the ACC-17 admin booking list adds travelStart/End local time, zone and offset on flight rows from the booking snapshots. Updated Swagger, SCHEMA.md, unit tests (flight-time.util, reference-data, flights, flight-bookings, administration) and the flights-management and admin-bookings-list e2e suites; reviewed and verified with lint, build and the full unit and e2e test runs before keeping.
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ITN-21 (PR #166 review fix)

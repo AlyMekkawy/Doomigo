@@ -36,7 +36,7 @@ export class AdminBookingsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt }], page, limit, total }, newest booking first.',
+      "Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt; flight items also: travelStartLocal, travelStartTimeZone, travelStartUtcOffset, travelEndLocal, travelEndTimeZone, travelEndUtcOffset (the first departure in its origin airport's local time and the last arrival in its destination airport's, GEN-06) }], page, limit, total }, newest booking first.",
   })
   @ApiBadRequestResponse({
     description:

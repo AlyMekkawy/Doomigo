@@ -17,10 +17,19 @@ const chain = (result: unknown) => {
   return query;
 };
 
-const snapshot = (airlineId: Types.ObjectId, airlineName: string, dep: string, arr: string) => ({
+const snapshot = (
+  airlineId: Types.ObjectId,
+  airlineName: string,
+  dep: string,
+  arr: string,
+  originTimeZone = 'UTC',
+  destinationTimeZone = 'UTC',
+) => ({
   flightSnapshot: {
     airlineId,
     airlineName,
+    originTimeZone,
+    destinationTimeZone,
     departureUtc: new Date(dep),
     arrivalUtc: new Date(arr),
   },
@@ -93,9 +102,9 @@ describe('FlightBookingsService', () => {
             userId,
             bookingReference: null,
             segments: [
-              snapshot(sky, 'Sky Air', '2026-11-10T08:00:00Z', '2026-11-10T13:00:00Z'),
-              snapshot(blue, 'Blue Wings', '2026-11-17T09:30:00Z', '2026-11-17T14:30:00Z'),
-              snapshot(sky, 'Sky Air', '2026-11-18T09:30:00Z', '2026-11-18T10:30:00Z'),
+              snapshot(sky, 'Sky Air', '2026-11-10T08:00:00Z', '2026-11-10T13:00:00Z', 'Africa/Cairo', 'Europe/London'),
+              snapshot(blue, 'Blue Wings', '2026-11-17T09:30:00Z', '2026-11-17T14:30:00Z', 'Europe/London', 'Asia/Dubai'),
+              snapshot(sky, 'Sky Air', '2026-11-18T09:30:00Z', '2026-11-18T10:30:00Z', 'Asia/Dubai', 'Africa/Cairo'),
             ],
             priceSnapshot: { totalMinor: 60_000, currency: 'USD' },
             status: BookingStatus.PENDING_PAYMENT,
@@ -118,11 +127,51 @@ describe('FlightBookingsService', () => {
           ],
           travelStart: new Date('2026-11-10T08:00:00Z'),
           travelEnd: new Date('2026-11-18T10:30:00Z'),
+          // GEN-06: the first departure in its origin's zone, the last arrival in its destination's.
+          travelStartLocal: { local: '2026-11-10T10:00', timeZone: 'Africa/Cairo', utcOffset: '+02:00' },
+          travelEndLocal: { local: '2026-11-18T12:30', timeZone: 'Africa/Cairo', utcOffset: '+02:00' },
           amount: { totalMinor: 60_000, currency: 'USD' },
           status: BookingStatus.PENDING_PAYMENT,
           createdAt,
         },
       ]);
+    });
+
+    it("reads the airports' zones from the snapshots, whatever order the segments are stored in (GEN-06)", async () => {
+      const airline = new Types.ObjectId();
+      const find = chain([
+        {
+          _id: new Types.ObjectId(),
+          userId: new Types.ObjectId(),
+          bookingReference: 'ABC123',
+          segments: [
+            // The return leg is stored first: New York (UTC-4 in summer) to Paris.
+            snapshot(airline, 'Sky Air', '2027-07-20T22:00:00Z', '2027-07-21T06:00:00Z', 'America/New_York', 'Europe/Paris'),
+            // The outbound leg: Paris (UTC+2 in summer) to New York.
+            snapshot(airline, 'Sky Air', '2027-07-10T08:00:00Z', '2027-07-10T16:00:00Z', 'Europe/Paris', 'America/New_York'),
+          ],
+          priceSnapshot: { totalMinor: 1, currency: 'USD' },
+          status: BookingStatus.CONFIRMED,
+          createdAt: new Date('2027-06-01T00:00:00Z'),
+        },
+      ]);
+      model.find.mockReturnValue(find);
+      model.countDocuments.mockReturnValue(chain(1));
+
+      const { rows } = await service.listForAdmin({ take: 10 });
+
+      expect(find.select).toHaveBeenCalledWith(
+        expect.objectContaining({
+          'segments.flightSnapshot.originTimeZone': 1,
+          'segments.flightSnapshot.destinationTimeZone': 1,
+        }),
+      );
+      expect(rows[0]).toMatchObject({
+        travelStart: new Date('2027-07-10T08:00:00Z'),
+        travelEnd: new Date('2027-07-21T06:00:00Z'),
+        travelStartLocal: { local: '2027-07-10T10:00', timeZone: 'Europe/Paris', utcOffset: '+02:00' },
+        travelEndLocal: { local: '2027-07-21T08:00', timeZone: 'Europe/Paris', utcOffset: '+02:00' },
+      });
     });
   });
 });

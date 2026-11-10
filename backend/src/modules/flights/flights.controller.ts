@@ -73,11 +73,12 @@ export class FlightsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Get a flight with its cabins (FLT-03, FLT-04, FLT-30)',
+    summary: 'Get a flight with its cabins (FLT-03, FLT-04, FLT-30, GEN-06)',
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiOkResponse({
-    description: 'Flight details with cabins and fares',
+    description:
+      "Flight details with cabins and fares; departure and arrival in each airport's local time, with its IANA zone and UTC offset (GEN-06)",
     type: FlightResponseDto,
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
