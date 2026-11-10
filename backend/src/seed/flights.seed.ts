@@ -17,37 +17,10 @@ const FLIGHT_DAYS = 30;
 
 const policies = (refundTiers: object[], extraBagMinor: number) => ({
   baggagePolicy: {
+    priceMinor: extraBagMinor,
+    maxExtraBagsPerPassenger: 3,
     version: 1,
     updatedAt: new Date(),
-    allowances: [
-      {
-        cabinClass: CabinClass.ECONOMY,
-        carryOnPieces: 1,
-        carryOnKgPerPiece: 7,
-        checkedPieces: 1,
-        checkedKgPerPiece: 23,
-      },
-      {
-        cabinClass: CabinClass.BUSINESS,
-        carryOnPieces: 2,
-        carryOnKgPerPiece: 7,
-        checkedPieces: 2,
-        checkedKgPerPiece: 32,
-      },
-    ],
-    extraBag: {
-      priceMinor: extraBagMinor,
-      kgPerBag: 23,
-      maxExtraBagsPerPassenger: 3,
-    },
-    description: 'Seeded test baggage policy.',
-  },
-  cancellationPolicy: {
-    version: 1,
-    updatedAt: new Date(),
-    refundable: true,
-    tiers: refundTiers,
-    description: 'Seeded test cancellation policy.',
   },
 });
 

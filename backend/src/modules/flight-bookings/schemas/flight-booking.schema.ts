@@ -133,7 +133,7 @@ export class ExtraBag {
   @Prop({ type: String, enum: Object.values(TripDirection), required: true })
   direction: TripDirection;
 
-  // SERVICE-RULE: count must be <= the snapshotted extraBag.maxExtraBagsPerPassenger.
+  // SERVICE-RULE: count must be <= the snapshotted baggagePolicy.maxExtraBagsPerPassenger.
   @Prop({ type: Number, required: true, validate: integerValidator })
   count: number;
 }
