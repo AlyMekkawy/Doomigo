@@ -8,6 +8,7 @@ import { getConnectionToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { MailService } from '../../common/mail/mail.service';
 import { Role } from '../../common/enums/shared.enums';
 import { AuthService } from '../auth/auth.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -32,6 +33,7 @@ describe('AdminAccountsController', () => {
   };
   const flightsService = { claimActiveAirline: jest.fn() };
   const hotelsService = { claimActiveHotel: jest.fn() };
+  const mailService = { send: jest.fn(), appUrl: 'http://app.test' };
   const notificationsService = { notify: jest.fn() };
   const auditService = { record: jest.fn() };
   const usersService = { listAccounts: jest.fn() };
@@ -60,6 +62,7 @@ describe('AdminAccountsController', () => {
         { provide: getConnectionToken(), useValue: connection },
         { provide: FlightsService, useValue: flightsService },
         { provide: HotelsService, useValue: hotelsService },
+        { provide: MailService, useValue: mailService },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -502,6 +505,104 @@ describe('AdminAccountsController', () => {
       expect(session.commitTransaction).not.toHaveBeenCalled();
       expect(authService.adminCreateModerator).not.toHaveBeenCalled();
       expect(auditService.record).not.toHaveBeenCalled();
+    });
+  });
+
+  // GEN-01-b: the moderator invitation email (a login link, never the password).
+  describe('createModerator invitation email (ACC-13)', () => {
+    const TEMP = 'Temp1234secret';
+    const providerId = new Types.ObjectId().toString();
+    const userId = new Types.ObjectId();
+    const dto = {
+      name: 'Hana <Hotel>',
+      email: 'hana@example.com',
+      role: Role.HOTEL_MODERATOR as const,
+      providerId,
+      temporaryPassword: TEMP,
+    };
+    const req = { ip: '10.0.0.1' } as never;
+    const created = {
+      _id: userId,
+      name: 'Hana <Hotel>',
+      email: 'hana@example.com',
+      role: Role.HOTEL_MODERATOR,
+      status: AccountStatus.ACTIVE,
+      createdAt: new Date('2026-11-10T10:00:00.000Z'),
+    };
+    const arrangeCreated = () => {
+      hotelsService.claimActiveHotel.mockResolvedValue(true);
+      authService.adminCreateModerator.mockResolvedValue(created);
+    };
+
+    it('emails the moderator once, with the login link', async () => {
+      arrangeCreated();
+      mailService.send.mockResolvedValue(undefined);
+
+      await controller.createModerator(dto, admin, req);
+
+      expect(mailService.send).toHaveBeenCalledTimes(1);
+      const [mail] = mailService.send.mock.calls[0] as [
+        { to: string; subject: string; text: string; html: string },
+      ];
+      expect(mail.to).toBe('hana@example.com');
+      expect(mail.text).toContain('http://app.test/login');
+      expect(mail.html).toContain('href="http://app.test/login"');
+      expect(mail.html).toContain('Hana &lt;Hotel&gt;');
+    });
+
+    it('never puts the temporary password in the email (SECURITY)', async () => {
+      arrangeCreated();
+      mailService.send.mockResolvedValue(undefined);
+
+      await controller.createModerator(dto, admin, req);
+
+      const [mail] = mailService.send.mock.calls[0] as [
+        { subject: string; text: string; html: string },
+      ];
+      for (const part of [mail.subject, mail.text, mail.html]) {
+        expect(part).not.toContain(TEMP);
+      }
+      expect(JSON.stringify(mailService.send.mock.calls)).not.toContain(TEMP);
+    });
+
+    it('sends nothing when the provider claim fails (400)', async () => {
+      hotelsService.claimActiveHotel.mockResolvedValue(false);
+
+      await expect(
+        controller.createModerator(dto, admin, req),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(mailService.send).not.toHaveBeenCalled();
+    });
+
+    it('sends the email only after the transaction has committed', async () => {
+      arrangeCreated();
+      mailService.send.mockResolvedValue(undefined);
+
+      await controller.createModerator(dto, admin, req);
+
+      const [committed] = session.commitTransaction.mock.invocationCallOrder;
+      const [sent] = mailService.send.mock.invocationCallOrder;
+      expect(committed).toBeLessThan(sent);
+    });
+
+    it('still returns the created moderator when the email fails, logging only the id and the error', async () => {
+      arrangeCreated();
+      mailService.send.mockRejectedValue(new Error('SMTP down'));
+      const logged = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(
+        controller.createModerator(dto, admin, req),
+      ).resolves.toMatchObject({
+        id: userId.toString(),
+        mustChangePassword: true,
+      });
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0][0])).toContain(userId.toString());
+      expect(JSON.stringify(logged.mock.calls)).not.toContain(TEMP);
+      logged.mockRestore();
     });
   });
 });

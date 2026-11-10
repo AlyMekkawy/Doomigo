@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { MailModule } from '../../common/mail/mail.module';
 import { AuthModule } from '../auth/auth.module';
 import { FlightsModule } from '../flights/flights.module';
 import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
@@ -36,6 +37,8 @@ import {
     ItinerariesModule,
     // GEN-01: account suspension / reactivation notifications (ACC-16, ACC-15).
     NotificationsModule,
+    // GEN-01-b: the ACC-13 moderator invitation email.
+    MailModule,
     MongooseModule.forFeature([
       { name: ContentReport.name, schema: ContentReportSchema },
       { name: AuditLog.name, schema: AuditLogSchema },
