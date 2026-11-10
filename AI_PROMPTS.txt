@@ -244,6 +244,8 @@ Related Requirement: BLG-04 (depends on BLG-01)
 Prompt: Implement BLG-04: "The system shall allow an author to edit and delete their own posts." Endpoint /api/posts; depends on BLG-01; test the ticket properly. Plan first. Approved decisions: another user's post returns 403 FORBIDDEN (unknown or malformed id 404); resolving the post's open content reports on delete is left as a TODO for the reporting ticket.
 
 How the output was used: Generated the plan, UpdatePostDto (only the fields sent change, same rules as BLG-01), BlogService.update (publishedAt kept after the first publish, slug kept) and BlogService.remove (hard delete cascading to comments, likes and stored image files), the PATCH and DELETE /api/posts/:id routes, the MediaModule import, unit tests and a 25-case black-box e2e suite (blog-edit-delete.e2e-spec.ts). Ran lint, unit tests, e2e tests and build; reviewed before submission.
+================================================
+Date: 2026-11-08
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-01
@@ -251,6 +253,8 @@ Related Requirement: FLT-01
 Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per SCHEMA.md §4.1 with 2-character uppercase alphanumeric code, trim/length bounds, Image logo subdoc, and unique index. Create CreateAirlineDto and UpdateAirlineDto with uppercase code transforms, name bounds, and Swagger binary multipart request bodies. Implement FlightsService createAirline (admin only, unique code check, optional logo upload), findAirlineById (public read, 404), and updateAirline (airline moderator only, assigned provider verification, code uniqueness, logo upload and old logo file deletion). Expose POST /api/airlines, GET /api/airlines/:id, and PATCH /api/airlines/:id with Swagger decorators, ImageFilesInterceptor, JwtAuthGuard and RolesGuard. Add unit tests and e2e test suite.
 
 How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
+================================================
+
 Date: 2026-11-07
 Student: Mohab Khaled
 Tool: Claude
@@ -259,7 +263,7 @@ Related Requirement: FLT-02
 Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matches SCHEMA.md §3.3 with consistent toJSON transform exposing IATA code, name, city, country, and IANA time zone while removing __v. Implement ReferenceDataService methods findAllAirports with optional q/countryCode/cityId filtering and ascending sort, findAirportById with case-insensitive normalization and 404 NOT_FOUND, and validateAirportsExist helper for FLT-03/FLT-11. Expose public read-only GET /api/airports and GET /api/airports/:iataCode in ReferenceDataController with Swagger documentation and DTO validation. Add unit tests and e2e test.
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
-
+================================================
 
 Date: 2026-11-09
 Student: Mahmoud Wael
@@ -335,4 +339,14 @@ Related Requirement: ITN-16
 Prompt: The system shall allow a user to add, edit and delete a transport cost entry (mode, from-city, to-city, amount, currency, day). POST /api/itineraries/:id/transport-costs, PATCH /api/transport-costs/:id, DELETE /api/transport-costs/:id.
 
 How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
+================================================
+
+Date: 2026-11-08
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-03, FLT-04, FLT-05, FLT-30
+
+Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FLT-05, FLT-30). Update Flight and CabinInventory schemas with FlightStatus (SCHEDULED, DEPARTED, CANCELLED), compound uniqueness on (airlineId, flightNumber, departureLocalDate), seat counters, fares, and baggage constraints. Implement localDateTimeToUtc and extractLocalDate helpers using native Intl.DateTimeFormat. Implement DTOs (CreateFlightDto, CreateCabinDto, UpdateCabinDto, UpdateFlightDto, FlightResponseDto) with validation. Implement FlightsService and FlightsController endpoints: POST /api/flights (moderator ownership, airport lookups, UTC conversion, future check, duplicate flight-number prevention), GET /api/flights/:id (public read, lazy DEPARTED sync), POST /api/flights/:id/cabins (unique category, inventory initialization), PATCH /api/flights/:id/cabins/:cabinId (concurrency-safe capacity guard against active bookings), PATCH /api/flights/:id (schedule and airport changes, airport modification guard when bookings exist, schedule change notification hook). Add unit tests and 24-case black-box e2e test suite.
+
+How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================

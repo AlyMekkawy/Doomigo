@@ -20,7 +20,7 @@ export class CabinFares {
     min: 0,
     validate: integerValidator,
     default(this: CabinFares) {
-      return this.adultMinor; // TODO(VERIFY-18)
+      return this.adultMinor;
     },
   })
   childMinor: number;
@@ -31,7 +31,7 @@ export class CabinFares {
     min: 0,
     validate: integerValidator,
     default(this: CabinFares) {
-      return this.adultMinor; // TODO(VERIFY-18)
+      return Math.floor(this.adultMinor * 0.1);
     },
   })
   infantMinor: number;
@@ -48,7 +48,7 @@ export class CabinInventory {
   @Prop({ type: String, enum: Object.values(CabinClass), required: true })
   cabinClass: CabinClass;
 
-  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  @Prop({ type: Number, required: true, min: 1, validate: integerValidator })
   capacity: number;
 
   @Prop({
@@ -80,11 +80,26 @@ export class CabinInventory {
   })
   confirmedCount: number;
 
+  @Prop({ type: Number, required: true, min: 1, validate: integerValidator })
+  priceMinor: number;
+
   @Prop({ type: CabinFaresSchema, required: true })
   fares: CabinFares;
 
   @Prop({ type: String, required: true, match: CURRENCY_REGEX })
   currency: string;
+
+  @Prop({
+    type: Number,
+    required: true,
+    min: 0,
+    default: 0,
+    validate: integerValidator,
+  })
+  freeBagCount: number;
+
+  @Prop({ type: Number, required: true, min: 0.1, default: 23 })
+  maxWeightKgPerBag: number;
 }
 
 export const CabinInventorySchema =
@@ -112,11 +127,35 @@ export class Flight {
   @Prop({ type: String, required: true, trim: true, uppercase: true })
   flightNumber: string;
 
-  @Prop({ type: String, ref: 'Airport', required: true })
+  @Prop({ type: String, ref: 'Airport', required: true, uppercase: true })
   originAirportId: string;
 
-  @Prop({ type: String, ref: 'Airport', required: true })
+  @Prop({ type: String, ref: 'Airport', required: true, uppercase: true })
   destinationAirportId: string;
+
+  @Prop({
+    type: String,
+    required: true,
+    trim: true,
+    match: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
+  })
+  departureLocal: string;
+
+  @Prop({
+    type: String,
+    required: true,
+    trim: true,
+    match: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
+  })
+  arrivalLocal: string;
+
+  @Prop({
+    type: String,
+    required: true,
+    trim: true,
+    match: /^\d{4}-\d{2}-\d{2}$/,
+  })
+  departureLocalDate: string;
 
   @Prop({ type: Date, required: true })
   departureUtc: Date;
@@ -165,9 +204,20 @@ FlightSchema.pre('validate', function () {
     }
   }
 
-  const cabinClasses = this.cabins.map((cabin) => cabin.cabinClass);
-  if (new Set(cabinClasses).size !== cabinClasses.length) {
-    this.invalidate('cabins', 'cabins allows one entry per cabinClass');
+  if (this.cabins) {
+    const cabinClasses = this.cabins.map((cabin) => cabin.cabinClass);
+    if (new Set(cabinClasses).size !== cabinClasses.length) {
+      this.invalidate('cabins', 'cabins allows one entry per cabinClass');
+    }
+  }
+
+  if (this.departureLocal && this.departureLocalDate) {
+    if (!this.departureLocal.startsWith(this.departureLocalDate)) {
+      this.invalidate(
+        'departureLocalDate',
+        'departureLocalDate must match the date portion of departureLocal',
+      );
+    }
   }
 });
 
@@ -179,7 +229,7 @@ FlightSchema.index({
 });
 FlightSchema.index({ airlineId: 1, departureUtc: -1 });
 FlightSchema.index(
-  { airlineId: 1, flightNumber: 1, departureUtc: 1 },
+  { airlineId: 1, flightNumber: 1, departureLocalDate: 1 },
   { unique: true },
 );
 FlightSchema.index({ status: 1, departureUtc: 1 });

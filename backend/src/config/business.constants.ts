@@ -8,6 +8,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // TODO(VERIFY-2)
 export const MAX_IMAGES_PER_ENTITY = 5; // TODO(VERIFY-2)
 export const MAX_AVAILABILITY_RANGE_DAYS = 366;
 export const MAX_PASSENGERS_PER_BOOKING = 9; // TODO(VERIFY-9)
+// FLT-04: upper bounds of a cabin category, so out-of-range values are a 400, never a 500.
+export const MAX_CABIN_SEATS = 1000;
+export const MAX_FREE_BAGS = 10;
+export const MAX_BAG_WEIGHT_KG = 100;
 export const MAX_ITINERARY_DAYS = 60; // ITN-05 (VERIFY-11 resolved)
 export const MAX_ACTIVITIES_PER_DAY = 30;
 export const MAX_TAGS_PER_POST = 5;

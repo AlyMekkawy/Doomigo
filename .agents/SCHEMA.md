@@ -364,9 +364,12 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 | `flightNumber` | string | ✓ | | uppercase, e.g. `MS777` |
 | `originAirportId` | string (IATA code, ref Airport) | ✓ | | must be in the airport list (FLT-02) |
 | `destinationAirportId` | string (IATA code, ref Airport) | ✓ | | ≠ origin; must be in the airport list (FLT-02) |
-| `departureUtc` | Date | ✓ | | |
-| `arrivalUtc` | Date | ✓ | | > `departureUtc` |
-| `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| DELAYED \| CANCELLED \| COMPLETED` |
+| `departureLocal` | string `YYYY-MM-DDTHH:mm` | ✓ | | as entered, in the origin airport's local time (FLT-03) |
+| `arrivalLocal` | string `YYYY-MM-DDTHH:mm` | ✓ | | as entered, in the destination airport's local time (FLT-03) |
+| `departureLocalDate` | string `YYYY-MM-DD` | ✓ | | date part of `departureLocal`; the flight-number uniqueness key |
+| `departureUtc` | Date | ✓ | | `departureLocal` in the origin airport's zone |
+| `arrivalUtc` | Date | ✓ | | `arrivalLocal` in the destination airport's zone; > `departureUtc` |
+| `status` | enum `FlightStatus` | ✓ | `SCHEDULED` | `SCHEDULED \| CANCELLED \| DEPARTED` (FLT-30) |
 | `cabins` | `CabinInventory[]` | ✓ | `[]` | at most one entry per `cabinClass` (validated in a pre-validate hook) |
 | `cancelledAt` | Date \| null | | null | |
 | `cancellationReason` | string \| null | | null | |
@@ -377,23 +380,36 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 |---|---|---|---|
 | `_id` | ObjectId | ✓ | |
 | `cabinClass` | enum `ECONOMY \| PREMIUM_ECONOMY \| BUSINESS \| FIRST` | ✓ | |
-| `capacity` | int | ✓ | ≥ 0 |
+| `capacity` | int | ✓ | seat count, 1 to `MAX_CABIN_SEATS` (1000) |
 | `seatsAvailable` | int | ✓ | starts equal to `capacity` |
 | `heldCount` | int | ✓ | starts at 0 |
 | `confirmedCount` | int | ✓ | starts at 0 |
-| `fares` | `{ adultMinor: int, childMinor: int, infantMinor: int }` | ✓ | per-passenger price; child/infant default to adult if not provided **[VERIFY-18]** |
+| `priceMinor` | int | ✓ | the cabin price (> 0, ≤ `MAX_AMOUNT_MINOR`) set by the moderator (FLT-04/05) |
+| `fares` | `{ adultMinor: int, childMinor: int, infantMinor: int }` | ✓ | per-passenger price derived from `priceMinor`: adult = child = price, infant = ⌊10% of price⌋ **[VERIFY-18]** |
 | `currency` | string | ✓ | must equal `BOOKING_CURRENCY` |
+| `freeBagCount` | int | ✓ | free baggage allowance: bags per passenger, 0 to 10 (FLT-04) |
+| `maxWeightKgPerBag` | number | ✓ | maximum kg per bag, > 0 and ≤ 100 (FLT-04) |
 
 **Invariant (must hold after every write):** `capacity === seatsAvailable + heldCount + confirmedCount`, and every counter is ≥ 0.
 
 **Inventory operations.** All of them are single conditional updates on one flight document:
 - **Reserve n:**
-  `updateOne({ _id, status: { $in: ['SCHEDULED','DELAYED'] }, departureUtc: { $gt: now }, cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: n } } } }, { $inc: { 'cabins.$.seatsAvailable': -n, 'cabins.$.heldCount': n } })`
+  `updateOne({ _id, status: 'SCHEDULED', departureUtc: { $gt: now }, cabins: { $elemMatch: { _id: cabinId, seatsAvailable: { $gte: n } } } }, { $inc: { 'cabins.$.seatsAvailable': -n, 'cabins.$.heldCount': n } })`
   If `modifiedCount === 0`, return 409 `INSUFFICIENT_INVENTORY`.
 - **Release hold n:** `heldCount -= n`, `seatsAvailable += n`.
 - **Confirm n:** `heldCount -= n`, `confirmedCount += n`.
 - **Cancel confirmed n:** `confirmedCount -= n`. Then `seatsAvailable += n` only if the flight is not `CANCELLED` and has not departed.
 - **Moderator capacity change (FLT-05):** conditional on `newCapacity >= heldCount + confirmedCount`. Set `capacity = new` and `seatsAvailable = new - held - confirmed`.
+
+**API (FLT-03, FLT-04, FLT-05, FLT-30)**
+- Only the airline moderator assigned to the flight's airline creates and edits it; anyone else (admins included) → 403. A moderator with no airline → 403.
+- `POST /api/flights`: `{ flightNumber, originAirportId, destinationAirportId, departureLocal, arrivalLocal }`; the airline is the moderator's own (an `airlineId` in the body → 400). Rejected with 400 on the named field: an airport not in the list, identical airports (`destinationAirportId`), a local time that does not exist (a calendar date that does not exist, or a time the clocks skip on a DST change), a departure in the past (`departureLocal`), an arrival not after the departure in UTC (`arrivalLocal`). A local time that occurs twice (DST overlap) is the earlier instant. A flight number the airline already uses on the same local departure date → 409 `FLIGHT_NUMBER_TAKEN` (also when two requests race).
+- `GET /api/flights/:id` (public): a Scheduled flight past its departure time is recorded and returned as `DEPARTED`.
+- `POST /api/flights/:id/cabins` (FLT-04): `{ cabinClass, capacity, priceMinor, freeBagCount, maxWeightKgPerBag }`, all required. A class the flight already has → 409 `CABIN_CLASS_TAKEN`; the push is conditional on the class being absent, so parallel requests add it once.
+- `PATCH /api/flights/:id` (FLT-05): any of `departureLocal`, `arrivalLocal`, `originAirportId`, `destinationAirportId`, `cabins: [{ cabinId, capacity?, priceMinor? }]`; anything else (flight number, baggage, cabin class) → 400; nothing to change → 400. The merged schedule is validated as on creation. Changing an airport while any cabin has a held or confirmed seat → 409 `FLIGHT_HAS_BOOKINGS`. A seat count below the cabin's held + confirmed seats → 409 `INSUFFICIENT_INVENTORY` on `capacity`. A price change updates `priceMinor` and `fares` only; bookings keep their own snapshot. A time change sets `lastScheduleChangeAt` and, after it is saved, calls the `FLIGHT_BOOKING_NOTIFIER` hook (the in-app notification to Confirmed bookings is wired by FLT-22/23).
+- `PATCH /api/flights/:id/cabins/:cabinId`: `{ capacity?, priceMinor? }`, the same as one `cabins` entry.
+- Every edit is one conditional update (Scheduled, departure in the future, seat-count and no-booking guards evaluated at write time), so it cannot overwrite a parallel hold. A flight that is not Scheduled, or is past its departure time → 409 `INVALID_STATE_TRANSITION`.
+- Response: `{ id, airlineId, flightNumber, originAirportId, destinationAirportId, departureLocal, arrivalLocal, departureLocalDate, departureUtc, arrivalUtc, status, cabins: [{ id, cabinClass, capacity, seatsAvailable, priceMinor, fares, currency, freeBagCount, maxWeightKgPerBag }], lastScheduleChangeAt, createdAt, updatedAt }` (no held/confirmed counters).
 
 **Schedule change / cancellation (FLT-05, FLT-06)**
 1. Find the affected bookings via `flight_bookings` `{ 'segments.flightId': id, status: { $in: ['PENDING_PAYMENT','CONFIRMED'] } }`.
@@ -413,8 +429,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 **Indexes**
 - `{ originAirportId: 1, destinationAirportId: 1, status: 1, departureUtc: 1 }`
 - `{ airlineId: 1, departureUtc: -1 }`
-- `{ airlineId: 1, flightNumber: 1, departureUtc: 1 }` unique
-- `{ status: 1, departureUtc: 1 }` (completion job)
+- `{ airlineId: 1, flightNumber: 1, departureLocalDate: 1 }` unique (FLT-03)
+- `{ status: 1, departureUtc: 1 }` (marking Scheduled flights Departed, FLT-30)
 
 ---
 
@@ -881,7 +897,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
