@@ -343,6 +343,19 @@ export class HotelsService {
     @InjectConnection() private readonly connection: Connection,
   ) {}
 
+  // GEN-10: the review module recomputes these from the visible reviews after a review is
+  // hidden or deleted; the hotel module owns the fields.
+  async setReviewStats(
+    hotelId: Types.ObjectId,
+    reviewCount: number,
+    avgRating: number,
+    session: ClientSession,
+  ): Promise<void> {
+    await this.hotelModel
+      .updateOne({ _id: hotelId }, { $set: { reviewCount, avgRating } }, { session })
+      .exec();
+  }
+
   // HTL-09, HTL-10: existing bookings keep the policy they were snapshotted with.
   // TODO(SCHEMA cancellation-policy SERVICE-RULE): write AuditLog POLICY_UPDATED on every PUT.
   // AuditService lives in AdministrationModule, which already imports HotelsModule, so the
