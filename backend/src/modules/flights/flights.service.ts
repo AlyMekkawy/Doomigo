@@ -45,6 +45,11 @@ import { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
 import { extractLocalDate, localDateTimeToUtc } from './utils/flight-time.util';
 import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
+import {
+  AuditAction,
+  AuditActorRole,
+} from '../administration/administration.enums';
+import { AuditService } from '../administration/audit.service';
 
 const HOURS_PER_DAY = 24;
 
@@ -100,6 +105,54 @@ export interface CancellationPolicyResponse {
   cancellationTiers: { daysBeforeDeparture: number; refundPercent: number }[];
   cancellationPolicyVersion: number;
   updatedAt: Date;
+}
+
+export interface CancellationRefundCalculation {
+  refundMinor: number;
+  refundPercent: number;
+}
+
+export function calculateCancellationRefund(
+  paidMinor: number,
+  daysRemaining: number,
+  policy?: CancellationPolicy | null,
+): CancellationRefundCalculation {
+  if (
+    !policy ||
+    policy.refundable === false ||
+    !policy.tiers ||
+    policy.tiers.length === 0 ||
+    daysRemaining < 0 ||
+    paidMinor <= 0
+  ) {
+    return { refundMinor: 0, refundPercent: 0 };
+  }
+
+  const eligibleTiers = policy.tiers
+    .map((tier) => ({
+      thresholdDays:
+        (tier as { daysBeforeDeparture?: number }).daysBeforeDeparture ??
+        tier.minHoursBefore / HOURS_PER_DAY,
+      refundPercent: tier.refundPercent,
+      flatFeeMinor: tier.flatFeeMinor ?? 0,
+    }))
+    .filter((tier) => tier.thresholdDays <= daysRemaining)
+    .sort((a, b) => b.thresholdDays - a.thresholdDays);
+
+  if (eligibleTiers.length === 0) {
+    return { refundMinor: 0, refundPercent: 0 };
+  }
+
+  const chosenTier = eligibleTiers[0];
+  const rawRefund =
+    Math.floor((paidMinor * chosenTier.refundPercent) / 100) -
+    chosenTier.flatFeeMinor;
+  const refundMinor = Math.max(0, rawRefund);
+
+  return {
+    refundMinor,
+    refundPercent: chosenTier.refundPercent,
+  };
 }
 
 // GEN-08: the logo arrives in the "logo" form field; errors name that field.
@@ -461,6 +514,8 @@ export class FlightsService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
+    @Optional()
+    private readonly auditService?: AuditService,
     @Optional()
     @Inject(FLIGHT_BOOKING_NOTIFIER)
     private readonly bookingNotifier?: FlightBookingNotifier,
@@ -925,6 +980,23 @@ export class FlightsService {
 
     const { priceMinor, maxExtraBagsPerPassenger, version, updatedAt } =
       airline.baggagePolicy;
+
+    if (this.auditService) {
+      await this.auditService.record({
+        actorUserId: moderatorUserId,
+        actorRole: AuditActorRole.AIRLINE_MODERATOR,
+        action: AuditAction.POLICY_UPDATED,
+        targetType: 'AIRLINE',
+        targetId: airlineId,
+        metadata: {
+          policyType: 'BAGGAGE',
+          version,
+          priceMinor,
+          maxExtraBagsPerPassenger,
+        },
+      });
+    }
+
     return { priceMinor, maxExtraBagsPerPassenger, version, updatedAt };
   }
 
@@ -935,13 +1007,25 @@ export class FlightsService {
   ): Promise<CancellationPolicyResponse> {
     await this.assertManagesAirline(airlineId, moderatorUserId);
 
-    const tiers = [...dto.cancellationTiers]
-      .sort((a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture)
-      .map((tier) => ({
-        minHoursBefore: tier.daysBeforeDeparture * HOURS_PER_DAY,
-        refundPercent: tier.refundPercent,
-        flatFeeMinor: 0,
-      }));
+    const inputTiers = dto.cancellationTiers ?? dto.tiers ?? [];
+
+    const days = inputTiers.map((t) => t.daysBeforeDeparture);
+    if (new Set(days).size !== days.length) {
+      throw fieldError(
+        'cancellationTiers',
+        'Each cancellation tier needs a different daysBeforeDeparture',
+      );
+    }
+
+    const sortedTiers = [...inputTiers].sort(
+      (a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture,
+    );
+    const tiers = sortedTiers.map((tier) => ({
+      minHoursBefore: tier.daysBeforeDeparture * HOURS_PER_DAY,
+      refundPercent: tier.refundPercent,
+      flatFeeMinor: 0,
+    }));
+
     const airline = await this.airlineModel
       .findOneAndUpdate(
         { _id: airlineId, isActive: true },
@@ -952,7 +1036,7 @@ export class FlightsService {
                 $mergeObjects: [
                   {
                     $literal: {
-                      refundable: dto.cancellationTiers.length > 0,
+                      refundable: inputTiers.length > 0,
                       tiers,
                     },
                   },
@@ -977,6 +1061,23 @@ export class FlightsService {
     if (!airline?.cancellationPolicy) throw airlineNotFound();
 
     const policy = airline.cancellationPolicy;
+
+    if (this.auditService) {
+      await this.auditService.record({
+        actorUserId: moderatorUserId,
+        actorRole: AuditActorRole.AIRLINE_MODERATOR,
+        action: AuditAction.POLICY_UPDATED,
+        targetType: 'AIRLINE',
+        targetId: airlineId,
+        metadata: {
+          policyType: 'CANCELLATION',
+          version: policy.version,
+          refundable: policy.refundable,
+          tierCount: policy.tiers.length,
+        },
+      });
+    }
+
     return {
       cancellationTiers: policy.tiers.map((tier) => ({
         daysBeforeDeparture: tier.minHoursBefore / HOURS_PER_DAY,
@@ -985,6 +1086,14 @@ export class FlightsService {
       cancellationPolicyVersion: policy.version,
       updatedAt: policy.updatedAt,
     };
+  }
+
+  calculateCancellationRefund(
+    paidMinor: number,
+    daysRemaining: number,
+    policy?: CancellationPolicy | null,
+  ): CancellationRefundCalculation {
+    return calculateCancellationRefund(paidMinor, daysRemaining, policy);
   }
 
   // ==========================================
@@ -1147,13 +1256,19 @@ export class FlightsService {
   private async assertManagesAirline(
     airlineId: string,
     moderatorUserId: string,
-  ): Promise<void> {
+  ): Promise<AirlineDocument> {
     if (!isValidObjectId(airlineId)) throw airlineNotFound();
     const assignedAirlineId = await this.usersService.findAssignedProviderId(
       moderatorUserId,
       ProviderType.AIRLINE,
     );
     if (assignedAirlineId !== airlineId) throw notAssignedAirline();
+
+    const airline = await this.airlineModel
+      .findOne({ _id: airlineId, isActive: true })
+      .exec();
+    if (!airline) throw airlineNotFound();
+    return airline;
   }
 
   // ==========================================

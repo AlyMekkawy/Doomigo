@@ -22,6 +22,13 @@ const policies = (refundTiers: object[], extraBagMinor: number) => ({
     version: 1,
     updatedAt: new Date(),
   },
+  cancellationPolicy: {
+    version: 1,
+    updatedAt: new Date(),
+    refundable: refundTiers.length > 0,
+    tiers: refundTiers,
+    description: 'Seeded test cancellation policy.',
+  },
 });
 
 const AIRLINES = [
