@@ -1,7 +1,11 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
-import { MAX_PASSENGERS_PER_BOOKING } from '../../../config/business.constants';
+import {
+  MAX_AMOUNT_MINOR,
+  MAX_PASSENGERS_PER_BOOKING,
+} from '../../../config/business.constants';
+import { FlightSearchSortBy, SortOrder } from '../flights.enums';
 import {
   SearchFlightsQueryDto,
   isCalendarDate,
@@ -136,6 +140,91 @@ describe('SearchFlightsQueryDto (FLT-11)', () => {
     expect((await parse({ ...valid, cabinClass: 'ECONOMY' })).fields).toEqual([
       'cabinClass',
     ]);
+  });
+});
+
+describe('SearchFlightsQueryDto price filter and sort (FLT-15)', () => {
+  it('has no price range and sorts by departure time ascending by default', async () => {
+    const { dto, fields } = await parse(valid);
+    expect(fields).toEqual([]);
+    expect(dto.minPriceMinor).toBeUndefined();
+    expect(dto.maxPriceMinor).toBeUndefined();
+    expect(dto).toMatchObject({
+      sortBy: FlightSearchSortBy.DEPARTURE_TIME,
+      sortOrder: SortOrder.ASC,
+    });
+  });
+
+  it.each([
+    [{ minPriceMinor: '1000' }, { minPriceMinor: 1000 }],
+    [{ maxPriceMinor: '5000' }, { maxPriceMinor: 5000 }],
+    [
+      { minPriceMinor: '1000', maxPriceMinor: '5000' },
+      { minPriceMinor: 1000, maxPriceMinor: 5000 },
+    ],
+    // Inclusive bounds: one exact price is a valid range.
+    [
+      { minPriceMinor: '2500', maxPriceMinor: '2500' },
+      { minPriceMinor: 2500, maxPriceMinor: 2500 },
+    ],
+    [
+      { minPriceMinor: '0', maxPriceMinor: '0' },
+      { minPriceMinor: 0, maxPriceMinor: 0 },
+    ],
+    [
+      { maxPriceMinor: String(MAX_AMOUNT_MINOR) },
+      { maxPriceMinor: MAX_AMOUNT_MINOR },
+    ],
+  ])('accepts the price range %j', async (query, expected) => {
+    const { dto, fields } = await parse({ ...valid, ...query });
+    expect(fields).toEqual([]);
+    expect(dto).toMatchObject(expected);
+  });
+
+  it.each(
+    Object.values(FlightSearchSortBy).flatMap((sortBy) =>
+      Object.values(SortOrder).map((sortOrder) => [sortBy, sortOrder]),
+    ),
+  )('accepts sortBy=%s sortOrder=%s', async (sortBy, sortOrder) => {
+    const { dto, fields } = await parse({ ...valid, sortBy, sortOrder });
+    expect(fields).toEqual([]);
+    expect(dto).toMatchObject({ sortBy, sortOrder });
+  });
+
+  it.each([
+    [{ minPriceMinor: '-1' }, 'minPriceMinor'],
+    [{ maxPriceMinor: '-1' }, 'maxPriceMinor'],
+    [{ minPriceMinor: '10.5' }, 'minPriceMinor'],
+    [{ maxPriceMinor: 'abc' }, 'maxPriceMinor'],
+    [{ maxPriceMinor: String(MAX_AMOUNT_MINOR + 1) }, 'maxPriceMinor'],
+    [{ sortBy: 'price' }, 'sortBy'],
+    [{ sortBy: 'ARRIVAL_TIME' }, 'sortBy'],
+    [{ sortOrder: 'down' }, 'sortOrder'],
+  ])('rejects %j on %s', async (query, field) => {
+    expect((await parse({ ...valid, ...query })).fields).toEqual([field]);
+  });
+
+  it('rejects a minimum above the maximum, on maxPriceMinor', async () => {
+    const dto = plainToInstance(SearchFlightsQueryDto, {
+      ...valid,
+      minPriceMinor: '5001',
+      maxPriceMinor: '5000',
+    });
+    const errors = await validate(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    expect(errors.map((e) => e.property)).toEqual(['maxPriceMinor']);
+    expect(Object.values(errors[0].constraints ?? {})).toEqual([
+      'maxPriceMinor must be greater than or equal to minPriceMinor',
+    ]);
+  });
+
+  it('reports only the malformed bound, not the range, when a bound is invalid', async () => {
+    expect(
+      (await parse({ ...valid, minPriceMinor: 'x', maxPriceMinor: '10' }))
+        .fields,
+    ).toEqual(['minPriceMinor']);
   });
 });
 

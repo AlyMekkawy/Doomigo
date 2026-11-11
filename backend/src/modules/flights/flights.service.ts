@@ -40,7 +40,7 @@ import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
-import { FlightStatus } from './flights.enums';
+import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
 import { Airline, AirlineDocument } from './schemas/airline.schema';
 import {
   CabinInventory,
@@ -496,16 +496,74 @@ export const seatsNeededFor = (counts: {
 }): number =>
   counts.adults + counts.children + (INFANTS_OCCUPY_SEAT ? counts.infants : 0);
 
+// FLT-15: an inclusive range on the per-person cabin fare; a missing bound is open.
+export interface PriceRange {
+  minPriceMinor?: number;
+  maxPriceMinor?: number;
+}
+
+const inPriceRange = (priceMinor: number, range: PriceRange = {}) =>
+  (range.minPriceMinor === undefined || priceMinor >= range.minPriceMinor) &&
+  (range.maxPriceMinor === undefined || priceMinor <= range.maxPriceMinor);
+
+// FLT-11 / FLT-15: the condition one cabin meets to be listed in a search result: enough seats
+// for the passengers and, when a range is given, a per-person fare inside it. Used in $elemMatch,
+// so the same cabin must meet both.
+export const searchCabinCondition = (
+  seatsNeeded: number,
+  range: PriceRange = {},
+): Record<string, unknown> => {
+  const fare: Record<string, number> = {};
+  if (range.minPriceMinor !== undefined) fare.$gte = range.minPriceMinor;
+  if (range.maxPriceMinor !== undefined) fare.$lte = range.maxPriceMinor;
+  return {
+    seatsAvailable: { $gte: seatsNeeded },
+    ...(Object.keys(fare).length > 0 && { 'fares.adultMinor': fare }),
+  };
+};
+
+// The same condition as an aggregation expression on $$cabin, for the PRICE sort key.
+const searchCabinExpression = (seatsNeeded: number, range: PriceRange) => ({
+  $and: [
+    { $gte: ['$$cabin.seatsAvailable', seatsNeeded] },
+    ...(range.minPriceMinor !== undefined
+      ? [{ $gte: ['$$cabin.fares.adultMinor', range.minPriceMinor] }]
+      : []),
+    ...(range.maxPriceMinor !== undefined
+      ? [{ $lte: ['$$cabin.fares.adultMinor', range.maxPriceMinor] }]
+      : []),
+  ],
+});
+
+// FLT-15: the $sort stage. Ties are broken by departure time, then id, so pages never overlap.
+export const searchSortStage = (
+  sortBy: FlightSearchSortBy,
+  sortOrder: SortOrder,
+): Record<string, 1 | -1> => {
+  const direction = sortOrder === SortOrder.DESC ? -1 : 1;
+  switch (sortBy) {
+    case FlightSearchSortBy.PRICE:
+      return { lowestPriceMinor: direction, departureUtc: 1, _id: 1 };
+    case FlightSearchSortBy.DURATION:
+      return { durationMs: direction, departureUtc: 1, _id: 1 };
+    default:
+      return { departureUtc: direction, _id: 1 };
+  }
+};
+
 export const toFlightSearchResult = (
   flight: SearchedFlight,
   zones: FlightAirportZones,
   seatsNeeded: number,
+  priceRange: PriceRange = {},
 ): FlightSearchResult => {
   const response = toFlightResponse(flight, zones);
   return {
     ...response,
     cabins: response.cabins.filter(
-      (cabin) => cabin.seatsAvailable >= seatsNeeded,
+      (cabin) =>
+        cabin.seatsAvailable >= seatsNeeded &&
+        inPriceRange(cabin.priceMinor, priceRange),
     ),
     airline: {
       id: flight.airline._id.toString(),
@@ -797,6 +855,9 @@ export class FlightsService {
   // passengers. seatsAvailable already excludes booked and held seats (SCHEMA.md §4.2 invariant:
   // capacity = seatsAvailable + heldCount + confirmedCount). Each result lists only the cabins
   // with enough seats, so any of them can be held (FLT-22). An empty page means no flights found.
+  // FLT-15: an optional inclusive per-person fare range narrows this further (a flight needs a
+  // cabin with enough seats inside the range, and only such cabins are listed); results are sorted
+  // by departure time (default), duration or that lowest listed fare, ascending or descending.
   async searchFlights(
     query: SearchFlightsQueryDto,
   ): Promise<Paginated<FlightSearchResult>> {
@@ -817,6 +878,10 @@ export class FlightsService {
     };
 
     const seatsNeeded = seatsNeededFor(query);
+    const priceRange: PriceRange = {
+      minPriceMinor: query.minPriceMinor,
+      maxPriceMinor: query.maxPriceMinor,
+    };
     const { page, limit } = query;
     const [result] = await this.flightModel
       .aggregate<{ items: SearchedFlight[]; total: { count: number }[] }>([
@@ -830,7 +895,9 @@ export class FlightsService {
             departureLocalDate: departureDate,
             // FLT-30: a Scheduled flight whose departure has passed is Departed.
             departureUtc: { $gt: new Date() },
-            cabins: { $elemMatch: { seatsAvailable: { $gte: seatsNeeded } } },
+            cabins: {
+              $elemMatch: searchCabinCondition(seatsNeeded, priceRange),
+            },
           },
         },
         {
@@ -851,10 +918,36 @@ export class FlightsService {
         },
         // ACC-15: a deactivated airline has no match, so its flights are dropped here.
         { $unwind: '$airline' },
-        { $sort: { departureUtc: 1, _id: 1 } },
+        // FLT-15 sort keys: the lowest fare among the cabins the result lists, and the duration
+        // in UTC (so time zones and DST changes do not distort it).
+        {
+          $addFields: {
+            lowestPriceMinor: {
+              $min: {
+                $map: {
+                  input: {
+                    $filter: {
+                      input: '$cabins',
+                      as: 'cabin',
+                      cond: searchCabinExpression(seatsNeeded, priceRange),
+                    },
+                  },
+                  as: 'cabin',
+                  in: '$$cabin.fares.adultMinor',
+                },
+              },
+            },
+            durationMs: { $subtract: ['$arrivalUtc', '$departureUtc'] },
+          },
+        },
+        { $sort: searchSortStage(query.sortBy, query.sortOrder) },
         {
           $facet: {
-            items: [{ $skip: (page - 1) * limit }, { $limit: limit }],
+            items: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              { $unset: ['lowestPriceMinor', 'durationMs'] },
+            ],
             total: [{ $count: 'count' }],
           },
         },
@@ -863,7 +956,7 @@ export class FlightsService {
 
     return {
       items: result.items.map((flight) =>
-        toFlightSearchResult(flight, zones, seatsNeeded),
+        toFlightSearchResult(flight, zones, seatsNeeded, priceRange),
       ),
       page,
       limit,

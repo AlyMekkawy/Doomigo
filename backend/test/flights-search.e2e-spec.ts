@@ -1,4 +1,4 @@
-// Black-box tests for FLT-11: GET /api/flights/search.
+// Black-box tests for FLT-11 and FLT-15 (price filter, sorting): GET /api/flights/search.
 // Flights and cabins are created through their own endpoints (FLT-03 POST /api/flights, FLT-04
 // POST /api/flights/:id/cabins, FLT-05 PATCH /api/flights/:id/cabins/:cabinId) and seats are held
 // by FLT-22 Pending Payment bookings (POST /api/flight-bookings). Only states no endpoint can produce yet are
@@ -21,6 +21,7 @@ interface SearchCabin {
   cabinClass: string;
   seatsAvailable: number;
   capacity: number;
+  priceMinor: number;
 }
 interface SearchItem {
   id: string;
@@ -30,6 +31,7 @@ interface SearchItem {
   departureLocal: string;
   departureLocalDate: string;
   departureUtc: string;
+  arrivalUtc: string;
   status: string;
   cabins: SearchCabin[];
   airline: { id: string; name: string; code: string; logoUrl: string | null };
@@ -83,7 +85,7 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
     arrival?: string;
     origin?: string;
     destination?: string;
-    cabins?: { cabinClass: string; capacity: number }[];
+    cabins?: { cabinClass: string; capacity: number; priceMinor?: number }[];
     cookie?: string;
   }) => {
     const {
@@ -115,10 +117,10 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
         .post(`/api/flights/${flightId}/cabins`)
         .set('Cookie', cookie)
         .send({
-          ...cabin,
           priceMinor: 25000,
           freeBagCount: 1,
           maxWeightKgPerBag: 23,
+          ...cabin,
         });
       expect(res.status).toBe(201);
       const added = (res.body.cabins as SearchCabin[]).find(
@@ -585,6 +587,524 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.items).toEqual([]);
+    });
+  });
+
+  // ==========================================
+  // FLT-15: filter by price, sort by price, duration or departure time
+  // ==========================================
+  describe('FLT-15 price filter', () => {
+    // One flight per price, departing an hour apart; returns the flight ids in price order.
+    const createPricedFlights = async (date: string, prices: number[]) => {
+      const created: string[] = [];
+      for (const [index, priceMinor] of prices.entries()) {
+        const hour = String(6 + index).padStart(2, '0');
+        const { flightId } = await createFlight({
+          date,
+          departure: `${hour}:00`,
+          arrival: `${12 + index}:30`,
+          cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor }],
+        });
+        created.push(flightId);
+      }
+      return created;
+    };
+
+    it('keeps flights priced exactly at the minimum and at the maximum (inclusive)', async () => {
+      const date = freshDate();
+      const [below, atMin, between, atMax, above] = await createPricedFlights(
+        date,
+        [9999, 10000, 15000, 20000, 20001],
+      );
+
+      const res = await search(
+        route(date, { minPriceMinor: 10000, maxPriceMinor: 20000 }),
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(3);
+      expect(ids(res)).toEqual([atMin, between, atMax]);
+      expect(ids(res)).not.toContain(below);
+      expect(ids(res)).not.toContain(above);
+    });
+
+    it('accepts only a minimum or only a maximum', async () => {
+      const date = freshDate();
+      const [cheap, mid, dear] = await createPricedFlights(
+        date,
+        [5000, 15000, 30000],
+      );
+
+      expect(ids(await search(route(date, { minPriceMinor: 15000 })))).toEqual([
+        mid,
+        dear,
+      ]);
+      expect(ids(await search(route(date, { maxPriceMinor: 15000 })))).toEqual([
+        cheap,
+        mid,
+      ]);
+    });
+
+    it('accepts a minimum equal to the maximum (one exact price)', async () => {
+      const date = freshDate();
+      const [, exact] = await createPricedFlights(date, [14999, 15000, 15001]);
+
+      expect(
+        ids(
+          await search(
+            route(date, { minPriceMinor: 15000, maxPriceMinor: 15000 }),
+          ),
+        ),
+      ).toEqual([exact]);
+    });
+
+    it('rejects a minimum above the maximum with an error on maxPriceMinor', async () => {
+      const date = freshDate();
+      await createPricedFlights(date, [15000]);
+
+      const res = await search(
+        route(date, { minPriceMinor: 20001, maxPriceMinor: 20000 }),
+      );
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(res.body.details).toEqual({
+        maxPriceMinor: [
+          'maxPriceMinor must be greater than or equal to minPriceMinor',
+        ],
+      });
+    });
+
+    it.each([
+      [{ minPriceMinor: -1 }, 'minPriceMinor'],
+      [{ maxPriceMinor: 'cheap' }, 'maxPriceMinor'],
+      [{ minPriceMinor: '99.5' }, 'minPriceMinor'],
+      [{ sortBy: 'price' }, 'sortBy'],
+      [{ sortBy: 'ARRIVAL_TIME' }, 'sortBy'],
+      [{ sortOrder: 'UP' }, 'sortOrder'],
+    ])('rejects %j on %s', async (extra, field) => {
+      const res = await search(route('2030-06-01', extra));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(Object.keys(res.body.details)).toEqual([field]);
+    });
+
+    it('lists only the cabins inside the range, and a flight with none in range is left out', async () => {
+      const date = freshDate();
+      const mixed = await createFlight({
+        date,
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 10000 },
+          { cabinClass: 'BUSINESS', capacity: 5, priceMinor: 50000 },
+          { cabinClass: 'FIRST', capacity: 5, priceMinor: 90000 },
+        ],
+      });
+      await createFlight({
+        date,
+        departure: '11:00',
+        arrival: '17:00',
+        cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor: 10000 }],
+      });
+
+      const res = await search(
+        route(date, { minPriceMinor: 40000, maxPriceMinor: 60000 }),
+      );
+
+      expect(ids(res)).toEqual([mixed.flightId]);
+      expect(items(res)[0].cabins).toEqual([
+        expect.objectContaining({
+          id: mixed.cabinIds.BUSINESS,
+          cabinClass: 'BUSINESS',
+          priceMinor: 50000,
+        }),
+      ]);
+    });
+
+    it('needs the same cabin to have both enough seats and an in-range price', async () => {
+      const date = freshDate();
+      // BUSINESS is in range but has 1 seat; ECONOMY has seats but is too cheap.
+      await createFlight({
+        date,
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 10000 },
+          { cabinClass: 'BUSINESS', capacity: 1, priceMinor: 50000 },
+        ],
+      });
+
+      const twoAdults = await search(
+        route(date, { adults: 2, minPriceMinor: 40000 }),
+      );
+      expect(twoAdults.status).toBe(200);
+      expect(ids(twoAdults)).toEqual([]);
+      expect(twoAdults.body.total).toBe(0);
+
+      const oneAdult = await search(
+        route(date, { adults: 1, minPriceMinor: 40000 }),
+      );
+      expect(items(oneAdult)[0].cabins.map((c) => c.cabinClass)).toEqual([
+        'BUSINESS',
+      ]);
+    });
+
+    it('keeps applying held seats to the price filter (FLT-22)', async () => {
+      const date = freshDate();
+      const { flightId, cabinId } = await createFlight({
+        date,
+        cabins: [{ cabinClass: 'ECONOMY', capacity: 2, priceMinor: 30000 }],
+      });
+      const range = { minPriceMinor: 20000, maxPriceMinor: 40000 };
+      expect(ids(await search(route(date, { adults: 2, ...range })))).toEqual([
+        flightId,
+      ]);
+
+      const hold = await holdSeats(flightId, cabinId, {
+        adults: 1,
+        children: 0,
+        infants: 0,
+      });
+      expect(hold.status).toBe(201);
+
+      expect(ids(await search(route(date, { adults: 2, ...range })))).toEqual(
+        [],
+      );
+      expect(ids(await search(route(date, { adults: 1, ...range })))).toEqual([
+        flightId,
+      ]);
+    });
+
+    it('preserves the other search criteria (route, date, status, active airline)', async () => {
+      const date = freshDate();
+      const otherDate = freshDate();
+      const inRange = [
+        { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 30000 },
+      ];
+      const kept = await createFlight({ date, cabins: inRange });
+      // All in range, but each misses another criterion.
+      await createFlight({
+        date,
+        destination: 'LHR',
+        departure: '07:00',
+        arrival: '11:00',
+        cabins: inRange,
+      });
+      await createFlight({ date: otherDate, cabins: inRange });
+      const cancelled = await createFlight({
+        date,
+        departure: '12:00',
+        arrival: '18:00',
+        cabins: inRange,
+      });
+      await flights().updateOne(
+        { _id: new Types.ObjectId(cancelled.flightId) },
+        { $set: { status: 'CANCELLED' } },
+      );
+      await createFlight({
+        date,
+        departure: '13:00',
+        arrival: '19:00',
+        cabins: inRange,
+        cookie: otherModCookie,
+      });
+      await connection
+        .collection('airlines')
+        .updateOne({ _id: otherAirlineId }, { $set: { isActive: false } });
+      try {
+        const res = await search(
+          route(date, { minPriceMinor: 20000, maxPriceMinor: 40000 }),
+        );
+        expect(res.body.total).toBe(1);
+        expect(ids(res)).toEqual([kept.flightId]);
+        expect(items(res)[0]).toMatchObject({
+          originAirportId: 'CAI',
+          destinationAirportId: 'DXB',
+          departureLocalDate: date,
+          status: 'SCHEDULED',
+        });
+      } finally {
+        await connection
+          .collection('airlines')
+          .updateOne({ _id: otherAirlineId }, { $set: { isActive: true } });
+      }
+    });
+
+    it('counts and pages only the flights in range', async () => {
+      const date = freshDate();
+      const [a, b, c] = await createPricedFlights(
+        date,
+        [20000, 21000, 22000, 99000, 99001],
+      );
+      const range = { maxPriceMinor: 30000, limit: 2 };
+
+      const first = await search(route(date, { ...range, page: 1 }));
+      const second = await search(route(date, { ...range, page: 2 }));
+
+      expect(first.body).toMatchObject({ page: 1, limit: 2, total: 3 });
+      expect(second.body).toMatchObject({ page: 2, limit: 2, total: 3 });
+      expect([...ids(first), ...ids(second)]).toEqual([a, b, c]);
+    });
+
+    it('works the same for a registered user', async () => {
+      const date = freshDate();
+      const [, inRange] = await createPricedFlights(date, [1000, 30000]);
+
+      const res = await search(
+        route(date, { minPriceMinor: 20000 }),
+        travelerCookie,
+      );
+
+      expect(res.status).toBe(200);
+      expect(ids(res)).toEqual([inRange]);
+    });
+  });
+
+  describe('FLT-15 sorting', () => {
+    it('sorts by departure time ascending by default and descending on request', async () => {
+      const date = freshDate();
+      const late = await createFlight({
+        date,
+        departure: '15:00',
+        arrival: '21:00',
+      });
+      const early = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '12:00',
+      });
+      const mid = await createFlight({
+        date,
+        departure: '10:00',
+        arrival: '16:00',
+      });
+      const ascending = [early.flightId, mid.flightId, late.flightId];
+
+      expect(ids(await search(route(date)))).toEqual(ascending);
+      expect(
+        ids(await search(route(date, { sortBy: 'DEPARTURE_TIME' }))),
+      ).toEqual(ascending);
+      expect(
+        ids(
+          await search(
+            route(date, { sortBy: 'DEPARTURE_TIME', sortOrder: 'DESC' }),
+          ),
+        ),
+      ).toEqual([...ascending].reverse());
+    });
+
+    it('sorts by the lowest listed per-person fare, ascending and descending', async () => {
+      const date = freshDate();
+      // Lowest fares: A 30000, B 10000, C 20000 (C's FIRST is dearer but its ECONOMY counts).
+      const a = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '12:00',
+        cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor: 30000 }],
+      });
+      const b = await createFlight({
+        date,
+        departure: '07:00',
+        arrival: '13:00',
+        cabins: [{ cabinClass: 'BUSINESS', capacity: 5, priceMinor: 10000 }],
+      });
+      const c = await createFlight({
+        date,
+        departure: '08:00',
+        arrival: '14:00',
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 20000 },
+          { cabinClass: 'FIRST', capacity: 5, priceMinor: 90000 },
+        ],
+      });
+
+      expect(ids(await search(route(date, { sortBy: 'PRICE' })))).toEqual([
+        b.flightId,
+        c.flightId,
+        a.flightId,
+      ]);
+      expect(
+        ids(await search(route(date, { sortBy: 'PRICE', sortOrder: 'DESC' }))),
+      ).toEqual([a.flightId, c.flightId, b.flightId]);
+    });
+
+    it('sorts by price using only the cabins the result lists (seats and range)', async () => {
+      const date = freshDate();
+      // X's cheapest cabin (5000) has 1 seat, so for 2 adults it is not listed: X costs 40000.
+      const x = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '12:00',
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 1, priceMinor: 5000 },
+          { cabinClass: 'BUSINESS', capacity: 5, priceMinor: 40000 },
+        ],
+      });
+      const y = await createFlight({
+        date,
+        departure: '07:00',
+        arrival: '13:00',
+        cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor: 20000 }],
+      });
+      // Z's cheapest cabin (15000) is below the range, so Z sorts by 60000.
+      const z = await createFlight({
+        date,
+        departure: '08:00',
+        arrival: '14:00',
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 15000 },
+          { cabinClass: 'FIRST', capacity: 5, priceMinor: 60000 },
+        ],
+      });
+
+      const bySeats = await search(route(date, { adults: 2, sortBy: 'PRICE' }));
+      expect(ids(bySeats)).toEqual([z.flightId, y.flightId, x.flightId]);
+
+      const byRange = await search(
+        route(date, { adults: 2, sortBy: 'PRICE', minPriceMinor: 16000 }),
+      );
+      expect(ids(byRange)).toEqual([y.flightId, x.flightId, z.flightId]);
+    });
+
+    it('orders equal prices by departure time, in both directions', async () => {
+      const date = freshDate();
+      const same = [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor: 25000 }];
+      const second = await createFlight({
+        date,
+        departure: '09:00',
+        arrival: '15:00',
+        cabins: same,
+      });
+      const first = await createFlight({
+        date,
+        departure: '07:00',
+        arrival: '13:00',
+        cabins: same,
+      });
+      const cheapest = await createFlight({
+        date,
+        departure: '11:00',
+        arrival: '17:00',
+        cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor: 1000 }],
+      });
+
+      expect(ids(await search(route(date, { sortBy: 'PRICE' })))).toEqual([
+        cheapest.flightId,
+        first.flightId,
+        second.flightId,
+      ]);
+      expect(
+        ids(await search(route(date, { sortBy: 'PRICE', sortOrder: 'DESC' }))),
+      ).toEqual([first.flightId, second.flightId, cheapest.flightId]);
+    });
+
+    it('sorts by duration measured in UTC, not by the local clock times', async () => {
+      const date = freshDate();
+      const next = new Date(Date.parse(`${date}T00:00:00Z`) + DAY_MS)
+        .toISOString()
+        .slice(0, 10);
+      // CAI is UTC+2 and DXB UTC+4 here, so each duration is the local gap minus 2 hours.
+      const fiveHours = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '13:00',
+      });
+      const threeHours = await createFlight({
+        date,
+        departure: '07:00',
+        arrival: '12:00',
+      });
+      // Overnight: 23:00 to 05:30 next day locally is 4h30 in UTC.
+      const overnight = await createFlight({
+        date,
+        departure: '23:00',
+        arrival: `${next}T05:30`,
+      });
+      // 2h30 on the clocks, only 30 minutes in the air.
+      const halfHour = await createFlight({
+        date,
+        departure: '08:00',
+        arrival: '10:30',
+      });
+
+      const res = await search(route(date, { sortBy: 'DURATION' }));
+      expect(ids(res)).toEqual([
+        halfHour.flightId,
+        threeHours.flightId,
+        overnight.flightId,
+        fiveHours.flightId,
+      ]);
+      const minutes = items(res).map(
+        (item) =>
+          (Date.parse(item.arrivalUtc) - Date.parse(item.departureUtc)) / 60000,
+      );
+      expect(minutes).toEqual([30, 180, 270, 300]);
+
+      expect(
+        ids(
+          await search(route(date, { sortBy: 'DURATION', sortOrder: 'DESC' })),
+        ),
+      ).toEqual([
+        fiveHours.flightId,
+        overnight.flightId,
+        threeHours.flightId,
+        halfHour.flightId,
+      ]);
+    });
+
+    it('orders equal durations by departure time', async () => {
+      const date = freshDate();
+      const later = await createFlight({
+        date,
+        departure: '12:00',
+        arrival: '18:00',
+      });
+      const earlier = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '12:00',
+      });
+
+      for (const sortOrder of ['ASC', 'DESC']) {
+        expect(
+          ids(await search(route(date, { sortBy: 'DURATION', sortOrder }))),
+        ).toEqual([earlier.flightId, later.flightId]);
+      }
+    });
+
+    it('combines the price filter, a sort and paging without changing the response shape', async () => {
+      const date = freshDate();
+      const make = (departure: string, arrival: string, priceMinor: number) =>
+        createFlight({
+          date,
+          departure,
+          arrival,
+          cabins: [{ cabinClass: 'ECONOMY', capacity: 5, priceMinor }],
+        });
+      const p30 = await make('06:00', '12:00', 30000);
+      const p10 = await make('07:00', '13:00', 10000);
+      await make('08:00', '14:00', 50000);
+      const p20 = await make('09:00', '15:00', 20000);
+      await make('10:00', '16:00', 5000);
+      const query = {
+        minPriceMinor: 10000,
+        maxPriceMinor: 30000,
+        sortBy: 'PRICE',
+        sortOrder: 'DESC',
+        limit: 2,
+      };
+
+      const first = await search(route(date, { ...query, page: 1 }));
+      const second = await search(route(date, { ...query, page: 2 }));
+
+      expect(first.body.total).toBe(3);
+      expect([...ids(first), ...ids(second)]).toEqual([
+        p30.flightId,
+        p20.flightId,
+        p10.flightId,
+      ]);
+      // The internal sort keys never leak into the response.
+      for (const item of [...items(first), ...items(second)]) {
+        expect(item).not.toHaveProperty('lowestPriceMinor');
+        expect(item).not.toHaveProperty('durationMs');
+      }
     });
   });
 
