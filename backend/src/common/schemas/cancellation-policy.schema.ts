@@ -10,7 +10,13 @@ export class CancellationTier {
   @Prop({ type: Number, required: true, min: 0, max: 100 })
   refundPercent: number;
 
-  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  @Prop({
+    type: Number,
+    required: false,
+    default: 0,
+    min: 0,
+    validate: integerValidator,
+  })
   flatFeeMinor: number;
 }
 
