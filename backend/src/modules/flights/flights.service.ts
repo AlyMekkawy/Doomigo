@@ -21,7 +21,9 @@ import {
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import {
+  INFANTS_OCCUPY_SEAT,
   MAX_IMAGE_BYTES,
   getBookingCurrency,
 } from '../../config/business.constants';
@@ -31,6 +33,7 @@ import { UsersService } from '../users/users.service';
 import { CreateAirlineDto } from './dto/create-airline.dto';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { CreateFlightDto } from './dto/create-flight.dto';
+import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
@@ -439,6 +442,57 @@ export const toFlightResponse = (
   };
 };
 
+// FLT-11: the airline shown with a search result.
+export interface FlightSearchAirline {
+  id: string;
+  name: string;
+  code: string;
+  logoUrl: string | null;
+}
+
+// FLT-11: a matching flight; cabins holds only the categories with enough seats.
+export interface FlightSearchResult extends FlightResponse {
+  airline: FlightSearchAirline;
+}
+
+// A flight as the search aggregation returns it, with its active airline joined in.
+export type SearchedFlight = FlightDocument & {
+  airline: {
+    _id: Types.ObjectId;
+    name: string;
+    code: string;
+    logo?: { url?: string } | null;
+  };
+};
+
+// FLT-11 / SCHEMA.md §4.2: adults and children take a seat; infants only if INFANTS_OCCUPY_SEAT.
+export const seatsNeededFor = (counts: {
+  adults: number;
+  children: number;
+  infants: number;
+}): number =>
+  counts.adults + counts.children + (INFANTS_OCCUPY_SEAT ? counts.infants : 0);
+
+export const toFlightSearchResult = (
+  flight: SearchedFlight,
+  zones: FlightAirportZones,
+  seatsNeeded: number,
+): FlightSearchResult => {
+  const response = toFlightResponse(flight, zones);
+  return {
+    ...response,
+    cabins: response.cabins.filter(
+      (cabin) => cabin.seatsAvailable >= seatsNeeded,
+    ),
+    airline: {
+      id: flight.airline._id.toString(),
+      name: flight.airline.name,
+      code: flight.airline.code,
+      logoUrl: flight.airline.logo?.url ?? null,
+    },
+  };
+};
+
 const toLogoResponse = (logo: Image): AirlineLogoResponse => ({
   id: logo._id.toString(),
   url: logo.url,
@@ -647,6 +701,89 @@ export class FlightsService {
   // Times are shown in each airport's local time zone (GEN-06).
   async getFlight(id: string): Promise<FlightResponse> {
     return this.respond(await this.findFlightById(id));
+  }
+
+  // ==========================================
+  // FLT-11: search flights
+  // ==========================================
+
+  // Scheduled flights of active airlines between two listed airports (FLT-02) that depart on the
+  // given local date at the departure airport and still have a cabin with enough seats for the
+  // passengers. seatsAvailable already excludes booked and held seats (SCHEMA.md §4.2 invariant:
+  // capacity = seatsAvailable + heldCount + confirmedCount). Each result lists only the cabins
+  // with enough seats, so any of them can be held (FLT-22). An empty page means no flights found.
+  async searchFlights(
+    query: SearchFlightsQueryDto,
+  ): Promise<Paginated<FlightSearchResult>> {
+    const { originAirportId, destinationAirportId, departureDate } = query;
+    if (originAirportId === destinationAirportId) {
+      throw fieldError(
+        'destinationAirportId',
+        'Departure and arrival airports must be different',
+      );
+    }
+    const airports = await this.referenceDataService.validateAirportsExist({
+      originAirportId,
+      destinationAirportId,
+    });
+    const zones: FlightAirportZones = {
+      originTimeZone: airports.originAirportId.timeZone,
+      destinationTimeZone: airports.destinationAirportId.timeZone,
+    };
+
+    const seatsNeeded = seatsNeededFor(query);
+    const { page, limit } = query;
+    const [result] = await this.flightModel
+      .aggregate<{ items: SearchedFlight[]; total: { count: number }[] }>([
+        {
+          $match: {
+            originAirportId,
+            destinationAirportId,
+            status: FlightStatus.SCHEDULED,
+            // departureLocal is entered in the departure airport's local time (FLT-03), so its
+            // date part is exactly "the local date at the departure airport".
+            departureLocalDate: departureDate,
+            // FLT-30: a Scheduled flight whose departure has passed is Departed.
+            departureUtc: { $gt: new Date() },
+            cabins: { $elemMatch: { seatsAvailable: { $gte: seatsNeeded } } },
+          },
+        },
+        {
+          $lookup: {
+            from: this.airlineModel.collection.name,
+            let: { airlineId: '$airlineId' },
+            pipeline: [
+              {
+                $match: {
+                  $expr: { $eq: ['$_id', '$$airlineId'] },
+                  isActive: true,
+                },
+              },
+              { $project: { name: 1, code: 1, 'logo.url': 1 } },
+            ],
+            as: 'airline',
+          },
+        },
+        // ACC-15: a deactivated airline has no match, so its flights are dropped here.
+        { $unwind: '$airline' },
+        { $sort: { departureUtc: 1, _id: 1 } },
+        {
+          $facet: {
+            items: [{ $skip: (page - 1) * limit }, { $limit: limit }],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ])
+      .exec();
+
+    return {
+      items: result.items.map((flight) =>
+        toFlightSearchResult(flight, zones, seatsNeeded),
+      ),
+      page,
+      limit,
+      total: result.total[0]?.count ?? 0,
+    };
   }
 
   /**

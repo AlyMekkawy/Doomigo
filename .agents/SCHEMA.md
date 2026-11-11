@@ -436,7 +436,8 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
    - Pending bookings → `CANCELLED`, and their holds are released.
 
 **Search (FLT-11, FLT-12, FLT-15)**
-- Each requested date is a calendar date at the **origin airport**. Convert `[date 00:00, date+1 00:00)` in `originAirport.timeZone` to a UTC range.
+- **API (FLT-11, public):** `GET /api/flights/search?originAirportId=&destinationAirportId=&departureDate=YYYY-MM-DD&adults=&children=0&infants=0&page=&limit=`. The passenger counts follow the hold rules (§5.2: adults ≥ 1, infants ≤ adults, total ≤ `MAX_PASSENGERS_PER_BOOKING`), so the user can hold a result with the same counts. An impossible date, an airport not in the list (FLT-02) or identical airports (`destinationAirportId`) → 400 `VALIDATION_FAILED`. The endpoint returns `Paginated` flights sorted by `departureUtc`. Each item has the flight response shape above plus `airline: { id, name, code, logoUrl }`, and its `cabins` holds only the cabins with enough seats (the user picks one for `POST /api/flight-bookings/hold`). `items: []` (total 0) means "no flights found". It lists only `SCHEDULED` flights whose departure has not passed and whose airline is active (ACC-15). Airline policies are not checked.
+- Each requested date is a calendar date at the **origin airport**. FLT-11 matches it against `departureLocalDate`, the date part of `departureLocal`, which is entered in the origin airport's local time (FLT-03). This is the same set of flights as converting `[date 00:00, date+1 00:00)` in `originAirport.timeZone` to a UTC range, but it never converts a local midnight that a DST change skips.
 - Seats needed = adults + children (+ infants if `INFANTS_OCCUPY_SEAT`).
 - The query filters cabins with `$elemMatch: { cabinClass, seatsAvailable: { $gte: seats } }`.
 - Price filtering and sorting use the total for the requested passenger mix (computed in an aggregation).
