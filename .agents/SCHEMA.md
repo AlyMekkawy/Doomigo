@@ -245,7 +245,7 @@ Rules: users cannot report their own content, and report an item at most once (G
 | `ip` | string \| null | | |
 | `createdAt` | Date | ✓ | |
 
-`AuditAction`: `MODERATOR_CREATED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, ADMIN_PASSWORD_RESET, REPORT_RESOLVED, CONTENT_HIDDEN, CONTENT_UNHIDDEN, CONTENT_DELETED, BOOKING_CANCELLED_BY_ADMIN, FLIGHT_CANCELLED, FLIGHT_SCHEDULE_CHANGED, POLICY_UPDATED, REFUND_ISSUED, LATE_PAYMENT_AUTO_REFUND`. **[VERIFY-15]**: extend this list if the workbook names more actions.
+`AuditAction`: `MODERATOR_CREATED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PROVIDER_DEACTIVATED, PROVIDER_REACTIVATED, ADMIN_PASSWORD_RESET, REPORT_RESOLVED, CONTENT_HIDDEN, CONTENT_UNHIDDEN, CONTENT_DELETED, BOOKING_CANCELLED_BY_ADMIN, FLIGHT_CANCELLED, FLIGHT_SCHEDULE_CHANGED, POLICY_UPDATED, REFUND_ISSUED, LATE_PAYMENT_AUTO_REFUND`. **[VERIFY-15]**: extend this list if the workbook names more actions.
 
 **Indexes:** `{ createdAt: -1 }`, `{ actorUserId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`
 
@@ -914,7 +914,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | User (ACC-12) | soft delete (`DEACTIVATED`); bookings, payments, refunds, reviews and audit logs are kept; posts stay stored but are hidden from public reads (post list, post page) while the author is deactivated; their comments and reviews stay visible with the author shown as "Deleted user" and no id (ACC-12) **[VERIFY-13]** |
 | Booking, Payment, Refund, AuditLog, StripeEvent | never deleted |
 | Room | soft delete (§6.2) |
-| Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false` |
+| Airline / Hotel | never hard-deleted while flights, rooms or bookings exist; use `isActive: false`, set by an admin via `PATCH /api/admin/providers/:type/:id/deactivate` and `/reactivate` (ACC-15: audited, notifies its moderators and, on deactivation, travelers with upcoming Confirmed bookings; existing bookings are untouched) |
 | BlogPost | hard delete, cascading to comments and likes |
 | Comment, Review | hard delete; a review delete recomputes the hotel's rating |
 | Itinerary | hard delete; clones are unaffected (attribution snapshot, copied images) |
