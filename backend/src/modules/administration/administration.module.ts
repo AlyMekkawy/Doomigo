@@ -19,6 +19,7 @@ import { AdminProvidersController } from './admin-providers.controller';
 import { AdministrationController } from './administration.controller';
 import { AdministrationService } from './administration.service';
 import { AuditService } from './audit.service';
+import { ProviderAuditRegistrar } from './provider-audit.registrar';
 import { AuditLog, AuditLogSchema } from './schemas/audit-log.schema';
 import {
   ContentReport,
@@ -55,7 +56,13 @@ import {
     // GEN-07: read-only audit log.
     AdminAuditLogsController,
   ],
-  providers: [AdministrationService, AuditService, ContentReportsService],
+  providers: [
+    AdministrationService,
+    AuditService,
+    ContentReportsService,
+    // GEN-07: lets flights and hotels write audit entries (airline/hotel creation, FLT-05).
+    ProviderAuditRegistrar,
+  ],
   exports: [AuditService],
 })
 export class AdministrationModule {}

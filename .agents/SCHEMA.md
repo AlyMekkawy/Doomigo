@@ -245,11 +245,11 @@ Rules: users cannot report their own content, and report an item at most once (G
 | `ip` | string \| null | | |
 | `createdAt` | Date | ✓ | |
 
-`AuditAction`: `MODERATOR_CREATED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PROVIDER_DEACTIVATED, PROVIDER_REACTIVATED, ADMIN_PASSWORD_RESET, REPORT_RESOLVED, CONTENT_HIDDEN, CONTENT_UNHIDDEN, CONTENT_DELETED, BOOKING_CANCELLED_BY_ADMIN, FLIGHT_CANCELLED, FLIGHT_SCHEDULE_CHANGED, POLICY_UPDATED, REFUND_ISSUED, LATE_PAYMENT_AUTO_REFUND`. **[VERIFY-15]**: extend this list if the workbook names more actions.
+`AuditAction`: `MODERATOR_CREATED, ACCOUNT_SUSPENDED, ACCOUNT_REACTIVATED, PROVIDER_DEACTIVATED, PROVIDER_REACTIVATED, ADMIN_PASSWORD_RESET, REPORT_RESOLVED, CONTENT_HIDDEN, CONTENT_UNHIDDEN, CONTENT_DELETED, BOOKING_CANCELLED_BY_ADMIN, FLIGHT_CANCELLED, FLIGHT_SCHEDULE_CHANGED, POLICY_UPDATED, REFUND_ISSUED, LATE_PAYMENT_AUTO_REFUND, PROVIDER_CREATED`. **[VERIFY-15]**: extend this list if the workbook names more actions.
 
 **Indexes:** `{ createdAt: -1 }`, `{ actorUserId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`
 
-Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07).
+Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07). Flights and hotels, which the administration module imports, write theirs (`PROVIDER_CREATED` when an admin creates an airline or hotel, `FLIGHT_SCHEDULE_CHANGED`) through a recorder that module registers on their services, in the action's transaction.
 
 ### 2.4 `notifications` — model `Notification`
 | Field | Type | Req | Notes |

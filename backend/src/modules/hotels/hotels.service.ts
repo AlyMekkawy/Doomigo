@@ -14,6 +14,10 @@ import {
   isValidObjectId,
 } from 'mongoose';
 
+import type {
+  AuditActor,
+  AuditRecorder,
+} from '../../common/audit/audit-recorder';
 import { withTransaction } from '../../common/database/with-transaction';
 import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
@@ -950,6 +954,7 @@ export class HotelsService {
   async create(
     dto: CreateHotelDto,
     photos: HotelPhotoFile[],
+    actor?: AuditActor,
   ): Promise<HotelResponse> {
     const city = await this.referenceDataService.findCityById(dto.cityId);
     if (!city) {
@@ -970,7 +975,7 @@ export class HotelsService {
     try {
       const images = await this.storePhotos(sniffedPhotos, stored);
 
-      const hotel = await this.hotelModel.create({
+      const fields = {
         name: dto.name,
         cityId: city.id,
         address: dto.address,
@@ -981,7 +986,13 @@ export class HotelsService {
         timeZone,
         checkInTime: dto.checkInTime,
         checkOutTime: dto.checkOutTime,
-      });
+      };
+      // GEN-07: with the audit recorder registered (always, in the app), the hotel and its
+      // audit entry commit together; a failed entry also removes the stored photos below.
+      const recorder = this.auditRecorder;
+      const hotel = recorder
+        ? await this.insertHotelAudited(fields, recorder, actor)
+        : await this.hotelModel.create(fields);
 
       return this.toResponse(hotel, city.countryCode);
     } catch (error) {
@@ -1324,5 +1335,42 @@ export class HotelsService {
       )
       .exec();
     return result.matchedCount === 1;
+  }
+
+  // ==========================================
+  // GEN-07: audit entries
+  // ==========================================
+
+  // Registered by the administration module (ProviderAuditRegistrar), which imports this
+  // module and so cannot be imported here. Without it (e.g. unit tests) nothing is audited
+  // and every write runs exactly as before.
+  private auditRecorder: AuditRecorder | null = null;
+
+  onAudit(recorder: AuditRecorder): void {
+    this.auditRecorder = recorder;
+  }
+
+  // GEN-07: the new hotel and its PROVIDER_CREATED entry, in one transaction.
+  private insertHotelAudited(
+    fields: Partial<Hotel>,
+    recorder: AuditRecorder,
+    actor: AuditActor | undefined,
+  ): Promise<HotelDocument> {
+    return withTransaction(this.connection, async (session) => {
+      const [hotel] = await this.hotelModel.create([fields], { session });
+      await recorder(
+        {
+          actorUserId: actor?.id ?? null,
+          actorRole: actor ? 'ADMIN' : 'SYSTEM',
+          action: 'PROVIDER_CREATED',
+          targetType: ProviderType.HOTEL,
+          targetId: hotel._id,
+          metadata: { name: hotel.name, cityId: hotel.cityId },
+          ip: actor?.ip ?? null,
+        },
+        session,
+      );
+      return hotel;
+    });
   }
 }

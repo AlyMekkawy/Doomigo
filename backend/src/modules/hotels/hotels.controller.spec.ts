@@ -40,16 +40,26 @@ describe('HotelsController', () => {
     const photos = [{ buffer: Buffer.from('photo') }];
     hotelsService.create.mockResolvedValue(hotel);
 
-    await expect(controller.create(dto, photos)).resolves.toBe(hotel);
-    expect(hotelsService.create).toHaveBeenCalledWith(dto, photos);
+    const admin = { id: 'admin-id', role: Role.ADMIN, sessionId: 'session-id' };
+    await expect(
+      controller.create(dto, admin, { ip: '10.0.0.1' } as never, photos),
+    ).resolves.toBe(hotel);
+    expect(hotelsService.create).toHaveBeenCalledWith(dto, photos, {
+      id: 'admin-id',
+      ip: '10.0.0.1',
+    });
   });
 
   it('passes an empty list when no photos are uploaded', async () => {
     hotelsService.create.mockResolvedValue({});
 
-    await controller.create(dto);
+    const admin = { id: 'admin-id', role: Role.ADMIN, sessionId: 'session-id' };
+    await controller.create(dto, admin, { ip: '10.0.0.1' } as never);
 
-    expect(hotelsService.create).toHaveBeenCalledWith(dto, []);
+    expect(hotelsService.create).toHaveBeenCalledWith(dto, [], {
+      id: 'admin-id',
+      ip: '10.0.0.1',
+    });
   });
 
   it('edits the hotel as the signed-in moderator (HTL-01)', async () => {
