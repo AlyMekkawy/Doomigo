@@ -16,31 +16,15 @@ import {
 const FLIGHT_DAYS = 30;
 
 const policies = (refundTiers: object[], extraBagMinor: number) => ({
+  // FLT-08: price per extra bag and the maximum per passenger; the weight limit per bag is
+  // the cabin's free-bag maximum (FLT-04).
   baggagePolicy: {
     version: 1,
     updatedAt: new Date(),
-    allowances: [
-      {
-        cabinClass: CabinClass.ECONOMY,
-        carryOnPieces: 1,
-        carryOnKgPerPiece: 7,
-        checkedPieces: 1,
-        checkedKgPerPiece: 23,
-      },
-      {
-        cabinClass: CabinClass.BUSINESS,
-        carryOnPieces: 2,
-        carryOnKgPerPiece: 7,
-        checkedPieces: 2,
-        checkedKgPerPiece: 32,
-      },
-    ],
     extraBag: {
       priceMinor: extraBagMinor,
-      kgPerBag: 23,
       maxExtraBagsPerPassenger: 3,
     },
-    description: 'Seeded test baggage policy.',
   },
   cancellationPolicy: {
     version: 1,

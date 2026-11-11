@@ -1,4 +1,146 @@
-import { Controller } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 
+import { Role } from '../../common/enums/shared.enums';
+import {
+  ACCESS_COOKIE_NAME,
+  FLIGHT_HOLD_MINUTES,
+  MAX_PASSENGERS_PER_BOOKING,
+} from '../../config/business.constants';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
+import { FlightCheckoutService } from './flight-checkout.service';
+import type { BookingSummary, BookingView } from './flight-checkout.service';
+
+const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, a malformed id, a missing or invalid passenger field (fullName, dateOfBirth, documentNumber, passengerType), a passengerType that does not match the age on the departure date, no adult, more infants than adults, more than ${MAX_PASSENGERS_PER_BOOKING} passengers, extra bags over the airline's maximum (FLT-08) or over the cabin's weight per bag (FLT-04), an extra-bags direction the trip does not have, a round trip whose return does not go back the same way after the outbound arrives, or an unknown field.`;
+
+// FLT-19 (passenger details), FLT-21 (summary) and FLT-22 (proceed to payment). Booking is for
+// travelers; moderators and admins are rejected by RolesGuard.
+@ApiTags('flight-bookings')
 @Controller('flight-bookings')
-export class FlightBookingsController {}
+export class FlightBookingsController {
+  constructor(private readonly checkout: FlightCheckoutService) {}
+
+  @Post('summary')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Booking summary before payment: flights, passengers, baggage, total (FLT-19, FLT-21)',
+    description:
+      'Validates the passengers (FLT-19) and prices the booking against the flights as they are now. Reserves nothing: the same body is then sent to POST /api/flight-bookings to proceed to payment.',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { tripType, segments: [{ direction, flight: { id, flightNumber, airline, originAirportId, destinationAirportId, departure, arrival }, cabin }], passengers, passengerCounts, price: { currency, lines, totalMinor } }. departure/arrival are { utc, local, timeZone, utcOffset } (GEN-06).',
+  })
+  @ApiBadRequestResponse({ description: REQUEST_ERRORS })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers book flights.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: an unknown flight (or one whose airline is deactivated, ACC-15), or a cabin that is not on that flight.',
+  })
+  @ApiConflictResponse({
+    description:
+      'FLIGHT_NOT_BOOKABLE: the flight is not Scheduled or has departed (FLT-30). INSUFFICIENT_INVENTORY: not enough seats left right now.',
+  })
+  summary(@Body() dto: FlightBookingRequestDto): Promise<BookingSummary> {
+    return this.checkout.summary(dto);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  // ACC-02: booking requires a verified email.
+  @UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Proceed to payment: reserve the seats and create the Pending Payment booking (FLT-22)',
+    description: `Same body as the summary. In one transaction, reserves the seats of every flight only if enough remain (adults + children; infants take no seat) and creates the booking in PENDING_PAYMENT, held for ${FLIGHT_HOLD_MINUTES} minutes (never past the first departure). If any part fails, nothing is reserved. An unpaid booking becomes EXPIRED when its hold ends and its seats are released.`,
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns the summary plus { id, status: "PENDING_PAYMENT", holdExpiresAt, createdAt }.',
+  })
+  @ApiBadRequestResponse({ description: REQUEST_ERRORS })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book flights.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: an unknown flight (or one whose airline is deactivated, ACC-15), or a cabin that is not on that flight.',
+  })
+  @ApiConflictResponse({
+    description:
+      'INSUFFICIENT_INVENTORY: not enough seats left. FLIGHT_NOT_BOOKABLE: not Scheduled or departed (FLT-30). CONFLICT: the flight was too busy; nothing was booked, try again.',
+  })
+  book(
+    @Body() dto: FlightBookingRequestDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BookingView> {
+    return this.checkout.book(current.id, dto);
+  }
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'One of your flight bookings (FLT-22)',
+    description:
+      'A Pending Payment booking whose hold has ended is expired first, so it is never shown as payable.',
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'Returns the summary plus { id, status, holdExpiresAt, createdAt }.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11).",
+  })
+  findOne(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BookingView> {
+    return this.checkout.getForUser(current.id, id);
+  }
+}

@@ -66,14 +66,14 @@ Refund rule:
 2. Pick the tier with the largest `minHoursBefore <= h`. If there is none, refund = 0.
 3. `refund = max(0, floor(paidMinor * refundPercent / 100) - flatFeeMinor)`.
 
-**`BaggagePolicy`** (`_id: false`) **[VERIFY-4: shape]**
+**`BaggagePolicy`** (`_id: false`): the FLT-08 extra-bag policy
 | Field | Type | Req |
 |---|---|---|
-| `version` | number | ✓ |
+| `version` | int ≥ 1 | ✓ |
 | `updatedAt` | Date | ✓ |
-| `allowances` | `[{ cabinClass: CabinClass, carryOnPieces, carryOnKgPerPiece, checkedPieces, checkedKgPerPiece }]` (numbers) | ✓ |
-| `extraBag` | `{ priceMinor, kgPerBag, maxExtraBagsPerPassenger }` | ✓ |
-| `description` | string | |
+| `extraBag` | `{ priceMinor: int > 0, maxExtraBagsPerPassenger: int ≥ 0 }` | ✓ |
+
+FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage allowance", so there is no weight here: an extra bag's limit is the cabin's `maxWeightKgPerBag` (FLT-04). The free allowance itself is per cabin (`freeBagCount`, `maxWeightKgPerBag`), not part of this policy.
 
 ### 0.5 Business constants (`business.constants.ts`)
 | Constant | Default | Tag |
@@ -86,7 +86,7 @@ Refund rule:
 | `SESSION_IDLE_MINUTES` | 30 | session expires after 30 min without an authenticated request (VERIFY-7 resolved) |
 | `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
-| `INFANTS_OCCUPY_SEAT` | `false` (lap infants, max 1 per adult) | [VERIFY-10] |
+| `INFANTS_OCCUPY_SEAT` | `false` | FLT-12(b): "infants ... occupy no seat" (search and booking both use it) |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
 | `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
@@ -110,7 +110,7 @@ Refund rule:
 | `notifications` | `notifications` | `NotificationsService` is exported |
 | `reference-data` | `countries`, `cities`, `airports`, `attractions` | seeded, read-only through the API; `GET /api/airports` is served here |
 | `flights` | `airlines`, `flights` | cabin inventory is **embedded** in `flights` |
-| `flight-bookings` | `flight_holds`, `flight_bookings` | |
+| `flight-bookings` | `flight_bookings` | FLT-22: the seat hold is the Pending Payment booking itself (`holdExpiresAt`); there is no separate holds collection |
 | `hotels` | `hotels`, `rooms`, `room_availabilities` | |
 | `hotel-bookings` | `hotel_bookings`, `reviews` | |
 | `payments` | `payments`, `refunds`, `stripe_events` | |
@@ -354,13 +354,17 @@ Indexes: `{ cityId: 1, name: 1 }`
 | `code` | string | ✓ | | 2 chars, uppercase alphanumeric, unique |
 | `description` | string | | | |
 | `logo` | Image \| null | | null | |
-| `baggagePolicy` | BaggagePolicy \| null | | null | set by `PUT /airlines/:id/baggage-policy` (FLT-04, FLT-08) |
-| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /airlines/:id/cancellation-policy` (FLT-09) |
+| `baggagePolicy` | BaggagePolicy \| null | | null | FLT-08 extra-bag price and maximum; set by `PUT /api/airlines/:id/baggage-policy` |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /airlines/:id/cancellation-policy` (FLT-09, not implemented yet) |
 | `isActive` | boolean | ✓ | true | |
 
-- Each PUT replaces the subdoc, increments `version`, sets `updatedAt`, and writes an AuditLog entry (`POLICY_UPDATED`).
-- There is no version-history array. Historical policies live in the booking snapshots.
-- A flight whose airline has no `baggagePolicy` and no `cancellationPolicy` is **not bookable**.
+- A policy PUT replaces the subdoc and increments `version` in one update, so parallel PUTs never lose a version.
+- There is no version-history array. Historical policies live in the booking snapshots (`policySnapshots`).
+- An airline without a `baggagePolicy` allows **no extra bags** (FLT-19). It is still bookable: no requirement makes a missing policy block booking.
+
+**API (FLT-08)**
+- `PUT /api/airlines/:id/baggage-policy` (the airline moderator assigned to this airline; other roles and other airlines' moderators 403; guest 401): body `{ extraBagPriceMinor: int > 0 (≤ MAX_AMOUNT_MINOR), maxExtraBagsPerPassenger: int ≥ 0 (≤ MAX_FREE_BAGS) }`, both required; unknown fields (e.g. a weight) → 400. Unknown, malformed or inactive airline → 404. Returns `{ version, updatedAt, extraBagPriceMinor, maxExtraBagsPerPassenger }`.
+- `GET /api/airlines/:id/baggage-policy` (public): the same shape, or an empty body (200) when the airline has none. Unknown, malformed or inactive airline → 404.
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
@@ -436,11 +440,11 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
    - Pending bookings → `CANCELLED`, and their holds are released.
 
 **Search (FLT-11, FLT-12, FLT-15)**
-- **API (FLT-11, public):** `GET /api/flights/search?originAirportId=&destinationAirportId=&departureDate=YYYY-MM-DD&adults=&children=0&infants=0&page=&limit=`. The passenger counts follow the hold rules (§5.2: adults ≥ 1, infants ≤ adults, total ≤ `MAX_PASSENGERS_PER_BOOKING`), so the user can hold a result with the same counts. An impossible date, an airport not in the list (FLT-02) or identical airports (`destinationAirportId`) → 400 `VALIDATION_FAILED`. The endpoint returns `Paginated` flights sorted by `departureUtc`. Each item has the flight response shape above plus `airline: { id, name, code, logoUrl }`, and its `cabins` holds only the cabins with enough seats (the user picks one for `POST /api/flight-bookings/hold`). `items: []` (total 0) means "no flights found". It lists only `SCHEDULED` flights whose departure has not passed and whose airline is active (ACC-15). Airline policies are not checked.
+- **API (FLT-11, public):** `GET /api/flights/search?originAirportId=&destinationAirportId=&departureDate=YYYY-MM-DD&adults=&children=0&infants=0&page=&limit=`. The passenger counts follow the booking rules (§5: adults ≥ 1, infants ≤ adults, total ≤ `MAX_PASSENGERS_PER_BOOKING`), so the user can book a result with the same counts. An impossible date, an airport not in the list (FLT-02) or identical airports (`destinationAirportId`) → 400 `VALIDATION_FAILED`. The endpoint returns `Paginated` flights sorted by `departureUtc`. Each item has the flight response shape above plus `airline: { id, name, code, logoUrl }`, and its `cabins` holds only the cabins with enough seats (the user picks one for the booking, §5). `items: []` (total 0) means "no flights found". It lists only `SCHEDULED` flights whose departure has not passed and whose airline is active (ACC-15). Airline policies are not checked.
 - Each requested date is a calendar date at the **origin airport**. FLT-11 matches it against `departureLocalDate`, the date part of `departureLocal`, which is entered in the origin airport's local time (FLT-03). This is the same set of flights as converting `[date 00:00, date+1 00:00)` in `originAirport.timeZone` to a UTC range, but it never converts a local midnight that a DST change skips.
-- Seats needed = adults + children (+ infants if `INFANTS_OCCUPY_SEAT`).
-- The query filters cabins with `$elemMatch: { cabinClass, seatsAvailable: { $gte: seats } }`.
-- Price filtering and sorting use the total for the requested passenger mix (computed in an aggregation).
+- Seats needed = adults + children (FLT-12(b): "infants ... occupy no seat").
+- The query keeps the cabins with `seatsAvailable >= seats`.
+- **Not implemented yet:** the FLT-12(c) optional cabin-class filter (a `cabinClass` parameter is rejected with 400 today), and FLT-15 (min/max price filter, "error if min > max", sorting by price, duration or departure time; results are sorted by departure time only).
 - Round trip = two independent queries (outbound and return). The response pairs them, or returns them as two lists.
 - Every time in the response is returned as the UTC instant **plus** the airport's IANA zone.
 
@@ -454,108 +458,124 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
 ## 5. Flight booking
 
-### 5.1 State machines
-- **FlightHold:** `ACTIVE → CONSUMED | EXPIRED | RELEASED`
-- **FlightBooking:** `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → CANCELLED`
-- Any other transition is a 409 `INVALID_STATE_TRANSITION`.
-- Every transition is a conditional update on the current status (`updateOne({ _id, status: <from> }, …)`), so concurrent workers cannot apply the same transition twice.
+> requirements.md is the source of truth; where this section and requirements.md differ, requirements.md wins. This section follows FLT-19, FLT-21, FLT-22 and GEN-11.
 
-### 5.2 `flight_holds` — `FlightHold` (one per checkout)
-Creating a hold requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
+### 5.1 Flow (requirements order)
+FLT-11 search → FLT-19 passenger details → FLT-21 summary → **proceed to payment** (FLT-22) → PAY-01 payment → FLT-23 confirmation.
 
-| Field             | Type                                                                                                                        | Req | Default  | Notes                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------- | --- | -------- | -------------------------------------------------------- |
-| `userId`          | ObjectId(User)                                                                                                              | ✓   |          |                                                          |
-| `tripType`        | enum `ONE_WAY \| ROUND_TRIP`                                                                                                | ✓   |          |                                                          |
-| `items`           | `[{ direction: 'OUTBOUND' \| 'RETURN', flightId: ObjectId, cabinId: ObjectId, cabinClass, seatCount: int }]` (`_id: false`) | ✓   |          | 1 item for ONE_WAY, 2 for ROUND_TRIP                     |
-| `passengerCounts` | `{ adults: int ≥1, children: int ≥0, infants: int ≥0 }`                                                                     | ✓   |          | total ≤ `MAX_PASSENGERS_PER_BOOKING`; `infants ≤ adults` |
-| `status`          | enum `HoldStatus`                                                                                                           | ✓   | `ACTIVE` |                                                          |
-| `expiresAt`       | Date                                                                                                                        | ✓   |          | `now + FLIGHT_HOLD_MINUTES`                              |
-| `bookingId`       | ObjectId(FlightBooking) \| null                                                                                             |     | null     | set when the booking is created                          |
-| `releasedAt`      | Date \| null                                                                                                                |     | null     |                                                          |
-| `releaseReason`   | enum `EXPIRED \| USER_CANCELLED \| BOOKING_CANCELLED \| FLIGHT_CANCELLED` \| null                                           |     | null     |                                                          |
+FLT-22: "When a user proceeds to payment, the system shall atomically reserve the requested seats only if enough remain, creating a booking in Pending Payment status held for 10 minutes. If payment does not succeed within the hold, the booking becomes Expired and the seats are released. Concurrent requests shall never result in more seats booked than available." So there is **no separate hold record**: the reservation and the Pending Payment booking are created together, and the booking's `holdExpiresAt` is the hold.
 
-**`POST /api/flight-bookings/hold` (FLT-22)**
-- Run in a **transaction**: reserve inventory for every item (§4.2), then insert the hold.
-- If any reservation fails, abort the whole transaction (no partial holds).
-- Retry on `TransientTransactionError`.
-- ROUND_TRIP validation: the return's origin is the outbound's destination and vice versa, and the return departs after the outbound arrives.
+### 5.2 Lifecycle (GEN-11)
+`flight-bookings/booking-lifecycle.ts` holds the only list of allowed transitions:
+- `PENDING_PAYMENT → CONFIRMED`: **placeholder**, FLT-23 / PAY-01.
+- `CONFIRMED → COMPLETED`: **placeholder**, completion job.
+- `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
+- `CONFIRMED → CANCELLED`: **placeholder**, FLT-26 user cancellation and FLT-06 airline cancellation.
 
-**Expiry sweep (cron `HOLD_SWEEP_CRON`, also run lazily when a hold is read)**
-- For each `{ status: 'ACTIVE', expiresAt: { $lte: now } }`, run a transaction:
-  1. Conditional update `ACTIVE → EXPIRED`. If it matched nothing, stop.
-  2. Release inventory for every item.
-  3. If `bookingId` is set and that booking is `PENDING_PAYMENT`, set it to `EXPIRED` and send the `BOOKING_EXPIRED` notification.
-- Do **not** use a TTL index to delete holds.
+Nothing else is allowed. Every transition is a conditional update on the current status, so parallel workers cannot apply the same transition twice. A Pending Payment booking cannot be cancelled; it can only expire.
 
-Indexes: `{ status: 1, expiresAt: 1 }`, `{ userId: 1, createdAt: -1 }`
+### 5.3 Request (FLT-19), shared by the summary and the booking
+```
+{ tripType: ONE_WAY | ROUND_TRIP,
+  segments: [{ direction: OUTBOUND | RETURN, flightId, cabinId }],
+  passengers: [{ fullName, dateOfBirth: YYYY-MM-DD, documentNumber, passengerType: ADULT | CHILD | INFANT,
+                 extraBags?: [{ direction, count: 1-10, weightKgPerBag: > 0 }] }] }
+```
+- **Segments.** ONE_WAY: exactly one OUTBOUND. ROUND_TRIP: one OUTBOUND and one RETURN. The return goes from the outbound's destination back to its origin and departs after the outbound arrives. A `tripType` that is not one of the two (including prototype keys such as `constructor`) → 400.
+- **Passenger details (FLT-19).** `fullName` (1-100 characters), `dateOfBirth` (a real date), and `documentNumber` (passport/ID: 4-20 letters, digits or hyphens, stored uppercase) are all required.
+- **Passenger types (FLT-12(b)).**
+  - `passengerType` must match the age on the departure date, i.e. the local date at the first flight's departure airport: adult 12+, child 2-11, infant under 2. The birthday counts on the day itself. A mismatch → 400 on `passengers.<i>.passengerType`.
+  - `dateOfBirth` in the future, or after the departure date → 400.
+  - At least one adult; no more infants than adults; at most `MAX_PASSENGERS_PER_BOOKING`.
+- **Extra bags (FLT-19, FLT-08).** At most one entry per direction, and only for a direction the trip has.
+  - `count` ≤ that flight's airline `maxExtraBagsPerPassenger`; an airline without a policy allows 0.
+  - `weightKgPerBag` ≤ that flight's cabin `maxWeightKgPerBag`.
+  - Errors are on `passengers.<i>.extraBags`.
+- **Pricing.** Computed by the server only; prices are never sent.
+  - Per segment: adults and children pay the cabin's `fares.adultMinor` / `childMinor`; infants pay `infantMinor` (10% of the fare, FLT-04).
+  - Extra bags cost `count × airline.baggagePolicy.extraBag.priceMinor`, per segment.
+  - `price = { currency, lines: [{ kind: FARE | EXTRA_BAG, direction, passengerType?, unitMinor, quantity, totalMinor }], totalMinor }`, where `totalMinor` is the sum of the lines.
+- **Seats needed:** adults + children ("infants ... occupy no seat").
 
-### 5.3 `flight_bookings` — `FlightBooking`
-| Field                | Type                                                                             | Req | Default           | Notes                                                                |
-| -------------------- | -------------------------------------------------------------------------------- | --- | ----------------- | -------------------------------------------------------------------- |
-| `userId`             | ObjectId(User)                                                                   | ✓   |                   |                                                                      |
-| `holdId`             | ObjectId(FlightHold)                                                             | ✓   |                   | the hold must be `ACTIVE`, owned by the user, and not already linked |
-| `tripType`           | enum                                                                             | ✓   |                   | copied from the hold                                                 |
-| `segments`           | `Segment[]`                                                                      | ✓   |                   | 1 or 2                                                               |
-| `passengers`         | `Passenger[]`                                                                    | ✓   |                   | counts must match `hold.passengerCounts`                             |
-| `passengerCounts`    | as in the hold                                                                   | ✓   |                   |                                                                      |
-| `priceSnapshot`      | `PriceSnapshot`                                                                  | ✓   |                   | computed by the server                                               |
-| `policySnapshots`    | `[{ airlineId, airlineName, baggagePolicy, cancellationPolicy }]` (`_id: false`) |     | `[]`              | one per distinct airline; **written at policy acceptance**           |
-| `policyAcceptedAt`   | Date \| null                                                                     |     | null              | PAY-02                                                               |
-| `status`             | enum `BookingStatus`                                                             | ✓   | `PENDING_PAYMENT` |                                                                      |
-| `bookingReference`   | string \| null                                                                   |     | null              | 6 chars `[A-Z0-9]`; assigned **only at confirmation**                |
-| `confirmedAt`        | Date \| null                                                                     |     | null              |                                                                      |
-| `paymentStatus`      | enum `PaymentStatus` \| null                                                     |     | null              | copy of the latest payment's status                                  |
-| `latestPaymentId`    | ObjectId(Payment) \| null                                                        |     | null              |                                                                      |
-| `cancelledAt`        | Date \| null                                                                     |     | null              |                                                                      |
-| `cancelledBy`        | enum `USER \| AIRLINE \| ADMIN \| SYSTEM` \| null                                |     | null              |                                                                      |
-| `cancellationReason` | string \| null                                                                   |     | null              |                                                                      |
-| `refundDueMinor`     | int \| null                                                                      |     | null              | computed by the refund rule at cancellation                          |
+### 5.4 Routes (travelers only; moderators and admins 403, guests 401)
+- **`POST /api/flight-bookings/summary` (FLT-21).** Validates and prices against the flights as they are now and returns the summary:
+  - `{ tripType, segments: [{ direction, flight: { id, flightNumber, airline: { id, name, code }, originAirportId, destinationAirportId, departure, arrival }, cabin: { id, cabinClass } }], passengers, passengerCounts, price }`;
+  - `departure` and `arrival` are `{ utc, local, timeZone, utcOffset }` (GEN-06).
+  - It **reserves and writes nothing**. 409 `INSUFFICIENT_INVENTORY` if seats are short right now.
+- **`POST /api/flight-bookings` (FLT-22, "proceed to payment"),** same body. It requires a verified email (ACC-02: 403 `EMAIL_NOT_VERIFIED`). One transaction:
+  1. **claim** each segment's airline with a conditional write on `{ _id, isActive: true }`, so a deactivation racing the booking conflicts with it (ACC-15: "cannot be booked");
+  2. re-read the flights: each must be `SCHEDULED` with its departure in the future (FLT-30);
+  3. reserve the seats of every segment with §4.2 "Reserve n" (only if enough remain);
+  4. insert the booking: `PENDING_PAYMENT`, with the snapshots, and `holdExpiresAt = min(now + FLIGHT_HOLD_MINUTES, first departure)`.
+
+  If any step fails the whole transaction aborts: no partial booking. A transaction that keeps conflicting until the retry deadline → 409 `CONFLICT` (retry). Returns the summary plus `{ id, status, holdExpiresAt, createdAt }`.
+- **`GET /api/flight-bookings/:id`.** The owner's booking; anyone else's, unknown or malformed → 404 (ACC-11). It expires the booking first if its hold has ended.
+
+Errors:
+- 400 `VALIDATION_FAILED` (details on the field).
+- 404 `NOT_FOUND`: an unknown flight, or a deactivated airline (ACC-15); a cabin not on the flight; a booking.
+- 409 `FLIGHT_NOT_BOOKABLE`: not Scheduled or departed.
+- 409 `INSUFFICIENT_INVENTORY`.
+- 409 `CONFLICT`.
+
+### 5.5 Expiry (FLT-22: "the booking becomes Expired and the seats are released")
+- `expireBooking(id)` runs one transaction: a conditional update `{ _id, status: PENDING_PAYMENT, holdExpiresAt: { $lte: now } } → EXPIRED`. Only if that matched, it releases the seats of every segment (§4.2 "Release hold n"). So a booking is released **at most once**, however many sweeps or reads race.
+- After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired`, the PAY-01 placeholder for "when the hold expires the PaymentIntent is cancelled". A failure in either is logged and never undoes the expiry.
+- The sweep runs every minute (cron `HOLD_SWEEP_CRON`, `@nestjs/schedule`; not scheduled in tests). It handles each due booking in its own transaction. Reading a booking also expires it.
+- **For FLT-23 / PAY-01:** every payment or confirmation write must include `pendingAndUnexpired(now)` (`{ status: PENDING_PAYMENT, holdExpiresAt: { $gt: now } }`). Then the 10 minutes is exact even between sweep runs.
+
+### 5.6 PAY-01 (placeholder only)
+`PaymentsService.startPayment` returns 501 `NOT_IMPLEMENTED`. `onBookingExpired` does nothing. There are no payment routes and no Stripe code; §7.3-§7.5 describe the intended design.
+
+### 5.7 `flight_bookings` — `FlightBooking`
+| Field | Type | Req | Default | Notes |
+|---|---|---|---|---|
+| `userId` | ObjectId(User) | ✓ | | the session user |
+| `holdExpiresAt` | Date \| null | ✓ while `PENDING_PAYMENT` | null | end of the 10-minute hold (FLT-22) |
+| `tripType` | enum `ONE_WAY \| ROUND_TRIP` | ✓ | | |
+| `segments` | `Segment[]` | ✓ | | 1 or 2, OUTBOUND first |
+| `passengers` | `Passenger[]` | ✓ | | FLT-19 |
+| `passengerCounts` | `{ adults ≥ 1, children, infants ≤ adults }` | ✓ | | derived from the passengers |
+| `priceSnapshot` | `PriceSnapshot` | ✓ | | §5.3 pricing |
+| `policySnapshots` | `[{ airlineId, airlineName, baggagePolicy?, cancellationPolicy? }]` | | `[]` | one per distinct airline, written at booking |
+| `policyAcceptedAt` | Date \| null | | null | PAY-02 (not implemented) |
+| `status` | enum `BookingStatus`: `PENDING_PAYMENT \| CONFIRMED \| COMPLETED \| EXPIRED \| CANCELLED` | ✓ | `PENDING_PAYMENT` | GEN-11 |
+| `bookingReference` | string \| null | | null | 6 chars `[A-Z0-9]`; assigned only at confirmation (FLT-23) |
+| `confirmedAt` | Date \| null | | null | |
+| `paymentStatus` | enum `PaymentStatus` \| null | | null | PAY-01 |
+| `latestPaymentId` | ObjectId(Payment) \| null | | null | PAY-01 |
+| `cancelledAt` | Date \| null | | null | FLT-26 / FLT-06 |
+| `cancelledBy` | enum `USER \| AIRLINE \| ADMIN \| SYSTEM` \| null | | null | |
+| `cancellationReason` | string \| null | | null | |
+| `refundDueMinor` | int \| null | | null | PAY-03 |
 
 **`Segment`** (`_id: false`)
-`direction` (`OUTBOUND|RETURN`) · `flightId` · `cabinId` · `cabinClass` · `flightSnapshot: { airlineId, airlineName, airlineCode, flightNumber, originAirportId, originCode, originTimeZone, destinationAirportId, destinationCode, destinationTimeZone, departureUtc, arrivalUtc }` · `fareSnapshot: { adultMinor, childMinor, infantMinor, currency }`
+- `direction` (`OUTBOUND | RETURN`), `flightId`, `cabinId`, `cabinClass`.
+- `flightSnapshot: { airlineId, airlineName, airlineCode, flightNumber, originAirportId, originCode, originTimeZone, destinationAirportId, destinationCode, destinationTimeZone, departureUtc, arrivalUtc }`.
+- `fareSnapshot: { adultMinor, childMinor, infantMinor, currency }`.
 
 **`Passenger`** (keeps `_id`)
 | Field | Type | Req | Notes |
 |---|---|---|---|
-| `firstName` | string | ✓ | |
-| `lastName` | string | ✓ | |
-| `passengerType` | enum `ADULT \| CHILD \| INFANT` | ✓ | must agree with `dateOfBirth` relative to the first departure date (adult ≥12, child 2–11, infant <2) **[VERIFY-20]** |
+| `fullName` | string | ✓ | FLT-19 "full name" |
+| `passengerType` | enum `ADULT \| CHILD \| INFANT` | ✓ | agrees with `dateOfBirth` on the first departure's local date (also enforced by the schema) |
 | `dateOfBirth` | string `YYYY-MM-DD` | ✓ | |
-| `documentNumber` | string | | **[VERIFY-21]** |
-| `nationality` | ObjectId(Country) | | **[VERIFY-21]** |
-| `extraBags` | `[{ direction, count: int }]` (`_id: false`) | ✓ (may be `[]`) | `count ≤ extraBag.maxExtraBagsPerPassenger` |
-| `ticketNumber` | string \| null | | assigned at confirmation; unique |
+| `documentNumber` | string | ✓ | FLT-19 "passport/ID number" |
+| `extraBags` | `[{ direction, count: int ≥ 1, weightKgPerBag: > 0 }]` (`_id: false`) | ✓ (may be `[]`) | FLT-19; limits in §5.3 |
+| `ticketNumber` | string \| null | | assigned at confirmation (FLT-23); unique |
 
-**`PriceSnapshot`** (`_id: false`)
-`currency` · `lines: [{ kind: 'FARE' | 'EXTRA_BAG', direction, passengerType?, unitMinor, quantity, totalMinor }]` · `totalMinor`
-`totalMinor` must equal the sum of the line totals; the server recomputes it on every write.
-
-**Flow**
-1. `POST /flight-bookings/hold` → hold.
-2. `POST /flight-bookings { holdId, passengers }` → booking in `PENDING_PAYMENT`; set `hold.bookingId`.
-3. `GET /bookings/flight/:id/policies` → returns the airline's current policies.
-4. `POST /bookings/flight/:id/accept-policies` → writes `policySnapshots` and `policyAcceptedAt`.
-5. `POST /payments` (§7).
-6. Confirmation (§7.4), in one transaction:
-   - booking `PENDING_PAYMENT → CONFIRMED`;
-   - assign `bookingReference` and the ticket numbers;
-   - hold `ACTIVE → CONSUMED`;
-   - inventory: confirm n for each item;
-   - send the `BOOKING_CONFIRMED` notification.
+**`PriceSnapshot`** (`_id: false`): `currency`, `lines`, `totalMinor` (§5.3). The schema checks that `totalMinor` is the sum of the lines.
 
 **E-ticket (FLT-23):** generated on request from the snapshot data. Only available when `status = CONFIRMED`. Nothing extra is stored.
 
-**Cancellation (FLT-26):**
-- `CONFIRMED`: compute the refund from the snapshotted `cancellationPolicy` (first departure). Then cancel the confirmed inventory, create the Refund (§7.5), and notify.
-- `PENDING_PAYMENT`: release the hold; no refund.
+**Cancellation (FLT-26, FLT-06):** only `CONFIRMED → CANCELLED` (GEN-11). The refund is computed from the snapshotted `cancellationPolicy` (first departure); then the confirmed inventory is cancelled, the Refund is created (§7.5), and the user is notified.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
 - `{ 'passengers.ticketNumber': 1 }` unique, `partialFilterExpression: { 'passengers.ticketNumber': { $type: 'string' } }`
 - `{ userId: 1, createdAt: -1 }`
 - `{ 'segments.flightId': 1, status: 1 }` (FLT-29 bookings and passenger export, flight cancellation)
-- `{ holdId: 1 }` unique
+- `{ status: 1, holdExpiresAt: 1 }` (the FLT-22 expiry sweep)
 - `{ status: 1, createdAt: -1 }` (admin listing, ACC-17)
 
 ---
@@ -900,8 +920,8 @@ Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 ### 10.1 Transactions required
 | Operation | Documents touched |
 |---|---|
-| Flight hold create / expire / release | `flights` (1–2), `flight_holds`, `flight_bookings` |
-| Flight booking confirm / cancel | `flight_bookings`, `flight_holds`, `flights`, `refunds` |
+| Flight booking create (seat reservation) / expire (seat release), FLT-22 | `airlines` (claim), `flights` (1–2), `flight_bookings` |
+| Flight booking confirm / cancel (FLT-23, FLT-26; not implemented) | `flight_bookings`, `flights`, `refunds` |
 | Hotel booking create / expire / confirm / cancel | `room_availabilities` (many), `hotel_bookings`, `refunds` |
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
@@ -921,7 +941,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

@@ -88,7 +88,8 @@ export class FlightsController {
       'the departure airport, and still have a cabin whose available seats (total - booked - ' +
       'held) cover the passengers. Adults and children take a seat; infants sit on a lap. Each ' +
       'result lists only the cabins with enough seats; the user selects a flight and a cabin and ' +
-      'continues with POST /api/flight-bookings/hold (FLT-22). Sorted by departure time.',
+      'continues with the passenger details and summary (POST /api/flight-bookings/summary, ' +
+      'FLT-19/21) and then POST /api/flight-bookings (FLT-22). Sorted by departure time.',
   })
   @ApiOkResponse({
     description:

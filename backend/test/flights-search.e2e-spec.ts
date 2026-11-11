@@ -1,7 +1,7 @@
 // Black-box tests for FLT-11: GET /api/flights/search.
 // Flights and cabins are created through their own endpoints (FLT-03 POST /api/flights, FLT-04
 // POST /api/flights/:id/cabins, FLT-05 PATCH /api/flights/:id/cabins/:cabinId) and seats are held
-// through FLT-22 (POST /api/flight-bookings/hold). Only states no endpoint can produce yet are
+// by FLT-22 Pending Payment bookings (POST /api/flight-bookings). Only states no endpoint can produce yet are
 // written directly: a deactivated airline, confirmed seats (FLT-23), a cancelled flight (FLT-06)
 // and a flight whose departure has passed.
 import { Connection, Types } from 'mongoose';
@@ -129,20 +129,39 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
     return { flightId, cabinId: cabinIds.ECONOMY, cabinIds };
   };
 
-  // FLT-22: hold seats as the verified traveler.
+  // FLT-22: hold seats as the verified traveler, by creating a Pending Payment booking (which
+  // reserves its seats) for that many adults, children and infants (FLT-19 passenger details;
+  // the dates of birth fit those types on every date this suite searches).
   const holdSeats = (
     flightId: string,
     cabinId: string,
     passengerCounts: { adults: number; children: number; infants: number },
-  ) =>
-    http()
-      .post('/api/flight-bookings/hold')
+  ) => {
+    const passenger = (passengerType: string, dateOfBirth: string) => ({
+      fullName: `${passengerType} Traveler`,
+      dateOfBirth,
+      documentNumber: 'A1234567',
+      passengerType,
+    });
+    return http()
+      .post('/api/flight-bookings')
       .set('Cookie', travelerCookie)
       .send({
         tripType: 'ONE_WAY',
-        items: [{ direction: 'OUTBOUND', flightId, cabinId }],
-        passengerCounts,
+        segments: [{ direction: 'OUTBOUND', flightId, cabinId }],
+        passengers: [
+          ...Array.from({ length: passengerCounts.adults }, () =>
+            passenger('ADULT', '1990-01-01'),
+          ),
+          ...Array.from({ length: passengerCounts.children }, () =>
+            passenger('CHILD', '2020-01-01'),
+          ),
+          ...Array.from({ length: passengerCounts.infants }, () =>
+            passenger('INFANT', '2026-01-01'),
+          ),
+        ],
       });
+  };
 
   const flights = () => connection.collection('flights');
 
@@ -416,7 +435,7 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
       ).toEqual([]);
     });
 
-    it('subtracts seats held through POST /api/flight-bookings/hold (FLT-22)', async () => {
+    it('subtracts seats held by a Pending Payment booking (POST /api/flight-bookings, FLT-22)', async () => {
       const date = freshDate();
       const { flightId, cabinId } = await createFlight({ date });
       const held = await holdSeats(flightId, cabinId, {
