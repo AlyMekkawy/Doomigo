@@ -14,6 +14,8 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
 import { CabinClass } from '../../common/enums/shared.enums';
+import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { detectImageType } from '../../common/media/detect-image-type';
 import {
   imageTooLarge,
@@ -21,7 +23,9 @@ import {
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import {
+  INFANTS_OCCUPY_SEAT,
   MAX_IMAGE_BYTES,
   getBookingCurrency,
 } from '../../config/business.constants';
@@ -31,7 +35,9 @@ import { UsersService } from '../users/users.service';
 import { CreateAirlineDto } from './dto/create-airline.dto';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { CreateFlightDto } from './dto/create-flight.dto';
+import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
+import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightStatus } from './flights.enums';
@@ -87,6 +93,26 @@ export interface AirlineLogoResponse {
 }
 
 // FLT-01: the airline profile (name, code, logo). Policies belong to FLT-04/08/09.
+// FLT-08: the extra-bag policy as clients see it.
+export interface BaggagePolicyResponse {
+  version: number;
+  updatedAt: Date;
+  extraBagPriceMinor: number;
+  maxExtraBagsPerPassenger: number;
+}
+
+export const toBaggagePolicyResponse = (
+  policy: BaggagePolicy | null,
+): BaggagePolicyResponse | null =>
+  policy
+    ? {
+        version: policy.version,
+        updatedAt: policy.updatedAt,
+        extraBagPriceMinor: policy.extraBag.priceMinor,
+        maxExtraBagsPerPassenger: policy.extraBag.maxExtraBagsPerPassenger,
+      }
+    : null;
+
 export interface AirlineResponse {
   id: string;
   name: string;
@@ -439,6 +465,57 @@ export const toFlightResponse = (
   };
 };
 
+// FLT-11: the airline shown with a search result.
+export interface FlightSearchAirline {
+  id: string;
+  name: string;
+  code: string;
+  logoUrl: string | null;
+}
+
+// FLT-11: a matching flight; cabins holds only the categories with enough seats.
+export interface FlightSearchResult extends FlightResponse {
+  airline: FlightSearchAirline;
+}
+
+// A flight as the search aggregation returns it, with its active airline joined in.
+export type SearchedFlight = FlightDocument & {
+  airline: {
+    _id: Types.ObjectId;
+    name: string;
+    code: string;
+    logo?: { url?: string } | null;
+  };
+};
+
+// FLT-11 / SCHEMA.md §4.2: adults and children take a seat; infants only if INFANTS_OCCUPY_SEAT.
+export const seatsNeededFor = (counts: {
+  adults: number;
+  children: number;
+  infants: number;
+}): number =>
+  counts.adults + counts.children + (INFANTS_OCCUPY_SEAT ? counts.infants : 0);
+
+export const toFlightSearchResult = (
+  flight: SearchedFlight,
+  zones: FlightAirportZones,
+  seatsNeeded: number,
+): FlightSearchResult => {
+  const response = toFlightResponse(flight, zones);
+  return {
+    ...response,
+    cabins: response.cabins.filter(
+      (cabin) => cabin.seatsAvailable >= seatsNeeded,
+    ),
+    airline: {
+      id: flight.airline._id.toString(),
+      name: flight.airline.name,
+      code: flight.airline.code,
+      logoUrl: flight.airline.logo?.url ?? null,
+    },
+  };
+};
+
 const toLogoResponse = (logo: Image): AirlineLogoResponse => ({
   id: logo._id.toString(),
   url: logo.url,
@@ -581,6 +658,68 @@ export class FlightsService {
   }
 
   // ==========================================
+  // FLT-08: extra-bag policy
+  // ==========================================
+
+  // FLT-08: the moderator of this airline sets the price per extra bag (> 0) and the maximum
+  // number of extra bags per passenger (>= 0). The PUT replaces the policy and increments its
+  // version in one update, so two parallel PUTs give versions n+1 and n+2, never a lost one.
+  async setBaggagePolicy(
+    id: string,
+    moderatorUserId: string,
+    dto: UpdateBaggagePolicyDto,
+  ): Promise<BaggagePolicyResponse> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const assignedAirlineId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.AIRLINE,
+    );
+    if (assignedAirlineId !== id) throw notAssignedAirline();
+
+    const updated = await this.airlineModel
+      .findOneAndUpdate(
+        { _id: id, isActive: true },
+        [
+          {
+            $set: {
+              baggagePolicy: {
+                version: {
+                  $add: [{ $ifNull: ['$baggagePolicy.version', 0] }, 1],
+                },
+                updatedAt: '$$NOW',
+                extraBag: {
+                  $literal: {
+                    priceMinor: dto.extraBagPriceMinor,
+                    maxExtraBagsPerPassenger: dto.maxExtraBagsPerPassenger,
+                  },
+                },
+              },
+            },
+          },
+        ],
+        { returnDocument: 'after', updatePipeline: true },
+      )
+      .select({ baggagePolicy: 1 })
+      .lean<{ baggagePolicy: BaggagePolicy }>()
+      .exec();
+    if (!updated) throw airlineNotFound();
+    return toBaggagePolicyResponse(updated.baggagePolicy)!;
+  }
+
+  // FLT-08: an active airline's extra-bag policy, or null when it has not set one (then no
+  // extra bags can be added, FLT-19).
+  async getBaggagePolicy(id: string): Promise<BaggagePolicyResponse | null> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const airline = await this.airlineModel
+      .findOne({ _id: id, isActive: true })
+      .select({ baggagePolicy: 1 })
+      .lean<{ baggagePolicy?: BaggagePolicy | null }>()
+      .exec();
+    if (!airline) throw airlineNotFound();
+    return toBaggagePolicyResponse(airline.baggagePolicy ?? null);
+  }
+
+  // ==========================================
   // FLT-03: create a flight
   // ==========================================
 
@@ -647,6 +786,89 @@ export class FlightsService {
   // Times are shown in each airport's local time zone (GEN-06).
   async getFlight(id: string): Promise<FlightResponse> {
     return this.respond(await this.findFlightById(id));
+  }
+
+  // ==========================================
+  // FLT-11: search flights
+  // ==========================================
+
+  // Scheduled flights of active airlines between two listed airports (FLT-02) that depart on the
+  // given local date at the departure airport and still have a cabin with enough seats for the
+  // passengers. seatsAvailable already excludes booked and held seats (SCHEMA.md §4.2 invariant:
+  // capacity = seatsAvailable + heldCount + confirmedCount). Each result lists only the cabins
+  // with enough seats, so any of them can be held (FLT-22). An empty page means no flights found.
+  async searchFlights(
+    query: SearchFlightsQueryDto,
+  ): Promise<Paginated<FlightSearchResult>> {
+    const { originAirportId, destinationAirportId, departureDate } = query;
+    if (originAirportId === destinationAirportId) {
+      throw fieldError(
+        'destinationAirportId',
+        'Departure and arrival airports must be different',
+      );
+    }
+    const airports = await this.referenceDataService.validateAirportsExist({
+      originAirportId,
+      destinationAirportId,
+    });
+    const zones: FlightAirportZones = {
+      originTimeZone: airports.originAirportId.timeZone,
+      destinationTimeZone: airports.destinationAirportId.timeZone,
+    };
+
+    const seatsNeeded = seatsNeededFor(query);
+    const { page, limit } = query;
+    const [result] = await this.flightModel
+      .aggregate<{ items: SearchedFlight[]; total: { count: number }[] }>([
+        {
+          $match: {
+            originAirportId,
+            destinationAirportId,
+            status: FlightStatus.SCHEDULED,
+            // departureLocal is entered in the departure airport's local time (FLT-03), so its
+            // date part is exactly "the local date at the departure airport".
+            departureLocalDate: departureDate,
+            // FLT-30: a Scheduled flight whose departure has passed is Departed.
+            departureUtc: { $gt: new Date() },
+            cabins: { $elemMatch: { seatsAvailable: { $gte: seatsNeeded } } },
+          },
+        },
+        {
+          $lookup: {
+            from: this.airlineModel.collection.name,
+            let: { airlineId: '$airlineId' },
+            pipeline: [
+              {
+                $match: {
+                  $expr: { $eq: ['$_id', '$$airlineId'] },
+                  isActive: true,
+                },
+              },
+              { $project: { name: 1, code: 1, 'logo.url': 1 } },
+            ],
+            as: 'airline',
+          },
+        },
+        // ACC-15: a deactivated airline has no match, so its flights are dropped here.
+        { $unwind: '$airline' },
+        { $sort: { departureUtc: 1, _id: 1 } },
+        {
+          $facet: {
+            items: [{ $skip: (page - 1) * limit }, { $limit: limit }],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ])
+      .exec();
+
+    return {
+      items: result.items.map((flight) =>
+        toFlightSearchResult(flight, zones, seatsNeeded),
+      ),
+      page,
+      limit,
+      total: result.total[0]?.count ?? 0,
+    };
   }
 
   /**
@@ -1144,6 +1366,189 @@ export class FlightsService {
     await Promise.allSettled([this.storageService.delete(storageKey)]);
   }
 
+  // ==========================================
+  // FLT-19 / FLT-21 / FLT-22: seats for bookings (called by flight-bookings)
+  // ==========================================
+
+  // What a booking needs from its flights: the cabin fares and limits (FLT-04, FLT-12), the
+  // airline's extra-bag policy (FLT-08) and cancellation policy (snapshotted with the booking),
+  // and the airports' time zones (GEN-06). With a session, read inside the booking's transaction.
+  // airlineActive is only a read: the booking itself claims the airline with a write
+  // (claimActiveAirline), so a deactivation racing it conflicts (ACC-15).
+  async findFlightsForBooking(
+    ids: string[],
+    session?: import('mongoose').ClientSession,
+  ): Promise<Map<string, FlightForBooking>> {
+    const valid = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (valid.length === 0) return new Map();
+    const flights = await this.flightModel
+      .find({ _id: { $in: valid } })
+      .select({
+        airlineId: 1,
+        flightNumber: 1,
+        originAirportId: 1,
+        destinationAirportId: 1,
+        departureLocal: 1,
+        arrivalLocal: 1,
+        departureLocalDate: 1,
+        departureUtc: 1,
+        arrivalUtc: 1,
+        status: 1,
+        cabins: 1,
+      })
+      .session(session ?? null)
+      .lean<StoredBookingFlight[]>()
+      .exec();
+    if (flights.length === 0) return new Map();
+
+    const airlines = await this.airlineModel
+      .find({ _id: { $in: flights.map((flight) => flight.airlineId) } })
+      .select({
+        name: 1,
+        code: 1,
+        isActive: 1,
+        baggagePolicy: 1,
+        cancellationPolicy: 1,
+      })
+      .session(session ?? null)
+      .lean<StoredBookingAirline[]>()
+      .exec();
+    const airlineById = new Map(
+      airlines.map((airline) => [airline._id.toString(), airline]),
+    );
+    const zones = await this.referenceDataService.findAirportTimeZones(
+      flights.flatMap((flight) => [
+        flight.originAirportId,
+        flight.destinationAirportId,
+      ]),
+    );
+    const zoneOf = (code: string) => {
+      const zone = zones.get(code);
+      // Flights only use airports from the list (FLT-02), so this means broken reference data.
+      if (!zone) throw new Error(`Airport ${code} has no time zone`);
+      return zone;
+    };
+
+    const result = new Map<string, FlightForBooking>();
+    for (const flight of flights) {
+      const airline = airlineById.get(flight.airlineId.toString());
+      if (!airline) continue;
+      result.set(flight._id.toString(), {
+        id: flight._id.toString(),
+        airline: {
+          id: airline._id.toString(),
+          name: airline.name,
+          code: airline.code,
+          active: airline.isActive,
+          baggagePolicy: airline.baggagePolicy ?? null,
+          cancellationPolicy: airline.cancellationPolicy ?? null,
+        },
+        flightNumber: flight.flightNumber,
+        originAirportId: flight.originAirportId,
+        destinationAirportId: flight.destinationAirportId,
+        originTimeZone: zoneOf(flight.originAirportId),
+        destinationTimeZone: zoneOf(flight.destinationAirportId),
+        departureLocal: flight.departureLocal,
+        arrivalLocal: flight.arrivalLocal,
+        departureLocalDate: flight.departureLocalDate,
+        departureUtc: flight.departureUtc,
+        arrivalUtc: flight.arrivalUtc,
+        status: flight.status,
+        cabins: flight.cabins.map((cabin) => ({
+          id: cabin._id.toString(),
+          cabinClass: cabin.cabinClass,
+          seatsAvailable: cabin.seatsAvailable,
+          fares: {
+            adultMinor: cabin.fares.adultMinor,
+            childMinor: cabin.fares.childMinor,
+            infantMinor: cabin.fares.infantMinor,
+          },
+          currency: cabin.currency,
+          freeBagCount: cabin.freeBagCount,
+          maxWeightKgPerBag: cabin.maxWeightKgPerBag,
+        })),
+      });
+    }
+    return result;
+  }
+
+  // FLT-22: SCHEMA.md §4.2 "Reserve n", as one conditional update: it only matches while the
+  // flight is Scheduled, has not departed and the cabin still has n seats, so parallel holds
+  // can never take more seats than are available.
+  async reserveSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    now: Date,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          status: FlightStatus.SCHEDULED,
+          departureUtc: { $gt: now },
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              seatsAvailable: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': -seatCount,
+            'cabins.$.heldCount': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'INSUFFICIENT_INVENTORY',
+        message: 'Not enough seats are available on this flight',
+      });
+    }
+  }
+
+  // FLT-22: SCHEMA.md §4.2 "Release hold n" (heldCount -= n, seatsAvailable += n). Only
+  // matches while at least n seats are held, so no counter can go below 0; a mismatch means
+  // the data is inconsistent, and the caller's transaction is aborted.
+  async releaseSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              heldCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.seatsAvailable': seatCount,
+            'cabins.$.heldCount': -seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot release ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+
   // ACC-15: an admin deactivates (active = false) or reactivates the airline. One
   // conditional update on the expected current state, so of two requests at once only one
   // changes it; the other gets INVALID_STATE. `session`: the caller's transaction (GEN-07:
@@ -1197,4 +1602,69 @@ export class FlightsService {
       .exec();
     return result.matchedCount === 1;
   }
+}
+
+// FLT-19 / FLT-21 / FLT-22: one flight as a booking sees it (findFlightsForBooking).
+export interface FlightForBooking {
+  id: string;
+  airline: {
+    id: string;
+    name: string;
+    code: string;
+    active: boolean;
+    baggagePolicy: BaggagePolicy | null;
+    cancellationPolicy: CancellationPolicy | null;
+  };
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  originTimeZone: string;
+  destinationTimeZone: string;
+  departureLocal: string;
+  arrivalLocal: string;
+  departureLocalDate: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: {
+    id: string;
+    cabinClass: CabinClass;
+    seatsAvailable: number;
+    fares: { adultMinor: number; childMinor: number; infantMinor: number };
+    currency: string;
+    freeBagCount: number;
+    maxWeightKgPerBag: number;
+  }[];
+}
+
+interface StoredBookingFlight {
+  _id: Types.ObjectId;
+  airlineId: Types.ObjectId;
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureLocal: string;
+  arrivalLocal: string;
+  departureLocalDate: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+  status: FlightStatus;
+  cabins: {
+    _id: Types.ObjectId;
+    cabinClass: CabinClass;
+    seatsAvailable: number;
+    fares: { adultMinor: number; childMinor: number; infantMinor: number };
+    currency: string;
+    freeBagCount: number;
+    maxWeightKgPerBag: number;
+  }[];
+}
+
+interface StoredBookingAirline {
+  _id: Types.ObjectId;
+  name: string;
+  code: string;
+  isActive: boolean;
+  baggagePolicy?: BaggagePolicy | null;
+  cancellationPolicy?: CancellationPolicy | null;
 }

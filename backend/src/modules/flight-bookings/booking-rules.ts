@@ -1,0 +1,118 @@
+// Pure booking rules (no database), shared by the FLT-21 summary and the FLT-22 booking.
+import {
+  ADULT_MIN_AGE,
+  CHILD_MIN_AGE,
+  INFANTS_OCCUPY_SEAT,
+} from '../../config/business.constants';
+import {
+  PassengerType,
+  PriceLineKind,
+  TripDirection,
+} from './flight-bookings.enums';
+
+// Age in whole years on a date (both YYYY-MM-DD): the birthday counts on the day itself.
+export const ageOn = (dateOfBirth: string, onDate: string): number => {
+  const years = Number(onDate.slice(0, 4)) - Number(dateOfBirth.slice(0, 4));
+  return onDate.slice(5) < dateOfBirth.slice(5) ? years - 1 : years;
+};
+
+// FLT-12(b): "adult (12+), child (2-11) and infant (<2)".
+export const passengerTypeForAge = (age: number): PassengerType => {
+  if (age >= ADULT_MIN_AGE) return PassengerType.ADULT;
+  return age >= CHILD_MIN_AGE ? PassengerType.CHILD : PassengerType.INFANT;
+};
+
+export interface PassengerCountsValue {
+  adults: number;
+  children: number;
+  infants: number;
+}
+
+export const countPassengers = (
+  passengers: { passengerType: PassengerType }[],
+): PassengerCountsValue => ({
+  adults: passengers.filter((p) => p.passengerType === PassengerType.ADULT)
+    .length,
+  children: passengers.filter((p) => p.passengerType === PassengerType.CHILD)
+    .length,
+  infants: passengers.filter((p) => p.passengerType === PassengerType.INFANT)
+    .length,
+});
+
+// FLT-12(b): "adults and children ... occupy a seat, infants ... occupy no seat". The same
+// constant as FLT-11 search uses (flights.service.ts), so what search shows can always be booked;
+// it is false, as FLT-12(b) requires (pinned by flights.search.spec.ts).
+export const seatsNeeded = (counts: PassengerCountsValue): number =>
+  counts.adults + counts.children + (INFANTS_OCCUPY_SEAT ? counts.infants : 0);
+
+export interface SegmentPricing {
+  direction: TripDirection;
+  fares: { adultMinor: number; childMinor: number; infantMinor: number };
+  currency: string;
+  // FLT-08: the price of one extra bag on this segment's airline (null: no policy, no bags).
+  extraBagPriceMinor: number | null;
+}
+
+export interface PriceLineValue {
+  kind: PriceLineKind;
+  direction: TripDirection;
+  passengerType?: PassengerType;
+  unitMinor: number;
+  quantity: number;
+  totalMinor: number;
+}
+
+export interface PriceValue {
+  currency: string;
+  lines: PriceLineValue[];
+  totalMinor: number;
+}
+
+// FLT-12(b) fares and FLT-19 "any baggage fee added to the booking total". Per segment: one
+// FARE line per passenger type present (the cabin's stored fares: adults and children pay the
+// cabin fare, infants 10% of it, FLT-04), then one EXTRA_BAG line for all its extra bags.
+export const priceBooking = (
+  segments: SegmentPricing[],
+  counts: PassengerCountsValue,
+  extraBagsByDirection: Map<TripDirection, number>,
+): PriceValue => {
+  const lines: PriceLineValue[] = [];
+  for (const segment of segments) {
+    const fares: [PassengerType, number, number][] = [
+      [PassengerType.ADULT, segment.fares.adultMinor, counts.adults],
+      [PassengerType.CHILD, segment.fares.childMinor, counts.children],
+      [PassengerType.INFANT, segment.fares.infantMinor, counts.infants],
+    ];
+    for (const [passengerType, unitMinor, quantity] of fares) {
+      if (quantity === 0) continue;
+      lines.push({
+        kind: PriceLineKind.FARE,
+        direction: segment.direction,
+        passengerType,
+        unitMinor,
+        quantity,
+        totalMinor: unitMinor * quantity,
+      });
+    }
+    const bags = extraBagsByDirection.get(segment.direction) ?? 0;
+    if (bags > 0 && segment.extraBagPriceMinor !== null) {
+      lines.push({
+        kind: PriceLineKind.EXTRA_BAG,
+        direction: segment.direction,
+        unitMinor: segment.extraBagPriceMinor,
+        quantity: bags,
+        totalMinor: segment.extraBagPriceMinor * bags,
+      });
+    }
+  }
+  const currencies = new Set(segments.map((segment) => segment.currency));
+  if (currencies.size !== 1) {
+    // Every fare is in BOOKING_CURRENCY (GEN-12), so this means inconsistent data.
+    throw new Error('A booking cannot mix currencies');
+  }
+  return {
+    currency: segments[0].currency,
+    lines,
+    totalMinor: lines.reduce((sum, line) => sum + line.totalMinor, 0),
+  };
+};

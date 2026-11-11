@@ -123,3 +123,44 @@ export class FlightResponseDto {
   @ApiProperty()
   updatedAt: Date;
 }
+
+// FLT-11: the airline a search result belongs to.
+export class FlightSearchAirlineDto {
+  @ApiProperty({ example: '672d2427a1b2c3d4e5f6a7b8' })
+  id: string;
+
+  @ApiProperty({ example: 'EgyptAir' })
+  name: string;
+
+  @ApiProperty({ example: 'MS' })
+  code: string;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '/uploads/airline-logo.png',
+  })
+  logoUrl: string | null;
+}
+
+// FLT-11: a flight that matches the search. `cabins` holds only the cabin categories with
+// enough seats for the passengers searched for; the user picks one to hold (FLT-22).
+export class FlightSearchResultDto extends FlightResponseDto {
+  @ApiProperty({ type: FlightSearchAirlineDto })
+  airline: FlightSearchAirlineDto;
+}
+
+// GEN-05: a page of search results. An empty `items` list (total 0) means "no flights found".
+export class FlightSearchPageDto {
+  @ApiProperty({ type: [FlightSearchResultDto] })
+  items: FlightSearchResultDto[];
+
+  @ApiProperty({ example: 1 })
+  page: number;
+
+  @ApiProperty({ example: 10 })
+  limit: number;
+
+  @ApiProperty({ example: 0 })
+  total: number;
+}

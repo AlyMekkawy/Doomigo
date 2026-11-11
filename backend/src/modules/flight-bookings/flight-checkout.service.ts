@@ -1,0 +1,784 @@
+import {
+  BadRequestException,
+  ConflictException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Cron } from '@nestjs/schedule';
+import {
+  ClientSession,
+  Connection,
+  Model,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
+
+import { withTransaction } from '../../common/database/with-transaction';
+import { BookingStatus, CabinClass } from '../../common/enums/shared.enums';
+import {
+  FLIGHT_HOLD_MINUTES,
+  HOLD_SWEEP_CRON,
+} from '../../config/business.constants';
+import type { FlightForBooking } from '../flights/flights.service';
+import { FlightsService } from '../flights/flights.service';
+import { FlightStatus } from '../flights/flights.enums';
+import {
+  LocalFlightTime,
+  toLocalFlightTime,
+} from '../flights/utils/flight-time.util';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import { BookingType } from '../payments/payments.enums';
+import { PaymentsService } from '../payments/payments.service';
+import { canTransition } from './booking-lifecycle';
+import {
+  PassengerCountsValue,
+  PriceValue,
+  ageOn,
+  countPassengers,
+  passengerTypeForAge,
+  priceBooking,
+  seatsNeeded,
+} from './booking-rules';
+import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
+import {
+  PassengerType,
+  TripDirection,
+  TripType,
+} from './flight-bookings.enums';
+import { FlightBooking } from './schemas/flight-booking.schema';
+
+const MS_PER_MINUTE = 60_000;
+// The latest time zone is UTC+14: no one anywhere was born on a later date than this.
+const LATEST_ZONE_OFFSET_MS = 14 * 60 * MS_PER_MINUTE;
+
+// ---------- Views ----------
+
+export interface BookingFlightTime extends LocalFlightTime {
+  utc: Date;
+}
+
+// FLT-21: "a booking summary (flight, passengers, baggage, total)".
+export interface BookingSummary {
+  tripType: TripType;
+  segments: {
+    direction: TripDirection;
+    flight: {
+      id: string;
+      flightNumber: string;
+      airline: { id: string; name: string; code: string };
+      originAirportId: string;
+      destinationAirportId: string;
+      // GEN-06: each time in its airport's local time zone.
+      departure: BookingFlightTime;
+      arrival: BookingFlightTime;
+    };
+    cabin: { id: string; cabinClass: CabinClass };
+  }[];
+  passengers: {
+    fullName: string;
+    passengerType: PassengerType;
+    dateOfBirth: string;
+    documentNumber: string;
+    extraBags: {
+      direction: TripDirection;
+      count: number;
+      weightKgPerBag: number;
+    }[];
+  }[];
+  passengerCounts: PassengerCountsValue;
+  price: PriceValue;
+}
+
+// FLT-22: the Pending Payment booking (and, later, its other states).
+export interface BookingView extends BookingSummary {
+  id: string;
+  status: BookingStatus;
+  holdExpiresAt: Date | null;
+  createdAt: Date;
+}
+
+// ---------- Errors ----------
+
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { [field]: [message] },
+  });
+
+// An unknown flight and one whose airline is deactivated look the same (ACC-15: "A deactivated
+// provider's listings are hidden from search and cannot be booked").
+const flightNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Flight not found',
+  });
+
+const cabinNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Cabin not found on this flight',
+  });
+
+const bookingNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Booking not found',
+  });
+
+// FLT-30: "only Scheduled flights are searchable, editable or bookable".
+const flightNotBookable = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'FLIGHT_NOT_BOOKABLE',
+    message:
+      'This flight can no longer be booked (it is not Scheduled or has departed)',
+  });
+
+const notEnoughSeats = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INSUFFICIENT_INVENTORY',
+    message: 'Not enough seats are available on this flight',
+  });
+
+// A booking whose transaction kept conflicting with parallel writes (e.g. many bookings on the
+// same flight) until withTransaction's retry deadline: nothing was written; the user can retry.
+const bookingBusy = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'CONFLICT',
+    message:
+      'The flight is busy right now; nothing was booked. Please try again.',
+  });
+
+// A WriteConflict, or anything MongoDB labels TransientTransactionError (the same check as
+// withTransaction, which has already retried it until its deadline).
+const isTransientTransactionError = (error: unknown): boolean => {
+  const candidate = error as {
+    code?: number;
+    hasErrorLabel?: (label: string) => boolean;
+    errorLabels?: unknown;
+  } | null;
+  if (!candidate) return false;
+  if (candidate.code === 112) return true; // WriteConflict
+  if (typeof candidate.hasErrorLabel === 'function') {
+    return candidate.hasErrorLabel('TransientTransactionError');
+  }
+  return (
+    Array.isArray(candidate.errorLabels) &&
+    candidate.errorLabels.includes('TransientTransactionError')
+  );
+};
+
+// ---------- Filters shared with later steps ----------
+
+// FLT-22 / PAY-01 / FLT-23: a booking a payment may still be taken for: Pending Payment and
+// inside its 10-minute hold. Use it in every conditional write of those steps, so the hold is
+// enforced exactly, even before the expiry sweep has run.
+export const pendingAndUnexpired = (now: Date) => ({
+  status: BookingStatus.PENDING_PAYMENT,
+  holdExpiresAt: { $gt: now },
+});
+
+// FLT-22: a Pending Payment booking whose hold has passed: it must become Expired.
+const pendingAndExpired = (now: Date) => ({
+  status: BookingStatus.PENDING_PAYMENT,
+  holdExpiresAt: { $lte: now },
+});
+
+// ---------- Stored shape ----------
+
+interface StoredBooking {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  tripType: TripType;
+  segments: {
+    direction: TripDirection;
+    flightId: Types.ObjectId;
+    cabinId: Types.ObjectId;
+    cabinClass: CabinClass;
+    flightSnapshot: {
+      airlineId: Types.ObjectId;
+      airlineName: string;
+      airlineCode: string;
+      flightNumber: string;
+      originAirportId: string;
+      originTimeZone: string;
+      destinationAirportId: string;
+      destinationTimeZone: string;
+      departureUtc: Date;
+      arrivalUtc: Date;
+    };
+  }[];
+  passengers: BookingSummary['passengers'];
+  passengerCounts: PassengerCountsValue;
+  priceSnapshot: PriceValue;
+  status: BookingStatus;
+  holdExpiresAt: Date | null;
+  createdAt: Date;
+}
+
+const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
+  utc,
+  ...toLocalFlightTime(utc, timeZone),
+});
+
+const toBookingView = (booking: StoredBooking): BookingView => ({
+  id: booking._id.toString(),
+  status: booking.status,
+  holdExpiresAt: booking.holdExpiresAt ?? null,
+  createdAt: booking.createdAt,
+  tripType: booking.tripType,
+  segments: booking.segments.map((segment) => ({
+    direction: segment.direction,
+    flight: {
+      id: segment.flightId.toString(),
+      flightNumber: segment.flightSnapshot.flightNumber,
+      airline: {
+        id: segment.flightSnapshot.airlineId.toString(),
+        name: segment.flightSnapshot.airlineName,
+        code: segment.flightSnapshot.airlineCode,
+      },
+      originAirportId: segment.flightSnapshot.originAirportId,
+      destinationAirportId: segment.flightSnapshot.destinationAirportId,
+      departure: flightTime(
+        segment.flightSnapshot.departureUtc,
+        segment.flightSnapshot.originTimeZone,
+      ),
+      arrival: flightTime(
+        segment.flightSnapshot.arrivalUtc,
+        segment.flightSnapshot.destinationTimeZone,
+      ),
+    },
+    cabin: { id: segment.cabinId.toString(), cabinClass: segment.cabinClass },
+  })),
+  passengers: booking.passengers.map((passenger) => ({
+    fullName: passenger.fullName,
+    passengerType: passenger.passengerType,
+    dateOfBirth: passenger.dateOfBirth,
+    documentNumber: passenger.documentNumber,
+    extraBags: passenger.extraBags.map((bags) => ({
+      direction: bags.direction,
+      count: bags.count,
+      weightKgPerBag: bags.weightKgPerBag,
+    })),
+  })),
+  passengerCounts: {
+    adults: booking.passengerCounts.adults,
+    children: booking.passengerCounts.children,
+    infants: booking.passengerCounts.infants,
+  },
+  price: {
+    currency: booking.priceSnapshot.currency,
+    lines: booking.priceSnapshot.lines.map((line) => ({
+      kind: line.kind,
+      direction: line.direction,
+      ...(line.passengerType && { passengerType: line.passengerType }),
+      unitMinor: line.unitMinor,
+      quantity: line.quantity,
+      totalMinor: line.totalMinor,
+    })),
+    totalMinor: booking.priceSnapshot.totalMinor,
+  },
+});
+
+// A validated request, priced against the flights as they are now.
+interface PreparedBooking {
+  tripType: TripType;
+  segments: {
+    direction: TripDirection;
+    flight: FlightForBooking;
+    cabin: FlightForBooking['cabins'][number];
+  }[];
+  passengers: BookingSummary['passengers'];
+  counts: PassengerCountsValue;
+  seats: number;
+  price: PriceValue;
+}
+
+// FLT-19, FLT-21 and FLT-22: from the passenger details to the Pending Payment booking.
+// FLT-22: "When a user proceeds to payment, the system shall atomically reserve the requested
+// seats only if enough remain, creating a booking in Pending Payment status held for 10 minutes.
+// If payment does not succeed within the hold, the booking becomes Expired and the seats are
+// released. Concurrent requests shall never result in more seats booked than available."
+@Injectable()
+export class FlightCheckoutService {
+  private readonly logger = new Logger(FlightCheckoutService.name);
+
+  constructor(
+    @InjectModel(FlightBooking.name)
+    private readonly bookingModel: Model<FlightBooking>,
+    @InjectConnection() private readonly connection: Connection,
+    private readonly flightsService: FlightsService,
+    private readonly notificationsService: NotificationsService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
+
+  // FLT-21: "a booking summary (flight, passengers, baggage, total) before payment". Validates
+  // and prices the request against the flights as they are now; reserves and writes nothing.
+  async summary(
+    dto: FlightBookingRequestDto,
+    now = new Date(),
+  ): Promise<BookingSummary> {
+    const prepared = await this.prepare(dto, now);
+    for (const segment of prepared.segments) {
+      if (segment.cabin.seatsAvailable < prepared.seats) throw notEnoughSeats();
+    }
+    return this.toSummary(prepared);
+  }
+
+  // FLT-22: "proceed to payment". One transaction: claim each airline as active (a write, so a
+  // deactivation racing this conflicts with it, ACC-15), re-read and re-validate the flights,
+  // reserve the seats of every segment with a conditional update (only if enough remain), then
+  // create the Pending Payment booking. Anything failing aborts all of it: no partial booking.
+  async book(
+    userId: string,
+    dto: FlightBookingRequestDto,
+  ): Promise<BookingView> {
+    let created: StoredBooking;
+    try {
+      created = await withTransaction(this.connection, async (session) => {
+        const now = new Date();
+        const prepared = await this.prepare(dto, now, session);
+
+        const airlineIds = [
+          ...new Set(
+            prepared.segments.map((segment) => segment.flight.airline.id),
+          ),
+        ];
+        for (const airlineId of airlineIds) {
+          const active = await this.flightsService.claimActiveAirline(
+            airlineId,
+            session,
+          );
+          if (!active) throw flightNotFound();
+        }
+
+        for (const segment of prepared.segments) {
+          await this.flightsService.reserveSeats(
+            segment.flight.id,
+            segment.cabin.id,
+            prepared.seats,
+            now,
+            session,
+          );
+        }
+
+        // "held for 10 minutes", but never past the first departure (FLT-30: a departed flight
+        // is not bookable, so a hold must not outlive it).
+        const holdExpiresAt = new Date(
+          Math.min(
+            now.getTime() + FLIGHT_HOLD_MINUTES * MS_PER_MINUTE,
+            ...prepared.segments.map((segment) =>
+              segment.flight.departureUtc.getTime(),
+            ),
+          ),
+        );
+        const [booking] = await this.bookingModel.create(
+          [this.toBookingDocument(userId, prepared, holdExpiresAt)],
+          { session },
+        );
+        return booking.toObject() as unknown as StoredBooking;
+      });
+    } catch (error) {
+      if (isTransientTransactionError(error)) throw bookingBusy();
+      throw error;
+    }
+    return toBookingView(created);
+  }
+
+  // The user's own booking (ACC-11: anyone else gets the same 404 as a missing one). A Pending
+  // Payment booking whose hold has passed is expired first, so it is never shown as payable.
+  async getForUser(userId: string, id: string): Promise<BookingView> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    const owned = { _id: id, userId: new Types.ObjectId(userId) };
+    if (!(await this.bookingModel.exists(owned).exec()))
+      throw bookingNotFound();
+
+    await this.expireBooking(id);
+    const booking = await this.bookingModel
+      .findOne(owned)
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    return toBookingView(booking);
+  }
+
+  // FLT-22: "If payment does not succeed within the hold, the booking becomes Expired and the
+  // seats are released." One transaction: PENDING_PAYMENT -> EXPIRED, conditional on the booking
+  // still being Pending Payment with its hold passed; only if that matched are its seats released,
+  // so a booking is released at most once however many sweeps or reads race. The notification
+  // and the PAY-01 hook run after the commit. Returns whether this call expired it.
+  async expireBooking(id: string, now = new Date()): Promise<boolean> {
+    if (!canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> EXPIRED');
+    }
+    const expired = await withTransaction(this.connection, async (session) => {
+      const booking = await this.bookingModel
+        .findOneAndUpdate(
+          { _id: id, ...pendingAndExpired(now) },
+          { $set: { status: BookingStatus.EXPIRED } },
+          { session },
+        )
+        .lean<StoredBooking>()
+        .exec();
+      if (!booking) return null;
+      await this.releaseSeats(booking, session);
+      return booking;
+    });
+    if (!expired) return false;
+
+    try {
+      await this.notificationsService.notify(expired.userId, {
+        type: NotificationType.BOOKING_EXPIRED,
+        title: 'Booking expired',
+        message:
+          'Your flight booking was not paid within the hold time, so it has expired and its seats were released.',
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: expired._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${expired._id.toString()} expired, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+    try {
+      await this.paymentsService.onBookingExpired(
+        BookingType.FLIGHT,
+        expired._id.toString(),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${expired._id.toString()} expired, but the payment hook failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+    return true;
+  }
+
+  // FLT-22: expires every Pending Payment booking whose hold has passed, each in its own
+  // transaction, so one failure does not stop the others. Returns how many it expired.
+  async sweepExpiredBookings(now = new Date()): Promise<number> {
+    const due = await this.bookingModel
+      .find(pendingAndExpired(now))
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    let expired = 0;
+    for (const { _id } of due) {
+      try {
+        if (await this.expireBooking(_id.toString(), now)) expired += 1;
+      } catch (error) {
+        this.logger.error(
+          `Flight booking ${_id.toString()} could not be expired; it stays Pending Payment and is retried on the next sweep`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return expired;
+  }
+
+  // HOLD_SWEEP_CRON (every minute). Only scheduled when ScheduleModule is registered, which
+  // AppModule skips in tests; tests call sweepExpiredBookings directly.
+  @Cron(HOLD_SWEEP_CRON)
+  async runScheduledSweep(): Promise<void> {
+    await this.sweepExpiredBookings();
+  }
+
+  // ---------- Validation and pricing ----------
+
+  private async prepare(
+    dto: FlightBookingRequestDto,
+    now: Date,
+    session?: ClientSession,
+  ): Promise<PreparedBooking> {
+    // OUTBOUND first, then RETURN.
+    const ordered = [...dto.segments].sort((a, b) =>
+      a.direction === b.direction
+        ? 0
+        : a.direction === TripDirection.OUTBOUND
+          ? -1
+          : 1,
+    );
+    const flights = await this.flightsService.findFlightsForBooking(
+      ordered.map((segment) => segment.flightId),
+      session,
+    );
+    const segments = ordered.map((segment) => {
+      const flight = flights.get(segment.flightId);
+      if (!flight || !flight.airline.active) throw flightNotFound();
+      const cabin = flight.cabins.find((each) => each.id === segment.cabinId);
+      if (!cabin) throw cabinNotFound();
+      if (
+        flight.status !== FlightStatus.SCHEDULED ||
+        flight.departureUtc.getTime() <= now.getTime()
+      ) {
+        throw flightNotBookable();
+      }
+      return { direction: segment.direction, flight, cabin };
+    });
+    if (segments.length === 2) {
+      this.assertRoundTrip(segments[0].flight, segments[1].flight);
+    }
+
+    const passengers = this.validatePassengers(dto, segments, now);
+    const counts = countPassengers(passengers);
+    if (counts.adults === 0) {
+      throw fieldError('passengers', 'At least one adult is required');
+    }
+    if (counts.infants > counts.adults) {
+      throw fieldError(
+        'passengers',
+        'There cannot be more infants than adults',
+      );
+    }
+
+    const bagsByDirection = new Map<TripDirection, number>();
+    for (const passenger of passengers) {
+      for (const bags of passenger.extraBags) {
+        bagsByDirection.set(
+          bags.direction,
+          (bagsByDirection.get(bags.direction) ?? 0) + bags.count,
+        );
+      }
+    }
+    const price = priceBooking(
+      segments.map((segment) => ({
+        direction: segment.direction,
+        fares: segment.cabin.fares,
+        currency: segment.cabin.currency,
+        extraBagPriceMinor:
+          segment.flight.airline.baggagePolicy?.extraBag.priceMinor ?? null,
+      })),
+      counts,
+      bagsByDirection,
+    );
+
+    return {
+      tripType: dto.tripType,
+      segments,
+      passengers,
+      counts,
+      seats: seatsNeeded(counts),
+      price,
+    };
+  }
+
+  // FLT-19 and FLT-12(b): each passenger's type must match their age on the departure date (the
+  // local date at the departure airport of the first flight), and their extra bags must respect
+  // the airline's maximum (FLT-08) and the cabin's maximum weight per bag (FLT-04).
+  private validatePassengers(
+    dto: FlightBookingRequestDto,
+    segments: PreparedBooking['segments'],
+    now: Date,
+  ): BookingSummary['passengers'] {
+    const departureDate = segments[0].flight.departureLocalDate;
+    const latestToday = new Date(now.getTime() + LATEST_ZONE_OFFSET_MS)
+      .toISOString()
+      .slice(0, 10);
+    const segmentByDirection = new Map(
+      segments.map((segment) => [segment.direction, segment]),
+    );
+
+    return dto.passengers.map((passenger, index) => {
+      const path = `passengers.${index}`;
+      if (passenger.dateOfBirth > latestToday) {
+        throw fieldError(
+          `${path}.dateOfBirth`,
+          'dateOfBirth cannot be in the future',
+        );
+      }
+      if (passenger.dateOfBirth > departureDate) {
+        throw fieldError(
+          `${path}.dateOfBirth`,
+          'dateOfBirth cannot be after the departure date',
+        );
+      }
+      const age = ageOn(passenger.dateOfBirth, departureDate);
+      const expected = passengerTypeForAge(age);
+      if (passenger.passengerType !== expected) {
+        throw fieldError(
+          `${path}.passengerType`,
+          `passengerType must be ${expected}: the passenger is ${age} on the departure date ${departureDate}`,
+        );
+      }
+
+      const extraBags = passenger.extraBags ?? [];
+      const seen = new Set<TripDirection>();
+      for (const bags of extraBags) {
+        if (seen.has(bags.direction)) {
+          throw fieldError(
+            `${path}.extraBags`,
+            `Only one extraBags entry per direction (${bags.direction} appears twice)`,
+          );
+        }
+        seen.add(bags.direction);
+        const segment = segmentByDirection.get(bags.direction);
+        if (!segment) {
+          throw fieldError(
+            `${path}.extraBags`,
+            `This booking has no ${bags.direction} flight`,
+          );
+        }
+        const max =
+          segment.flight.airline.baggagePolicy?.extraBag
+            .maxExtraBagsPerPassenger ?? 0;
+        if (bags.count > max) {
+          throw fieldError(
+            `${path}.extraBags`,
+            max === 0
+              ? `${segment.flight.airline.name} does not allow extra bags on this flight`
+              : `At most ${max} extra bag(s) per passenger on the ${bags.direction} flight`,
+          );
+        }
+        if (bags.weightKgPerBag > segment.cabin.maxWeightKgPerBag) {
+          throw fieldError(
+            `${path}.extraBags`,
+            `Each extra bag can weigh at most ${segment.cabin.maxWeightKgPerBag} kg in this cabin`,
+          );
+        }
+      }
+
+      return {
+        fullName: passenger.fullName,
+        passengerType: passenger.passengerType,
+        dateOfBirth: passenger.dateOfBirth,
+        documentNumber: passenger.documentNumber,
+        extraBags: extraBags.map((bags) => ({
+          direction: bags.direction,
+          count: bags.count,
+          weightKgPerBag: bags.weightKgPerBag,
+        })),
+      };
+    });
+  }
+
+  // FLT-12(a): the return leaves from the outbound's destination, goes back to its origin, and
+  // departs after the outbound arrives.
+  private assertRoundTrip(
+    outbound: FlightForBooking,
+    inbound: FlightForBooking,
+  ): void {
+    if (
+      inbound.originAirportId !== outbound.destinationAirportId ||
+      inbound.destinationAirportId !== outbound.originAirportId
+    ) {
+      throw fieldError(
+        'segments',
+        "The return flight must go from the outbound's destination back to its origin",
+      );
+    }
+    if (inbound.departureUtc.getTime() <= outbound.arrivalUtc.getTime()) {
+      throw fieldError(
+        'segments',
+        'The return flight must depart after the outbound flight arrives',
+      );
+    }
+  }
+
+  private async releaseSeats(
+    booking: StoredBooking,
+    session: ClientSession,
+  ): Promise<void> {
+    const seats = seatsNeeded(booking.passengerCounts);
+    for (const segment of booking.segments) {
+      await this.flightsService.releaseSeats(
+        segment.flightId.toString(),
+        segment.cabinId.toString(),
+        seats,
+        session,
+      );
+    }
+  }
+
+  private toSummary(prepared: PreparedBooking): BookingSummary {
+    return {
+      tripType: prepared.tripType,
+      segments: prepared.segments.map(({ direction, flight, cabin }) => ({
+        direction,
+        flight: {
+          id: flight.id,
+          flightNumber: flight.flightNumber,
+          airline: {
+            id: flight.airline.id,
+            name: flight.airline.name,
+            code: flight.airline.code,
+          },
+          originAirportId: flight.originAirportId,
+          destinationAirportId: flight.destinationAirportId,
+          departure: flightTime(flight.departureUtc, flight.originTimeZone),
+          arrival: flightTime(flight.arrivalUtc, flight.destinationTimeZone),
+        },
+        cabin: { id: cabin.id, cabinClass: cabin.cabinClass },
+      })),
+      passengers: prepared.passengers,
+      passengerCounts: prepared.counts,
+      price: prepared.price,
+    };
+  }
+
+  private toBookingDocument(
+    userId: string,
+    prepared: PreparedBooking,
+    holdExpiresAt: Date,
+  ) {
+    const airlines = new Map(
+      prepared.segments.map(({ flight }) => [
+        flight.airline.id,
+        flight.airline,
+      ]),
+    );
+    return {
+      userId: new Types.ObjectId(userId),
+      tripType: prepared.tripType,
+      segments: prepared.segments.map(({ direction, flight, cabin }) => ({
+        direction,
+        flightId: new Types.ObjectId(flight.id),
+        cabinId: new Types.ObjectId(cabin.id),
+        cabinClass: cabin.cabinClass,
+        flightSnapshot: {
+          airlineId: new Types.ObjectId(flight.airline.id),
+          airlineName: flight.airline.name,
+          airlineCode: flight.airline.code,
+          flightNumber: flight.flightNumber,
+          originAirportId: flight.originAirportId,
+          originCode: flight.originAirportId,
+          originTimeZone: flight.originTimeZone,
+          destinationAirportId: flight.destinationAirportId,
+          destinationCode: flight.destinationAirportId,
+          destinationTimeZone: flight.destinationTimeZone,
+          departureUtc: flight.departureUtc,
+          arrivalUtc: flight.arrivalUtc,
+        },
+        fareSnapshot: { ...cabin.fares, currency: cabin.currency },
+      })),
+      passengers: prepared.passengers,
+      passengerCounts: prepared.counts,
+      priceSnapshot: prepared.price,
+      // The policies the booking was made under (FLT-08 extra bags; FLT-09 cancellation tiers,
+      // used later by FLT-26 refunds).
+      policySnapshots: [...airlines.values()].map((airline) => ({
+        airlineId: new Types.ObjectId(airline.id),
+        airlineName: airline.name,
+        ...(airline.baggagePolicy && { baggagePolicy: airline.baggagePolicy }),
+        ...(airline.cancellationPolicy && {
+          cancellationPolicy: airline.cancellationPolicy,
+        }),
+      })),
+      status: BookingStatus.PENDING_PAYMENT,
+      holdExpiresAt,
+    };
+  }
+}

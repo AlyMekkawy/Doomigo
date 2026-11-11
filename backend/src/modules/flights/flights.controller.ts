@@ -5,6 +5,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -22,6 +23,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -31,11 +33,15 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { CreateFlightDto } from './dto/create-flight.dto';
-import { FlightResponseDto } from './dto/flight-response.dto';
+import {
+  FlightResponseDto,
+  FlightSearchPageDto,
+} from './dto/flight-response.dto';
+import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightsService } from './flights.service';
-import type { FlightResponse } from './flights.service';
+import type { FlightResponse, FlightSearchResult } from './flights.service';
 
 @ApiTags('flights')
 @Controller('flights')
@@ -69,6 +75,36 @@ export class FlightsController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<FlightResponse> {
     return this.flightsService.createFlight(dto, user.id);
+  }
+
+  // Declared before GET :id so "search" is never read as a flight id.
+  @Get('search')
+  @ApiOperation({
+    summary:
+      'Search flights by route, local departure date and passengers (FLT-11)',
+    description:
+      'Public (guests and registered users). Lists Scheduled flights of active airlines from the ' +
+      'departure airport to the arrival airport that depart on departureDate, a local date at ' +
+      'the departure airport, and still have a cabin whose available seats (total - booked - ' +
+      'held) cover the passengers. Adults and children take a seat; infants sit on a lap. Each ' +
+      'result lists only the cabins with enough seats; the user selects a flight and a cabin and ' +
+      'continues with the passenger details and summary (POST /api/flight-bookings/summary, ' +
+      'FLT-19/21) and then POST /api/flight-bookings (FLT-22). Sorted by departure time.',
+  })
+  @ApiOkResponse({
+    description:
+      'A page of matching flights. An empty items list (total 0) means no flights found.',
+    type: FlightSearchPageDto,
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: a missing or malformed field, an impossible date, an airport not in ' +
+      'the list, identical airports, no adult, more infants than adults, or too many passengers',
+  })
+  search(
+    @Query() query: SearchFlightsQueryDto,
+  ): Promise<Paginated<FlightSearchResult>> {
+    return this.flightsService.searchFlights(query);
   }
 
   @Get(':id')
