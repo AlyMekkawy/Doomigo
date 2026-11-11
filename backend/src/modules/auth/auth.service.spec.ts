@@ -2,11 +2,11 @@ import { ConflictException, HttpStatus } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { compare, hash } from 'bcryptjs';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import { PASSWORD_RULE } from '../../config/business.constants';
-import { AccountStatus } from '../users/users.enums';
+import { AccountStatus, ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { AuthService } from './auth.service';
@@ -25,6 +25,7 @@ describe('AuthService', () => {
     findForAuth: jest.fn(),
     findForPasswordChange: jest.fn(),
     adminResetPassword: jest.fn(),
+    createModerator: jest.fn(),
     suspendAccount: jest.fn(),
     reactivateAccount: jest.fn(),
     completePasswordChange: jest.fn(),
@@ -385,6 +386,38 @@ describe('AuthService', () => {
         { audience: 'password-change', expiresIn: 600 },
       );
       expect(sessions.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('adminCreateModerator (ACC-13)', () => {
+    it('passes a hash of the temporary password, never the password itself', async () => {
+      const created = { _id: new Types.ObjectId() };
+      usersService.createModerator.mockResolvedValue(created);
+      const session = {} as ClientSession;
+      const account = {
+        name: 'Ali Air',
+        email: 'ali@example.com',
+        role: Role.AIRLINE_MODERATOR as const,
+        providerType: ProviderType.AIRLINE,
+        providerId: new Types.ObjectId().toString(),
+        assignedBy: new Types.ObjectId().toString(),
+      };
+
+      await expect(
+        service.adminCreateModerator(
+          { ...account, temporaryPassword: 'Temp1234' },
+          session,
+        ),
+      ).resolves.toBe(created);
+
+      const [input, passedSession] = usersService.createModerator.mock
+        .calls[0] as [Record<string, unknown>, unknown];
+      expect(passedSession).toBe(session);
+      expect(input).toEqual({ ...account, passwordHash: expect.any(String) });
+      expect(JSON.stringify(input)).not.toContain('Temp1234');
+      await expect(
+        compare('Temp1234', input.passwordHash as string),
+      ).resolves.toBe(true);
     });
   });
 

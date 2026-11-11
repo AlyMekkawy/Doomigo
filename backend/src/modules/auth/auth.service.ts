@@ -18,9 +18,11 @@ import {
   PASSWORD_HASH_ROUNDS,
 } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
+import type { UserDocument } from '../users/schemas/user.schema';
 import {
   AccountStatusChangeResult,
   AuthUser,
+  CreateModeratorInput,
   UsersService,
 } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
@@ -73,6 +75,15 @@ export interface AdminPasswordReset {
   targetRole: Role;
   temporaryPassword: string;
 }
+
+// ACC-13: what the admin sends for a new moderator; the password is hashed here and
+// never stored, returned or logged in plain text.
+export type ModeratorAccountInput = Omit<
+  CreateModeratorInput,
+  'passwordHash'
+> & {
+  temporaryPassword: string;
+};
 
 // ACC-16 / ACC-15: result of an admin suspension or reactivation.
 export interface AccountStatusChange {
@@ -395,6 +406,23 @@ export class AuthService {
       targetRole: result.role,
       temporaryPassword,
     };
+  }
+
+  // ACC-13: creates a moderator account with the admin's temporary password, hashed the
+  // same way as every other password. The caller (administration) records the audit entry.
+  // `session`: the caller's transaction, so the account and its audit entry commit together.
+  async adminCreateModerator(
+    input: ModeratorAccountInput,
+    session?: ClientSession,
+  ): Promise<UserDocument> {
+    const { temporaryPassword, ...account } = input;
+    return this.usersService.createModerator(
+      {
+        ...account,
+        passwordHash: await hash(temporaryPassword, PASSWORD_HASH_ROUNDS),
+      },
+      session,
+    );
   }
 
   // ACC-16 / ACC-15: suspends a traveler or moderator and logs them out everywhere.

@@ -20,6 +20,17 @@ import { AccountStatus, ProviderType } from './users.enums';
 
 const MONGO_DUPLICATE_KEY = 11000;
 
+// ACC-01 / ACC-13: the same 409 for a taken email, whoever creates the account.
+const emailTaken = () => {
+  const message = 'Email is already registered';
+  return new ConflictException({
+    statusCode: 409,
+    code: 'EMAIL_TAKEN',
+    message,
+    details: { email: [message] },
+  });
+};
+
 export interface AuthUser {
   _id: Types.ObjectId;
   name: string;
@@ -103,6 +114,17 @@ export interface CreateTravelerInput {
   emailVerification?: EmailVerificationRecord;
 }
 
+// ACC-13: a moderator account created by an admin, linked to one provider.
+export interface CreateModeratorInput {
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: Role.AIRLINE_MODERATOR | Role.HOTEL_MODERATOR;
+  providerType: ProviderType;
+  providerId: string;
+  assignedBy: string;
+}
+
 export interface UpdateUserProfileInput {
   name?: string;
   phone?: string;
@@ -176,13 +198,43 @@ export class UsersService {
       });
     } catch (error) {
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
-        const message = 'Email is already registered';
-        throw new ConflictException({
-          statusCode: 409,
-          code: 'EMAIL_TAKEN',
-          message,
-          details: { email: [message] },
-        });
+        throw emailTaken();
+      }
+      throw error;
+    }
+  }
+
+  // ACC-13: the account starts in the state an ACC-07a reset leaves it in
+  // (mustChangePassword), so its first login yields only a password-change token. The
+  // schema's pre-validate hook checks that role and providerType match.
+  // `session`: the caller's transaction (GEN-07: with its audit entry).
+  async createModerator(
+    input: CreateModeratorInput,
+    session?: ClientSession,
+  ): Promise<UserDocument> {
+    try {
+      const [user] = await this.userModel.create(
+        [
+          {
+            name: input.name,
+            email: input.email,
+            passwordHash: input.passwordHash,
+            role: input.role,
+            mustChangePassword: true,
+            moderatorAssignment: {
+              providerType: input.providerType,
+              providerId: new Types.ObjectId(input.providerId),
+              assignedAt: new Date(),
+              assignedBy: new Types.ObjectId(input.assignedBy),
+            },
+          },
+        ],
+        { session },
+      );
+      return user;
+    } catch (error) {
+      if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
+        throw emailTaken();
       }
       throw error;
     }
@@ -392,6 +444,25 @@ export class UsersService {
     return result.matchedCount === 1
       ? { outcome: 'RESET', userId: target._id, role: target.role }
       : { outcome: 'NOT_FOUND' };
+  }
+
+  // ACC-15: the moderators assigned to this airline or hotel, for provider notifications.
+  // Deactivated (deleted) accounts are left out; suspended ones still see it later.
+  async findModeratorIdsByProvider(
+    providerType: ProviderType,
+    providerId: string,
+  ): Promise<Types.ObjectId[]> {
+    if (!isValidObjectId(providerId)) return [];
+    const moderators = await this.userModel
+      .find({
+        'moderatorAssignment.providerType': providerType,
+        'moderatorAssignment.providerId': new Types.ObjectId(providerId),
+        status: { $ne: AccountStatus.DEACTIVATED },
+      })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    return moderators.map((moderator) => moderator._id);
   }
 
   // ACC-16 / ACC-15: ACTIVE -> SUSPENDED. tokenVersion is incremented so every access
