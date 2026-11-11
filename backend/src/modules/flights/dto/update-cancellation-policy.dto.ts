@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 
 import {
@@ -7,6 +7,7 @@ import {
   Max,
   Min,
   ValidateBy,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -47,14 +48,30 @@ export class CancellationTierDto {
 }
 
 export class UpdateCancellationPolicyDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     type: [CancellationTierDto],
     description:
       'Replaces the whole cancellation policy (FLT-09). Cancelling at least daysBeforeDeparture days before departure refunds refundPercent; the tier with the largest threshold not above the days remaining applies, and none means no refund. An empty list means no refunds.',
   })
+  @ValidateIf(
+    (o: UpdateCancellationPolicyDto) =>
+      o.tiers === undefined || o.cancellationTiers !== undefined,
+  )
   @IsArray({ message: 'Cancellation tiers must be a list' })
   @HasUniqueThresholds()
   @ValidateNested({ each: true })
   @Type(() => CancellationTierDto)
-  cancellationTiers: CancellationTierDto[];
+  cancellationTiers?: CancellationTierDto[];
+
+  @ApiPropertyOptional({
+    type: [CancellationTierDto],
+    description:
+      'Alias for cancellationTiers: replaces the whole cancellation policy (FLT-09).',
+  })
+  @ValidateIf((o: UpdateCancellationPolicyDto) => o.tiers !== undefined)
+  @IsArray({ message: 'Cancellation tiers must be a list' })
+  @HasUniqueThresholds()
+  @ValidateNested({ each: true })
+  @Type(() => CancellationTierDto)
+  tiers?: CancellationTierDto[];
 }
