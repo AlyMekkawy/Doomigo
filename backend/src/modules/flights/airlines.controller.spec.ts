@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -12,16 +13,24 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { AirlinesController } from './airlines.controller';
 import { CreateAirlineDto } from './dto/create-airline.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
+import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { FlightsService } from './flights.service';
-import type { AirlineResponse } from './flights.service';
+import type {
+  AirlineResponse,
+  BaggagePolicyResponse,
+  CancellationPolicyResponse,
+} from './flights.service';
 
-describe('AirlinesController (FLT-01)', () => {
+describe('AirlinesController (FLT-01, FLT-08, FLT-09)', () => {
   let controller: AirlinesController;
 
   const mockService = {
     createAirline: jest.fn(),
     findAirlineById: jest.fn(),
     updateAirline: jest.fn(),
+    updateBaggagePolicy: jest.fn(),
+    updateCancellationPolicy: jest.fn(),
   };
 
   const moderatorUser: AuthenticatedUser = {
@@ -144,6 +153,141 @@ describe('AirlinesController (FLT-01)', () => {
       await expect(
         controller.update(id, updateDto, moderatorUser, undefined),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('PUT /api/airlines/:id/baggage-policy (updateBaggagePolicy)', () => {
+    const baggageDto: UpdateBaggagePolicyDto = {
+      priceMinor: 5000,
+      maxExtraBagsPerPassenger: 3,
+    };
+    const baggageResponse: BaggagePolicyResponse = {
+      priceMinor: 5000,
+      maxExtraBagsPerPassenger: 3,
+      version: 1,
+      updatedAt: new Date(),
+    };
+
+    it('delegates to flightsService.updateBaggagePolicy for the assigned moderator', async () => {
+      mockService.updateBaggagePolicy.mockResolvedValue(baggageResponse);
+
+      const id = mockAirline.id;
+      const result = await controller.updateBaggagePolicy(
+        id,
+        baggageDto,
+        moderatorUser,
+      );
+
+      expect(mockService.updateBaggagePolicy).toHaveBeenCalledWith(
+        id,
+        moderatorUser.id,
+        baggageDto,
+      );
+      expect(result).toEqual(baggageResponse);
+    });
+
+    it('propagates ForbiddenException if caller is not assigned to this airline', async () => {
+      mockService.updateBaggagePolicy.mockRejectedValue(
+        new ForbiddenException(),
+      );
+
+      const id = mockAirline.id;
+      await expect(
+        controller.updateBaggagePolicy(id, baggageDto, moderatorUser),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('propagates NotFoundException if airline is not found', async () => {
+      mockService.updateBaggagePolicy.mockRejectedValue(new NotFoundException());
+
+      await expect(
+        controller.updateBaggagePolicy(
+          'non-existent-id',
+          baggageDto,
+          moderatorUser,
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('PUT /api/airlines/:id/cancellation-policy (updateCancellationPolicy)', () => {
+    const cancellationDto: UpdateCancellationPolicyDto = {
+      cancellationTiers: [
+        { daysBeforeDeparture: 7, refundPercent: 100 },
+        { daysBeforeDeparture: 1, refundPercent: 50 },
+      ],
+    };
+    const cancellationResponse: CancellationPolicyResponse = {
+      cancellationTiers: [
+        { daysBeforeDeparture: 7, refundPercent: 100 },
+        { daysBeforeDeparture: 1, refundPercent: 50 },
+      ],
+      cancellationPolicyVersion: 1,
+      updatedAt: new Date(),
+    };
+
+    it('delegates to flightsService.updateCancellationPolicy for the assigned moderator', async () => {
+      mockService.updateCancellationPolicy.mockResolvedValue(
+        cancellationResponse,
+      );
+
+      const id = mockAirline.id;
+      const result = await controller.updateCancellationPolicy(
+        id,
+        cancellationDto,
+        moderatorUser,
+      );
+
+      expect(mockService.updateCancellationPolicy).toHaveBeenCalledWith(
+        id,
+        moderatorUser.id,
+        cancellationDto,
+      );
+      expect(result).toEqual(cancellationResponse);
+    });
+
+    it('propagates BadRequestException on invalid tier payload', async () => {
+      mockService.updateCancellationPolicy.mockRejectedValue(
+        new BadRequestException(),
+      );
+
+      const id = mockAirline.id;
+      await expect(
+        controller.updateCancellationPolicy(
+          id,
+          cancellationDto,
+          moderatorUser,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('propagates ForbiddenException if caller is not assigned to this airline', async () => {
+      mockService.updateCancellationPolicy.mockRejectedValue(
+        new ForbiddenException(),
+      );
+
+      const id = mockAirline.id;
+      await expect(
+        controller.updateCancellationPolicy(
+          id,
+          cancellationDto,
+          moderatorUser,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('propagates NotFoundException if airline is not found', async () => {
+      mockService.updateCancellationPolicy.mockRejectedValue(
+        new NotFoundException(),
+      );
+
+      await expect(
+        controller.updateCancellationPolicy(
+          'non-existent-id',
+          cancellationDto,
+          moderatorUser,
+        ),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 });

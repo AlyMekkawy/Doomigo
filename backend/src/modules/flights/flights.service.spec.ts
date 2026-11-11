@@ -21,9 +21,18 @@ import {
   FLIGHT_BOOKING_NOTIFIER,
   FlightBookingNotifier,
   FlightsService,
+  calculateCancellationRefund,
 } from './flights.service';
 import { Airline } from './schemas/airline.schema';
 import { Flight } from './schemas/flight.schema';
+import {
+  AuditAction,
+  AuditActorRole,
+} from '../administration/administration.enums';
+import { AuditService } from '../administration/audit.service';
+import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
+import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 
 const PNG = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -100,6 +109,7 @@ describe('FlightsService', () => {
   const usersService = { findAssignedProviderId: jest.fn() };
   const storageService = { save: jest.fn(), delete: jest.fn() };
   const referenceDataService = { validateAirportsExist: jest.fn() };
+  const auditService = { record: jest.fn() };
 
   const notifyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
@@ -136,6 +146,7 @@ describe('FlightsService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
         { provide: ReferenceDataService, useValue: referenceDataService },
+        { provide: AuditService, useValue: auditService },
         { provide: FLIGHT_BOOKING_NOTIFIER, useValue: mockNotifier },
       ],
     }).compile();
@@ -1249,6 +1260,499 @@ describe('FlightsService', () => {
           $set: { status: FlightStatus.DEPARTED },
         }),
       );
+    });
+  });
+
+  // ==========================================
+  // FLT-08: Airline Baggage Policy
+  // ==========================================
+  describe('updateBaggagePolicy (FLT-08)', () => {
+    const validDto: UpdateBaggagePolicyDto = {
+      priceMinor: 5000,
+      maxExtraBagsPerPassenger: 3,
+    };
+    const execResolving = (value: unknown) => ({
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(value),
+    });
+
+    it('sets baggage policy with version 1 on initial creation, sets updatedAt, and logs POLICY_UPDATED', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          baggagePolicy: {
+            priceMinor: 5000,
+            maxExtraBagsPerPassenger: 3,
+            version: 1,
+            updatedAt: at,
+          },
+        }),
+      );
+
+      const result = await service.updateBaggagePolicy(
+        airlineId.toString(),
+        moderatorId,
+        validDto,
+      );
+
+      expect(result).toEqual({
+        priceMinor: 5000,
+        maxExtraBagsPerPassenger: 3,
+        version: 1,
+        updatedAt: at,
+      });
+
+      expect(airlineModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: airlineId.toString(), isActive: true },
+        [
+          {
+            $set: {
+              baggagePolicy: {
+                $mergeObjects: [
+                  {
+                    $literal: {
+                      priceMinor: 5000,
+                      maxExtraBagsPerPassenger: 3,
+                    },
+                  },
+                  {
+                    version: {
+                      $add: [{ $ifNull: ['$baggagePolicy.version', 0] }, 1],
+                    },
+                    updatedAt: '$$NOW',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      );
+
+      expect(auditService.record).toHaveBeenCalledWith({
+        actorUserId: moderatorId,
+        actorRole: AuditActorRole.AIRLINE_MODERATOR,
+        action: AuditAction.POLICY_UPDATED,
+        targetType: 'AIRLINE',
+        targetId: airlineId.toString(),
+        metadata: {
+          policyType: 'BAGGAGE',
+          version: 1,
+          priceMinor: 5000,
+          maxExtraBagsPerPassenger: 3,
+        },
+      });
+    });
+
+    it('increments version from 1 to 2 on subsequent update', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          baggagePolicy: {
+            priceMinor: 6000,
+            maxExtraBagsPerPassenger: 4,
+            version: 2,
+            updatedAt: at,
+          },
+        }),
+      );
+
+      const result = await service.updateBaggagePolicy(
+        airlineId.toString(),
+        moderatorId,
+        { priceMinor: 6000, maxExtraBagsPerPassenger: 4 },
+      );
+
+      expect(result.version).toBe(2);
+      expect(result.priceMinor).toBe(6000);
+      expect(result.maxExtraBagsPerPassenger).toBe(4);
+    });
+
+    it('rejects unassigned airline moderator with 403 FORBIDDEN', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
+      await expect(
+        service.updateBaggagePolicy(
+          airlineId.toString(),
+          moderatorId,
+          validDto,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('rejects malformed airline ID with 404 NOT_FOUND', async () => {
+      await expect(
+        service.updateBaggagePolicy('malformed-id', moderatorId, validDto),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-existent airline ID with 404 NOT_FOUND', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
+      airlineModel.findOne.mockReturnValue(query(null));
+
+      await expect(
+        service.updateBaggagePolicy(
+          airlineId.toString(),
+          moderatorId,
+          validDto,
+        ),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  // ==========================================
+  // FLT-09: Airline Cancellation Policy
+  // ==========================================
+  describe('updateCancellationPolicy (FLT-09)', () => {
+    const validDto: UpdateCancellationPolicyDto = {
+      cancellationTiers: [
+        { daysBeforeDeparture: 1, refundPercent: 50 },
+        { daysBeforeDeparture: 7, refundPercent: 100 },
+      ],
+    };
+    const execResolving = (value: unknown) => ({
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(value),
+    });
+
+    it('stores tiers sorted descending by daysBeforeDeparture, converts to hours, increments version, and logs POLICY_UPDATED', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          cancellationPolicy: {
+            version: 1,
+            updatedAt: at,
+            refundable: true,
+            tiers: [
+              { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
+              { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+            ],
+          },
+        }),
+      );
+
+      const result = await service.updateCancellationPolicy(
+        airlineId.toString(),
+        moderatorId,
+        validDto,
+      );
+
+      expect(result).toEqual({
+        cancellationTiers: [
+          { daysBeforeDeparture: 7, refundPercent: 100 },
+          { daysBeforeDeparture: 1, refundPercent: 50 },
+        ],
+        cancellationPolicyVersion: 1,
+        updatedAt: at,
+      });
+
+      const [, pipeline] = airlineModel.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        [{ $set: { cancellationPolicy: any } }],
+      ];
+      expect(pipeline[0].$set.cancellationPolicy).toEqual({
+        $mergeObjects: [
+          {
+            $literal: {
+              refundable: true,
+              tiers: [
+                { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 },
+                { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+              ],
+            },
+          },
+          {
+            version: {
+              $add: [{ $ifNull: ['$cancellationPolicy.version', 0] }, 1],
+            },
+            updatedAt: '$$NOW',
+          },
+        ],
+      });
+
+      expect(auditService.record).toHaveBeenCalledWith({
+        actorUserId: moderatorId,
+        actorRole: AuditActorRole.AIRLINE_MODERATOR,
+        action: AuditAction.POLICY_UPDATED,
+        targetType: 'AIRLINE',
+        targetId: airlineId.toString(),
+        metadata: {
+          policyType: 'CANCELLATION',
+          version: 1,
+          refundable: true,
+          tierCount: 2,
+        },
+      });
+    });
+
+    it('supports tiers property alias on DTO', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          cancellationPolicy: {
+            version: 1,
+            updatedAt: at,
+            refundable: true,
+            tiers: [{ minHoursBefore: 72, refundPercent: 80, flatFeeMinor: 0 }],
+          },
+        }),
+      );
+
+      const result = await service.updateCancellationPolicy(
+        airlineId.toString(),
+        moderatorId,
+        {
+          tiers: [{ daysBeforeDeparture: 3, refundPercent: 80 }],
+        },
+      );
+
+      expect(result.cancellationTiers).toEqual([
+        { daysBeforeDeparture: 3, refundPercent: 80 },
+      ]);
+      expect(result.cancellationPolicyVersion).toBe(1);
+    });
+
+    it('stores an empty tier list as a non-refundable policy', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          cancellationPolicy: {
+            version: 2,
+            updatedAt: at,
+            refundable: false,
+            tiers: [],
+          },
+        }),
+      );
+
+      await service.updateCancellationPolicy(
+        airlineId.toString(),
+        moderatorId,
+        { cancellationTiers: [] },
+      );
+
+      const [, pipeline] = airlineModel.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        [{ $set: { cancellationPolicy: any } }],
+      ];
+      const [storedObj] = pipeline[0].$set.cancellationPolicy.$mergeObjects;
+      expect(storedObj.$literal).toEqual({ refundable: false, tiers: [] });
+    });
+
+    it('rejects duplicate tier thresholds with 400 VALIDATION_FAILED', async () => {
+      arrangeUpdate();
+
+      await expect(
+        service.updateCancellationPolicy(airlineId.toString(), moderatorId, {
+          cancellationTiers: [
+            { daysBeforeDeparture: 3, refundPercent: 50 },
+            { daysBeforeDeparture: 3, refundPercent: 70 },
+          ],
+        }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'VALIDATION_FAILED',
+          details: {
+            cancellationTiers: [
+              'Each cancellation tier needs a different daysBeforeDeparture',
+            ],
+          },
+        },
+      });
+
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('does not mutate the tiers array passed to it', async () => {
+      arrangeUpdate();
+      airlineModel.findOneAndUpdate.mockReturnValue(
+        execResolving({
+          _id: airlineId,
+          cancellationPolicy: {
+            version: 1,
+            updatedAt: at,
+            refundable: true,
+            tiers: [],
+          },
+        }),
+      );
+
+      const inputTiers = [
+        { daysBeforeDeparture: 1, refundPercent: 50 },
+        { daysBeforeDeparture: 7, refundPercent: 100 },
+      ];
+
+      await service.updateCancellationPolicy(
+        airlineId.toString(),
+        moderatorId,
+        { cancellationTiers: inputTiers },
+      );
+
+      expect(inputTiers.map((t) => t.daysBeforeDeparture)).toEqual([1, 7]);
+    });
+
+    it('rejects unassigned airline moderator with 403 FORBIDDEN', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
+      await expect(
+        service.updateCancellationPolicy(
+          airlineId.toString(),
+          moderatorId,
+          validDto,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('rejects malformed airline ID with 404 NOT_FOUND', async () => {
+      await expect(
+        service.updateCancellationPolicy('invalid-id', moderatorId, validDto),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(usersService.findAssignedProviderId).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-existent airline ID with 404 NOT_FOUND', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        airlineId.toString(),
+      );
+      airlineModel.findOne.mockReturnValue(query(null));
+
+      await expect(
+        service.updateCancellationPolicy(
+          airlineId.toString(),
+          moderatorId,
+          validDto,
+        ),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(airlineModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  // ==========================================
+  // FLT-09: Refund Calculation Helper
+  // ==========================================
+  describe('calculateCancellationRefund (FLT-09)', () => {
+    const policy: CancellationPolicy = {
+      version: 1,
+      updatedAt: at,
+      refundable: true,
+      tiers: [
+        { minHoursBefore: 168, refundPercent: 100, flatFeeMinor: 0 }, // 7 days
+        { minHoursBefore: 72, refundPercent: 50, flatFeeMinor: 0 }, // 3 days
+        { minHoursBefore: 24, refundPercent: 25, flatFeeMinor: 0 }, // 1 day
+      ],
+    };
+
+    it('returns exact threshold match for highest tier', () => {
+      const result = service.calculateCancellationRefund(10000, 7, policy);
+      expect(result).toEqual({ refundMinor: 10000, refundPercent: 100 });
+    });
+
+    it('returns exact threshold match for middle tier', () => {
+      const result = service.calculateCancellationRefund(10000, 3, policy);
+      expect(result).toEqual({ refundMinor: 5000, refundPercent: 50 });
+    });
+
+    it('returns exact threshold match for lowest tier', () => {
+      const result = service.calculateCancellationRefund(10000, 1, policy);
+      expect(result).toEqual({ refundMinor: 2500, refundPercent: 25 });
+    });
+
+    it('returns between-tiers match (e.g. 5 days selects 3-day tier)', () => {
+      const result = service.calculateCancellationRefund(10000, 5, policy);
+      expect(result).toEqual({ refundMinor: 5000, refundPercent: 50 });
+    });
+
+    it('returns above-highest-tier match (e.g. 14 days selects 7-day tier)', () => {
+      const result = service.calculateCancellationRefund(10000, 14, policy);
+      expect(result).toEqual({ refundMinor: 10000, refundPercent: 100 });
+    });
+
+    it('returns 0% for below-lowest-tier match (e.g. 0 days remaining)', () => {
+      const result = service.calculateCancellationRefund(10000, 0, policy);
+      expect(result).toEqual({ refundMinor: 0, refundPercent: 0 });
+    });
+
+    it('returns 0% for empty tiers', () => {
+      const emptyPolicy: CancellationPolicy = {
+        version: 1,
+        updatedAt: at,
+        refundable: true,
+        tiers: [],
+      };
+      const result = service.calculateCancellationRefund(
+        10000,
+        10,
+        emptyPolicy,
+      );
+      expect(result).toEqual({ refundMinor: 0, refundPercent: 0 });
+    });
+
+    it('returns 0% when policy refundable is false', () => {
+      const nonRefundable: CancellationPolicy = {
+        version: 1,
+        updatedAt: at,
+        refundable: false,
+        tiers: policy.tiers,
+      };
+      const result = service.calculateCancellationRefund(
+        10000,
+        10,
+        nonRefundable,
+      );
+      expect(result).toEqual({ refundMinor: 0, refundPercent: 0 });
+    });
+
+    it('returns 0% when policy is null or undefined', () => {
+      expect(service.calculateCancellationRefund(10000, 10, null)).toEqual({
+        refundMinor: 0,
+        refundPercent: 0,
+      });
+      expect(service.calculateCancellationRefund(10000, 10, undefined)).toEqual({
+        refundMinor: 0,
+        refundPercent: 0,
+      });
+    });
+
+    it('returns 0% when daysRemaining is negative or paidMinor <= 0', () => {
+      expect(service.calculateCancellationRefund(10000, -1, policy)).toEqual({
+        refundMinor: 0,
+        refundPercent: 0,
+      });
+      expect(service.calculateCancellationRefund(0, 10, policy)).toEqual({
+        refundMinor: 0,
+        refundPercent: 0,
+      });
+    });
+
+    it('works as standalone exported calculateCancellationRefund function', () => {
+      expect(calculateCancellationRefund(10000, 7, policy)).toEqual({
+        refundMinor: 10000,
+        refundPercent: 100,
+      });
     });
   });
 });
