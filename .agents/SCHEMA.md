@@ -249,6 +249,8 @@ Rules: users cannot report their own content, and report an item at most once (G
 
 **Indexes:** `{ createdAt: -1 }`, `{ actorUserId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`
 
+Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07).
+
 ### 2.4 `notifications` — model `Notification`
 | Field | Type | Req | Notes |
 |---|---|---|---|
