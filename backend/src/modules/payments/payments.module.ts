@@ -15,6 +15,8 @@ import { StripeEvent, StripeEventSchema } from './schemas/stripe-event.schema';
     ]),
   ],
   controllers: [PaymentsController],
-  providers: [PaymentsService]
+  providers: [PaymentsService],
+  // PAY-01 placeholder hooks (e.g. onBookingExpired) for the booking modules.
+  exports: [PaymentsService],
 })
 export class PaymentsModule {}

@@ -95,3 +95,11 @@ export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;
 // only after the cooldown, so the resend endpoint cannot be used to flood an inbox.
 export const EMAIL_VERIFICATION_TTL_HOURS = 24; // TODO(VERIFY-24)
 export const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60; // TODO(VERIFY-24)
+
+// FLT-22: a flight hold keeps its seats this long. The requirement's 10 minutes wins over the
+// earlier 15 in SCHEMA.md (VERIFY-5); always use this constant, never the number.
+export const FLIGHT_HOLD_MINUTES = 10;
+// FLT-22: how often expired flight holds are released (every minute; SCHEMA.md §0.5).
+export const HOLD_SWEEP_CRON = '* * * * *';
+// SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
+export const INFANTS_OCCUPY_SEAT = false;

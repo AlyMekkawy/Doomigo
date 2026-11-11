@@ -14,20 +14,6 @@ export enum PassengerType {
   INFANT = 'INFANT',
 }
 
-export enum HoldStatus {
-  ACTIVE = 'ACTIVE',
-  CONSUMED = 'CONSUMED',
-  EXPIRED = 'EXPIRED',
-  RELEASED = 'RELEASED',
-}
-
-export enum HoldReleaseReason {
-  EXPIRED = 'EXPIRED',
-  USER_CANCELLED = 'USER_CANCELLED',
-  BOOKING_CANCELLED = 'BOOKING_CANCELLED',
-  FLIGHT_CANCELLED = 'FLIGHT_CANCELLED',
-}
-
 export enum FlightCancelledBy {
   USER = 'USER',
   AIRLINE = 'AIRLINE',

@@ -5,6 +5,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -43,8 +44,9 @@ import {
   UpdateAirlineDto,
   UpdateAirlineRequestBody,
 } from './dto/update-airline.dto';
+import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
 import { FlightsService, LOGO_FIELD } from './flights.service';
-import type { AirlineResponse } from './flights.service';
+import type { AirlineResponse, BaggagePolicyResponse } from './flights.service';
 
 const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo that is not a JPG/PNG image (details.${LOGO_FIELD}).`;
 
@@ -134,5 +136,59 @@ export class AirlinesController {
     @UploadedFiles() logos?: Express.Multer.File[],
   ): Promise<AirlineResponse> {
     return this.flightsService.updateAirline(id, user.id, dto, logos?.[0]);
+  }
+
+  @Put(':id/baggage-policy')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.AIRLINE_MODERATOR)
+  @ApiOperation({
+    summary:
+      "Set your airline's extra-bag price and maximum extra bags per passenger (FLT-08)",
+    description:
+      "Replaces the policy and increments its version. Each extra bag's weight limit is the cabin's free-bag maximum weight (FLT-04).",
+  })
+  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiOkResponse({
+    description:
+      'Returns { version, updatedAt, extraBagPriceMinor, maxExtraBagsPerPassenger }.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: extraBagPriceMinor not a whole number > 0, maxExtraBagsPerPassenger not a whole number >= 0, a value over its maximum, a missing or unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  })
+  setBaggagePolicy(
+    @Param('id') id: string,
+    @Body() dto: UpdateBaggagePolicyDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BaggagePolicyResponse> {
+    return this.flightsService.setBaggagePolicy(id, user.id, dto);
+  }
+
+  @Get(':id/baggage-policy')
+  @ApiOperation({
+    summary:
+      "An airline's extra-bag policy (FLT-08); an empty body when none is set",
+  })
+  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiOkResponse({
+    description:
+      'Returns { version, updatedAt, extraBagPriceMinor, maxExtraBagsPerPassenger }. An empty body (200) means the airline has not set a policy, so it allows no extra bags (FLT-19).',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  })
+  getBaggagePolicy(
+    @Param('id') id: string,
+  ): Promise<BaggagePolicyResponse | null> {
+    return this.flightsService.getBaggagePolicy(id);
   }
 }
