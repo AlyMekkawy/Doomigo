@@ -40,7 +40,13 @@ import {
   Flight,
   FlightDocument,
 } from './schemas/flight.schema';
+import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
 import { extractLocalDate, localDateTimeToUtc } from './utils/flight-time.util';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
+import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
+
+const HOURS_PER_DAY = 24;
 
 export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
 
@@ -80,6 +86,19 @@ export interface AirlineResponse {
   description: string | null;
   logo: AirlineLogoResponse | null;
   createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface BaggagePolicyResponse {
+  priceMinor: number;
+  maxExtraBagsPerPassenger: number;
+  version: number;
+  updatedAt: Date;
+}
+
+export interface CancellationPolicyResponse {
+  cancellationTiers: { daysBeforeDeparture: number; refundPercent: number }[];
+  cancellationPolicyVersion: number;
   updatedAt: Date;
 }
 
@@ -866,6 +885,108 @@ export class FlightsService {
     return toFlightResponse(updated!);
   }
 
+  async updateBaggagePolicy(
+    airlineId: string,
+    moderatorUserId: string,
+    dto: UpdateBaggagePolicyDto,
+  ): Promise<BaggagePolicyResponse> {
+    await this.assertManagesAirline(airlineId, moderatorUserId);
+
+    const airline = await this.airlineModel
+      .findOneAndUpdate(
+        { _id: airlineId, isActive: true },
+        [
+          {
+            $set: {
+              baggagePolicy: {
+                $mergeObjects: [
+                  {
+                    $literal: {
+                      priceMinor: dto.priceMinor,
+                      maxExtraBagsPerPassenger: dto.maxExtraBagsPerPassenger,
+                    },
+                  },
+                  {
+                    version: {
+                      $add: [{ $ifNull: ['$baggagePolicy.version', 0] }, 1],
+                    },
+                    updatedAt: '$$NOW',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
+      .lean<{ baggagePolicy?: BaggagePolicy | null }>()
+      .exec();
+    if (!airline?.baggagePolicy) throw airlineNotFound();
+
+    const { priceMinor, maxExtraBagsPerPassenger, version, updatedAt } =
+      airline.baggagePolicy;
+    return { priceMinor, maxExtraBagsPerPassenger, version, updatedAt };
+  }
+
+  async updateCancellationPolicy(
+    airlineId: string,
+    moderatorUserId: string,
+    dto: UpdateCancellationPolicyDto,
+  ): Promise<CancellationPolicyResponse> {
+    await this.assertManagesAirline(airlineId, moderatorUserId);
+
+    const tiers = [...dto.cancellationTiers]
+      .sort((a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture)
+      .map((tier) => ({
+        minHoursBefore: tier.daysBeforeDeparture * HOURS_PER_DAY,
+        refundPercent: tier.refundPercent,
+        flatFeeMinor: 0,
+      }));
+    const airline = await this.airlineModel
+      .findOneAndUpdate(
+        { _id: airlineId, isActive: true },
+        [
+          {
+            $set: {
+              cancellationPolicy: {
+                $mergeObjects: [
+                  {
+                    $literal: {
+                      refundable: dto.cancellationTiers.length > 0,
+                      tiers,
+                    },
+                  },
+                  {
+                    version: {
+                      $add: [
+                        { $ifNull: ['$cancellationPolicy.version', 0] },
+                        1,
+                      ],
+                    },
+                    updatedAt: '$$NOW',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
+      .lean<{ cancellationPolicy?: CancellationPolicy | null }>()
+      .exec();
+    if (!airline?.cancellationPolicy) throw airlineNotFound();
+
+    const policy = airline.cancellationPolicy;
+    return {
+      cancellationTiers: policy.tiers.map((tier) => ({
+        daysBeforeDeparture: tier.minHoursBefore / HOURS_PER_DAY,
+        refundPercent: tier.refundPercent,
+      })),
+      cancellationPolicyVersion: policy.version,
+      updatedAt: policy.updatedAt,
+    };
+  }
+
   // ==========================================
   // Flight helpers
   // ==========================================
@@ -1021,6 +1142,18 @@ export class FlightsService {
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  private async assertManagesAirline(
+    airlineId: string,
+    moderatorUserId: string,
+  ): Promise<void> {
+    if (!isValidObjectId(airlineId)) throw airlineNotFound();
+    const assignedAirlineId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.AIRLINE,
+    );
+    if (assignedAirlineId !== airlineId) throw notAssignedAirline();
   }
 
   // ==========================================
