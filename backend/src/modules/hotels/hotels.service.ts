@@ -218,6 +218,18 @@ export interface HotelSearchResult {
   freeRoomCount: number;
 }
 
+// BON-02: a hotel as the favourites list shows it.
+export interface HotelSummary {
+  id: string;
+  name: string;
+  address: string;
+  cityId: string;
+  starRating?: number;
+  image: HotelImageResponse | null;
+  avgRating: number;
+  reviewCount: number;
+}
+
 // HTL-16 / HTL-18: a room as the reservation reads it inside its transaction.
 export interface RoomForBooking {
   id: Types.ObjectId;
@@ -1608,6 +1620,55 @@ export class HotelsService {
       createdAt,
       updatedAt,
     };
+  }
+
+  // BON-02: summaries of the active hotels among `ids`, by id. Unknown, malformed and
+  // deactivated ids are left out.
+  async findActiveSummariesByIds(
+    ids: string[],
+  ): Promise<Map<string, HotelSummary>> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0) return new Map();
+
+    const hotels = await this.hotelModel
+      .find({ _id: { $in: validIds }, isActive: true })
+      .select({
+        name: 1,
+        address: 1,
+        cityId: 1,
+        starRating: 1,
+        images: 1,
+        avgRating: 1,
+        reviewCount: 1,
+      })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          name: string;
+          address: string;
+          cityId: string;
+          starRating?: number;
+          images?: Image[];
+          avgRating: number;
+          reviewCount: number;
+        }[]
+      >()
+      .exec();
+    return new Map(
+      hotels.map((hotel) => [
+        hotel._id.toString(),
+        {
+          id: hotel._id.toString(),
+          name: hotel.name,
+          address: hotel.address,
+          cityId: hotel.cityId,
+          starRating: hotel.starRating,
+          image: hotel.images?.[0] ? toImageResponse(hotel.images[0]) : null,
+          avgRating: hotel.avgRating,
+          reviewCount: hotel.reviewCount,
+        },
+      ]),
+    );
   }
 
   // ACC-17: hotel display names by id (active or not), for admin listings.
