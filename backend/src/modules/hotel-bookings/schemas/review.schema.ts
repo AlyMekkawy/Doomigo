@@ -35,8 +35,9 @@ export class Review {
   })
   rating: number;
 
-  @Prop({ type: String, required: true, maxlength: MAX_REVIEW_TEXT_LENGTH })
-  text: string;
+  // HTL-23: "an optional review (max 1000 characters)": null when only a rating was given.
+  @Prop({ type: String, default: null, maxlength: MAX_REVIEW_TEXT_LENGTH })
+  text: string | null;
 
   @Prop({ type: ModerationSchema, required: true, default: () => ({}) })
   moderation: Moderation;

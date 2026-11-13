@@ -1,10 +1,11 @@
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
 import { AccountStatus } from '../users/users.enums';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
@@ -41,6 +42,9 @@ describe('HotelBookingsService', () => {
         { provide: getModelToken(Review.name), useValue: reviewModel },
         { provide: HotelsService, useValue: hotelsService },
         { provide: UsersService, useValue: usersService },
+        // HTL-23: completion transactions and the REVIEW_ELIGIBLE notification.
+        { provide: getConnectionToken(), useValue: {} },
+        { provide: NotificationsService, useValue: { notify: jest.fn() } },
       ],
     }).compile();
 

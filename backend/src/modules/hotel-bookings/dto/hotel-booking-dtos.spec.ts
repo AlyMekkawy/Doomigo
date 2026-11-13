@@ -101,6 +101,95 @@ describe('SearchHotelsQueryDto (HTL-11)', () => {
   });
 });
 
+// HTL-12: price, rating and sort parameters, as query strings.
+describe('SearchHotelsQueryDto (HTL-12)', () => {
+  const valid = {
+    cityId: 'cairo',
+    checkInDate: '2099-01-01',
+    checkOutDate: '2099-01-03',
+    guests: '2',
+  };
+
+  it('defaults to sorting by name, ascending, with no price or rating filter', async () => {
+    const { dto, fields } = await check(SearchHotelsQueryDto, valid);
+
+    expect(fields).toEqual([]);
+    expect(dto).toMatchObject({ sortBy: 'NAME', sortOrder: 'ASC' });
+    expect(dto.minPriceMinor).toBeUndefined();
+    expect(dto.maxPriceMinor).toBeUndefined();
+    expect(dto.minRating).toBeUndefined();
+  });
+
+  it.each([
+    [{ minPriceMinor: '5000', maxPriceMinor: '20000' }],
+    [{ minPriceMinor: '5000' }],
+    [{ maxPriceMinor: '20000' }],
+    [{ minPriceMinor: '0', maxPriceMinor: '0' }],
+    [{ minPriceMinor: '7000', maxPriceMinor: '7000' }],
+    [{ minRating: '1' }],
+    [{ minRating: '5' }],
+    [{ minRating: '4.5' }],
+    [{ sortBy: 'PRICE', sortOrder: 'DESC' }],
+    [{ sortBy: 'RATING' }],
+  ])('accepts %j', async (override) => {
+    const { dto, fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      ...override,
+    });
+
+    expect(fields).toEqual([]);
+    for (const [key, value] of Object.entries(override)) {
+      expect(String(dto[key as keyof SearchHotelsQueryDto])).toBe(value);
+    }
+  });
+
+  it('converts the bounds and rating to numbers', async () => {
+    const { dto } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      minPriceMinor: '5000',
+      maxPriceMinor: '20000',
+      minRating: '3.5',
+    });
+
+    expect(dto.minPriceMinor).toBe(5000);
+    expect(dto.maxPriceMinor).toBe(20000);
+    expect(dto.minRating).toBe(3.5);
+  });
+
+  it.each([
+    ['maxPriceMinor', { minPriceMinor: '20001', maxPriceMinor: '20000' }],
+    ['minPriceMinor', { minPriceMinor: '-1' }],
+    ['minPriceMinor', { minPriceMinor: '10.5' }],
+    ['minPriceMinor', { minPriceMinor: 'cheap' }],
+    ['maxPriceMinor', { maxPriceMinor: '-5' }],
+    ['maxPriceMinor', { maxPriceMinor: '1000000000001' }],
+    ['minRating', { minRating: '0' }],
+    ['minRating', { minRating: '0.9' }],
+    ['minRating', { minRating: '5.1' }],
+    ['minRating', { minRating: 'good' }],
+    ['sortBy', { sortBy: 'STARS' }],
+    ['sortBy', { sortBy: 'price' }],
+    ['sortOrder', { sortOrder: 'UP' }],
+  ])('rejects %s: %j', async (field, override) => {
+    const { fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      ...override,
+    });
+
+    expect(fields).toEqual([field]);
+  });
+
+  it('a malformed minimum reports only its own error, not min > max', async () => {
+    const { fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      minPriceMinor: 'abc',
+      maxPriceMinor: '100',
+    });
+
+    expect(fields).toEqual(['minPriceMinor']);
+  });
+});
+
 // HTL-16: the body of POST /api/hotel-bookings.
 describe('CreateHotelBookingDto (HTL-16)', () => {
   const roomId = '507f1f77bcf86cd799439011';

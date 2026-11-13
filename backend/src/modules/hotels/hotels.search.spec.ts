@@ -1,7 +1,10 @@
-import { AvailabilityStatus } from './hotels.enums';
+import { SortOrder } from '../flights/flights.enums';
+import { AvailabilityStatus, HotelSearchSortBy } from './hotels.enums';
 import {
   freeNightCondition,
   freeRoomsCoverGuests,
+  orderSearchResults,
+  priceWithinBounds,
   stayNights,
 } from './hotels.service';
 import { priceRoom } from '../hotel-bookings/hotel-checkout.service';
@@ -63,5 +66,73 @@ describe('priceRoom (HTL-16)', () => {
       ],
       subtotalMinor: 37500,
     });
+  });
+});
+
+describe('priceWithinBounds (HTL-12)', () => {
+  it.each([
+    // [price, min, max, expected]
+    [5000, 5000, 20000, true],
+    [20000, 5000, 20000, true],
+    [4999, 5000, 20000, false],
+    [20001, 5000, 20000, false],
+    [7000, 7000, 7000, true],
+    [1, undefined, 20000, true],
+    [20001, undefined, 20000, false],
+    [999999, 5000, undefined, true],
+    [4999, 5000, undefined, false],
+    [0, undefined, undefined, true],
+  ])('%i within [%s, %s] -> %s', (price, minPriceMinor, maxPriceMinor, expected) => {
+    expect(priceWithinBounds(price, { minPriceMinor, maxPriceMinor })).toBe(
+      expected,
+    );
+  });
+});
+
+describe('orderSearchResults (HTL-12)', () => {
+  const hotel = (
+    id: string,
+    name: string,
+    pricePerNightMinor: number,
+    avgRating: number,
+  ) => ({ id, name, pricePerNightMinor, avgRating });
+  const hotels = [
+    hotel('h1', 'Cedar', 9000, 4.5),
+    hotel('h2', 'Amber', 12000, 3),
+    hotel('h3', 'Birch', 9000, 0),
+    hotel('h4', 'Delta', 5000, 4.5),
+    hotel('h0', 'Amber', 7000, 2),
+  ];
+  const ids = (list: { id: string }[]) => list.map((item) => item.id);
+
+  it('by name by default (ties by id), and in reverse for DESC', () => {
+    expect(ids(orderSearchResults(hotels))).toEqual(['h0', 'h2', 'h3', 'h1', 'h4']);
+    expect(
+      ids(orderSearchResults(hotels, HotelSearchSortBy.NAME, SortOrder.DESC)),
+    ).toEqual(['h4', 'h1', 'h3', 'h2', 'h0']);
+  });
+
+  it('by price, ties by name ascending in both directions', () => {
+    expect(
+      ids(orderSearchResults(hotels, HotelSearchSortBy.PRICE, SortOrder.ASC)),
+    ).toEqual(['h4', 'h0', 'h3', 'h1', 'h2']);
+    expect(
+      ids(orderSearchResults(hotels, HotelSearchSortBy.PRICE, SortOrder.DESC)),
+    ).toEqual(['h2', 'h3', 'h1', 'h0', 'h4']);
+  });
+
+  it('by rating, unrated (0) lowest, ties by name ascending', () => {
+    expect(
+      ids(orderSearchResults(hotels, HotelSearchSortBy.RATING, SortOrder.DESC)),
+    ).toEqual(['h1', 'h4', 'h2', 'h0', 'h3']);
+    expect(
+      ids(orderSearchResults(hotels, HotelSearchSortBy.RATING, SortOrder.ASC)),
+    ).toEqual(['h3', 'h0', 'h2', 'h1', 'h4']);
+  });
+
+  it('does not reorder the caller array', () => {
+    const copy = [...hotels];
+    orderSearchResults(hotels, HotelSearchSortBy.PRICE);
+    expect(hotels).toEqual(copy);
   });
 });

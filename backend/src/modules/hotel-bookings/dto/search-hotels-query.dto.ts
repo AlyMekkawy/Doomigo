@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  IsEnum,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -13,10 +15,37 @@ import {
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import {
+  MAX_AMOUNT_MINOR,
   MAX_GUESTS_PER_SEARCH,
   MAX_ROOMS_PER_RESERVATION,
 } from '../../../config/business.constants';
+import { SortOrder } from '../../flights/flights.enums';
+import { HotelSearchSortBy } from '../../hotels/hotels.enums';
 import { IsAfterCheckIn, IsCalendarDate } from './get-hotel-details-query.dto';
+
+// HTL-12 / HTL-23: ratings are 1-5.
+const MIN_RATING = 1;
+const MAX_RATING = 5;
+
+// HTL-12: inclusive bounds, so min == max is allowed. Applied to maxPriceMinor and only checked
+// once both bounds are whole numbers, so a malformed bound reports its own error (as FLT-15).
+const IsNotBelowMinPrice = () =>
+  ValidateBy({
+    name: 'isNotBelowMinPrice',
+    validator: {
+      validate: (value: unknown, args) => {
+        const min = (args?.object as { minPriceMinor?: unknown } | undefined)
+          ?.minPriceMinor;
+        return (
+          !Number.isInteger(value) ||
+          !Number.isInteger(min) ||
+          (value as number) >= (min as number)
+        );
+      },
+      defaultMessage: () =>
+        'maxPriceMinor must be greater than or equal to minPriceMinor',
+    },
+  });
 
 const trimmed =
   (normalize: (text: string) => string) =>
@@ -126,4 +155,78 @@ export class SearchHotelsQueryDto extends PaginationQueryDto {
   @Max(MAX_ROOMS_PER_RESERVATION)
   @IsNotAboveGuests()
   rooms: number = 1;
+
+  // HTL-12: "an inclusive minimum and maximum price per night (price of the cheapest qualifying
+  // room)": the lowest current nightly price among the hotel's rooms free for the whole stay
+  // (minor units of the platform currency, PAY-04). Either bound may be sent alone.
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: MAX_AMOUNT_MINOR,
+    example: 5000,
+    description:
+      "Lowest price per night to include, in minor units (inclusive): the price per night of the hotel's cheapest room free for the whole stay (HTL-12)",
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'minPriceMinor must be a whole number' })
+  @Min(0)
+  @Max(MAX_AMOUNT_MINOR)
+  minPriceMinor?: number;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: MAX_AMOUNT_MINOR,
+    example: 20000,
+    description:
+      'Highest price per night to include, in minor units (inclusive); not below minPriceMinor (HTL-12)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'maxPriceMinor must be a whole number' })
+  @Min(0)
+  @Max(MAX_AMOUNT_MINOR)
+  @IsNotBelowMinPrice()
+  maxPriceMinor?: number;
+
+  // HTL-12: "minimum average rating (1-5; unrated hotels are excluded when a rating filter is
+  // set)". Ratings are averaged to one decimal, so e.g. 4.5 is a valid minimum.
+  @ApiPropertyOptional({
+    minimum: MIN_RATING,
+    maximum: MAX_RATING,
+    example: 4,
+    description:
+      'Lowest average rating to include (1-5, inclusive). Hotels without ratings are left out when set (HTL-12)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber(
+    { allowNaN: false, allowInfinity: false },
+    { message: 'minRating must be a number' },
+  )
+  @Min(MIN_RATING, { message: `minRating must be at least ${MIN_RATING}` })
+  @Max(MAX_RATING, { message: `minRating must be at most ${MAX_RATING}` })
+  minRating?: number;
+
+  @ApiPropertyOptional({
+    enum: HotelSearchSortBy,
+    default: HotelSearchSortBy.NAME,
+    description:
+      'NAME: hotel name; PRICE: price per night of the cheapest room free for the stay; RATING: average rating, unrated hotels counting as 0 (HTL-12)',
+  })
+  @IsOptional()
+  @IsEnum(HotelSearchSortBy, {
+    message: `sortBy must be one of: ${Object.values(HotelSearchSortBy).join(', ')}`,
+  })
+  sortBy: HotelSearchSortBy = HotelSearchSortBy.NAME;
+
+  @ApiPropertyOptional({
+    enum: SortOrder,
+    default: SortOrder.ASC,
+    description: 'Sort direction; ties go by name (HTL-12)',
+  })
+  @IsOptional()
+  @IsEnum(SortOrder, {
+    message: `sortOrder must be one of: ${Object.values(SortOrder).join(', ')}`,
+  })
+  sortOrder: SortOrder = SortOrder.ASC;
 }

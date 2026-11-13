@@ -25,7 +25,8 @@ export const MAX_REPORT_EXCERPT_LENGTH = 500;
 export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
-export const MAX_REVIEW_TEXT_LENGTH = 2000;
+// HTL-23: "an optional review (max 1000 characters)" (requirements win over the earlier 2000).
+export const MAX_REVIEW_TEXT_LENGTH = 1000;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 // ITN-10: activity text is bounded like the rest of the itinerary, so 60 days of 30
@@ -109,5 +110,7 @@ export const MAX_GUESTS_PER_SEARCH = 36;
 export const MAX_CHILD_AGE = 17;
 // FLT-22 / HTL-18: how often expired holds are released (every minute; SCHEMA.md §0.5).
 export const HOLD_SWEEP_CRON = '* * * * *';
+// HTL-23: hourly, Confirmed hotel reservations whose stay has ended become Completed.
+export const COMPLETION_SWEEP_CRON = '0 * * * *';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;

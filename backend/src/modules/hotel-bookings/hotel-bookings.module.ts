@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { HotelsModule } from '../hotels/hotels.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { UsersModule } from '../users/users.module';
 import { HotelAvailabilityController } from './hotel-availability.controller';
@@ -9,6 +10,7 @@ import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelCheckoutService } from './hotel-checkout.service';
 import { HotelDetailsController } from './hotel-details.controller';
+import { HotelReviewsController } from './hotel-reviews.controller';
 import { HotelRoomDeletionController } from './hotel-room-deletion.controller';
 import { HotelSearchController } from './hotel-search.controller';
 import {
@@ -21,6 +23,8 @@ import { Review, ReviewSchema } from './schemas/review.schema';
   imports: [
     AuthModule,
     HotelsModule,
+    // HTL-23: the REVIEW_ELIGIBLE notification when a stay is completed.
+    NotificationsModule,
     PaymentsModule,
     UsersModule,
     MongooseModule.forFeature([
@@ -38,6 +42,8 @@ import { Review, ReviewSchema } from './schemas/review.schema';
     HotelBookingsController,
     HotelDetailsController,
     HotelRoomDeletionController,
+    // HTL-23: /api/hotel-bookings/:id/review.
+    HotelReviewsController,
   ],
   providers: [HotelBookingsService, HotelCheckoutService],
   exports: [HotelBookingsService],

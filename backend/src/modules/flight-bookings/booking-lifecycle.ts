@@ -8,13 +8,15 @@ import { BookingStatus } from '../../common/enums/shared.enums';
  * This table is the single list of allowed transitions. Every status change must be a
  * conditional update on the `from` status, checked with canTransition first.
  *
- * Implemented so far (FLT-22):
+ * Implemented so far:
  *   PENDING_PAYMENT -> EXPIRED      hold timeout (FlightBookingsService.expireBooking)
+ *   CONFIRMED -> COMPLETED          hotels only (HTL-23 HotelBookingsService.completeEndedStays),
+ *                                   once the check-out time on the check-out date has passed
  *
  * Placeholders, for whoever implements them:
  *   PENDING_PAYMENT -> CONFIRMED    TODO(FLT-23 / PAY-01): after Stripe confirms the payment,
  *                                   convert held seats to booked, assign the reference.
- *   CONFIRMED -> COMPLETED          TODO(completion job): after the trip has taken place.
+ *   CONFIRMED -> COMPLETED          TODO(flights completion job): after the trip has taken place.
  *   CONFIRMED -> CANCELLED          TODO(FLT-26 user cancellation / FLT-06 airline cancellation,
  *                                   with PAY-03 refunds).
  */

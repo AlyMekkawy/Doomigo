@@ -100,6 +100,8 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `STATUS_HISTORY_MAX` | 20 | |
 | `EMAIL_VERIFICATION_TTL_HOURS` | 24 | ACC-02 [VERIFY-24] |
 | `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` | 60 | ACC-02 [VERIFY-24] |
+| `MAX_REVIEW_TEXT_LENGTH` | 1000 | HTL-23 "optional review (max 1000 characters)" |
+| `COMPLETION_SWEEP_CRON` | every hour | HTL-23: Confirmed hotel stays that have ended become Completed |
 
 ---
 
@@ -474,7 +476,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 ### 5.2 Lifecycle (GEN-11)
 `flight-bookings/booking-lifecycle.ts` holds the only list of allowed transitions:
 - `PENDING_PAYMENT → CONFIRMED`: **placeholder**, FLT-23 / PAY-01.
-- `CONFIRMED → COMPLETED`: **placeholder**, completion job.
+- `CONFIRMED → COMPLETED`: **implemented for hotels** (HTL-23, §7.1 "Complete"); **placeholder** for flights.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
 - `CONFIRMED → CANCELLED`: **placeholder**, FLT-26 user cancellation and FLT-06 airline cancellation.
 
@@ -609,7 +611,13 @@ Errors:
 
 A hotel with no `cancellationPolicy` is not bookable. (Not enforced yet: no requirement states it, and the HTL-18 hold does not check it; PAY-02 shows the policy before payment.)
 
-**Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount }`, sorted by `name`, then `_id`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`). HTL-12 filters and sorting are not implemented yet.
+**Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount, pricePerNightMinor, currency }`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`).
+
+**Filters and sorting (HTL-12, same route):** `&minPriceMinor=&maxPriceMinor=&minRating=&sortBy=NAME|PRICE|RATING&sortOrder=ASC|DESC`.
+- **Price per night** (`pricePerNightMinor`, `currency`): "the price of the cheapest qualifying room" = the lowest current `basePriceMinor` (the same price HTL-15 shows) among the hotel's rooms that are `ACTIVE`, not deleted and free for every night of the stay (the rooms counted in `freeRoomCount`). A cheaper room that is blocked, booked, held by an unexpired hold or inactive does not count. Computed with `$min` in the same aggregation.
+- `minPriceMinor` / `maxPriceMinor`: integers 0..`MAX_AMOUNT_MINOR`, inclusive, either alone; min > max → 400 on `maxPriceMinor`.
+- `minRating`: a number 1-5 (decimals allowed; `avgRating` has one decimal), inclusive. When set, only hotels with `reviewCount > 0` and `avgRating >= minRating` ("unrated hotels are excluded").
+- `sortBy`: `NAME` (default; the HTL-11 order), `PRICE` (`pricePerNightMinor`) or `RATING` (`avgRating`, unrated hotels count as 0); `sortOrder` `ASC` (default) or `DESC`. Ties go by `name`, then `_id`, ascending, so paging is stable. The candidate hotels (already limited by availability) are ordered in memory and the page is sliced; `total` counts the hotels left after every filter.
 
 **Free rooms (HTL-02, HTL-15):** `GET /api/hotels/:id?checkInDate&checkOutDate` lists `availableRooms`: the hotel's `ACTIVE`, non-deleted rooms free for every night of the stay (same rule as the search), each with `{ id, roomNumber, roomType, bedCount, maxOccupancy, bedConfiguration, amenities, images, currency, pricePerNightMinor, nightCount, totalMinor, nights: [{ localDate, priceMinor }] }`. `pricePerNightMinor` is the room's current `basePriceMinor`, and `totalMinor = nightCount × pricePerNightMinor`, exactly what HTL-16 would charge now.
 
@@ -711,7 +719,7 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
 - **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
-- **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
+- **Complete** (HTL-23, `HotelBookingsService.completeEndedStays`): "A Confirmed reservation becomes Completed once its check-out date has passed": when `checkOutDate` at the check-out time, in the hotel's zone, has passed. The time and zone come from `policySnapshot` (what the guest accepted, PAY-02), else the hotel's current `checkOutTime` / `timeZone` (active or not). A check-out time the clocks skip that day counts as one hour later. Each is a conditional `CONFIRMED → COMPLETED` that sets `completedAt`; only the call that matched sends the in-app `REVIEW_ELIGIBLE` notification (a failure is logged). It runs hourly (`COMPLETION_SWEEP_CRON`; not scheduled in tests) and for the reservation itself when its guest submits a review. Room nights are not changed.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, partial `$type: 'string'`
@@ -727,11 +735,17 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 | `hotelId` | ObjectId(Hotel) | ✓ | |
 | `authorUserId` | ObjectId(User) | ✓ | must be the booking owner |
 | `rating` | int 1–5 | ✓ | |
-| `text` | string | ✓ | max 2000 |
+| `text` | string \| null | | null; max `MAX_REVIEW_TEXT_LENGTH` (1000). HTL-23: "an optional review (max 1000 characters)"; earlier versions of this contract said required / 2000, and the requirement wins |
 | `moderation` | Moderation | ✓ | |
 | `editedAt` | Date \| null | | |
 
-- Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. **[VERIFY-23]**: any submission window.
+- Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. One review per reservation, however many rooms (unique `hotelBookingId`; a parallel duplicate → 409 `ALREADY_REVIEWED`). **[VERIFY-23]**: any submission window (none is enforced).
+- **Routes (HTL-23)**, travelers only (`JwtAuthGuard`, `RolesGuard`; moderators and admins 403, guests 401), the reservation owner only (anyone else, unknown or malformed → 404, ACC-11), on `/api/hotel-bookings/:id/review` (`HotelReviewsController`):
+  - `GET`: the caller's review `{ id, reservationId, hotelId, rating, text, createdAt, editedAt }`, or 404.
+  - `POST` `{ rating: int 1-5, text?: string }` → 201. The text is trimmed; empty → null. A Confirmed stay that has ended is completed first. Not `COMPLETED` → 409 `NOT_ELIGIBLE_FOR_REVIEW`; already reviewed → 409 `ALREADY_REVIEWED`.
+  - `PATCH` `{ rating?, text?: string | null }` (at least one, else 400): sets `editedAt`; `text: null` removes the written review and keeps the rating. No review → 404.
+  - `DELETE` → 204 (the stay can be reviewed again). No review → 404.
+  - Each write and the hotel's recomputed `avgRating` (one decimal) / `reviewCount` commit in one transaction.
 - Create, edit and delete recompute `hotel.avgRating` and `hotel.reviewCount`. A hidden review is excluded from the aggregate.
 - Moderator reply (HTL-26) is a bonus and is **not implemented**.
 
