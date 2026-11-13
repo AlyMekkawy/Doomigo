@@ -5,6 +5,7 @@ import {
   Patch,
   Post,
   Put,
+  Req,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -24,6 +25,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
 
 import { Role } from '../../common/enums/shared.enums';
 import { ImageFilesInterceptor } from '../../common/media/image-file.interceptor';
@@ -84,9 +86,15 @@ export class HotelsController {
   @ApiPayloadTooLargeResponse({ description: 'FILE_TOO_LARGE: a photo exceeds 5 MB.' })
   create(
     @Body() dto: CreateHotelDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Req() req: Request,
     @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<HotelResponse> {
-    return this.hotelsService.create(dto, photos ?? []);
+    // GEN-07: the admin and the request IP go into the PROVIDER_CREATED audit entry.
+    return this.hotelsService.create(dto, photos ?? [], {
+      id: admin.id,
+      ip: req.ip ?? null,
+    });
   }
 
   @Patch(':id')

@@ -13,6 +13,11 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
+import type {
+  AuditActor,
+  AuditRecorder,
+} from '../../common/audit/audit-recorder';
+import { withTransaction } from '../../common/database/with-transaction';
 import { CabinClass } from '../../common/enums/shared.enums';
 import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
 import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
@@ -624,17 +629,24 @@ export class FlightsService {
   async createAirline(
     dto: CreateAirlineDto,
     logoFile?: AirlineLogoFile,
+    actor?: AuditActor,
   ): Promise<AirlineResponse> {
     await this.assertCodeFree(dto.code);
     const logo = logoFile ? await this.storeLogo(logoFile) : null;
 
     try {
-      const airline = await this.airlineModel.create({
+      const fields = {
         name: dto.name,
         code: dto.code,
         description: dto.description,
         logo,
-      });
+      };
+      // GEN-07: with the audit recorder registered (always, in the app), the airline and its
+      // audit entry commit together; a failed entry also removes the stored logo below.
+      const recorder = this.auditRecorder;
+      const airline = recorder
+        ? await this.insertAirlineAudited(fields, recorder, actor)
+        : await this.airlineModel.create(fields);
       return toAirlineResponse(airline);
     } catch (error) {
       if (logo) await this.deleteStoredFile(logo.storageKey);
@@ -1694,6 +1706,43 @@ export class FlightsService {
       )
       .exec();
     return result.matchedCount === 1;
+  }
+
+  // ==========================================
+  // GEN-07: audit entries
+  // ==========================================
+
+  // Registered by the administration module (ProviderAuditRegistrar), which imports this
+  // module and so cannot be imported here. Without it (e.g. unit tests) nothing is audited
+  // and every write runs exactly as before.
+  private auditRecorder: AuditRecorder | null = null;
+
+  onAudit(recorder: AuditRecorder): void {
+    this.auditRecorder = recorder;
+  }
+
+  // GEN-07: the new airline and its PROVIDER_CREATED entry, in one transaction.
+  private insertAirlineAudited(
+    fields: Pick<Airline, 'name' | 'code' | 'description' | 'logo'>,
+    recorder: AuditRecorder,
+    actor: AuditActor | undefined,
+  ): Promise<AirlineDocument> {
+    return withTransaction(this.airlineModel.db, async (session) => {
+      const [airline] = await this.airlineModel.create([fields], { session });
+      await recorder(
+        {
+          actorUserId: actor?.id ?? null,
+          actorRole: actor ? 'ADMIN' : 'SYSTEM',
+          action: 'PROVIDER_CREATED',
+          targetType: ProviderType.AIRLINE,
+          targetId: airline._id,
+          metadata: { name: airline.name, code: airline.code },
+          ip: actor?.ip ?? null,
+        },
+        session,
+      );
+      return airline;
+    });
   }
 }
 

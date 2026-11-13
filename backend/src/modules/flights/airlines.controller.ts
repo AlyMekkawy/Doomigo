@@ -6,6 +6,7 @@ import {
   Patch,
   Post,
   Put,
+  Req,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
@@ -26,6 +27,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
 
 import { Role } from '../../common/enums/shared.enums';
 import { ImageFilesInterceptor } from '../../common/media/image-file.interceptor';
@@ -79,9 +81,15 @@ export class AirlinesController {
   })
   create(
     @Body() dto: CreateAirlineDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Req() req: Request,
     @UploadedFiles() logos?: Express.Multer.File[],
   ): Promise<AirlineResponse> {
-    return this.flightsService.createAirline(dto, logos?.[0]);
+    // GEN-07: the admin and the request IP go into the PROVIDER_CREATED audit entry.
+    return this.flightsService.createAirline(dto, logos?.[0], {
+      id: admin.id,
+      ip: req.ip ?? null,
+    });
   }
 
   @Get(':id')
