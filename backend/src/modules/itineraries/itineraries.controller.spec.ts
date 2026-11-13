@@ -15,6 +15,7 @@ describe('ItinerariesController', () => {
     remove: jest.fn(),
     listMine: jest.fn(),
     getById: jest.fn(),
+    searchGroupHotels: jest.fn(),
     addDay: jest.fn(),
     updateDay: jest.fn(),
     removeDay: jest.fn(),
@@ -163,6 +164,21 @@ describe('ItinerariesController', () => {
 
     await expect(controller.addActivity('itinerary-id', 'day-id', dto, user)).resolves.toBe(detail);
     expect(itinerariesService.addActivity).toHaveBeenCalledWith('user-id', 'itinerary-id', 'day-id', dto);
+  });
+
+  it("searches hotels for the signed-in user's city group (ITN-25)", async () => {
+    const query = { fromDay: 1, guests: 2, rooms: 1, page: 1, limit: 10 };
+    const result = { items: [] };
+    itinerariesService.searchGroupHotels.mockResolvedValue(result);
+
+    await expect(
+      controller.searchHotels('itinerary-id', query, user),
+    ).resolves.toBe(result);
+    expect(itinerariesService.searchGroupHotels).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+      query,
+    );
   });
 
   it("exports the signed-in user's itinerary as an inline PDF (ITN-28)", async () => {

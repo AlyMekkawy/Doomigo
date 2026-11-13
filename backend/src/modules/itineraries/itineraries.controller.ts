@@ -37,12 +37,14 @@ import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
 import type {
   ItineraryDetail,
+  ItineraryGroupHotels,
   ItineraryResponse,
   ItinerarySummary,
 } from './itineraries.service';
@@ -107,6 +109,30 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.getById(current.id, id);
+  }
+
+  @Get(':id/hotels')
+  @ApiOperation({
+    summary:
+      "Search hotels for one of your itinerary's city groups (ITN-25)",
+    description:
+      "Picks the city group that starts on day `fromDay` and runs the hotel search (HTL-11) in the group's city: check-in is the date of the group's first day, check-out the day after its last day. `guests` and `rooms` (default 1) are entered by the user. Open a result with GET /api/hotels/:id?checkInDate&checkOutDate (HTL-15).",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { cityId, fromDay, toDay, checkInDate, checkOutDate, items, page, limit, total }; items are as in GET /api/hotels/search. An empty items list means no hotel is free.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: fromDay missing or not the first day of a city group, guests or rooms invalid (rooms not more than guests), the group starts in the past, or invalid page or limit.',
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  searchHotels(
+    @Param('id') id: string,
+    @Query() query: SearchItineraryHotelsQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryGroupHotels> {
+    return this.itinerariesService.searchGroupHotels(current.id, id, query);
   }
 
   @Get(':id/pdf')

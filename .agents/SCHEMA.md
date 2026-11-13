@@ -936,7 +936,14 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Deep copy with **new** `_id`s for every subdoc. The copy is `visibility: PRIVATE` and owned by the caller, with the `clonedFrom` snapshot filled in.
 - Images are **copied** in storage (new `storageKey`), so deleting the source never breaks the clone.
 
-**Itinerary-context search (ITN-09, ITN-26):** use the day's `cityId` → hotels in that city, and → airports in that city for the flight search. Search dates come from the computed day dates.
+**Hotels for a city group (ITN-25)**
+- `GET /api/itineraries/:id/hotels?fromDay=&guests=&rooms=1&page=&limit=`: owner only, with the same not-found rules as `GET /api/itineraries/:id` (ITN-03).
+- `fromDay` picks the city group (ITN-09) that starts on that day number (a group's `fromDay` in `cityGroups`); any other day → 400 `VALIDATION_FAILED` on `fromDay`. `guests` and `rooms` follow the HTL-11 rules (`guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION`, default 1, ≤ `guests`).
+- The city and the dates come from the itinerary, never from the client: `cityId` = the group's city, `checkInDate` = the date of the group's first day, `checkOutDate` = the day after its last day.
+- Runs the hotel search itself (`HotelsService.searchHotels`, HTL-11), so the free-room, occupancy and active-hotel rules are identical. A group whose first day is in the past → 400 `VALIDATION_FAILED` on `checkInDate` (from HTL-11).
+- Returns `{ cityId, fromDay, toDay, checkInDate, checkOutDate, items, page, limit, total }`; `items` are as in `GET /api/hotels/search`. Open a result with `GET /api/hotels/:id?checkInDate&checkOutDate` (HTL-15).
+
+**Flights from the itinerary (ITN-26), not implemented yet:** use an origin airport chosen by the user and the airports of the first day's city for the FLT-11/FLT-12 search; the outbound date defaults to `startDate` and the return date to the last day's date.
 
 **PDF export (ITN-28, bonus)**
 - `GET /api/itineraries/:id/pdf`: owner only, with the same not-found rules as `GET /api/itineraries/:id` (ITN-03). Other users' public itineraries cannot be exported.
