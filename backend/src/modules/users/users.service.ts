@@ -49,6 +49,9 @@ export interface EmailVerificationRecord {
   sentAt: Date;
 }
 
+// ACC-07: same shape as the verification record.
+export type PasswordResetRecord = EmailVerificationRecord;
+
 export interface EmailVerificationState {
   _id: Types.ObjectId;
   name: string;
@@ -387,6 +390,68 @@ export class UsersService {
     return result.matchedCount === 1;
   }
 
+  // ACC-07: the account a forgotten-password link may be sent to. Only ACTIVE accounts:
+  // suspended or deactivated ones get no link, and the caller answers the same either way.
+  findForPasswordResetRequest(
+    email: string,
+  ): Promise<{ _id: Types.ObjectId; name: string; email: string } | null> {
+    return this.userModel
+      .findOne({
+        email: email.trim().toLowerCase(),
+        status: AccountStatus.ACTIVE,
+      })
+      .select({ name: 1, email: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; email: string }>()
+      .exec();
+  }
+
+  // ACC-07: overwrites any earlier link, so only the newest one can be used.
+  async replacePasswordReset(
+    id: Types.ObjectId,
+    reset: PasswordResetRecord,
+  ): Promise<boolean> {
+    const result = await this.userModel
+      .updateOne(
+        { _id: id, status: AccountStatus.ACTIVE },
+        { $set: { passwordReset: reset } },
+      )
+      .exec();
+    return result.matchedCount === 1;
+  }
+
+  // ACC-07: one conditional update, so a link sets a password at most once and never after
+  // expiry. Lifts the lockout (ACC-05), drops a pending forced change (ACC-07a) and bumps
+  // tokenVersion, which invalidates every access token. Returns the user id, or null.
+  async consumePasswordReset(
+    tokenHash: string,
+    passwordHash: string,
+    now: Date,
+  ): Promise<Types.ObjectId | null> {
+    const user = await this.userModel
+      .findOneAndUpdate(
+        {
+          'passwordReset.tokenHash': tokenHash,
+          'passwordReset.expiresAt': { $gt: now },
+          status: AccountStatus.ACTIVE,
+        },
+        {
+          $set: {
+            passwordHash,
+            passwordChangedAt: now,
+            mustChangePassword: false,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            passwordReset: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+        { projection: { _id: 1 } },
+      )
+      .lean<{ _id: Types.ObjectId }>()
+      .exec();
+    return user?._id ?? null;
+  }
+
   // ACC-07a / ACC-08: loads the hash, reset and lockout state for a password change.
   findForPasswordChange(id: string): Promise<PasswordChangeUser | null> {
     if (!isValidObjectId(id)) return Promise.resolve(null);
@@ -435,6 +500,7 @@ export class UsersService {
             mustChangePassword: true,
             failedLoginAttempts: 0,
             lockedUntil: null,
+            passwordReset: null, // ACC-07: a password change voids pending reset links
           },
           $inc: { tokenVersion: 1 },
         },
@@ -554,6 +620,7 @@ export class UsersService {
             passwordHash,
             mustChangePassword: false,
             passwordChangedAt: now,
+            passwordReset: null, // ACC-07
           },
           $inc: { tokenVersion: 1 },
         },
@@ -683,6 +750,7 @@ export class UsersService {
             passwordHash,
             passwordChangedAt: now,
             failedLoginAttempts: 0,
+            passwordReset: null, // ACC-07
           },
           $inc: { tokenVersion: 1 },
         },
