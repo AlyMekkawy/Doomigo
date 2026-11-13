@@ -276,16 +276,55 @@ describe('Itinerary PDF export ITN-28 (e2e)', () => {
     expect(text).toContain('No days planned yet.');
   });
 
-  it('falls back to a generic file name and "?" for text the PDF font cannot draw', async () => {
-    const id = await createItinerary(owner, { title: 'رحلة' });
+  it('renders an Arabic itinerary with mixed Arabic and Latin text', async () => {
+    // pdf-parse returns the words of a right-to-left line in on-page order, so pure Arabic
+    // phrases are expected with their words reversed. The phrases avoid the lam-alef
+    // ligature (لا, لأ), whose letters pdf.js extracts in visual order.
+    const visual = (phrase: string) => phrase.split(' ').reverse().join(' ');
+    const id = await createItinerary(owner, {
+      title: 'رحلة القاهرة',
+      countryIds: ['EG'],
+    });
+    const dayId = await addDay(id, 'cairo', 'الوصول مبكرا إلى الفندق');
+    const activity = await http()
+      .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+      .set('Cookie', owner)
+      .send({
+        title: 'جولة نيلية',
+        description: 'عشاء على متن المركب',
+        startTime: '19:30',
+        cost: { amountMinor: 70000, currency: 'EGP' },
+      });
+    expect(activity.status).toBe(201);
+    await http()
+      .post(`/api/itineraries/${id}/days/${dayId}/activities`)
+      .set('Cookie', owner)
+      .send({ title: 'زيارة Khan el-Khalili', description: 'Inside ticket' })
+      .expect(201);
 
     const res = await exportPdf(id, owner);
 
     expect(res.status).toBe(200);
+    // The file name stays ASCII, so an Arabic title falls back to a generic name.
     expect(res.headers['content-disposition']).toBe(
       'inline; filename="itinerary.pdf"',
     );
-    expect((await pdfText(res.body as Buffer)).text).toContain('????');
+    const { text } = await pdfText(res.body as Buffer);
+    for (const phrase of [
+      'رحلة القاهرة',
+      'الوصول مبكرا إلى الفندق',
+      'جولة نيلية',
+      'عشاء على متن المركب',
+    ]) {
+      expect(text).toContain(visual(phrase));
+    }
+    // The activity line reads right to left: time, title, then the cost in brackets.
+    expect(text).toContain('(EGP 700.00) نيلية جولة 19:30');
+    expect(text).toContain('Khan el-Khalili زيارة');
+    expect(text).toContain('Inside ticket');
+    expect(text).toContain('Countries: Egypt');
+    expect(text).toContain('Day 1 · Tue, 1 Dec 2026 · Cairo');
+    expect(text).not.toContain('?');
   });
 
   it('spreads a 60-day itinerary over several numbered pages', async () => {

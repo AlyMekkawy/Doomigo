@@ -2,10 +2,20 @@
 // buildItineraryPdfContent turns the owner's itinerary (ITN-03) into plain lines of text and
 // is pure, so the content is unit tested without parsing a PDF; renderItineraryPdf only lays
 // those lines out with pdfkit.
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import PDFDocument from 'pdfkit';
 
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
 import type { CurrencyAmount, ItineraryDetail } from './itineraries.service';
+import {
+  bidiParagraph,
+  cleanPdfText,
+  lineStartX,
+  type Script,
+  splitRuns,
+  visualLine,
+} from './pdf-text';
 
 export interface PlaceNames {
   cities: Map<string, string>;
@@ -206,32 +216,72 @@ export const pdfFileName = (title: string): string => {
   return `${slug || 'itinerary'}.pdf`;
 };
 
-// The built-in Helvetica only covers the WinAnsi character set (Latin-1 plus a few
-// punctuation marks); anything else would be drawn as garbage, so it is replaced with "?".
-// The "u" flag makes a character outside the Basic Multilingual Plane (an emoji) one "?".
-const NOT_WIN_ANSI = /[^\n\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/gu;
-export const toPdfText = (text: string): string =>
-  text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(NOT_WIN_ANSI, '?');
-
 const MARGIN = 50;
 const COLOR_TEXT = '#1f2933';
 const COLOR_MUTED = '#616e7c';
 const COLOR_RULE = '#cbd2d9';
 
+// Noto Sans covers Latin, Greek and Cyrillic; Tajawal covers Arabic. Both are SIL Open Font
+// License fonts shipped in ./fonts with OFL.txt (copied to dist by nest-cli.json assets);
+// pdfkit embeds only the glyphs a document uses. Tajawal is used rather than Noto Sans
+// Arabic because Noto draws several letters (ب ت ن ي, ر ز, ف ق) from one shared dotless
+// glyph plus separate dots, and a PDF maps each glyph to one fixed text: copied or searched
+// Arabic then comes out with the wrong letters. Tajawal has a glyph per letter form.
+const FONT_DIR = join(__dirname, 'fonts');
+const FONT_FILES = {
+  Sans: 'NotoSans-Regular.ttf',
+  'Sans-Bold': 'NotoSans-Bold.ttf',
+  Arabic: 'Tajawal-Regular.ttf',
+  'Arabic-Bold': 'Tajawal-Bold.ttf',
+} as const;
+type FontName = keyof typeof FONT_FILES;
+
+let fontBuffers: Map<FontName, Buffer> | null = null;
+const loadFonts = (): Map<FontName, Buffer> => {
+  fontBuffers ??= new Map(
+    (Object.keys(FONT_FILES) as FontName[]).map((name) => [
+      name,
+      readFileSync(join(FONT_DIR, FONT_FILES[name])),
+    ]),
+  );
+  return fontBuffers;
+};
+
+const ARABIC_SCALE = 1.15;
+
+const fontFor = (script: Script, bold: boolean): FontName =>
+  script === 'arabic'
+    ? bold
+      ? 'Arabic-Bold'
+      : 'Arabic'
+    : bold
+      ? 'Sans-Bold'
+      : 'Sans';
+
+interface TextStyle {
+  bold?: boolean;
+  color?: string;
+  indent?: number;
+}
+
 export const renderItineraryPdf = (
   content: ItineraryPdfContent,
 ): Promise<Buffer> =>
   new Promise((resolve, reject) => {
+    const fonts = loadFonts();
     const doc = new PDFDocument({
       size: 'A4',
       margin: MARGIN,
       bufferPages: true,
+      // Without this pdfkit starts every document in Helvetica.
+      font: join(FONT_DIR, FONT_FILES.Sans),
       info: {
-        Title: toPdfText(content.title),
+        Title: cleanPdfText(content.title),
         Creator: 'Doomigo',
         Producer: 'Doomigo',
       },
     });
+    for (const [name, buffer] of fonts) doc.registerFont(name, buffer);
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
@@ -239,23 +289,122 @@ export const renderItineraryPdf = (
 
     const width = doc.page.width - MARGIN * 2;
     const bottom = () => doc.page.height - MARGIN;
-    // indent shifts the whole paragraph, so wrapped lines stay aligned under the first one.
+
+    // Tajawal looks smaller than Noto Sans at the same size, so Arabic runs are scaled up to
+    // match the Latin text on the same line.
+    const useFont = (script: Script, bold: boolean, size: number) =>
+      doc
+        .font(fontFor(script, bold))
+        .fontSize(script === 'arabic' ? size * ARABIC_SCALE : size);
+    const widthOf = (
+      text: string,
+      script: Script,
+      bold: boolean,
+      size: number,
+    ) => useFont(script, bold, size).widthOfString(text);
+    // Width of logical text: the sum of its runs, each measured in its own font.
+    const measure = (text: string, bold: boolean, size: number) =>
+      splitRuns(text).reduce(
+        (total, run) => total + widthOf(run.text, run.script, bold, size),
+        0,
+      );
+    // pdfkit does not type the current font's metrics; ascender is in 1/1000 em.
+    const ascentOf = (script: Script, bold: boolean, size: number) => {
+      const font = useFont(script, bold, size) as unknown as {
+        _font: { ascender: number };
+        _fontSize: number;
+      };
+      return (font._font.ascender / 1000) * font._fontSize;
+    };
+
+    // Greedy word wrap in logical order. Returns [start, end) ranges in UTF-16 code units; a
+    // word wider than the line is cut between characters.
+    const wrap = (
+      text: string,
+      maxWidth: number,
+      bold: boolean,
+      size: number,
+    ) => {
+      const lines: [number, number][] = [];
+      let start = 0;
+      while (start < text.length) {
+        while (text[start] === ' ') start += 1;
+        if (start >= text.length) break;
+        let end = -1;
+        for (let i = start; i <= text.length;) {
+          const space = text.indexOf(' ', i);
+          const wordEnd = space === -1 ? text.length : space;
+          if (measure(text.slice(start, wordEnd), bold, size) > maxWidth) break;
+          end = wordEnd;
+          i = wordEnd + 1;
+        }
+        if (end === -1) {
+          end = start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+          while (end < text.length) {
+            const next = end + ((text.codePointAt(end) ?? 0) > 0xffff ? 2 : 1);
+            if (measure(text.slice(start, next), bold, size) > maxWidth) break;
+            end = next;
+          }
+        }
+        lines.push([start, end]);
+        start = end;
+      }
+      return lines;
+    };
+
+    // Draws one paragraph. Every line is cut into font runs, put in visual order by the bidi
+    // algorithm and drawn on a shared baseline. Right-to-left paragraphs are right-aligned.
     const text = (
       value: string,
       size: number,
-      {
-        bold = false,
-        color = COLOR_TEXT,
-        indent = 0,
-      }: { bold?: boolean; color?: string; indent?: number } = {},
-    ) =>
-      doc
-        .font(bold ? 'Helvetica-Bold' : 'Helvetica')
-        .fontSize(size)
-        .fillColor(color)
-        .text(toPdfText(value), MARGIN + indent, doc.y, {
-          width: width - indent,
-        });
+      { bold = false, color = COLOR_TEXT, indent = 0 }: TextStyle = {},
+    ) => {
+      const left = MARGIN + indent;
+      const boxWidth = width - indent;
+      for (const line of cleanPdfText(value).split('\n')) {
+        const paragraph = bidiParagraph(line);
+        const ranges = wrap(line, boxWidth, bold, size);
+        if (ranges.length === 0) ranges.push([0, 0]);
+        for (const [start, end] of ranges) {
+          const runs = visualLine(paragraph, start, end);
+          const arabic = runs.some((run) => run.script === 'arabic');
+          const used: Script[] = arabic ? ['latin', 'arabic'] : ['latin'];
+          const lineHeight = Math.max(
+            ...used.map((script) =>
+              useFont(script, bold, size).currentLineHeight(true),
+            ),
+          );
+          const ascent = Math.max(
+            ...used.map((script) => ascentOf(script, bold, size)),
+          );
+          if (doc.y + lineHeight > bottom()) doc.addPage();
+
+          const top = doc.y;
+          const widths = runs.map((run) =>
+            widthOf(run.text, run.script, bold, size),
+          );
+          const total = widths.reduce((sum, runWidth) => sum + runWidth, 0);
+          let x = lineStartX(paragraph.rtl, left, boxWidth, total);
+          // The glyphs of a right-to-left line are stored in visual order, and a ligature such
+          // as لأ maps to its letters in one fixed order. ActualText gives viewers that support
+          // it (copy, search, screen readers) the line's real text in reading order.
+          if (arabic)
+            doc.markContent('Span', { actual: line.slice(start, end) });
+          runs.forEach((run, index) => {
+            useFont(run.script, bold, size)
+              .fillColor(color)
+              .text(run.text, x, top + ascent, {
+                lineBreak: false,
+                baseline: 'alphabetic',
+              });
+            x += widths[index];
+          });
+          if (arabic) doc.endMarkedContent();
+          doc.x = MARGIN;
+          doc.y = top + lineHeight;
+        }
+      }
+    };
     // Starts a new page when a heading would otherwise sit alone at the bottom of one.
     const keepWithNext = (space: number) => {
       if (doc.y + space > bottom()) doc.addPage();
@@ -338,9 +487,7 @@ export const renderItineraryPdf = (
     for (let i = 0; i < pages.count; i += 1) {
       doc.switchToPage(pages.start + i);
       doc.page.margins.bottom = 0;
-      doc
-        .font('Helvetica')
-        .fontSize(8)
+      useFont('latin', false, 8)
         .fillColor(COLOR_MUTED)
         .text(
           `Generated by Doomigo on ${content.generatedOn} · Page ${i + 1} of ${pages.count}`,

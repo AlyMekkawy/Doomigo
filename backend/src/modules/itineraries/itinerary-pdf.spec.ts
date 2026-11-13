@@ -8,7 +8,6 @@ import {
   formatMoney,
   pdfFileName,
   renderItineraryPdf,
-  toPdfText,
 } from './itinerary-pdf';
 
 // ITN-28: the PDF content is built by a pure function and tested here line by line; the
@@ -366,21 +365,6 @@ describe('pdfFileName (ITN-28)', () => {
   });
 });
 
-describe('toPdfText (ITN-28)', () => {
-  it('keeps Latin-1 and common punctuation', () => {
-    expect(toPdfText('Café · “quoted” – €5')).toBe('Café · “quoted” – €5');
-  });
-
-  it('replaces characters the built-in font cannot draw', () => {
-    expect(toPdfText('Cairo القاهرة ☀')).toBe('Cairo ??????? ?');
-    expect(toPdfText('Fun 😀')).toBe('Fun ?');
-  });
-
-  it('keeps line breaks, turns tabs into spaces and replaces other control characters', () => {
-    expect(toPdfText('a\r\nb\tc\u0007')).toBe('a\nb c?');
-  });
-});
-
 describe('renderItineraryPdf (ITN-28)', () => {
   const textOf = async (pdf: Buffer) => {
     const parser = new PDFParse({ data: new Uint8Array(pdf) });
@@ -445,5 +429,78 @@ describe('renderItineraryPdf (ITN-28)', () => {
     expect(total).toBeGreaterThan(10);
     expect(text).toContain(`Page ${total} of ${total}`);
     expect(text).toContain('Day 60 ·');
+  });
+
+  // pdf-parse returns the words of a right-to-left line in on-page (visual) order, so an
+  // Arabic phrase is expected with its words reversed. Phrases avoid the lam-alef ligature
+  // (لا, لأ), whose letters pdf.js extracts in visual order.
+  const visual = (phrase: string) => phrase.split(' ').reverse().join(' ');
+
+  it('renders Arabic, mixed and Latin text with the embedded fonts', async () => {
+    const detail = itinerary({
+      title: 'رحلة القاهرة',
+      description: 'زيارة Khan el-Khalili في المساء',
+      days: [
+        day(1, 'cairo', {
+          notes: 'الوصول مبكرا إلى الفندق',
+          activities: [
+            {
+              id: 'a1',
+              title: 'جولة نيلية',
+              description: 'عشاء على متن المركب',
+              attractionId: null,
+              startTime: null,
+              cost: null,
+              images: [],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const pdf = await renderItineraryPdf(
+      buildItineraryPdfContent(detail, NAMES, GENERATED_AT),
+    );
+
+    const { text } = await textOf(pdf);
+    for (const phrase of [
+      'رحلة القاهرة',
+      'الوصول مبكرا إلى الفندق',
+      'جولة نيلية',
+      'عشاء على متن المركب',
+    ]) {
+      expect(text).toContain(visual(phrase));
+    }
+    expect(text).toContain('Khan el-Khalili');
+    expect(text).toContain('Day 1 · Tue, 1 Dec 2026 · Cairo');
+    expect(text).toContain('Countries: Egypt, United Arab Emirates');
+    expect(text).not.toContain('?');
+
+    // Every font in the file is one of the embedded fonts; nothing falls back to Helvetica.
+    const baseFonts = [
+      ...pdf
+        .toString('latin1')
+        .matchAll(/\/BaseFont \/(?:[A-Z]{6}\+)?([\w-]+)/g),
+    ].map((match) => match[1]);
+    expect(new Set(baseFonts)).toEqual(
+      new Set([
+        'NotoSans-Bold',
+        'NotoSans-Regular',
+        'Tajawal-Bold',
+        'Tajawal-Regular',
+      ]),
+    );
+  });
+
+  it('keeps question marks the user typed', async () => {
+    const pdf = await renderItineraryPdf(
+      buildItineraryPdfContent(
+        itinerary({ title: 'Where next?' }),
+        NAMES,
+        GENERATED_AT,
+      ),
+    );
+
+    expect((await textOf(pdf)).text).toContain('Where next?');
   });
 });
