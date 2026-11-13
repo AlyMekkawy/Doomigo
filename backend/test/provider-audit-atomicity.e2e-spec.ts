@@ -1,6 +1,7 @@
-// GEN-07: airline creation, hotel creation (admin) and FLT-05 flight schedule changes
-// (airline moderator) write their audit entry in the same transaction as the action, through
-// the recorder the administration module registers on FlightsService and HotelsService.
+// GEN-07: airline creation and hotel creation (admin actions, FLT-01 / HTL-01) write their audit
+// entry in the same transaction as the action, through the recorder the administration module
+// registers on FlightsService and HotelsService. Airline moderators' flight edits (FLT-05) are
+// not admin actions and are not audited.
 // For each action:
 //   - the entry is written inside a MongoDB transaction, with the right actor and content, and
 //   - when the entry cannot be written, the request fails and nothing is saved.
@@ -32,7 +33,6 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
   let connection: Connection;
   let auditService: AuditService;
   let adminId: Types.ObjectId;
-  let moderatorId: Types.ObjectId;
   let adminCookie: string;
   let moderatorCookie: string;
   let otherModeratorCookie: string;
@@ -142,7 +142,7 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
       role: 'ADMIN',
       name: 'Ada Admin',
     });
-    moderatorId = await insertUser(connection, {
+    await insertUser(connection, {
       email: 'mod@example.com',
       password: PASSWORD,
       name: 'Mo Moderator',
@@ -186,8 +186,6 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
   afterAll(async () => {
     await testApp?.close();
   });
-
-  let flight: { id: string; flightNumber: string; cabinId: string };
 
   const cases: Case[] = [
     {
@@ -233,52 +231,6 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
         expect(await col('hotels').countDocuments({})).toBe(0);
       },
     },
-    {
-      name: 'an airline moderator changes a flight schedule (FLT-05)',
-      status: 200,
-      run: async () => {
-        flight = await newFlight();
-        return patchFlight(flight.id, {
-          departureLocal: '2030-11-20T11:00',
-          arrivalLocal: '2030-11-20T15:30',
-        });
-      },
-      entry: () => ({
-        actorUserId: moderatorId,
-        actorRole: 'AIRLINE_MODERATOR',
-        action: 'FLIGHT_SCHEDULE_CHANGED',
-        targetType: 'FLIGHT',
-        targetId: new Types.ObjectId(flight.id),
-        metadata: {
-          flightNumber: flight.flightNumber,
-          airlineId: airlineId.toString(),
-          before: {
-            originAirportId: 'CAI',
-            destinationAirportId: 'LHR',
-            departureLocal: '2030-11-20T10:00',
-            arrivalLocal: '2030-11-20T14:30',
-            // Cairo is UTC+2 and London UTC+0 in November 2030.
-            departureUtc: new Date('2030-11-20T08:00:00.000Z'),
-            arrivalUtc: new Date('2030-11-20T14:30:00.000Z'),
-          },
-          after: {
-            originAirportId: 'CAI',
-            destinationAirportId: 'LHR',
-            departureLocal: '2030-11-20T11:00',
-            arrivalLocal: '2030-11-20T15:30',
-            departureUtc: new Date('2030-11-20T09:00:00.000Z'),
-            arrivalUtc: new Date('2030-11-20T15:30:00.000Z'),
-          },
-        },
-      }),
-      unchanged: async () => {
-        expect(await storedFlight(flight.id)).toMatchObject({
-          departureLocal: '2030-11-20T10:00',
-          arrivalLocal: '2030-11-20T14:30',
-          lastScheduleChangeAt: null,
-        });
-      },
-    },
   ];
 
   describe.each(cases)('$name', (c) => {
@@ -322,38 +274,32 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
       expect(await audits()).toHaveLength(0);
     });
 
-    it("writes nothing when a moderator edits another airline's flight (403)", async () => {
-      const { id } = await newFlight();
+    // GEN-07 is an audit log of admin actions. FLT-05 flight edits are an airline moderator's,
+    // so they write no entry and keep their single conditional update (no transaction).
+    it("writes nothing for an airline moderator's flight edits (FLT-05 is not an admin action)", async () => {
+      const { id, cabinId } = await newFlight();
 
-      const res = await patchFlight(
+      const moved = await patchFlight(id, {
+        departureLocal: '2030-11-20T11:00',
+        arrivalLocal: '2030-11-20T15:30',
+      });
+      const repriced = await patchFlight(id, {
+        cabins: [{ cabinId, priceMinor: 25000 }],
+      });
+      const refused = await patchFlight(
         id,
-        { departureLocal: '2030-11-20T11:00' },
+        { departureLocal: '2030-11-20T12:00' },
         otherModeratorCookie,
       );
 
-      expect(res.status).toBe(403);
-      expect(await audits()).toHaveLength(0);
-    });
-
-    it('writes nothing for a cabin-only edit, which is not a schedule change', async () => {
-      const { id, cabinId } = await newFlight();
-
-      const res = await patchFlight(id, {
-        cabins: [{ cabinId, priceMinor: 25000 }],
-      });
-
-      expect(res.status).toBe(200);
+      expect([moved.status, repriced.status, refused.status]).toEqual([
+        200, 200, 403,
+      ]);
       expect(inTransaction).toEqual([]);
       expect(await audits()).toHaveLength(0);
-    });
-
-    it('writes nothing when the schedule sent is the one already stored', async () => {
-      const { id } = await newFlight();
-
-      const res = await patchFlight(id, { departureLocal: '2030-11-20T10:00' });
-
-      expect(res.status).toBe(200);
-      expect(await audits()).toHaveLength(0);
+      expect(await storedFlight(id)).toMatchObject({
+        departureLocal: '2030-11-20T11:00',
+      });
     });
   });
 
@@ -369,9 +315,11 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
         checkOutTime: '12:00',
       });
     expect(created.status).toBe(201);
-    const { id } = await newFlight();
-    const moved = await patchFlight(id, { departureLocal: '2030-11-20T09:00' });
-    expect(moved.status).toBe(200);
+    const airline = await http()
+      .post('/api/airlines')
+      .set('Cookie', adminCookie)
+      .send({ name: 'Nile Air', code: 'NL' });
+    expect(airline.status).toBe(201);
 
     const res = await http()
       .get('/api/admin/audit-logs')
@@ -380,14 +328,14 @@ describe('Provider actions and their audit entries are atomic (e2e, GEN-07)', ()
     expect(res.status).toBe(200);
     expect(res.body.items).toEqual([
       expect.objectContaining({
-        action: 'FLIGHT_SCHEDULE_CHANGED',
+        action: 'PROVIDER_CREATED',
         actor: expect.objectContaining({
-          id: moderatorId.toString(),
-          role: 'AIRLINE_MODERATOR',
-          name: 'Mo Moderator',
+          id: adminId.toString(),
+          role: 'ADMIN',
+          name: 'Ada Admin',
         }),
-        targetType: 'FLIGHT',
-        targetId: id,
+        targetType: 'AIRLINE',
+        targetId: airline.body.id,
       }),
       expect.objectContaining({
         action: 'PROVIDER_CREATED',

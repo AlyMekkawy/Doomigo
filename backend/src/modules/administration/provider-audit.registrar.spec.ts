@@ -76,7 +76,7 @@ describe('ProviderAuditRegistrar (GEN-07)', () => {
   });
 
   it.each([
-    ['FLIGHT_SCHEDULE_CHANGED', 'AIRLINE_MODERATOR'],
+    ['PROVIDER_CREATED', 'ADMIN'],
     ['PROVIDER_CREATED', 'SYSTEM'],
   ] as const)('maps %s by %s onto the enums', async (action, actorRole) => {
     const { flights } = await registered();

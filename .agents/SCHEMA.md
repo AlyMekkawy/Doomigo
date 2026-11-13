@@ -249,7 +249,7 @@ Rules: users cannot report their own content, and report an item at most once (G
 
 **Indexes:** `{ createdAt: -1 }`, `{ actorUserId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`
 
-Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07). Flights and hotels, which the administration module imports, write theirs (`PROVIDER_CREATED` when an admin creates an airline or hotel, `FLIGHT_SCHEDULE_CHANGED`) through a recorder that module registers on their services, in the action's transaction.
+Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07). Flights and hotels, which the administration module imports, write theirs (`PROVIDER_CREATED` when an admin creates an airline or hotel; GEN-07 covers admin actions, so moderator edits such as FLT-05 schedule changes are not audited) through a recorder that module registers on their services, in the action's transaction.
 
 ### 2.4 `notifications` — model `Notification`
 | Field | Type | Req | Notes |

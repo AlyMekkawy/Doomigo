@@ -14,12 +14,10 @@ import { AuditService } from './audit.service';
 // so a value missing here, or renamed in the enum, fails to compile.
 const ACTIONS: Record<RecordedAuditAction, AuditAction> = {
   PROVIDER_CREATED: AuditAction.PROVIDER_CREATED,
-  FLIGHT_SCHEDULE_CHANGED: AuditAction.FLIGHT_SCHEDULE_CHANGED,
 };
 
 const ROLES: Record<RecordedActorRole, AuditActorRole> = {
   ADMIN: AuditActorRole.ADMIN,
-  AIRLINE_MODERATOR: AuditActorRole.AIRLINE_MODERATOR,
   SYSTEM: AuditActorRole.SYSTEM,
 };
 

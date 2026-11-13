@@ -225,14 +225,12 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
         flightId,
         dto,
         moderatorUser,
-        { ip: '10.0.0.1' } as never,
       );
 
       expect(mockService.updateFlight).toHaveBeenCalledWith(
         flightId,
         dto,
         moderatorUser.id,
-        '10.0.0.1',
       );
       expect(result).toEqual(mockFlight);
     });
@@ -242,7 +240,7 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
 
       const flightId = mockFlight._id.toString();
       await expect(
-        controller.updateFlight(flightId, dto, moderatorUser, {} as never),
+        controller.updateFlight(flightId, dto, moderatorUser),
       ).rejects.toThrow(ForbiddenException);
     });
 
@@ -255,7 +253,7 @@ describe('FlightsController (FLT-03, FLT-04, FLT-05, FLT-30)', () => {
 
       const flightId = mockFlight._id.toString();
       await expect(
-        controller.updateFlight(flightId, dto, moderatorUser, {} as never),
+        controller.updateFlight(flightId, dto, moderatorUser),
       ).rejects.toThrow(ConflictException);
     });
   });

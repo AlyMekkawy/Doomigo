@@ -5,17 +5,17 @@ import type { ClientSession, Types } from 'mongoose';
 // the owning service (ProviderAuditRegistrar); the service calls it inside the transaction
 // of the action it audits, so the action and its entry commit together or not at all.
 // Values match AuditAction and AuditActorRole in the administration module.
-export type RecordedAuditAction =
-  'PROVIDER_CREATED' | 'FLIGHT_SCHEDULE_CHANGED';
+// GEN-07 covers admin actions; the only one flights and hotels record is creating them.
+export type RecordedAuditAction = 'PROVIDER_CREATED';
 
-export type RecordedActorRole = 'ADMIN' | 'AIRLINE_MODERATOR' | 'SYSTEM';
+export type RecordedActorRole = 'ADMIN' | 'SYSTEM';
 
 export interface AuditRecord {
   // null with actorRole SYSTEM: no signed-in user started the action.
   actorUserId: string | null;
   actorRole: RecordedActorRole;
   action: RecordedAuditAction;
-  // Collection-level name, as in the other entries (e.g. AIRLINE, HOTEL, FLIGHT).
+  // Collection-level name, as in the other entries (e.g. AIRLINE, HOTEL).
   targetType: string;
   targetId: Types.ObjectId;
   // Bounded summary only. Never passwords, tokens or other secrets.

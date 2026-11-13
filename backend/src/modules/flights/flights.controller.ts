@@ -6,7 +6,6 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -23,7 +22,6 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
@@ -213,9 +211,7 @@ export class FlightsController {
     @Param('id') id: string,
     @Body() dto: UpdateFlightDto,
     @CurrentUser() user: AuthenticatedUser,
-    @Req() req: Request,
   ): Promise<FlightResponse> {
-    // GEN-07: the request IP goes into the FLIGHT_SCHEDULE_CHANGED audit entry.
-    return this.flightsService.updateFlight(id, dto, user.id, req.ip ?? null);
+    return this.flightsService.updateFlight(id, dto, user.id);
   }
 }

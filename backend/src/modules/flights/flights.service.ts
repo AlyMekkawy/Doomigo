@@ -1013,7 +1013,6 @@ export class FlightsService {
     flightId: string,
     dto: UpdateFlightDto,
     moderatorUserId: string,
-    ip?: string | null,
   ): Promise<FlightResponse> {
     const scheduleFields = [
       'originAirportId',
@@ -1105,26 +1104,14 @@ export class FlightsService {
       pipeline.push({ $set: { cabins: applyCabinChanges(cabinChanges) } });
     }
 
-    const write = (session?: import('mongoose').ClientSession) =>
-      this.flightModel
+    let updated: FlightDocument | null;
+    try {
+      updated = await this.flightModel
         .findOneAndUpdate(filter, pipeline, {
           returnDocument: 'after',
           updatePipeline: true,
-          ...(session && { session }),
         })
         .exec();
-    let updated: FlightDocument | null;
-    try {
-      // GEN-07 / SCHEMA §4.2 (FLT-05): a schedule edit and its audit entry commit together;
-      // a cabin-only edit is not a schedule change and keeps its single update.
-      const recorder = this.auditRecorder;
-      updated =
-        schedule && recorder
-          ? await this.auditedScheduleWrite(flight, write, recorder, {
-              id: moderatorUserId,
-              ip: ip ?? null,
-            })
-          : await write();
     } catch (error) {
       if (isDuplicateKey(error) && schedule) {
         throw flightNumberTaken(
@@ -1664,72 +1651,7 @@ export class FlightsService {
       return airline;
     });
   }
-
-  // GEN-07 / SCHEMA §4.2 (FLT-05): the schedule edit and, when its airports or times really
-  // changed, its FLIGHT_SCHEDULE_CHANGED entry, in one transaction. The schedule before the
-  // edit is read in the same transaction, so an edit made in between conflicts and is retried.
-  private auditedScheduleWrite(
-    flight: FlightDocument,
-    write: (
-      session: import('mongoose').ClientSession,
-    ) => Promise<FlightDocument | null>,
-    recorder: AuditRecorder,
-    actor: AuditActor,
-  ): Promise<FlightDocument | null> {
-    return withTransaction(this.flightModel.db, async (session) => {
-      const stored = await this.flightModel
-        .findById(flight._id)
-        .select(Object.keys(scheduleOf(flight)))
-        .session(session)
-        .lean<FlightSchedule>()
-        .exec();
-      const updated = await write(session);
-      if (!stored || !updated) return updated;
-
-      const before = scheduleOf(stored);
-      const after = scheduleOf(updated);
-      if (JSON.stringify(before) === JSON.stringify(after)) return updated;
-      await recorder(
-        {
-          actorUserId: actor.id,
-          actorRole: 'AIRLINE_MODERATOR',
-          action: 'FLIGHT_SCHEDULE_CHANGED',
-          targetType: 'FLIGHT',
-          targetId: updated._id,
-          metadata: {
-            flightNumber: updated.flightNumber,
-            airlineId: updated.airlineId.toString(),
-            before,
-            after,
-          },
-          ip: actor.ip,
-        },
-        session,
-      );
-      return updated;
-    });
-  }
 }
-
-// GEN-07: the schedule fields a FLIGHT_SCHEDULE_CHANGED entry compares and records.
-type FlightSchedule = Pick<
-  Flight,
-  | 'originAirportId'
-  | 'destinationAirportId'
-  | 'departureLocal'
-  | 'arrivalLocal'
-  | 'departureUtc'
-  | 'arrivalUtc'
->;
-
-const scheduleOf = (flight: FlightSchedule): FlightSchedule => ({
-  originAirportId: flight.originAirportId,
-  destinationAirportId: flight.destinationAirportId,
-  departureLocal: flight.departureLocal,
-  arrivalLocal: flight.arrivalLocal,
-  departureUtc: flight.departureUtc,
-  arrivalUtc: flight.arrivalUtc,
-});
 
 // FLT-19 / FLT-21 / FLT-22: one flight as a booking sees it (findFlightsForBooking).
 export interface FlightForBooking {
