@@ -512,6 +512,13 @@ How the output was used: The tool traced the dependency cycle (HTL-16 -> HTL-11 
 ================================================
 
 Date: 2026-11-13
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-28 (#110, optional bonus; PATCH /api/flight-bookings/:id/seat in the project description)
+
+Prompt: Design, then implement FLT-28 seat selection with no double-booked seat, release on expiry, SCHEMA.md additions, tests and mutation checks, keeping teammates' code changes minimal.
+
+How the output was used: Design first (no code), approved by the team lead with two trims (no reclaim of ended holds on SEAT_TAKEN; five mutation checks). Decisions: seat labels are generated from each cabin's class and capacity (CABIN_SEAT_LETTERS, rows from 1 in every cabin), not defined by moderators; a new flight_seat_assignments collection with a unique { flightId, cabinId, seat } index (chosen over a conditional update on the flight's cabin array, which no index can protect and which writes the hot flight document) and a unique { bookingId, passengerId, flightId } index. Generated: seat-map.ts, the FlightSeatAssignment schema, SelectSeatDto, FlightSeatsService and FlightSeatsController (GET /api/flight-bookings/:id/seats and PATCH /api/flight-bookings/:id/seat: owner only, Pending Payment inside its hold or Confirmed, before that flight departs, no infants; one transaction claims the booking with a conditional write so it cannot race the expiry, then upserts the passenger's seat so a change frees the old seat in the same write; 409 SEAT_TAKEN on the unique index), SCHEMA.md §5.8 plus §0.5/§1/§4.2/§5.5/§5.7/§10.1/§10.3. Teammates' code: FlightCheckoutService gets the assignment model and deletes the booking's seats inside the expiry transaction, isTransientTransactionError is exported, its spec gets one constructor argument and one test; FlightsService.findCabinForSeats appended (read only). Tests: 45 new unit tests and 17 e2e tests (flight-seats.e2e-spec.ts), including 20 travelers choosing one seat at once (exactly one 200, 19 x 409 SEAT_TAKEN; passed 5 of 5 runs, no 500), one passenger choosing two seats at once, and a seat choice racing the expiry. Mutation checks M1 (no unique seat index), M3 (no booking claim), M4 (no delete on expiry), M8 (delete-then-insert outside the transaction) and M10 (userId ignored) were all caught; every restore byte-identical (cmp). Before: unit 1317/1317, flight e2e 246/246, lint 0 errors (7 warnings), build OK. After: unit 1362/1362, flight e2e 263/263, lint 0 errors (same 7 warnings), build OK. Not committed. Reviewed before keeping.
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-07 (depends on ACC-01, GEN-01-B)

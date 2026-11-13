@@ -90,6 +90,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `PASSWORD_RULE` | min 8, at least one letter and one digit | ACC-01 (VERIFY-8 resolved) |
 | `MAX_PASSENGERS_PER_BOOKING` | 9 | [VERIFY-9] |
 | `INFANTS_OCCUPY_SEAT` | `false` | FLT-12(b): "infants ... occupy no seat" (search and booking both use it) |
+| `CABIN_SEAT_LETTERS` | `{ FIRST: 'ABCD', BUSINESS: 'ABCD', PREMIUM_ECONOMY: 'ABCDEF', ECONOMY: 'ABCDEF' }` | FLT-28 seat map (§5.8); fixed before go-live, since changing it re-labels chosen seats |
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
 | `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
@@ -103,7 +104,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 
 ---
 
-## 1. Module → collection ownership (25 collections)
+## 1. Module → collection ownership (26 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
@@ -113,7 +114,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `notifications` | `notifications` | `NotificationsService` is exported |
 | `reference-data` | `countries`, `cities`, `airports`, `attractions` | seeded, read-only through the API; `GET /api/airports` is served here |
 | `flights` | `airlines`, `flights` | cabin inventory is **embedded** in `flights` |
-| `flight-bookings` | `flight_bookings` | FLT-22: the seat hold is the Pending Payment booking itself (`holdExpiresAt`); there is no separate holds collection |
+| `flight-bookings` | `flight_bookings`, `flight_seat_assignments` | FLT-22: the seat hold is the Pending Payment booking itself (`holdExpiresAt`); there is no separate holds collection. FLT-28: `flight_seat_assignments` records which seat label a passenger chose (§5.8); the seat *count* stays in the flight's cabin counters |
 | `hotels` | `hotels`, `rooms`, `room_availabilities` | |
 | `hotel-bookings` | `hotel_bookings`, `reviews` | |
 | `payments` | `payments`, `refunds`, `stripe_events` | |
@@ -460,6 +461,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 3. On flight cancellation:
    - Confirmed bookings → `CANCELLED` (`cancelledBy: 'AIRLINE'`) with a **100% refund**. **[VERIFY-19]**
    - Pending bookings → `CANCELLED`, and their holds are released.
+   - Every booking that becomes `CANCELLED` also has its seat assignments deleted in the same transaction (§5.8).
 
 **Search (FLT-11, FLT-12, FLT-15)**
 - **API (FLT-11, public):** `GET /api/flights/search?originAirportId=&destinationAirportId=&departureDate=YYYY-MM-DD&adults=&children=0&infants=0&minPriceMinor=&maxPriceMinor=&sortBy=DEPARTURE_TIME&sortOrder=ASC&page=&limit=`. The passenger counts follow the booking rules (§5: adults ≥ 1, infants ≤ adults, total ≤ `MAX_PASSENGERS_PER_BOOKING`), so the user can book a result with the same counts. An impossible date, an airport not in the list (FLT-02) or identical airports (`destinationAirportId`) → 400 `VALIDATION_FAILED`. The endpoint returns `Paginated` flights, sorted as in FLT-15 below (default `departureUtc` ascending). Each item has the flight response shape above plus `airline: { id, name, code, logoUrl }`, and its `cabins` holds only the cabins with enough seats (the user picks one for the booking, §5). `items: []` (total 0) means "no flights found". It lists only `SCHEDULED` flights whose departure has not passed and whose airline is active (ACC-15). Airline policies are not checked.
@@ -542,7 +544,7 @@ Errors:
 - 409 `CONFLICT`.
 
 ### 5.5 Expiry (FLT-22: "the booking becomes Expired and the seats are released")
-- `expireBooking(id)` runs one transaction: a conditional update `{ _id, status: PENDING_PAYMENT, holdExpiresAt: { $lte: now } } → EXPIRED`. Only if that matched, it releases the seats of every segment (§4.2 "Release hold n"). So a booking is released **at most once**, however many sweeps or reads race.
+- `expireBooking(id)` runs one transaction: a conditional update `{ _id, status: PENDING_PAYMENT, holdExpiresAt: { $lte: now } } → EXPIRED`. Only if that matched, it releases the seats of every segment (§4.2 "Release hold n") and deletes the booking's seat assignments (§5.8). So a booking is released **at most once**, however many sweeps or reads race.
 - After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired`, the PAY-01 placeholder for "when the hold expires the PaymentIntent is cancelled". A failure in either is logged and never undoes the expiry.
 - The sweep runs every minute (cron `HOLD_SWEEP_CRON`, `@nestjs/schedule`; not scheduled in tests). It handles each due booking in its own transaction. Reading a booking also expires it.
 - **For FLT-23 / PAY-01:** every payment or confirmation write must include `pendingAndUnexpired(now)` (`{ status: PENDING_PAYMENT, holdExpiresAt: { $gt: now } }`). Then the 10 minutes is exact even between sweep runs.
@@ -591,7 +593,7 @@ Errors:
 
 **E-ticket (FLT-23):** generated on request from the snapshot data. Only available when `status = CONFIRMED`. Nothing extra is stored.
 
-**Cancellation (FLT-26, FLT-06):** only `CONFIRMED → CANCELLED` (GEN-11). The refund is computed from the snapshotted `cancellationPolicy` (first departure); then the confirmed inventory is cancelled, the Refund is created (§7.5), and the user is notified.
+**Cancellation (FLT-26, FLT-06):** only `CONFIRMED → CANCELLED` (GEN-11). The refund is computed from the snapshotted `cancellationPolicy` (first departure); then the confirmed inventory is cancelled, the booking's seat assignments are deleted (§5.8), the Refund is created (§7.5), and the user is notified.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
@@ -600,6 +602,52 @@ Errors:
 - `{ 'segments.flightId': 1, status: 1 }` (FLT-29 bookings and passenger export, flight cancellation)
 - `{ status: 1, holdExpiresAt: 1 }` (the FLT-22 expiry sweep)
 - `{ status: 1, createdAt: -1 }` (admin listing, ACC-17)
+
+### 5.8 Seat selection (FLT-28, optional bonus)
+FLT-28: "The system shall allow seat selection." A booking already holds a **count** of seats (§4.2 counters, FLT-22); seat selection only records **which** seat label each passenger has. It never changes the counters and costs nothing.
+
+**Seat map (generated, not configured).** Each cabin's seats are generated from its `cabinClass` and `capacity`: every row has the class's letters (`CABIN_SEAT_LETTERS`, §0.5), rows start at **1 in every cabin**, and the last row may be partial. Seat *i* (0-based) is row `floor(i / width) + 1` plus letter `letters[i % width]`. For example, Economy capacity 180 is 1A–30F, and capacity 8 is 1A–1F, 2A, 2B. A label (`^[1-9]\d{0,2}[A-Z]$`) is therefore unique within a cabin, not within a flight; responses always show the cabin class with it. After an FLT-05 capacity cut, a seat already chosen beyond the new capacity stays valid; new choices must be within the current capacity.
+
+**`flight_seat_assignments` — `FlightSeatAssignment`**
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `flightId` | ObjectId(Flight) | ✓ | |
+| `cabinId` | ObjectId | ✓ | the booking segment's cabin (never sent by the client) |
+| `seat` | string | ✓ | the label; in the cabin's seat map and capacity when chosen |
+| `bookingId` | ObjectId(FlightBooking) | ✓ | |
+| `passengerId` | ObjectId | ✓ | the booking passenger's `_id` |
+| `createdAt`, `updatedAt` | Date | ✓ | timestamps |
+
+Indexes:
+- `{ flightId: 1, cabinId: 1, seat: 1 }` unique ← the database-level guarantee that a seat has at most one holder; also serves the seat map.
+- `{ bookingId: 1, passengerId: 1, flightId: 1 }` unique: one seat per passenger per flight; also serves the release by `bookingId`.
+
+**Routes (travelers only; moderators and admins 403, guests 401; the booking's owner only, anyone else's, unknown or malformed booking → 404, ACC-11)**
+- **`GET /api/flight-bookings/:id/seats`**, any status. It expires the booking first if its hold has ended (as `GET /api/flight-bookings/:id`). Returns `{ bookingId, status, segments: [{ direction, flightId, flightNumber, cabin: { id, cabinClass, capacity, seatLetters, rowCount }, takenSeats }], passengers: [{ id, fullName, passengerType, seats: [{ direction, seat }] }] }`. `takenSeats` lists every seat held in that cabin (this booking's included), in map order.
+- **`PATCH /api/flight-bookings/:id/seat`** (also `EmailVerifiedGuard`, ACC-02): `{ passengerId, direction: OUTBOUND | RETURN, seat }`, all required; `seat` is trimmed and uppercased. One seat for one passenger on one flight; the cabin is that segment's. Choosing the seat the passenger already has changes nothing. Returns the GET body (200).
+  - Allowed on a `PENDING_PAYMENT` booking inside its hold, or a `CONFIRMED` one, before **that** flight departs (the live flight must be `SCHEDULED` with `departureUtc > now`, FLT-30). On a round trip, the return seat can still be chosen after the outbound departed. Infants (`INFANTS_OCCUPY_SEAT = false`) cannot choose a seat. A deactivated airline's existing bookings may still choose (ACC-15).
+  - It expires the booking first if its hold has ended. Then one transaction:
+    1. read the booking and check the status, `direction`, passenger and passenger type;
+    2. read the live flight and check the seat against the cabin's map and capacity;
+    3. **claim** the booking: `updateOne({ _id, userId, $or: [pendingAndUnexpired(now), { status: CONFIRMED }] }, { $set: { updatedAt: now } })`. This is a real write, so a parallel expiry, which also writes the booking, conflicts with it, and one of the two is retried and sees the other's result. A choice therefore never survives the booking's expiry;
+    4. upsert `{ bookingId, passengerId, flightId } → { $set: { cabinId, seat } }`. A change takes the new seat and frees the old one **in the same write**. If someone holds the new seat, the unique index rejects it and the transaction aborts, so the passenger keeps the old seat.
+  - A duplicate key on the seat index → 409 `SEAT_TAKEN` (no retry; an ended hold elsewhere is freed by the sweep within a minute). Swapping two passengers' seats needs a free seat in between.
+
+Errors:
+- 400 `VALIDATION_FAILED`: a body field, an unknown field, a `direction` the booking does not have (`direction`), an infant (`passengerId`), a seat not in the cabin's map or beyond its capacity (`seat`).
+- 404 `NOT_FOUND`: the booking (ACC-11), or a passenger not on it.
+- 409 `SEAT_TAKEN`.
+- 409 `HOLD_EXPIRED`: the Pending Payment hold has ended (the booking is expired).
+- 409 `INVALID_STATE_TRANSITION`: the booking is `CANCELLED` or `COMPLETED`.
+- 409 `FLIGHT_NOT_BOOKABLE`: that flight is not Scheduled or has departed.
+- 409 `CONFLICT`: the transaction kept conflicting; nothing changed; retry.
+
+**Release.** Every transition that releases a booking's seats deletes its assignments (`deleteMany({ bookingId })`) **in the same transaction**:
+- `PENDING_PAYMENT → EXPIRED`: implemented (§5.5).
+- `CONFIRMED → CANCELLED` (FLT-26, FLT-06): to implement with them (§5.7, §4.2); use `FlightSeatsService.releaseForBooking(bookingId, session)`.
+- FLT-27 change-flight: the replaced segment's assignment.
+
+`PENDING_PAYMENT → CONFIRMED` keeps the seats; `COMPLETED` and departed flights keep them as history.
 
 ---
 
@@ -949,7 +997,8 @@ Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 ### 10.1 Transactions required
 | Operation | Documents touched |
 |---|---|
-| Flight booking create (seat reservation) / expire (seat release), FLT-22 | `airlines` (claim), `flights` (1–2), `flight_bookings` |
+| Flight booking create (seat reservation) / expire (seat release), FLT-22 | `airlines` (claim), `flights` (1–2), `flight_bookings`; expire also `flight_seat_assignments` |
+| Seat selection, FLT-28 | `flight_bookings` (claim), `flight_seat_assignments` |
 | Flight booking confirm / cancel (FLT-23, FLT-26; not implemented) | `flight_bookings`, `flights`, `refunds` |
 | Hotel booking create / expire / confirm / cancel | `room_availabilities` (many), `hotel_bookings`, `refunds` |
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
@@ -970,7 +1019,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

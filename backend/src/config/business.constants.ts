@@ -1,3 +1,5 @@
+import { CabinClass } from '../common/enums/shared.enums';
+
 export const DEFAULT_BOOKING_CURRENCY = 'USD'; // TODO(VERIFY-1)
 
 // Read lazily: schema files load before ConfigModule has applied .env.
@@ -117,3 +119,12 @@ export const MAX_CHILD_AGE = 17;
 export const HOLD_SWEEP_CRON = '* * * * *';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;
+// FLT-28 (SCHEMA.md §5.8): the seat letters of every row, per cabin class. A cabin's seat map is
+// generated from these and its capacity (rows start at 1 in each cabin). Fixed before go-live:
+// changing them re-labels seats already chosen.
+export const CABIN_SEAT_LETTERS: Readonly<Record<CabinClass, string>> = {
+  [CabinClass.FIRST]: 'ABCD',
+  [CabinClass.BUSINESS]: 'ABCD',
+  [CabinClass.PREMIUM_ECONOMY]: 'ABCDEF',
+  [CabinClass.ECONOMY]: 'ABCDEF',
+};
