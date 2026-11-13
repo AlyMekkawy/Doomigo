@@ -116,3 +116,94 @@ export const priceBooking = (
     totalMinor: lines.reduce((sum, line) => sum + line.totalMinor, 0),
   };
 };
+
+// ---------- Cancellation refund (FLT-12(a), FLT-09, SCHEMA.md §0.4) ----------
+
+const MS_PER_HOUR = 3_600_000;
+
+// The parts of a cancellation policy the refund rule reads (CancellationPolicy schema).
+export interface CancellationPolicyValue {
+  refundable: boolean;
+  tiers: {
+    minHoursBefore: number;
+    refundPercent: number;
+    flatFeeMinor: number;
+  }[];
+}
+
+export interface RefundInput {
+  segments: {
+    direction: TripDirection;
+    flightSnapshot: { airlineId: { toString(): string }; departureUtc: Date };
+  }[];
+  // One entry per distinct airline, as written on the booking (the policies it was booked under).
+  policySnapshots: {
+    airlineId: { toString(): string };
+    cancellationPolicy?: CancellationPolicyValue | null;
+  }[];
+  // What the user paid for the whole booking (both segments, every line).
+  paidMinor: number;
+  now: Date;
+}
+
+export interface RefundValue {
+  refundMinor: number;
+  refundPercent: number;
+  // The tier applied, or null when none applies (no policy, not refundable, too late, departed).
+  matchedTierMinHours: number | null;
+  // The airline whose tiers were used: always the outbound segment's.
+  policyAirlineId: string;
+}
+
+// FLT-12(a): a booking (one-way or round trip) is "cancelled as a whole using the outbound
+// segment's tier". The refund covers the whole amount paid and is computed from the outbound
+// airline's snapshotted policy and the time left before the outbound departure; the return
+// segment's airline and departure are never used. SCHEMA.md §0.4 rule: h = hours until the
+// outbound departure; the tier with the largest minHoursBefore <= h applies (none: no refund);
+// refund = max(0, floor(paid * refundPercent / 100) - flatFeeMinor). A departed outbound refunds
+// nothing (FLT-26 blocks that cancellation anyway). Called by FLT-26 user cancellation.
+export const bookingRefund = (input: RefundInput): RefundValue => {
+  const outbound = input.segments.find(
+    (segment) => segment.direction === TripDirection.OUTBOUND,
+  );
+  if (!outbound) {
+    throw new Error('A flight booking always has an OUTBOUND segment');
+  }
+  const policyAirlineId = outbound.flightSnapshot.airlineId.toString();
+  const none: RefundValue = {
+    refundMinor: 0,
+    refundPercent: 0,
+    matchedTierMinHours: null,
+    policyAirlineId,
+  };
+
+  const policy = input.policySnapshots.find(
+    (snapshot) => snapshot.airlineId.toString() === policyAirlineId,
+  )?.cancellationPolicy;
+  const hoursBefore =
+    (outbound.flightSnapshot.departureUtc.getTime() - input.now.getTime()) /
+    MS_PER_HOUR;
+  if (!policy || !policy.refundable || hoursBefore < 0) return none;
+
+  const tier = policy.tiers
+    .filter((each) => each.minHoursBefore <= hoursBefore)
+    .reduce<CancellationPolicyValue['tiers'][number] | undefined>(
+      (best, each) =>
+        best === undefined || each.minHoursBefore > best.minHoursBefore
+          ? each
+          : best,
+      undefined,
+    );
+  if (!tier) return none;
+
+  return {
+    refundMinor: Math.max(
+      0,
+      Math.floor((input.paidMinor * tier.refundPercent) / 100) -
+        tier.flatFeeMinor,
+    ),
+    refundPercent: tier.refundPercent,
+    matchedTierMinHours: tier.minHoursBefore,
+    policyAirlineId,
+  };
+};

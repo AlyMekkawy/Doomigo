@@ -511,25 +511,34 @@ const inPriceRange = (priceMinor: number, range: PriceRange = {}) =>
   (range.minPriceMinor === undefined || priceMinor >= range.minPriceMinor) &&
   (range.maxPriceMinor === undefined || priceMinor <= range.maxPriceMinor);
 
-// FLT-11 / FLT-15: the condition one cabin meets to be listed in a search result: enough seats
-// for the passengers and, when a range is given, a per-person fare inside it. Used in $elemMatch,
-// so the same cabin must meet both.
+// FLT-11 / FLT-15 / FLT-12(c): the condition one cabin meets to be listed in a search result:
+// enough seats for the passengers and, when given, a per-person fare inside the range and the
+// requested cabin class. Used in $elemMatch, so the same cabin must meet all of them.
 export const searchCabinCondition = (
   seatsNeeded: number,
   range: PriceRange = {},
+  cabinClass?: CabinClass,
 ): Record<string, unknown> => {
   const fare: Record<string, number> = {};
   if (range.minPriceMinor !== undefined) fare.$gte = range.minPriceMinor;
   if (range.maxPriceMinor !== undefined) fare.$lte = range.maxPriceMinor;
   return {
+    ...(cabinClass !== undefined && { cabinClass }),
     seatsAvailable: { $gte: seatsNeeded },
     ...(Object.keys(fare).length > 0 && { 'fares.adultMinor': fare }),
   };
 };
 
 // The same condition as an aggregation expression on $$cabin, for the PRICE sort key.
-const searchCabinExpression = (seatsNeeded: number, range: PriceRange) => ({
+const searchCabinExpression = (
+  seatsNeeded: number,
+  range: PriceRange,
+  cabinClass?: CabinClass,
+) => ({
   $and: [
+    ...(cabinClass !== undefined
+      ? [{ $eq: ['$$cabin.cabinClass', cabinClass] }]
+      : []),
     { $gte: ['$$cabin.seatsAvailable', seatsNeeded] },
     ...(range.minPriceMinor !== undefined
       ? [{ $gte: ['$$cabin.fares.adultMinor', range.minPriceMinor] }]
@@ -556,17 +565,35 @@ export const searchSortStage = (
   }
 };
 
+// FLT-12(a): a round-trip search: the outbound flights on departureDate and the return flights
+// (the same route reversed) on returnDate, as two independent lists. Any outbound can be booked
+// with any return that departs after it arrives (checked by POST /api/flight-bookings).
+export interface RoundTripFlightSearchResult {
+  outbound: Paginated<FlightSearchResult>;
+  return: Paginated<FlightSearchResult>;
+}
+
+// One direction of a search: the route, the local departure date and the airports' zones.
+interface SearchLeg {
+  originAirportId: string;
+  destinationAirportId: string;
+  departureDate: string;
+  zones: FlightAirportZones;
+}
+
 export const toFlightSearchResult = (
   flight: SearchedFlight,
   zones: FlightAirportZones,
   seatsNeeded: number,
   priceRange: PriceRange = {},
+  cabinClass?: CabinClass,
 ): FlightSearchResult => {
   const response = toFlightResponse(flight, zones);
   return {
     ...response,
     cabins: response.cabins.filter(
       (cabin) =>
+        (cabinClass === undefined || cabin.cabinClass === cabinClass) &&
         cabin.seatsAvailable >= seatsNeeded &&
         inPriceRange(cabin.priceMinor, priceRange),
     ),
@@ -859,7 +886,7 @@ export class FlightsService {
   }
 
   // ==========================================
-  // FLT-11: search flights
+  // FLT-11 / FLT-12 / FLT-15: search flights
   // ==========================================
 
   // Scheduled flights of active airlines between two listed airports (FLT-02) that depart on the
@@ -870,9 +897,13 @@ export class FlightsService {
   // FLT-15: an optional inclusive per-person fare range narrows this further (a flight needs a
   // cabin with enough seats inside the range, and only such cabins are listed); results are sorted
   // by departure time (default), duration or that lowest listed fare, ascending or descending.
+  // FLT-12(c): an optional cabin class narrows it the same way (the same cabin must also be of
+  // that class, and only it is listed). FLT-12(a): with a returnDate, the return flights (the
+  // route reversed, on returnDate at the arrival airport) are searched with the same criteria
+  // and both lists are returned; without one, the response is the one-way page as before.
   async searchFlights(
     query: SearchFlightsQueryDto,
-  ): Promise<Paginated<FlightSearchResult>> {
+  ): Promise<Paginated<FlightSearchResult> | RoundTripFlightSearchResult> {
     const { originAirportId, destinationAirportId, departureDate } = query;
     if (originAirportId === destinationAirportId) {
       throw fieldError(
@@ -888,13 +919,45 @@ export class FlightsService {
       originTimeZone: airports.originAirportId.timeZone,
       destinationTimeZone: airports.destinationAirportId.timeZone,
     };
+    const outbound: SearchLeg = {
+      originAirportId,
+      destinationAirportId,
+      departureDate,
+      zones,
+    };
+    if (query.returnDate === undefined) {
+      return this.searchLeg(outbound, query);
+    }
 
+    const inbound: SearchLeg = {
+      originAirportId: destinationAirportId,
+      destinationAirportId: originAirportId,
+      departureDate: query.returnDate,
+      zones: {
+        originTimeZone: zones.destinationTimeZone,
+        destinationTimeZone: zones.originTimeZone,
+      },
+    };
+    const [outboundPage, returnPage] = await Promise.all([
+      this.searchLeg(outbound, query),
+      this.searchLeg(inbound, query),
+    ]);
+    return { outbound: outboundPage, return: returnPage };
+  }
+
+  // One direction of FLT-11 search: every criterion of the query except the route and date,
+  // which come from the leg.
+  private async searchLeg(
+    leg: SearchLeg,
+    query: SearchFlightsQueryDto,
+  ): Promise<Paginated<FlightSearchResult>> {
+    const { originAirportId, destinationAirportId, departureDate, zones } = leg;
     const seatsNeeded = seatsNeededFor(query);
     const priceRange: PriceRange = {
       minPriceMinor: query.minPriceMinor,
       maxPriceMinor: query.maxPriceMinor,
     };
-    const { page, limit } = query;
+    const { cabinClass, page, limit } = query;
     const [result] = await this.flightModel
       .aggregate<{ items: SearchedFlight[]; total: { count: number }[] }>([
         {
@@ -908,7 +971,11 @@ export class FlightsService {
             // FLT-30: a Scheduled flight whose departure has passed is Departed.
             departureUtc: { $gt: new Date() },
             cabins: {
-              $elemMatch: searchCabinCondition(seatsNeeded, priceRange),
+              $elemMatch: searchCabinCondition(
+                seatsNeeded,
+                priceRange,
+                cabinClass,
+              ),
             },
           },
         },
@@ -941,7 +1008,11 @@ export class FlightsService {
                     $filter: {
                       input: '$cabins',
                       as: 'cabin',
-                      cond: searchCabinExpression(seatsNeeded, priceRange),
+                      cond: searchCabinExpression(
+                        seatsNeeded,
+                        priceRange,
+                        cabinClass,
+                      ),
                     },
                   },
                   as: 'cabin',
@@ -968,7 +1039,13 @@ export class FlightsService {
 
     return {
       items: result.items.map((flight) =>
-        toFlightSearchResult(flight, zones, seatsNeeded, priceRange),
+        toFlightSearchResult(
+          flight,
+          zones,
+          seatsNeeded,
+          priceRange,
+          cabinClass,
+        ),
       ),
       page,
       limit,
@@ -1743,6 +1820,47 @@ export class FlightsService {
       );
       return airline;
     });
+  }
+
+  // FLT-28: what seat selection needs from one cabin of a flight: whether the flight still takes
+  // seat choices (FLT-30: Scheduled, departure in the future) and the cabin's class and seat
+  // count, from which its seat map is generated. A read only; with a session, read inside the
+  // caller's transaction. Null for an unknown flight or a cabin that is not on it.
+  async findCabinForSeats(
+    flightId: string,
+    cabinId: string,
+    session?: import('mongoose').ClientSession,
+  ): Promise<{
+    status: FlightStatus;
+    departureUtc: Date;
+    cabinClass: CabinClass;
+    capacity: number;
+  } | null> {
+    if (!isValidObjectId(flightId) || !isValidObjectId(cabinId)) return null;
+    const flight = await this.flightModel
+      .findById(flightId)
+      .select({ status: 1, departureUtc: 1, cabins: 1 })
+      .session(session ?? null)
+      .lean<{
+        status: FlightStatus;
+        departureUtc: Date;
+        cabins: {
+          _id: Types.ObjectId;
+          cabinClass: CabinClass;
+          capacity: number;
+        }[];
+      }>()
+      .exec();
+    const cabin = flight?.cabins.find(
+      (each) => each._id.toString() === cabinId,
+    );
+    if (!flight || !cabin) return null;
+    return {
+      status: flight.status,
+      departureUtc: flight.departureUtc,
+      cabinClass: cabin.cabinClass,
+      capacity: cabin.capacity,
+    };
   }
 }
 

@@ -48,6 +48,8 @@ describe('ItinerariesService', () => {
     findCityById: jest.fn(),
     isSupportedCurrency: jest.fn(),
     findCitiesByIds: jest.fn(),
+    findCityNamesByIds: jest.fn(),
+    findCountryNamesByIds: jest.fn(),
   };
   const imageUploadService = { processUpload: jest.fn() };
   const storageService = { delete: jest.fn() };
@@ -1841,6 +1843,82 @@ describe('ItinerariesService', () => {
       await expect(
         service.updateTransportCost(OWNER_ID, costId.toString(), { amountMinor: 1 }),
       ).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  describe('exportPdf (ITN-28)', () => {
+    const findOneReturns = (doc: unknown) =>
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(doc),
+      });
+
+    const day = (cityId: string) => ({
+      _id: new Types.ObjectId(),
+      cityId,
+      activities: [],
+      budgetEntries: [],
+    });
+
+    it('returns 404 for a malformed id without querying', async () => {
+      await expect(service.exportPdf(OWNER_ID, 'bad')).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 when the itinerary is unknown or not the caller's, without rendering", async () => {
+      findOneReturns(null);
+
+      await expect(service.exportPdf(OWNER_ID, ITINERARY_ID)).rejects.toMatchObject({
+        status: 404,
+        response: { code: 'NOT_FOUND' },
+      });
+      expect(model.findOne).toHaveBeenCalledWith({
+        _id: ITINERARY_ID,
+        ownerUserId: OWNER_ID,
+      });
+      expect(referenceDataService.findCityNamesByIds).not.toHaveBeenCalled();
+    });
+
+    it('looks up every city and country name once and returns a named PDF', async () => {
+      findOneReturns(
+        stored({
+          title: 'Cairo & Dubai',
+          countryIds: ['EG', 'AE'],
+          days: [day('cairo'), day('cairo'), day('dubai')],
+          transportCosts: [
+            {
+              _id: new Types.ObjectId(),
+              fromCityId: 'alexandria',
+              toCityId: 'dubai',
+              amountMinor: 100,
+              currency: 'EGP',
+            },
+          ],
+        }),
+      );
+      referenceDataService.findCityNamesByIds.mockResolvedValue(
+        new Map([['cairo', 'Cairo']]),
+      );
+      referenceDataService.findCountryNamesByIds.mockResolvedValue(
+        new Map([['EG', 'Egypt']]),
+      );
+
+      const { fileName, pdf } = await service.exportPdf(OWNER_ID, ITINERARY_ID);
+
+      expect(fileName).toBe('cairo-dubai.pdf');
+      expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+      expect(referenceDataService.findCityNamesByIds).toHaveBeenCalledTimes(1);
+      expect(referenceDataService.findCityNamesByIds).toHaveBeenCalledWith([
+        'cairo',
+        'dubai',
+        'alexandria',
+      ]);
+      expect(referenceDataService.findCountryNamesByIds).toHaveBeenCalledWith([
+        'EG',
+        'AE',
+      ]);
     });
   });
 });

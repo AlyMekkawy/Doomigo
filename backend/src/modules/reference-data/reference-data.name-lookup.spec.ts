@@ -6,7 +6,7 @@ import { Airport } from './schemas/airport.schema';
 import { City } from './schemas/city.schema';
 import { Country } from './schemas/country.schema';
 
-// ITN-21: name lookups used by the public itinerary keyword search. Kept apart from
+// ITN-21: name lookups used by the public itinerary keyword search and the PDF export (ITN-28). Kept apart from
 // reference-data.service.spec.ts.
 type Chain = { select: jest.Mock; lean: jest.Mock; exec: jest.Mock };
 
@@ -92,6 +92,54 @@ describe('ReferenceDataService name lookups (ITN-21)', () => {
       expect(cityModel.find).toHaveBeenCalledWith({
         name: { $regex: '\\.\\*', $options: 'i' },
       });
+    });
+  });
+
+  describe('findCityNamesByIds (ITN-28)', () => {
+    it('returns each known city name in one query, de-duplicating the ids', async () => {
+      const chain = chainOf([{ _id: 'cairo', name: 'Cairo' }]);
+      cityModel.find.mockReturnValue(chain);
+
+      const names = await service.findCityNamesByIds([
+        'cairo',
+        'cairo',
+        'atlantis',
+      ]);
+
+      expect(names).toEqual(new Map([['cairo', 'Cairo']]));
+      expect(cityModel.find).toHaveBeenCalledTimes(1);
+      expect(cityModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['cairo', 'atlantis'] },
+      });
+      expect(chain.select).toHaveBeenCalledWith({ name: 1 });
+    });
+
+    it('does not query for an empty list', async () => {
+      await expect(service.findCityNamesByIds([])).resolves.toEqual(new Map());
+      expect(cityModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findCountryNamesByIds (ITN-28)', () => {
+    it('returns each known country name in one query, de-duplicating the codes', async () => {
+      const chain = chainOf([{ _id: 'EG', name: 'Egypt' }]);
+      countryModel.find.mockReturnValue(chain);
+
+      const names = await service.findCountryNamesByIds(['EG', 'EG', 'ZZ']);
+
+      expect(names).toEqual(new Map([['EG', 'Egypt']]));
+      expect(countryModel.find).toHaveBeenCalledTimes(1);
+      expect(countryModel.find).toHaveBeenCalledWith({
+        _id: { $in: ['EG', 'ZZ'] },
+      });
+      expect(chain.select).toHaveBeenCalledWith({ name: 1 });
+    });
+
+    it('does not query for an empty list', async () => {
+      await expect(service.findCountryNamesByIds([])).resolves.toEqual(
+        new Map(),
+      );
+      expect(countryModel.find).not.toHaveBeenCalled();
     });
   });
 });

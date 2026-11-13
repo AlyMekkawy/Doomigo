@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+import { CabinClass } from '../../../common/enums/shared.enums';
 import {
   MAX_AMOUNT_MINOR,
   MAX_PASSENGERS_PER_BOOKING,
@@ -55,6 +56,28 @@ const IsNotBelowMinPrice = () =>
     },
   });
 
+// FLT-12(a): applied to returnDate and only checked once both dates are real dates, so a malformed
+// date reports its own error. The same date is allowed (a same-day return); whether a return
+// flight leaves after the outbound arrives is checked when the pair is booked (FLT-22).
+const IsNotBeforeDepartureDate = () =>
+  ValidateBy({
+    name: 'isNotBeforeDepartureDate',
+    validator: {
+      validate: (value: unknown, args) => {
+        const departureDate = (
+          args?.object as { departureDate?: unknown } | undefined
+        )?.departureDate;
+        // YYYY-MM-DD strings compare in date order.
+        return (
+          !isCalendarDate(value) ||
+          !isCalendarDate(departureDate) ||
+          (value as string) >= (departureDate as string)
+        );
+      },
+      defaultMessage: () => 'returnDate must be on or after departureDate',
+    },
+  });
+
 // FLT-11: GET /api/flights/search. The passenger counts follow the same rules as the hold
 // request (FLT-22, PassengerCountsDto), so the user can hold a result with the same counts.
 export class SearchFlightsQueryDto extends PaginationQueryDto {
@@ -95,6 +118,40 @@ export class SearchFlightsQueryDto extends PaginationQueryDto {
     },
   })
   departureDate: string;
+
+  // FLT-12(a): a round trip. The return flights go from destinationAirportId back to
+  // originAirportId on this date, a local date at the return's departure airport.
+  @ApiPropertyOptional({
+    example: '2026-12-08',
+    description:
+      'Return date for a round trip (YYYY-MM-DD): the local date at the arrival airport, where the return departs; on or after departureDate (FLT-12)',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @ValidateBy({
+    name: 'isCalendarDate',
+    validator: {
+      validate: isCalendarDate,
+      defaultMessage: () =>
+        'returnDate must be a real date in the format YYYY-MM-DD',
+    },
+  })
+  @IsNotBeforeDepartureDate()
+  returnDate?: string;
+
+  // FLT-12(c): only flights with a cabin of this class that has enough seats (and, with a price
+  // range, a fare inside it) match, and only that cabin is listed.
+  @ApiPropertyOptional({
+    enum: CabinClass,
+    example: CabinClass.ECONOMY,
+    description: 'Only list this cabin class (FLT-12)',
+  })
+  @IsOptional()
+  @Transform(toUppercase)
+  @IsEnum(CabinClass, {
+    message: `cabinClass must be one of ${Object.values(CabinClass).join(', ')}`,
+  })
+  cabinClass?: CabinClass;
 
   @ApiProperty({ minimum: 1, example: 1, description: 'Adults (12+)' })
   @Type(() => Number)

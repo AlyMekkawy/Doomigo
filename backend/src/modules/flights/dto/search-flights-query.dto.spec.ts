@@ -137,8 +137,8 @@ describe('SearchFlightsQueryDto (FLT-11)', () => {
   });
 
   it('rejects an unknown query parameter', async () => {
-    expect((await parse({ ...valid, cabinClass: 'ECONOMY' })).fields).toEqual([
-      'cabinClass',
+    expect((await parse({ ...valid, airline: 'MS' })).fields).toEqual([
+      'airline',
     ]);
   });
 });
@@ -225,6 +225,91 @@ describe('SearchFlightsQueryDto price filter and sort (FLT-15)', () => {
       (await parse({ ...valid, minPriceMinor: 'x', maxPriceMinor: '10' }))
         .fields,
     ).toEqual(['minPriceMinor']);
+  });
+});
+
+// FLT-12(a) round trip and FLT-12(c) cabin-class filter.
+describe('SearchFlightsQueryDto (FLT-12)', () => {
+  it('needs neither returnDate nor cabinClass (a one-way search in any cabin)', async () => {
+    const { dto, fields } = await parse(valid);
+    expect(fields).toEqual([]);
+    expect(dto.returnDate).toBeUndefined();
+    expect(dto.cabinClass).toBeUndefined();
+  });
+
+  it.each(['ECONOMY', 'PREMIUM_ECONOMY', 'BUSINESS', 'FIRST'])(
+    'accepts cabinClass %s',
+    async (cabinClass) => {
+      const { dto, fields } = await parse({ ...valid, cabinClass });
+      expect(fields).toEqual([]);
+      expect(dto.cabinClass).toBe(cabinClass);
+    },
+  );
+
+  it('trims and uppercases the cabin class', async () => {
+    const { dto, fields } = await parse({
+      ...valid,
+      cabinClass: ' business ',
+    });
+    expect(fields).toEqual([]);
+    expect(dto.cabinClass).toBe('BUSINESS');
+  });
+
+  it.each(['COACH', 'PREMIUM ECONOMY', ''])(
+    'rejects cabinClass %j',
+    async (cabinClass) => {
+      expect((await parse({ ...valid, cabinClass })).fields).toEqual([
+        'cabinClass',
+      ]);
+    },
+  );
+
+  it('accepts a returnDate after the departure date, or on the same day', async () => {
+    for (const returnDate of ['2026-12-08', '2026-12-01', ' 2027-01-02 ']) {
+      const { dto, fields } = await parse({ ...valid, returnDate });
+      expect(fields).toEqual([]);
+      expect(dto.returnDate).toBe(returnDate.trim());
+    }
+  });
+
+  it('rejects a returnDate before the departure date, on returnDate', async () => {
+    const dto = plainToInstance(SearchFlightsQueryDto, {
+      ...valid,
+      returnDate: '2026-11-30',
+    });
+    const errors = await validate(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    expect(errors.map((e) => e.property)).toEqual(['returnDate']);
+    expect(Object.values(errors[0].constraints ?? {})).toEqual([
+      'returnDate must be on or after departureDate',
+    ]);
+  });
+
+  it.each(['2026-12-32', '2026-02-30', '08-12-2026', 'tomorrow'])(
+    'rejects returnDate %j as not a real date, and only that',
+    async (returnDate) => {
+      const dto = plainToInstance(SearchFlightsQueryDto, {
+        ...valid,
+        returnDate,
+      });
+      const errors = await validate(dto, {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+      expect(errors.map((e) => e.property)).toEqual(['returnDate']);
+      expect(Object.values(errors[0].constraints ?? {})).toEqual([
+        'returnDate must be a real date in the format YYYY-MM-DD',
+      ]);
+    },
+  );
+
+  it('reports only departureDate when it is malformed and a returnDate is sent', async () => {
+    expect(
+      (await parse({ ...valid, departureDate: 'x', returnDate: '2026-12-08' }))
+        .fields,
+    ).toEqual(['departureDate']);
   });
 });
 
