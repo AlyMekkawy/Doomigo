@@ -14,6 +14,7 @@ import {
   ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiExtraModels,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -21,6 +22,7 @@ import {
   ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
+  getSchemaPath,
 } from '@nestjs/swagger';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
@@ -36,12 +38,17 @@ import { CreateFlightDto } from './dto/create-flight.dto';
 import {
   FlightResponseDto,
   FlightSearchPageDto,
+  RoundTripFlightSearchDto,
 } from './dto/flight-response.dto';
 import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightsService } from './flights.service';
-import type { FlightResponse, FlightSearchResult } from './flights.service';
+import type {
+  FlightResponse,
+  FlightSearchResult,
+  RoundTripFlightSearchResult,
+} from './flights.service';
 
 @ApiTags('flights')
 @Controller('flights')
@@ -79,9 +86,10 @@ export class FlightsController {
 
   // Declared before GET :id so "search" is never read as a flight id.
   @Get('search')
+  @ApiExtraModels(FlightSearchPageDto, RoundTripFlightSearchDto)
   @ApiOperation({
     summary:
-      'Search flights by route, local departure date and passengers; filter by price and sort (FLT-11, FLT-15)',
+      'Search one-way or round-trip flights by route, local dates and passengers; filter by cabin class and price, and sort (FLT-11, FLT-12, FLT-15)',
     description:
       'Public (guests and registered users). Lists Scheduled flights of active airlines from the ' +
       'departure airport to the arrival airport that depart on departureDate, a local date at ' +
@@ -94,23 +102,40 @@ export class FlightsController {
       'with a range, a flight needs a cabin with enough seats inside it, only those cabins are ' +
       'listed, and every other criterion still applies. sortBy is DEPARTURE_TIME (default), ' +
       'DURATION (arrival minus departure, in UTC) or PRICE (lowest listed per-person fare); ' +
-      'sortOrder is ASC (default) or DESC. Ties are ordered by departure time.',
+      'sortOrder is ASC (default) or DESC. Ties are ordered by departure time. FLT-12(c): ' +
+      'cabinClass (ECONOMY, PREMIUM_ECONOMY, BUSINESS or FIRST) is optional; with it, a flight ' +
+      'needs a cabin of that class with enough seats (and a fare in the price range, if one is ' +
+      'given), and only that cabin is listed. FLT-12(a): returnDate is optional; with it, the ' +
+      'search is a round trip and returns { outbound, return }, two pages searched with the same ' +
+      'criteria: outbound flights on departureDate, and return flights from the arrival airport ' +
+      'back to the departure airport on returnDate (the local date at the arrival airport). ' +
+      'Book one of each as one ROUND_TRIP booking (POST /api/flight-bookings), which checks that ' +
+      'the return departs after the outbound arrives. Passenger types (FLT-12(b)): adults (12+) ' +
+      'and children (2-11) pay the cabin fare and take a seat; infants (under 2) pay 10% of it ' +
+      '(fares.infantMinor) and take no seat; at least one adult and no more infants than adults.',
   })
   @ApiOkResponse({
     description:
-      'A page of matching flights. An empty items list (total 0) means no flights found.',
-    type: FlightSearchPageDto,
+      'One-way (no returnDate): a page of matching flights. Round trip (returnDate): ' +
+      '{ outbound, return }, one page each. An empty items list (total 0) means no flights found.',
+    schema: {
+      oneOf: [
+        { $ref: getSchemaPath(FlightSearchPageDto) },
+        { $ref: getSchemaPath(RoundTripFlightSearchDto) },
+      ],
+    },
   })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: a missing or malformed field, an impossible date, an airport not in ' +
       'the list, identical airports, no adult, more infants than adults, too many passengers, ' +
       'a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, minPriceMinor ' +
-      'greater than maxPriceMinor (reported on maxPriceMinor), or an unknown sortBy / sortOrder',
+      'greater than maxPriceMinor (reported on maxPriceMinor), an unknown sortBy / sortOrder, ' +
+      'an unknown cabinClass, or a returnDate that is not a real date or is before departureDate',
   })
   search(
     @Query() query: SearchFlightsQueryDto,
-  ): Promise<Paginated<FlightSearchResult>> {
+  ): Promise<Paginated<FlightSearchResult> | RoundTripFlightSearchResult> {
     return this.flightsService.searchFlights(query);
   }
 

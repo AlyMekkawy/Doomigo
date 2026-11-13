@@ -1,3 +1,5 @@
+import { CabinClass } from '../common/enums/shared.enums';
+
 export const DEFAULT_BOOKING_CURRENCY = 'USD'; // TODO(VERIFY-1)
 
 // Read lazily: schema files load before ConfigModule has applied .env.
@@ -96,6 +98,12 @@ export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;
 export const EMAIL_VERIFICATION_TTL_HOURS = 24; // TODO(VERIFY-24)
 export const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60; // TODO(VERIFY-24)
 
+// ACC-07: a forgotten-password reset link works once, for this long, and only until a newer
+// link is requested. The link opens the frontend page <APP_URL>/reset-password?token=...
+export const PASSWORD_RESET_TOKEN_TTL_MINUTES = 30;
+export const PASSWORD_RESET_TOKEN_BYTES = 32;
+export const PASSWORD_RESET_PATH = '/reset-password';
+
 // FLT-22: a flight hold keeps its seats this long. The requirement's 10 minutes wins over the
 // earlier 15 in SCHEMA.md (VERIFY-5); always use this constant, never the number.
 export const FLIGHT_HOLD_MINUTES = 10;
@@ -111,3 +119,12 @@ export const MAX_CHILD_AGE = 17;
 export const HOLD_SWEEP_CRON = '* * * * *';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;
+// FLT-28 (SCHEMA.md §5.8): the seat letters of every row, per cabin class. A cabin's seat map is
+// generated from these and its capacity (rows start at 1 in each cabin). Fixed before go-live:
+// changing them re-labels seats already chosen.
+export const CABIN_SEAT_LETTERS: Readonly<Record<CabinClass, string>> = {
+  [CabinClass.FIRST]: 'ABCD',
+  [CabinClass.BUSINESS]: 'ABCD',
+  [CabinClass.PREMIUM_ECONOMY]: 'ABCDEF',
+  [CabinClass.ECONOMY]: 'ABCDEF',
+};

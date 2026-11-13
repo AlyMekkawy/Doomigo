@@ -1,5 +1,7 @@
 import {
+  RefundInput,
   ageOn,
+  bookingRefund,
   countPassengers,
   passengerTypeForAge,
   priceBooking,
@@ -149,6 +151,159 @@ describe('booking rules (FLT-12, FLT-19)', () => {
           new Map(),
         ),
       ).toThrow('mix currencies');
+    });
+  });
+
+  // FLT-12(a): "cancelled as a whole using the outbound segment's tier" (SCHEMA.md §0.4 rule).
+  describe('bookingRefund', () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const hoursFromNow = (hours: number) =>
+      new Date(now.getTime() + hours * 3_600_000);
+    const OUTBOUND_AIRLINE = '672d2427a1b2c3d4e5f6a7b1';
+    const RETURN_AIRLINE = '672d2427a1b2c3d4e5f6a7b2';
+    const strictPolicy = {
+      refundable: true,
+      // Stored descending by minHoursBefore.
+      tiers: [
+        { minHoursBefore: 72, refundPercent: 100, flatFeeMinor: 0 },
+        { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 2500 },
+      ],
+    };
+    const generousPolicy = {
+      refundable: true,
+      tiers: [{ minHoursBefore: 0, refundPercent: 100, flatFeeMinor: 0 }],
+    };
+    const roundTrip = (
+      outboundInHours: number,
+      fields: Partial<RefundInput> = {},
+    ): RefundInput => ({
+      segments: [
+        {
+          direction: TripDirection.OUTBOUND,
+          flightSnapshot: {
+            airlineId: OUTBOUND_AIRLINE,
+            departureUtc: hoursFromNow(outboundInHours),
+          },
+        },
+        {
+          direction: TripDirection.RETURN,
+          flightSnapshot: {
+            airlineId: RETURN_AIRLINE,
+            departureUtc: hoursFromNow(outboundInHours + 24 * 7),
+          },
+        },
+      ],
+      policySnapshots: [
+        { airlineId: OUTBOUND_AIRLINE, cancellationPolicy: strictPolicy },
+        { airlineId: RETURN_AIRLINE, cancellationPolicy: generousPolicy },
+      ],
+      paidMinor: 100_000,
+      now,
+      ...fields,
+    });
+
+    it("refunds the whole booking with the outbound airline's tier, not the return's", () => {
+      // 30h before the outbound: the outbound's 24h tier (50% - 25.00); the return airline
+      // would refund 100%, and the return is a week away, but neither is used.
+      expect(bookingRefund(roundTrip(30))).toEqual({
+        refundMinor: 47_500,
+        refundPercent: 50,
+        matchedTierMinHours: 24,
+        policyAirlineId: OUTBOUND_AIRLINE,
+      });
+    });
+
+    it('finds the OUTBOUND segment by direction, not by its position', () => {
+      const input = roundTrip(30);
+      input.segments.reverse();
+      expect(bookingRefund(input).matchedTierMinHours).toBe(24);
+      expect(bookingRefund(input).policyAirlineId).toBe(OUTBOUND_AIRLINE);
+    });
+
+    it('applies the same rule to a one-way booking', () => {
+      const input = roundTrip(100);
+      input.segments = input.segments.slice(0, 1);
+      expect(bookingRefund(input)).toMatchObject({
+        refundMinor: 100_000,
+        refundPercent: 100,
+        matchedTierMinHours: 72,
+      });
+    });
+
+    it('uses the tier with the largest threshold not above the hours left (boundaries count)', () => {
+      expect(bookingRefund(roundTrip(72)).matchedTierMinHours).toBe(72);
+      expect(bookingRefund(roundTrip(71.99)).matchedTierMinHours).toBe(24);
+      expect(bookingRefund(roundTrip(24)).matchedTierMinHours).toBe(24);
+    });
+
+    it('does not depend on the order the tiers are stored in', () => {
+      const input = roundTrip(80, {
+        policySnapshots: [
+          {
+            airlineId: OUTBOUND_AIRLINE,
+            cancellationPolicy: {
+              refundable: true,
+              tiers: [...strictPolicy.tiers].reverse(),
+            },
+          },
+        ],
+      });
+      expect(bookingRefund(input).matchedTierMinHours).toBe(72);
+    });
+
+    it('refunds nothing when no tier applies, even if the return airline would refund', () => {
+      expect(bookingRefund(roundTrip(23))).toEqual({
+        refundMinor: 0,
+        refundPercent: 0,
+        matchedTierMinHours: null,
+        policyAirlineId: OUTBOUND_AIRLINE,
+      });
+    });
+
+    it('refunds nothing for a non-refundable or missing outbound policy', () => {
+      const notRefundable = roundTrip(100, {
+        policySnapshots: [
+          {
+            airlineId: OUTBOUND_AIRLINE,
+            cancellationPolicy: { ...strictPolicy, refundable: false },
+          },
+          { airlineId: RETURN_AIRLINE, cancellationPolicy: generousPolicy },
+        ],
+      });
+      expect(bookingRefund(notRefundable).refundMinor).toBe(0);
+
+      const noPolicy = roundTrip(100, {
+        policySnapshots: [
+          { airlineId: OUTBOUND_AIRLINE },
+          { airlineId: RETURN_AIRLINE, cancellationPolicy: generousPolicy },
+        ],
+      });
+      expect(bookingRefund(noPolicy).refundMinor).toBe(0);
+
+      const noSnapshot = roundTrip(100, {
+        policySnapshots: [
+          { airlineId: RETURN_AIRLINE, cancellationPolicy: generousPolicy },
+        ],
+      });
+      expect(bookingRefund(noSnapshot).refundMinor).toBe(0);
+    });
+
+    it('never refunds a negative amount when the flat fee exceeds the percentage', () => {
+      expect(bookingRefund(roundTrip(30, { paidMinor: 4000 }))).toMatchObject({
+        refundMinor: 0,
+        refundPercent: 50,
+        matchedTierMinHours: 24,
+      });
+    });
+
+    it('rounds the percentage down to whole minor units', () => {
+      expect(
+        bookingRefund(roundTrip(30, { paidMinor: 10_001 })).refundMinor,
+      ).toBe(5000 - 2500);
+    });
+
+    it('refunds nothing once the outbound has departed, even if the return has not', () => {
+      expect(bookingRefund(roundTrip(-1)).refundMinor).toBe(0);
     });
   });
 });

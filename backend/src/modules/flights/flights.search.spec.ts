@@ -3,6 +3,8 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
+import { CabinClass } from '../../common/enums/shared.enums';
 import { StorageService } from '../../common/media/storage.service';
 import { INFANTS_OCCUPY_SEAT } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
@@ -11,7 +13,9 @@ import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
 import {
   FLIGHT_BOOKING_NOTIFIER,
+  FlightSearchResult,
   FlightsService,
+  RoundTripFlightSearchResult,
   SearchedFlight,
   searchCabinCondition,
   searchSortStage,
@@ -223,9 +227,9 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
       searchedFlight([cheap, inRange, inRangeTooFew, tooDear]),
     ]);
 
-    const page = await service.searchFlights(
+    const page = (await service.searchFlights(
       query({ minPriceMinor: 30000, maxPriceMinor: 50000 }),
-    );
+    )) as Paginated<FlightSearchResult>;
 
     expect(page.items[0].cabins.map((c) => c.id)).toEqual([
       inRange._id.toString(),
@@ -248,7 +252,9 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
     const flight = searchedFlight([enough, tooFew]);
     aggregateReturns([flight], 7);
 
-    const page = await service.searchFlights(query());
+    const page = (await service.searchFlights(
+      query(),
+    )) as Paginated<FlightSearchResult>;
 
     expect(page.total).toBe(7);
     expect(page.items).toHaveLength(1);
@@ -270,6 +276,177 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
     });
     expect(result.cabins.map((c) => c.id)).toEqual([enough._id.toString()]);
     expect(result.cabins[0]).not.toHaveProperty('heldCount');
+  });
+  describe('FLT-12(c) cabin-class filter', () => {
+    it('puts the class on the same cabin as the seat and price checks', async () => {
+      aggregateReturns([]);
+
+      await service.searchFlights(
+        query({
+          cabinClass: CabinClass.BUSINESS,
+          maxPriceMinor: 50000,
+          sortBy: FlightSearchSortBy.PRICE,
+        }),
+      );
+
+      const [pipeline] = aggregate.mock.calls[0] as [Record<string, any>[]];
+      expect(pipeline[0].$match.cabins).toEqual({
+        $elemMatch: {
+          cabinClass: CabinClass.BUSINESS,
+          seatsAvailable: { $gte: 3 },
+          'fares.adultMinor': { $lte: 50000 },
+        },
+      });
+      // The PRICE sort key only looks at the cabin of that class.
+      expect(
+        pipeline[3].$addFields.lowestPriceMinor.$min.$map.input.$filter.cond,
+      ).toEqual({
+        $and: [
+          { $eq: ['$$cabin.cabinClass', CabinClass.BUSINESS] },
+          { $gte: ['$$cabin.seatsAvailable', 3] },
+          { $lte: ['$$cabin.fares.adultMinor', 50000] },
+        ],
+      });
+    });
+
+    it('lists only the cabin of that class', async () => {
+      const economy = cabin(5, 'ECONOMY', 10000);
+      const business = cabin(5, 'BUSINESS', 40000);
+      aggregateReturns([searchedFlight([economy, business])]);
+
+      const page = (await service.searchFlights(
+        query({ cabinClass: CabinClass.BUSINESS }),
+      )) as Paginated<FlightSearchResult>;
+
+      expect(page.items[0].cabins.map((c) => c.id)).toEqual([
+        business._id.toString(),
+      ]);
+    });
+  });
+
+  describe('FLT-12(a) round trip', () => {
+    it('returns the one-way page, with one query, when there is no returnDate', async () => {
+      aggregateReturns([], 0);
+      await expect(service.searchFlights(query())).resolves.toEqual({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
+      expect(aggregate).toHaveBeenCalledTimes(1);
+    });
+
+    it('also searches the reversed route on returnDate with the same criteria', async () => {
+      aggregateReturns([]);
+
+      await service.searchFlights(
+        query({
+          returnDate: '2026-12-08',
+          cabinClass: CabinClass.ECONOMY,
+          minPriceMinor: 1000,
+          sortBy: FlightSearchSortBy.DURATION,
+          page: 2,
+          limit: 5,
+        }),
+      );
+
+      // The airports are validated once, for both directions.
+      expect(referenceDataService.validateAirportsExist).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(aggregate).toHaveBeenCalledTimes(2);
+      const [outbound, inbound] = aggregate.mock.calls.map(
+        ([pipeline]) => pipeline as Record<string, any>[],
+      );
+      expect(outbound[0].$match).toMatchObject({
+        originAirportId: 'CAI',
+        destinationAirportId: 'DXB',
+        departureLocalDate: '2026-12-01',
+      });
+      expect(inbound[0].$match).toMatchObject({
+        originAirportId: 'DXB',
+        destinationAirportId: 'CAI',
+        departureLocalDate: '2026-12-08',
+        status: FlightStatus.SCHEDULED,
+      });
+      for (const pipeline of [outbound, inbound]) {
+        expect(pipeline[0].$match.cabins).toEqual({
+          $elemMatch: {
+            cabinClass: CabinClass.ECONOMY,
+            seatsAvailable: { $gte: 3 },
+            'fares.adultMinor': { $gte: 1000 },
+          },
+        });
+        expect(pipeline[4]).toEqual({
+          $sort: { durationMs: 1, departureUtc: 1, _id: 1 },
+        });
+        expect(pipeline[5].$facet.items.slice(0, 2)).toEqual([
+          { $skip: 5 },
+          { $limit: 5 },
+        ]);
+      }
+    });
+
+    it('returns both lists, each with its own total and the right local times', async () => {
+      const out = searchedFlight([cabin(5)]);
+      const back = Object.assign(searchedFlight([cabin(5)]), {
+        flightNumber: 'MS778',
+        originAirportId: 'DXB',
+        destinationAirportId: 'CAI',
+        departureLocal: '2026-12-08T09:00',
+        arrivalLocal: '2026-12-08T11:00',
+        departureLocalDate: '2026-12-08',
+        departureUtc: new Date('2026-12-08T05:00:00.000Z'),
+        arrivalUtc: new Date('2026-12-08T09:00:00.000Z'),
+      }) as SearchedFlight;
+      const exec = jest
+        .fn()
+        .mockResolvedValueOnce([{ items: [out], total: [{ count: 4 }] }])
+        .mockResolvedValueOnce([{ items: [back], total: [{ count: 1 }] }]);
+      aggregate.mockReturnValue({ exec });
+
+      const result = (await service.searchFlights(
+        query({ returnDate: '2026-12-08' }),
+      )) as RoundTripFlightSearchResult;
+
+      expect(result.outbound).toMatchObject({ page: 1, limit: 10, total: 4 });
+      expect(result.return).toMatchObject({ page: 1, limit: 10, total: 1 });
+      expect(result.outbound.items[0]).toMatchObject({
+        flightNumber: 'MS777',
+        originTimeZone: 'Africa/Cairo',
+        destinationTimeZone: 'Asia/Dubai',
+      });
+      // GEN-06: the return departs from Dubai, so its zones are swapped.
+      expect(result.return.items[0]).toMatchObject({
+        flightNumber: 'MS778',
+        originTimeZone: 'Asia/Dubai',
+        destinationTimeZone: 'Africa/Cairo',
+        departureUtcOffset: '+04:00',
+        arrivalUtcOffset: '+02:00',
+      });
+    });
+
+    it('returns an empty return list when no flight comes back that day', async () => {
+      const exec = jest
+        .fn()
+        .mockResolvedValueOnce([
+          { items: [searchedFlight([cabin(5)])], total: [{ count: 1 }] },
+        ])
+        .mockResolvedValueOnce([{ items: [], total: [] }]);
+      aggregate.mockReturnValue({ exec });
+
+      const result = (await service.searchFlights(
+        query({ returnDate: '2026-12-08' }),
+      )) as RoundTripFlightSearchResult;
+
+      expect(result.outbound.total).toBe(1);
+      expect(result.return).toEqual({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
+    });
   });
 });
 
@@ -306,9 +483,55 @@ describe('toFlightSearchResult', () => {
     expect(result.airline.logoUrl).toBeNull();
     expect(result.cabins).toEqual([]);
   });
+
+  it('FLT-12(c): keeps only the cabins of the requested class', () => {
+    const flight = {
+      _id: new Types.ObjectId(),
+      airlineId: new Types.ObjectId(),
+      departureUtc: new Date('2026-12-01T08:00:00.000Z'),
+      arrivalUtc: new Date('2026-12-01T10:00:00.000Z'),
+      status: FlightStatus.SCHEDULED,
+      cabins: ['ECONOMY', 'FIRST'].map((cabinClass) => ({
+        _id: new Types.ObjectId(),
+        cabinClass,
+        capacity: 5,
+        seatsAvailable: 5,
+        fares: { adultMinor: 100, childMinor: 100, infantMinor: 10 },
+      })),
+      airline: { _id: new Types.ObjectId(), name: 'X', code: 'XX', logo: null },
+    } as unknown as SearchedFlight;
+    const zonesHere = {
+      originTimeZone: 'Africa/Cairo',
+      destinationTimeZone: 'Asia/Dubai',
+    };
+    expect(
+      toFlightSearchResult(
+        flight,
+        zonesHere,
+        1,
+        {},
+        CabinClass.FIRST,
+      ).cabins.map((c) => c.cabinClass),
+    ).toEqual(['FIRST']);
+    expect(
+      toFlightSearchResult(flight, zonesHere, 1).cabins.map(
+        (c) => c.cabinClass,
+      ),
+    ).toEqual(['ECONOMY', 'FIRST']);
+  });
 });
 
-describe('searchCabinCondition (FLT-11, FLT-15)', () => {
+describe('searchCabinCondition (FLT-11, FLT-12, FLT-15)', () => {
+  it('adds the cabin class when one is given (FLT-12(c))', () => {
+    expect(searchCabinCondition(2, {}, CabinClass.FIRST)).toEqual({
+      cabinClass: CabinClass.FIRST,
+      seatsAvailable: { $gte: 2 },
+    });
+    expect(searchCabinCondition(2, {}, undefined)).not.toHaveProperty(
+      'cabinClass',
+    );
+  });
+
   it('only checks the seats without a price range', () => {
     expect(searchCabinCondition(2)).toEqual({ seatsAvailable: { $gte: 2 } });
     expect(searchCabinCondition(2, {})).toEqual({
