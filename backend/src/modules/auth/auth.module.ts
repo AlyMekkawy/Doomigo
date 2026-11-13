@@ -12,6 +12,7 @@ import { AuthSessionsService } from './auth-sessions.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
 import { EmailVerifiedGuard } from './guards/email-verified.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
@@ -42,6 +43,7 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
     AuthService,
     AuthSessionsService,
     EmailVerificationService,
+    PasswordResetService,
     JwtAuthGuard,
     RolesGuard,
     EmailVerifiedGuard,

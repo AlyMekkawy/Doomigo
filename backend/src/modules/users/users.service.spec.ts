@@ -14,6 +14,7 @@ describe('UsersService', () => {
   const userModel = {
     create: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    findOne: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
     find: jest.fn(),
@@ -59,6 +60,76 @@ describe('UsersService', () => {
       passwordHash: input.passwordHash,
       termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
       emailVerification: null,
+    });
+  });
+
+  describe('forgotten-password reset link (ACC-07)', () => {
+    const id = new Types.ObjectId();
+    const record = {
+      tokenHash: 'h',
+      expiresAt: new Date('2030-01-01T00:30:00Z'),
+      sentAt: new Date('2030-01-01T00:00:00Z'),
+    };
+
+    it('looks up only an active account, by normalised email', async () => {
+      userModel.findOne.mockReturnValue(query(null));
+
+      await expect(
+        service.findForPasswordResetRequest('  Jane@Example.COM '),
+      ).resolves.toBeNull();
+
+      expect(userModel.findOne).toHaveBeenCalledWith({
+        email: 'jane@example.com',
+        status: AccountStatus.ACTIVE,
+      });
+    });
+
+    it('overwrites any earlier link of an active account', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.replacePasswordReset(id, record)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, status: AccountStatus.ACTIVE },
+        { $set: { passwordReset: record } },
+      );
+    });
+
+    it('consumes a live link in one update: new hash, lockout lifted, link cleared, tokenVersion bumped', async () => {
+      const now = new Date('2030-01-01T00:10:00Z');
+      userModel.findOneAndUpdate.mockReturnValue(query({ _id: id }));
+
+      await expect(
+        service.consumePasswordReset('h', 'new-hash', now),
+      ).resolves.toBe(id);
+
+      expect(userModel.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          'passwordReset.tokenHash': 'h',
+          'passwordReset.expiresAt': { $gt: now },
+          status: AccountStatus.ACTIVE,
+        },
+        {
+          $set: {
+            passwordHash: 'new-hash',
+            passwordChangedAt: now,
+            mustChangePassword: false,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            passwordReset: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+        { projection: { _id: 1 } },
+      );
+    });
+
+    it('reports a link that matched nothing', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(
+        service.consumePasswordReset('h', 'new-hash', new Date()),
+      ).resolves.toBeNull();
     });
   });
 
@@ -422,6 +493,7 @@ describe('UsersService', () => {
           mustChangePassword: true,
           failedLoginAttempts: 0,
           lockedUntil: null,
+          passwordReset: null,
         },
         $inc: { tokenVersion: 1 },
       });
@@ -480,6 +552,7 @@ describe('UsersService', () => {
             passwordHash: 'new-hash',
             mustChangePassword: false,
             passwordChangedAt: now,
+            passwordReset: null,
           },
           $inc: { tokenVersion: 1 },
         },
@@ -516,6 +589,7 @@ describe('UsersService', () => {
             passwordHash: 'new-hash',
             passwordChangedAt: now,
             failedLoginAttempts: 0,
+            passwordReset: null,
           },
           $inc: { tokenVersion: 1 },
         },

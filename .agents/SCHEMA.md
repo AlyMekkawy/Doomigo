@@ -143,11 +143,12 @@ Only the owning module's service writes to a collection. Other modules call that
 | `termsConsent` | `{ acceptedAt: Date, revokedAt: Date \| null }` \| null | | null | ACC-01; set at registration; null only for seeded accounts |
 | `emailVerifiedAt` | Date | null | | null | ACC-02; set when the emailed link is used. Booking requires it. Missing (accounts created before ACC-02) counts as unverified |
 | `emailVerification` | `{ tokenHash, expiresAt, sentAt }` | null | | null | ACC-02; the pending link. Only the SHA-256 hash of the token is stored; `select: false` |
+| `passwordReset` | `{ tokenHash, expiresAt, sentAt }` \| null | | null | ACC-07; the pending forgotten-password link. Only the SHA-256 hash of the token is stored; `select: false`. Overwritten by a newer request; cleared when used and by every password change (ACC-07a, ACC-08) |
 | `failedLoginAttempts` | number | ✓ | 0 | |
 | `lockedUntil` | Date \| null | | null | lockout is separate from `status` |
-| `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), suspension; **not** on logout (per-device sessions) |
+| `tokenVersion` | number | ✓ | 0 | incremented on password change, admin reset (ACC-07a), reset by email link (ACC-07), suspension; **not** on logout (per-device sessions) |
 | `passwordChangedAt` | Date \| null | | null | |
-| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a); cleared by `POST /api/auth/reset-password` |
+| `mustChangePassword` | boolean | ✓ | false | set true by an admin reset (ACC-07a); cleared by `POST /api/auth/reset-password` and by `POST /api/auth/password-reset` (ACC-07) |
 | `lastLoginAt` | Date \| null | | null | |
 | `deactivatedAt` | Date \| null | | null | |
 
@@ -192,10 +193,26 @@ Only the owning module's service writes to a collection. Other modules call that
 - **Booking is blocked until verified:** every endpoint that creates a flight hold, a flight booking, a hotel reservation or a payment uses `@UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)` → 403 `EMAIL_NOT_VERIFIED`.
 - Seeded accounts (admin, demo traveler, moderators) are created verified, and re-seeding marks them verified if they were seeded before ACC-02.
 
+**Forgotten password (ACC-07)**
+- **`POST /api/auth/forgot-password { email }`**, public, always 202 `{ message }`. The body is the same whether the email is registered, unknown, `SUSPENDED` or `DEACTIVATED`. Only a malformed email gets 400 `VALIDATION_FAILED` (`details.email`). For an ACTIVE account it stores a new `passwordReset` (32 random bytes, base64url, valid `PASSWORD_RESET_TOKEN_TTL_MINUTES` = 30), which replaces any earlier link, and emails `<APP_URL>/reset-password?token=<token>`. The mail is not awaited and a failure is only logged, so neither the response nor its timing depends on SMTP.
+- **`POST /api/auth/password-reset { token, newPassword }`**, public, 200 `{ message }`.
+  - `newPassword` must meet `PASSWORD_RULE` (400 `details.newPassword`; the link stays usable).
+  - One conditional update on `{ passwordReset.tokenHash, passwordReset.expiresAt > now, status: ACTIVE }`:
+    - sets the hash and `passwordChangedAt`;
+    - clears `passwordReset`, `mustChangePassword` and the lockout (`failedLoginAttempts`, `lockedUntil`);
+    - increments `tokenVersion`.
+
+    So each link works once.
+  - Then every session of the user is revoked and the auth cookies are cleared. **No session is started**: the user logs in with the new password.
+  - Unknown, expired, replaced or used link, or an account no longer ACTIVE → 400 `INVALID_PASSWORD_RESET_TOKEN`. Malformed → 400 `VALIDATION_FAILED` on `details.token`.
+- The route is not `/api/auth/reset-password`, because that route and its cookie path belong to ACC-07a.
+- No rate limit yet (the project has no throttler). A per-account cooldown would have to stay silent to keep the answer identical.
+
 **Indexes**
 - `{ email: 1 }` unique
 - `{ role: 1, status: 1, createdAt: -1 }` — admin account listing (ACC-14)
 - `{ 'emailVerification.tokenHash': 1 }` partial (string) — verification link lookup (ACC-02)
+- `{ 'passwordReset.tokenHash': 1 }` partial (string) — reset link lookup (ACC-07)
 - `{ 'moderatorAssignment.providerId': 1 }`
 
 ### 2.1a `auth_sessions` — model `AuthSession` (owned by `auth`)
@@ -210,7 +227,7 @@ One document per logged-in device. A session is **live** when `revokedAt = null`
 | `expiresAt` | Date | ✓ | | `lastActivityAt + SESSION_IDLE_MINUTES`; slid by every authenticated request, including silent refreshes |
 | `revokedAt` | Date \| null | | null | set by logout, together with `expiresAt = now` |
 
-Every check-and-extend (guard `touch` by session id, silent refresh by token hash) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently. An admin password reset revokes all of a user's sessions.
+Every check-and-extend (guard `touch` by session id, silent refresh by token hash) is one conditional update on the live filter, so a revoked or expired session cannot be revived concurrently. An admin password reset (ACC-07a) and a reset by email link (ACC-07) revoke all of a user's sessions.
 
 **Indexes:** `{ refreshTokenHash: 1 }` unique, `{ userId: 1 }`, `{ expiresAt: 1 }` TTL (`expireAfterSeconds: 0`) to delete dead sessions.
 

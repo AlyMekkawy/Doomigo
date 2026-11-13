@@ -14,6 +14,7 @@ import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCookieAuth,
+  ApiAcceptedResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -52,9 +53,16 @@ import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { PasswordResetDto } from './dto/password-reset.dto';
 import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import type { AuthenticatedUser } from './guards/jwt-auth.guard';
+
+// ACC-07: the one answer to every forgot-password request.
+export const FORGOT_PASSWORD_MESSAGE =
+  'If an account exists for that email, a password reset link has been sent.';
 
 const cookie = (req: Request, name: string): string | undefined =>
   (req.cookies as Record<string, string> | undefined)?.[name] || undefined;
@@ -66,7 +74,52 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly usersService: UsersService,
     private readonly emailVerification: EmailVerificationService,
+    private readonly passwordReset: PasswordResetService,
   ) {}
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Email a password reset link (ACC-07)',
+    description:
+      'No login is needed. The link opens the frontend page <APP_URL>/reset-password?token=..., which posts the token and the new password to POST /api/auth/password-reset. The link expires after 30 minutes, works once, and a newer request makes older links invalid. The answer is the same whether or not the email belongs to an account.',
+  })
+  @ApiAcceptedResponse({
+    description:
+      'Always { message }, for registered, unregistered, suspended and deactivated emails alike. Only an active account is emailed.',
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: email missing or not an email address (details.email).',
+  })
+  async forgotPassword(
+    @Body() dto: ForgotPasswordDto,
+  ): Promise<{ message: string }> {
+    await this.passwordReset.request(dto.email);
+    return { message: FORGOT_PASSWORD_MESSAGE };
+  }
+
+  @Post('password-reset')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Set a new password with the token from the emailed reset link (ACC-07)',
+    description:
+      'Logs the account out on every device and starts no session: log in with the new password afterwards. Also lifts a login lockout (ACC-05).',
+  })
+  @ApiOkResponse({
+    description: 'Returns { message } and clears any auth cookies.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'INVALID_PASSWORD_RESET_TOKEN: the link is unknown, expired, replaced by a newer one or already used; request a new one. VALIDATION_FAILED: token missing or malformed (details.token), or newPassword breaks the password rules (details.newPassword).',
+  })
+  async completePasswordResetByEmail(
+    @Body() dto: PasswordResetDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ message: string }> {
+    await this.passwordReset.reset(dto.token, dto.newPassword);
+    clearSessionCookies(res);
+    return { message: 'Your password has been reset. Please log in with your new password.' };
+  }
 
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
