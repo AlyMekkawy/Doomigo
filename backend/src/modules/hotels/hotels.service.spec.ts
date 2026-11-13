@@ -544,7 +544,9 @@ describe('HotelsService', () => {
       expect(availabilityModel.find).not.toHaveBeenCalled();
     });
 
-    it('queries the half-open stay range for available nights only', async () => {
+    // HTL-18: only an unexpired hold blocks a night, so a HELD night whose hold has ended counts
+    // as free, like an AVAILABLE one.
+    it('queries the half-open stay range for free nights only (available, or held by an ended hold)', async () => {
       availabilityModel.find.mockReturnValue(queryChain([]));
 
       const result = await service.getDetails(hotelId.toString(), stay);
@@ -552,20 +554,27 @@ describe('HotelsService', () => {
       expect(availabilityModel.find).toHaveBeenCalledWith({
         hotelId,
         localDate: { $gte: '2099-01-01', $lt: '2099-01-03' },
-        status: AvailabilityStatus.AVAILABLE,
+        $or: [
+          { status: AvailabilityStatus.AVAILABLE },
+          {
+            status: AvailabilityStatus.HELD,
+            heldUntil: { $lte: expect.any(Date) },
+          },
+        ],
       });
       expect(roomModel.find).not.toHaveBeenCalled();
       expect(result.availableRooms).toEqual([]);
     });
 
-    it('asks only for active rooms covering every night and totals their prices', async () => {
+    // HTL-15 / HTL-16: the total is nights x the room's price per night.
+    it('asks only for active rooms covering every night and totals nights x the price per night', async () => {
       const fullRoom = new Types.ObjectId();
       const partialRoom = new Types.ObjectId();
       availabilityModel.find.mockReturnValue(
         queryChain([
-          { roomId: fullRoom, localDate: '2099-01-01', priceMinor: 9000 },
-          { roomId: partialRoom, localDate: '2099-01-01', priceMinor: 5000 },
-          { roomId: fullRoom, localDate: '2099-01-02', priceMinor: 11000 },
+          { roomId: fullRoom, localDate: '2099-01-01' },
+          { roomId: partialRoom, localDate: '2099-01-01' },
+          { roomId: fullRoom, localDate: '2099-01-02' },
         ]),
       );
       roomModel.find.mockReturnValue(
@@ -574,7 +583,9 @@ describe('HotelsService', () => {
             _id: fullRoom,
             roomNumber: '101',
             roomType: 'DOUBLE',
+            bedCount: 1,
             maxOccupancy: 2,
+            basePriceMinor: 10000,
             amenities: [],
             images: [],
             currency: 'USD',
@@ -593,11 +604,14 @@ describe('HotelsService', () => {
       expect(result.availableRooms?.[0]).toEqual(
         expect.objectContaining({
           id: fullRoom.toString(),
+          bedCount: 1,
+          maxOccupancy: 2,
+          pricePerNightMinor: 10000,
           nightCount: 2,
           totalMinor: 20000,
           nights: [
-            { localDate: '2099-01-01', priceMinor: 9000 },
-            { localDate: '2099-01-02', priceMinor: 11000 },
+            { localDate: '2099-01-01', priceMinor: 10000 },
+            { localDate: '2099-01-02', priceMinor: 10000 },
           ],
         }),
       );

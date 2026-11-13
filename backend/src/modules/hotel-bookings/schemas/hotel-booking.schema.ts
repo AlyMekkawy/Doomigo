@@ -18,6 +18,7 @@ import {
   minArraySize,
   timeZoneValidator,
 } from '../../../common/schemas/schema.validators';
+import { MAX_CHILD_AGE } from '../../../config/business.constants';
 import { HotelCancelledBy } from '../hotel-bookings.enums';
 
 @Schema({ _id: false })
@@ -44,6 +45,22 @@ export class BookedRoom {
 
   @Prop({ type: Number, required: true, min: 1, validate: integerValidator })
   maxOccupancy: number;
+
+  // HTL-16: the guests assigned to this room: adults, and each child's age (0-17).
+  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  adults: number;
+
+  @Prop({
+    type: [
+      { type: Number, min: 0, max: MAX_CHILD_AGE, validate: integerValidator },
+    ],
+    default: [],
+  })
+  childAges: number[];
+
+  // HTL-16: "that room's price at booking time", charged for each night.
+  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  pricePerNightMinor: number;
 
   @Prop({ type: [BookedNightSchema], required: true })
   nights: BookedNight[];
@@ -187,15 +204,35 @@ HotelBookingSchema.pre('validate', function () {
     this.invalidate('rooms', 'rooms must not contain duplicates');
   }
 
-  const totalOccupancy = this.rooms.reduce(
-    (sum, room) => sum + room.maxOccupancy,
-    0,
-  );
-  if (this.guestCount > totalOccupancy) {
-    this.invalidate(
-      'guestCount',
-      'guestCount must not exceed the sum of the rooms maxOccupancy',
-    );
+  // HTL-16: "No room's guests may exceed its maximum occupancy", "at least one adult per
+  // reservation"; every booked room has at least one guest.
+  let guests = 0;
+  let adults = 0;
+  this.rooms.forEach((room, index) => {
+    const roomGuests = room.adults + (room.childAges?.length ?? 0);
+    guests += roomGuests;
+    adults += room.adults;
+    if (roomGuests < 1) {
+      this.invalidate(`rooms.${index}`, 'each room needs at least one guest');
+    }
+    if (roomGuests > room.maxOccupancy) {
+      this.invalidate(
+        `rooms.${index}`,
+        "a room's guests must not exceed its maxOccupancy",
+      );
+    }
+    if (room.subtotalMinor !== room.nights.length * room.pricePerNightMinor) {
+      this.invalidate(
+        `rooms.${index}.subtotalMinor`,
+        'subtotalMinor must equal nights x pricePerNightMinor',
+      );
+    }
+  });
+  if (this.rooms.length > 0 && adults < 1) {
+    this.invalidate('rooms', 'a reservation needs at least one adult');
+  }
+  if (this.guestCount !== guests) {
+    this.invalidate('guestCount', "guestCount must equal the rooms' guests");
   }
 
   const roomsTotal = this.rooms.reduce(

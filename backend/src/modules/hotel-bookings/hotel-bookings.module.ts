@@ -2,12 +2,15 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { HotelsModule } from '../hotels/hotels.module';
+import { PaymentsModule } from '../payments/payments.module';
 import { UsersModule } from '../users/users.module';
 import { HotelAvailabilityController } from './hotel-availability.controller';
 import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingsService } from './hotel-bookings.service';
+import { HotelCheckoutService } from './hotel-checkout.service';
 import { HotelDetailsController } from './hotel-details.controller';
 import { HotelRoomDeletionController } from './hotel-room-deletion.controller';
+import { HotelSearchController } from './hotel-search.controller';
 import {
   HotelBooking,
   HotelBookingSchema,
@@ -18,6 +21,7 @@ import { Review, ReviewSchema } from './schemas/review.schema';
   imports: [
     AuthModule,
     HotelsModule,
+    PaymentsModule,
     UsersModule,
     MongooseModule.forFeature([
       { name: HotelBooking.name, schema: HotelBookingSchema },
@@ -26,13 +30,16 @@ import { Review, ReviewSchema } from './schemas/review.schema';
   ],
   // HotelDetailsController serves GET /api/hotels/:id (HTL-02) here because the
   // reviews it shows are owned by this module; hotel data comes from HotelsService.
+  // HotelSearchController (GET /api/hotels/search, HTL-11) must stay before
+  // HotelDetailsController so "search" is not read as a hotel id.
   controllers: [
+    HotelSearchController,
     HotelAvailabilityController,
     HotelBookingsController,
     HotelDetailsController,
     HotelRoomDeletionController,
   ],
-  providers: [HotelBookingsService],
+  providers: [HotelBookingsService, HotelCheckoutService],
   exports: [HotelBookingsService],
 })
 export class HotelBookingsModule {}

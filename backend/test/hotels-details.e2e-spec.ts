@@ -431,11 +431,17 @@ describe('GET /api/hotels/:id (e2e)', () => {
       expect(res.body.availableRooms).toBeNull();
     });
 
-    it('returns a free room with its nightly prices and total', async () => {
+    // HTL-15: "type, beds, maximum occupancy, price per night and total stay price". HTL-16:
+    // each night costs the room's price per night, even if a stored night has an older price.
+    it('returns a free room with its type, beds, occupancy, price per night and total (HTL-15)', async () => {
       const id = await insertHotel();
-      const roomId = await insertRoom(id, { roomNumber: '101' });
-      await insertNight(id, roomId, CHECK_IN, { priceMinor: 9000 });
-      await insertNight(id, roomId, SECOND_NIGHT, { priceMinor: 11000 });
+      const roomId = await insertRoom(id, {
+        roomNumber: '101',
+        bedCount: 1,
+        basePriceMinor: 10000,
+      });
+      await insertNight(id, roomId, CHECK_IN, { priceMinor: 10000 });
+      await insertNight(id, roomId, SECOND_NIGHT, { priceMinor: 7000 });
 
       const res = await details(id, STAY);
 
@@ -445,6 +451,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
           id: roomId.toString(),
           roomNumber: '101',
           roomType: 'DOUBLE',
+          bedCount: 1,
           maxOccupancy: 2,
           bedConfiguration: '1 queen',
           amenities: ['minibar'],
@@ -458,14 +465,41 @@ describe('GET /api/hotels/:id (e2e)', () => {
             },
           ],
           currency: 'USD',
+          pricePerNightMinor: 10000,
           nightCount: 2,
           totalMinor: 20000,
           nights: [
-            { localDate: CHECK_IN, priceMinor: 9000 },
-            { localDate: SECOND_NIGHT, priceMinor: 11000 },
+            { localDate: CHECK_IN, priceMinor: 10000 },
+            { localDate: SECOND_NIGHT, priceMinor: 10000 },
           ],
         },
       ]);
+    });
+
+    // HTL-18: only an unexpired hold blocks a room.
+    it('lists a room whose hold has ended but leaves out one with an unexpired hold', async () => {
+      const id = await insertHotel();
+      const ended = await insertRoom(id, { roomNumber: '101' });
+      await insertNight(id, ended, CHECK_IN);
+      await insertNight(id, ended, SECOND_NIGHT, {
+        status: 'HELD',
+        bookingId: new Types.ObjectId(),
+        heldUntil: new Date(Date.now() - 60_000),
+      });
+      const live = await insertRoom(id, { roomNumber: '102' });
+      await insertNight(id, live, CHECK_IN);
+      await insertNight(id, live, SECOND_NIGHT, {
+        status: 'HELD',
+        bookingId: new Types.ObjectId(),
+        heldUntil: new Date(Date.now() + 5 * 60_000),
+      });
+
+      const res = await details(id, STAY);
+
+      expect(res.status).toBe(200);
+      expect(
+        res.body.availableRooms.map((room: { id: string }) => room.id),
+      ).toEqual([ended.toString()]);
     });
 
     it('treats the check-out date as exclusive', async () => {

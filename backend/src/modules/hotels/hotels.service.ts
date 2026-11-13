@@ -19,6 +19,7 @@ import type {
   AuditRecorder,
 } from '../../common/audit/audit-recorder';
 import { withTransaction } from '../../common/database/with-transaction';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import { detectImageType } from '../../common/media/detect-image-type';
@@ -170,18 +171,63 @@ export interface HotelStay {
   checkOutDate: string;
 }
 
+// HTL-15: "type, beds, maximum occupancy, price per night and total stay price". The price is
+// the room's current price per night (HTL-03/HTL-05), the one HTL-16 charges for each night.
 export interface AvailableRoomResponse {
   id: string;
   roomNumber: string;
   roomType: string;
+  bedCount?: number;
   maxOccupancy: number;
   bedConfiguration?: string;
   amenities: string[];
   images: HotelImageResponse[];
   currency: string;
+  pricePerNightMinor: number;
   nightCount: number;
   totalMinor: number;
   nights: { localDate: string; priceMinor: number }[];
+}
+
+// HTL-11: the search request, already validated (SearchHotelsQueryDto).
+export interface HotelSearchCriteria {
+  cityId?: string;
+  countryCode?: string;
+  checkInDate: string;
+  checkOutDate: string;
+  guests: number;
+  rooms: number;
+  page: number;
+  limit: number;
+}
+
+// HTL-11: one hotel in the results. freeRoomCount: its rooms free for the whole stay.
+export interface HotelSearchResult {
+  id: string;
+  name: string;
+  address: string;
+  cityId: string;
+  countryCode: string | null;
+  starRating?: number;
+  amenities: string[];
+  image: HotelImageResponse | null;
+  checkInTime: string;
+  checkOutTime: string;
+  avgRating: number;
+  reviewCount: number;
+  freeRoomCount: number;
+}
+
+// HTL-16 / HTL-18: a room as the reservation reads it inside its transaction.
+export interface RoomForBooking {
+  id: Types.ObjectId;
+  hotelId: Types.ObjectId;
+  roomNumber: string;
+  roomType: string;
+  maxOccupancy: number;
+  basePriceMinor: number;
+  currency: string;
+  bookable: boolean;
 }
 
 export interface HotelDetails extends HotelResponse {
@@ -301,16 +347,49 @@ const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
   };
 };
 
-const todayInZone = (timeZone: string): string =>
+export const todayInZone = (timeZone: string, now = new Date()): string =>
   new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
+  }).format(now);
 
-const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
+export const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
   (Date.parse(checkOutDate) - Date.parse(checkInDate)) / MS_PER_DAY;
+
+// The nights of a stay: checkInDate up to, not including, checkOutDate.
+export const stayNights = (stay: HotelStay): string[] =>
+  Array.from({ length: countNights(stay) }, (_, index) =>
+    addDays(stay.checkInDate, index),
+  );
+
+// HTL-11 / HTL-15 / HTL-18: a night a new stay can use. AVAILABLE, or HELD by a hold that has
+// already ended but that the expiry sweep has not released yet: HTL-18 says only "an unexpired
+// hold" blocks a room.
+export const freeNightCondition = (now: Date) => ({
+  $or: [
+    { status: AvailabilityStatus.AVAILABLE },
+    { status: AvailabilityStatus.HELD, heldUntil: { $lte: now } },
+  ],
+});
+
+// HTL-11: whether `rooms` of the free rooms can hold `guests` together. The best choice is the
+// rooms with the largest maximum occupancies, so only those are summed.
+export const freeRoomsCoverGuests = (
+  occupancies: number[],
+  rooms: number,
+  guests: number,
+): boolean =>
+  occupancies.length >= rooms &&
+  [...occupancies]
+    .sort((a, b) => b - a)
+    .slice(0, rooms)
+    .reduce((sum, occupancy) => sum + occupancy, 0) >= guests;
+
+// The earliest calendar date anywhere right now (UTC-12): a date before it is in the past in
+// every time zone.
+const EARLIEST_ZONE = 'Etc/GMT+12';
 
 const toImageResponse = (image: Image): HotelImageResponse => ({
   id: image._id.toString(),
@@ -1166,25 +1245,27 @@ export class HotelsService {
     };
   }
 
-  private async findAvailableRooms(
+  // HTL-02 / HTL-15: the hotel's rooms free for every night of the stay.
+  async findAvailableRooms(
     hotelId: Types.ObjectId,
     stay: HotelStay,
+    now = new Date(),
   ): Promise<AvailableRoomResponse[]> {
     const nights = await this.availabilityModel
       .find({
         hotelId,
         localDate: { $gte: stay.checkInDate, $lt: stay.checkOutDate },
-        status: AvailabilityStatus.AVAILABLE,
+        ...freeNightCondition(now),
       })
       .sort({ localDate: 1 })
-      .select({ roomId: 1, localDate: 1, priceMinor: 1 })
-      .lean<StoredNight[]>()
+      .select({ roomId: 1, localDate: 1 })
+      .lean<Pick<StoredNight, 'roomId' | 'localDate'>[]>()
       .exec();
 
-    const nightsByRoom = new Map<string, StoredNight[]>();
+    const nightsByRoom = new Map<string, string[]>();
     for (const night of nights) {
       const key = night.roomId.toString();
-      nightsByRoom.set(key, [...(nightsByRoom.get(key) ?? []), night]);
+      nightsByRoom.set(key, [...(nightsByRoom.get(key) ?? []), night.localDate]);
     }
 
     const nightCount = countNights(stay);
@@ -1204,25 +1285,284 @@ export class HotelsService {
       .lean<StoredRoom[]>()
       .exec();
 
-    return rooms.map((room) => {
-      const roomNights = nightsByRoom.get(room._id.toString()) ?? [];
-      return {
-        id: room._id.toString(),
-        roomNumber: room.roomNumber,
-        roomType: room.roomType,
-        maxOccupancy: room.maxOccupancy,
-        bedConfiguration: room.bedConfiguration,
-        amenities: room.amenities,
-        images: room.images.map(toImageResponse),
-        currency: room.currency,
-        nightCount,
-        totalMinor: roomNights.reduce((sum, night) => sum + night.priceMinor, 0),
-        nights: roomNights.map(({ localDate, priceMinor }) => ({
-          localDate,
-          priceMinor,
-        })),
-      };
-    });
+    // HTL-15 / HTL-16: each night costs the room's current price per night, so the total shown
+    // here is what booking the room now would cost.
+    return rooms.map((room) => ({
+      id: room._id.toString(),
+      roomNumber: room.roomNumber,
+      roomType: room.roomType,
+      bedCount: room.bedCount,
+      maxOccupancy: room.maxOccupancy,
+      bedConfiguration: room.bedConfiguration,
+      amenities: room.amenities,
+      images: room.images.map(toImageResponse),
+      currency: room.currency,
+      pricePerNightMinor: room.basePriceMinor,
+      nightCount,
+      totalMinor: nightCount * room.basePriceMinor,
+      nights: (nightsByRoom.get(room._id.toString()) ?? []).map(
+        (localDate) => ({ localDate, priceMinor: room.basePriceMinor }),
+      ),
+    }));
+  }
+
+  // HTL-11: "search hotels by city or country, check-in date, check-out date, number of guests
+  // and number of rooms (default 1). It shall list active hotels that have at least that many
+  // rooms free for the whole stay whose combined maximum occupancy covers the guests. Check-out
+  // must be after check-in, and check-in cannot be in the past."
+  // A room is free for the stay when every night is free (freeNightCondition: not blocked,
+  // booked or held by an unexpired hold) and the room is active and not deleted (HTL-06).
+  // Check-in is checked in each hotel's own time zone: a date already past everywhere is a 400;
+  // a hotel where it has already passed locally is left out.
+  async searchHotels(
+    criteria: HotelSearchCriteria,
+    now = new Date(),
+  ): Promise<Paginated<HotelSearchResult>> {
+    const { page, limit } = criteria;
+    const empty = { items: [], page, limit, total: 0 };
+    if (criteria.checkInDate < todayInZone(EARLIEST_ZONE, now)) {
+      throw validationFailed(
+        'checkInDate',
+        'Check-in date cannot be in the past',
+      );
+    }
+
+    const countryByCity = await this.resolveSearchCities(criteria);
+    if (countryByCity.size === 0) return empty;
+
+    const hotels = await this.hotelModel
+      .find({ cityId: { $in: [...countryByCity.keys()] }, isActive: true })
+      .select({ timeZone: 1 })
+      .lean<{ _id: Types.ObjectId; timeZone: string }[]>()
+      .exec();
+    const hotelIds = hotels
+      .filter((hotel) => criteria.checkInDate >= todayInZone(hotel.timeZone, now))
+      .map((hotel) => hotel._id);
+    if (hotelIds.length === 0) return empty;
+
+    const nightCount = countNights(criteria);
+    const freeRooms = await this.availabilityModel
+      .aggregate<{ _id: Types.ObjectId; occupancies: number[] }>([
+        {
+          $match: {
+            hotelId: { $in: hotelIds },
+            localDate: { $gte: criteria.checkInDate, $lt: criteria.checkOutDate },
+            ...freeNightCondition(now),
+          },
+        },
+        {
+          $group: {
+            _id: '$roomId',
+            hotelId: { $first: '$hotelId' },
+            nights: { $sum: 1 },
+          },
+        },
+        { $match: { nights: nightCount } },
+        {
+          $lookup: {
+            from: this.roomModel.collection.name,
+            localField: '_id',
+            foreignField: '_id',
+            as: 'room',
+            pipeline: [
+              { $match: { status: RoomStatus.ACTIVE, deletedAt: null } },
+              { $project: { maxOccupancy: 1 } },
+            ],
+          },
+        },
+        { $unwind: '$room' },
+        {
+          $group: {
+            _id: '$hotelId',
+            occupancies: { $push: '$room.maxOccupancy' },
+          },
+        },
+      ])
+      .exec();
+
+    const freeRoomCount = new Map(
+      freeRooms
+        .filter((hotel) =>
+          freeRoomsCoverGuests(hotel.occupancies, criteria.rooms, criteria.guests),
+        )
+        .map((hotel) => [hotel._id.toString(), hotel.occupancies.length]),
+    );
+    if (freeRoomCount.size === 0) return empty;
+
+    const filter = { _id: { $in: [...freeRoomCount.keys()] }, isActive: true };
+    const [matches, total] = await Promise.all([
+      this.hotelModel
+        .find(filter)
+        .sort({ name: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .exec(),
+      this.hotelModel.countDocuments(filter).exec(),
+    ]);
+
+    return {
+      items: matches.map((hotel) => ({
+        id: hotel._id.toString(),
+        name: hotel.name,
+        address: hotel.address,
+        cityId: hotel.cityId,
+        countryCode: countryByCity.get(hotel.cityId) ?? null,
+        starRating: hotel.starRating,
+        amenities: hotel.amenities,
+        image: hotel.images[0] ? toImageResponse(hotel.images[0]) : null,
+        checkInTime: hotel.checkInTime,
+        checkOutTime: hotel.checkOutTime,
+        avgRating: hotel.avgRating,
+        reviewCount: hotel.reviewCount,
+        freeRoomCount: freeRoomCount.get(hotel._id.toString()) ?? 0,
+      })),
+      page,
+      limit,
+      total,
+    };
+  }
+
+  // HTL-11: the searched cities, each with its country. An unknown city or country is a 400.
+  private async resolveSearchCities(
+    criteria: Pick<HotelSearchCriteria, 'cityId' | 'countryCode'>,
+  ): Promise<Map<string, string>> {
+    if (criteria.cityId !== undefined) {
+      const city = await this.referenceDataService.findCityById(criteria.cityId);
+      if (!city) throw validationFailed('cityId', 'Unknown city');
+      return new Map([[city.id, city.countryCode]]);
+    }
+    const countryCode = criteria.countryCode ?? '';
+    const known = await this.referenceDataService.findExistingCountryIds([
+      countryCode,
+    ]);
+    if (!known.has(countryCode)) {
+      throw validationFailed('countryCode', 'Unknown country');
+    }
+    const cityIds =
+      await this.referenceDataService.findCityIdsByCountry(countryCode);
+    return new Map(cityIds.map((id) => [id, countryCode]));
+  }
+
+  // ==========================================
+  // HTL-16 / HTL-18: holding rooms for a reservation
+  // ==========================================
+
+  // An active hotel's id, name and time zone; null for an unknown, malformed or inactive one
+  // (ACC-15: a deactivated provider cannot be booked).
+  async findHotelForBooking(
+    id: string,
+  ): Promise<{ id: Types.ObjectId; name: string; timeZone: string } | null> {
+    if (!isValidObjectId(id)) return null;
+    const hotel = await this.hotelModel
+      .findOne({ _id: id, isActive: true })
+      .select({ name: 1, timeZone: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; timeZone: string }>()
+      .exec();
+    return hotel
+      ? { id: hotel._id, name: hotel.name, timeZone: hotel.timeZone }
+      : null;
+  }
+
+  // The requested rooms of the hotel, read in the reservation's transaction. bookable: ACTIVE
+  // and not deleted (HTL-06). Rooms of other hotels, or unknown ids, are not returned.
+  async findRoomsForBooking(
+    hotelId: Types.ObjectId,
+    roomIds: Types.ObjectId[],
+    session: ClientSession,
+  ): Promise<RoomForBooking[]> {
+    const rooms = await this.roomModel
+      .find({ _id: { $in: roomIds }, hotelId })
+      .session(session)
+      .lean<StoredRoom[]>()
+      .exec();
+    return rooms.map((room) => ({
+      id: room._id,
+      hotelId: room.hotelId,
+      roomNumber: room.roomNumber,
+      roomType: room.roomType,
+      maxOccupancy: room.maxOccupancy,
+      basePriceMinor: room.basePriceMinor,
+      currency: room.currency,
+      bookable: room.status === RoomStatus.ACTIVE && !room.deletedAt,
+    }));
+  }
+
+  // HTL-18: holds the nights of each room for the reservation, inside its transaction: only
+  // AVAILABLE nights change (to HELD, with the reservation id, the hold end and the price it was
+  // booked at). Returns how many nights were held; the caller rejects the whole request unless
+  // that is every night of every room, which aborts the transaction so nothing stays held.
+  async holdRoomNights(
+    rooms: { roomId: Types.ObjectId; priceMinor: number }[],
+    nights: string[],
+    bookingId: Types.ObjectId,
+    heldUntil: Date,
+    session: ClientSession,
+  ): Promise<number> {
+    let held = 0;
+    for (const room of rooms) {
+      const result = await this.availabilityModel
+        .updateMany(
+          {
+            roomId: room.roomId,
+            localDate: { $in: nights },
+            status: AvailabilityStatus.AVAILABLE,
+          },
+          {
+            $set: {
+              status: AvailabilityStatus.HELD,
+              bookingId,
+              heldUntil,
+              priceMinor: room.priceMinor,
+            },
+          },
+          { session },
+        )
+        .exec();
+      held += result.modifiedCount;
+    }
+    return held;
+  }
+
+  // HTL-18: "the rooms are released": the reservation's HELD nights become AVAILABLE again.
+  // Only its own nights (bookingId), inside the caller's transaction.
+  async releaseHeldNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.HELD },
+        {
+          $set: {
+            status: AvailabilityStatus.AVAILABLE,
+            bookingId: null,
+            heldUntil: null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // HTL-18: the reservations whose hold has ended but still holds some of these nights (the
+  // sweep has not run yet). The new reservation expires them first, so they do not block it.
+  async findEndedHoldBookingIds(
+    roomIds: Types.ObjectId[],
+    nights: string[],
+    now: Date,
+  ): Promise<Types.ObjectId[]> {
+    const ids = await this.availabilityModel
+      .distinct('bookingId', {
+        roomId: { $in: roomIds },
+        localDate: { $in: nights },
+        status: AvailabilityStatus.HELD,
+        heldUntil: { $lte: now },
+      })
+      .exec();
+    return (ids as (Types.ObjectId | null)[]).filter(
+      (id): id is Types.ObjectId => id !== null,
+    );
   }
 
   // GEN-08: JPG or PNG only (detected from the bytes, never the client's type), at most
