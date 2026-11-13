@@ -1,0 +1,511 @@
+import {
+  BadRequestException,
+  ConflictException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Cron } from '@nestjs/schedule';
+import { Connection, Model, Types, isValidObjectId } from 'mongoose';
+
+import { withTransaction } from '../../common/database/with-transaction';
+import { BookingStatus } from '../../common/enums/shared.enums';
+import {
+  HOLD_SWEEP_CRON,
+  HOTEL_HOLD_MINUTES,
+} from '../../config/business.constants';
+import { canTransition } from '../flight-bookings/booking-lifecycle';
+import {
+  HotelsService,
+  stayNights,
+  todayInZone,
+} from '../hotels/hotels.service';
+import type { RoomForBooking } from '../hotels/hotels.service';
+import { BookingType } from '../payments/payments.enums';
+import { PaymentsService } from '../payments/payments.service';
+import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
+import { HotelBooking } from './schemas/hotel-booking.schema';
+
+const MS_PER_MINUTE = 60_000;
+
+// ---------- Views ----------
+
+// HTL-16 / HTL-18: the reservation as its owner sees it.
+export interface HotelReservationView {
+  id: string;
+  status: BookingStatus;
+  holdExpiresAt: Date;
+  createdAt: Date;
+  hotel: { id: string; name: string | null };
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+  guestCount: number;
+  rooms: {
+    roomId: string;
+    roomNumber: string;
+    roomType: string;
+    maxOccupancy: number;
+    adults: number;
+    childAges: number[];
+    pricePerNightMinor: number;
+    nights: { localDate: string; priceMinor: number }[];
+    subtotalMinor: number;
+  }[];
+  price: { currency: string; totalMinor: number };
+}
+
+// ---------- Errors ----------
+
+const fieldError = (field: string, message: string) =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'VALIDATION_FAILED',
+    message: 'Validation failed',
+    details: { [field]: [message] },
+  });
+
+// An unknown hotel and a deactivated one look the same (ACC-15).
+const hotelNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Hotel not found',
+  });
+
+const roomNotFound = (field: string) =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Room not found in this hotel',
+    details: { [field]: ['Room not found in this hotel'] },
+  });
+
+const reservationNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Reservation not found',
+  });
+
+// HTL-18: "If any room overlaps a Confirmed reservation, an unexpired hold or a blocked range,
+// the whole request is rejected and nothing is held." Also a room that is deactivated or deleted
+// (HTL-06), or a night the room is not bookable on (HTL-04).
+const roomsUnavailable = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'ROOMS_UNAVAILABLE',
+    message:
+      'One or more of the rooms are not available for these dates; nothing was held',
+  });
+
+// A reservation whose transaction kept conflicting with parallel writes until withTransaction's
+// retry deadline: nothing was written; the user can retry.
+const reservationBusy = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'CONFLICT',
+    message: 'The hotel is busy right now; nothing was held. Please try again.',
+  });
+
+// A WriteConflict, or anything MongoDB labels TransientTransactionError (the same check as
+// withTransaction, which has already retried it until its deadline).
+const isTransientTransactionError = (error: unknown): boolean => {
+  const candidate = error as {
+    code?: number;
+    hasErrorLabel?: (label: string) => boolean;
+    errorLabels?: unknown;
+  } | null;
+  if (!candidate) return false;
+  if (candidate.code === 112) return true; // WriteConflict
+  if (typeof candidate.hasErrorLabel === 'function') {
+    return candidate.hasErrorLabel('TransientTransactionError');
+  }
+  return (
+    Array.isArray(candidate.errorLabels) &&
+    candidate.errorLabels.includes('TransientTransactionError')
+  );
+};
+
+// ---------- Filters shared with later steps ----------
+
+// HTL-18 / PAY-01 / HTL-17: a reservation a payment may still be taken for: Pending Payment and
+// inside its 10-minute hold. Use it in every conditional write of those steps, so the hold is
+// enforced exactly, even before the expiry sweep has run.
+export const pendingAndUnexpired = (now: Date) => ({
+  status: BookingStatus.PENDING_PAYMENT,
+  holdExpiresAt: { $gt: now },
+});
+
+// HTL-18: a Pending Payment reservation whose hold has passed: it must become Expired.
+const pendingAndExpired = (now: Date) => ({
+  status: BookingStatus.PENDING_PAYMENT,
+  holdExpiresAt: { $lte: now },
+});
+
+// ---------- Pricing ----------
+
+// HTL-16: "The total price is the sum over rooms of nights x that room's price at booking time."
+export const priceRoom = (
+  nights: string[],
+  pricePerNightMinor: number,
+): {
+  nights: { localDate: string; priceMinor: number }[];
+  subtotalMinor: number;
+} => ({
+  nights: nights.map((localDate) => ({
+    localDate,
+    priceMinor: pricePerNightMinor,
+  })),
+  subtotalMinor: nights.length * pricePerNightMinor,
+});
+
+// ---------- Stored shape ----------
+
+interface StoredReservation {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  hotelId: Types.ObjectId;
+  rooms: {
+    roomId: Types.ObjectId;
+    roomNumber: string;
+    roomType: string;
+    maxOccupancy: number;
+    adults: number;
+    childAges: number[];
+    pricePerNightMinor: number;
+    nights: { localDate: string; priceMinor: number }[];
+    subtotalMinor: number;
+  }[];
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+  guestCount: number;
+  status: BookingStatus;
+  holdExpiresAt: Date;
+  priceSnapshot: { currency: string; totalMinor: number };
+  createdAt: Date;
+}
+
+const toView = (
+  reservation: StoredReservation,
+  hotelName: string | null,
+): HotelReservationView => ({
+  id: reservation._id.toString(),
+  status: reservation.status,
+  holdExpiresAt: reservation.holdExpiresAt,
+  createdAt: reservation.createdAt,
+  hotel: { id: reservation.hotelId.toString(), name: hotelName },
+  checkInDate: reservation.checkInDate,
+  checkOutDate: reservation.checkOutDate,
+  nightCount: reservation.nightCount,
+  guestCount: reservation.guestCount,
+  rooms: reservation.rooms.map((room) => ({
+    roomId: room.roomId.toString(),
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    maxOccupancy: room.maxOccupancy,
+    adults: room.adults,
+    childAges: [...room.childAges],
+    pricePerNightMinor: room.pricePerNightMinor,
+    nights: room.nights.map(({ localDate, priceMinor }) => ({
+      localDate,
+      priceMinor,
+    })),
+    subtotalMinor: room.subtotalMinor,
+  })),
+  price: {
+    currency: reservation.priceSnapshot.currency,
+    totalMinor: reservation.priceSnapshot.totalMinor,
+  },
+});
+
+// HTL-16: "book one or more available rooms in the same hotel for the same dates in one
+// reservation, assigning adults and children (ages 0-17) to each room, with at least one adult
+// per reservation. No room's guests may exceed its maximum occupancy."
+// HTL-18: "When a user proceeds to payment, the system shall hold all selected rooms together for
+// 10 minutes as one Pending Payment reservation. If any room overlaps a Confirmed reservation, an
+// unexpired hold or a blocked range, the whole request is rejected and nothing is held. If
+// payment does not succeed within the hold, the reservation becomes Expired and the rooms are
+// released. Dates must satisfy check-out after check-in and check-in not in the past."
+@Injectable()
+export class HotelCheckoutService {
+  private readonly logger = new Logger(HotelCheckoutService.name);
+
+  constructor(
+    @InjectModel(HotelBooking.name)
+    private readonly reservationModel: Model<HotelBooking>,
+    @InjectConnection() private readonly connection: Connection,
+    private readonly hotelsService: HotelsService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
+
+  // HTL-16 + HTL-18. Holds that have already ended but are not swept yet are expired first, so
+  // only unexpired holds block the request. Then one transaction: claim the hotel as active (a
+  // write, so a deactivation racing this conflicts with it, ACC-15), read the rooms, check each
+  // room's guests, hold every night of every room with conditional updates (AVAILABLE only), and
+  // create the Pending Payment reservation. Anything failing aborts all of it: nothing is held.
+  async book(
+    userId: string,
+    dto: CreateHotelBookingDto,
+  ): Promise<HotelReservationView> {
+    const hotel = await this.hotelsService.findHotelForBooking(dto.hotelId);
+    if (!hotel) throw hotelNotFound();
+    if (dto.checkInDate < todayInZone(hotel.timeZone)) {
+      throw fieldError('checkInDate', 'Check-in date cannot be in the past');
+    }
+
+    const nights = stayNights(dto);
+    const roomIds = dto.rooms.map((room) => new Types.ObjectId(room.roomId));
+    await this.expireEndedHolds(roomIds, nights);
+
+    let created: StoredReservation;
+    try {
+      created = await withTransaction(this.connection, async (session) => {
+        const now = new Date();
+        if (
+          !(await this.hotelsService.claimActiveHotel(dto.hotelId, session))
+        ) {
+          throw hotelNotFound();
+        }
+
+        const found = new Map(
+          (
+            await this.hotelsService.findRoomsForBooking(
+              hotel.id,
+              roomIds,
+              session,
+            )
+          ).map((room) => [room.id.toString(), room]),
+        );
+        const rooms = dto.rooms.map((requested, index) => {
+          const room = found.get(requested.roomId);
+          if (!room) throw roomNotFound(`rooms.${index}.roomId`);
+          return { requested, room, index };
+        });
+        for (const { room } of rooms) {
+          if (!room.bookable) throw roomsUnavailable();
+        }
+        for (const { requested, room, index } of rooms) {
+          const guests = requested.adults + (requested.childAges ?? []).length;
+          if (guests < 1) {
+            throw fieldError(
+              `rooms.${index}`,
+              'Each room needs at least one guest',
+            );
+          }
+          if (guests > room.maxOccupancy) {
+            throw fieldError(
+              `rooms.${index}`,
+              `Room ${room.roomNumber} holds at most ${room.maxOccupancy} guest(s)`,
+            );
+          }
+        }
+
+        const reservationId = new Types.ObjectId();
+        const holdExpiresAt = new Date(
+          now.getTime() + HOTEL_HOLD_MINUTES * MS_PER_MINUTE,
+        );
+        const held = await this.hotelsService.holdRoomNights(
+          rooms.map(({ room }) => ({
+            roomId: room.id,
+            priceMinor: room.basePriceMinor,
+          })),
+          nights,
+          reservationId,
+          holdExpiresAt,
+          session,
+        );
+        if (held !== rooms.length * nights.length) throw roomsUnavailable();
+
+        const [reservation] = await this.reservationModel.create(
+          [
+            this.toDocument(
+              reservationId,
+              userId,
+              dto,
+              nights,
+              rooms,
+              holdExpiresAt,
+            ),
+          ],
+          { session },
+        );
+        return reservation.toObject() as unknown as StoredReservation;
+      });
+    } catch (error) {
+      if (isTransientTransactionError(error)) throw reservationBusy();
+      throw error;
+    }
+    return toView(created, hotel.name);
+  }
+
+  // The user's own reservation (ACC-11: anyone else gets the same 404 as a missing one). A
+  // Pending Payment reservation whose hold has passed is expired first, so it is never shown as
+  // payable.
+  async getForUser(userId: string, id: string): Promise<HotelReservationView> {
+    if (!isValidObjectId(id)) throw reservationNotFound();
+    const owned = { _id: id, userId: new Types.ObjectId(userId) };
+    if (!(await this.reservationModel.exists(owned).exec())) {
+      throw reservationNotFound();
+    }
+
+    await this.expireBooking(id);
+    const reservation = await this.reservationModel
+      .findOne(owned)
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+    const names = await this.hotelsService.findNamesByIds([
+      reservation.hotelId.toString(),
+    ]);
+    return toView(
+      reservation,
+      names.get(reservation.hotelId.toString()) ?? null,
+    );
+  }
+
+  // HTL-18: "If payment does not succeed within the hold, the reservation becomes Expired and
+  // the rooms are released." One transaction: PENDING_PAYMENT -> EXPIRED, conditional on the
+  // reservation still being Pending Payment with its hold passed; only if that matched are its
+  // nights released, so a reservation is released at most once however many sweeps or requests
+  // race. The PAY-01 hook (cancel the PaymentIntent) runs after the commit. Returns whether this
+  // call expired it.
+  async expireBooking(id: string, now = new Date()): Promise<boolean> {
+    if (!canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> EXPIRED');
+    }
+    const expired = await withTransaction(this.connection, async (session) => {
+      const reservation = await this.reservationModel
+        .findOneAndUpdate(
+          { _id: id, ...pendingAndExpired(now) },
+          { $set: { status: BookingStatus.EXPIRED } },
+          { session },
+        )
+        .lean<StoredReservation>()
+        .exec();
+      if (!reservation) return null;
+      await this.hotelsService.releaseHeldNights(reservation._id, session);
+      return reservation;
+    });
+    if (!expired) return false;
+
+    try {
+      await this.paymentsService.onBookingExpired(
+        BookingType.HOTEL,
+        expired._id.toString(),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Hotel reservation ${expired._id.toString()} expired, but the payment hook failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+    return true;
+  }
+
+  // HTL-18: expires every Pending Payment reservation whose hold has passed, each in its own
+  // transaction, so one failure does not stop the others. Returns how many it expired.
+  async sweepExpiredBookings(now = new Date()): Promise<number> {
+    const due = await this.reservationModel
+      .find(pendingAndExpired(now))
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    let expired = 0;
+    for (const { _id } of due) {
+      try {
+        if (await this.expireBooking(_id.toString(), now)) expired += 1;
+      } catch (error) {
+        this.logger.error(
+          `Hotel reservation ${_id.toString()} could not be expired; it stays Pending Payment and is retried on the next sweep`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return expired;
+  }
+
+  // HOLD_SWEEP_CRON (every minute). Only scheduled when ScheduleModule is registered, which
+  // AppModule skips in tests; tests call sweepExpiredBookings directly.
+  @Cron(HOLD_SWEEP_CRON)
+  async runScheduledSweep(): Promise<void> {
+    await this.sweepExpiredBookings();
+  }
+
+  // HTL-18: holds on these nights that have ended but are not swept yet are expired now, so
+  // they release their nights before this request holds them. A failure only means those nights
+  // stay held, and the request is then rejected with ROOMS_UNAVAILABLE.
+  private async expireEndedHolds(
+    roomIds: Types.ObjectId[],
+    nights: string[],
+  ): Promise<void> {
+    const now = new Date();
+    const ended = await this.hotelsService.findEndedHoldBookingIds(
+      roomIds,
+      nights,
+      now,
+    );
+    for (const id of ended) {
+      try {
+        await this.expireBooking(id.toString(), now);
+      } catch (error) {
+        this.logger.error(
+          `Hotel reservation ${id.toString()} could not be expired before a new hold`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+  }
+
+  private toDocument(
+    reservationId: Types.ObjectId,
+    userId: string,
+    dto: CreateHotelBookingDto,
+    nights: string[],
+    rooms: {
+      requested: CreateHotelBookingDto['rooms'][number];
+      room: RoomForBooking;
+    }[],
+    holdExpiresAt: Date,
+  ) {
+    const currencies = new Set(rooms.map(({ room }) => room.currency));
+    if (currencies.size !== 1) {
+      throw new Error('A reservation cannot mix currencies');
+    }
+    const bookedRooms = rooms.map(({ requested, room }) => ({
+      roomId: room.id,
+      roomNumber: room.roomNumber,
+      roomType: room.roomType,
+      maxOccupancy: room.maxOccupancy,
+      adults: requested.adults,
+      childAges: requested.childAges ?? [],
+      pricePerNightMinor: room.basePriceMinor,
+      ...priceRoom(nights, room.basePriceMinor),
+    }));
+    return {
+      _id: reservationId,
+      userId: new Types.ObjectId(userId),
+      hotelId: new Types.ObjectId(dto.hotelId),
+      rooms: bookedRooms,
+      checkInDate: dto.checkInDate,
+      checkOutDate: dto.checkOutDate,
+      nightCount: nights.length,
+      guestCount: bookedRooms.reduce(
+        (sum, room) => sum + room.adults + room.childAges.length,
+        0,
+      ),
+      status: BookingStatus.PENDING_PAYMENT,
+      holdExpiresAt,
+      priceSnapshot: {
+        currency: [...currencies][0],
+        totalMinor: bookedRooms.reduce(
+          (sum, room) => sum + room.subtotalMinor,
+          0,
+        ),
+      },
+    };
+  }
+}

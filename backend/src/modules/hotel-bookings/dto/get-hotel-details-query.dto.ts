@@ -4,7 +4,7 @@ import { ValidateBy, ValidateIf } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { isCalendarDate } from '../../../common/schemas/schema.validators';
 
-const IsCalendarDate = () =>
+export const IsCalendarDate = () =>
   ValidateBy({
     name: 'isCalendarDate',
     validator: {
@@ -15,7 +15,7 @@ const IsCalendarDate = () =>
     },
   });
 
-const IsAfterCheckIn = () =>
+export const IsAfterCheckIn = () =>
   ValidateBy({
     name: 'isAfterCheckIn',
     validator: {

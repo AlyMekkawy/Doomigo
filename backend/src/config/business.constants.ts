@@ -99,7 +99,15 @@ export const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60; // TODO(VERIFY-24)
 // FLT-22: a flight hold keeps its seats this long. The requirement's 10 minutes wins over the
 // earlier 15 in SCHEMA.md (VERIFY-5); always use this constant, never the number.
 export const FLIGHT_HOLD_MINUTES = 10;
-// FLT-22: how often expired flight holds are released (every minute; SCHEMA.md §0.5).
+// HTL-18: a hotel hold keeps its rooms this long. The requirement's 10 minutes wins over the
+// earlier 15 in SCHEMA.md (VERIFY-5); always use this constant, never the number.
+export const HOTEL_HOLD_MINUTES = 10;
+// HTL-11 / HTL-16: input bounds (not set by a requirement), so oversized requests are a 400.
+export const MAX_ROOMS_PER_RESERVATION = 9;
+export const MAX_GUESTS_PER_SEARCH = 36;
+// HTL-16: children are aged 0-17.
+export const MAX_CHILD_AGE = 17;
+// FLT-22 / HTL-18: how often expired holds are released (every minute; SCHEMA.md §0.5).
 export const HOLD_SWEEP_CRON = '* * * * *';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;

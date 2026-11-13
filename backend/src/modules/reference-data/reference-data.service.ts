@@ -286,6 +286,16 @@ export class ReferenceDataService {
     return countries.map((country) => country._id);
   }
 
+  // HTL-11: ids of the seeded cities in a country, for the hotel search by country.
+  async findCityIdsByCountry(countryCode: string): Promise<string[]> {
+    const cities = await this.cityModel
+      .find({ countryCode })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return cities.map((city) => city._id);
+  }
+
   // ITN-21: ids of the cities whose name contains the keyword (case-insensitive, literal).
   async findCityIdsByName(keyword: string): Promise<string[]> {
     const cities = await this.cityModel

@@ -79,7 +79,10 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | Constant | Default | Tag |
 |---|---|---|
 | `FLIGHT_HOLD_MINUTES` | 10 | FLT-22 |
-| `HOTEL_HOLD_MINUTES` | 15 | [VERIFY-5] |
+| `HOTEL_HOLD_MINUTES` | 10 | HTL-18 ("for 10 minutes"; VERIFY-5 resolved) |
+| `MAX_ROOMS_PER_RESERVATION` | 9 | input bound for HTL-11 `rooms` and HTL-16 rooms per reservation |
+| `MAX_GUESTS_PER_SEARCH` | 36 | input bound for HTL-11 `guests` |
+| `MAX_CHILD_AGE` | 17 | HTL-16: "children (ages 0-17)" |
 | `MAX_FAILED_LOGINS` | 5 | ACC-06 (VERIFY-6 resolved) |
 | `LOCKOUT_MINUTES` | 15 | ACC-06 (VERIFY-6 resolved) |
 | `ACCESS_TOKEN_TTL_MINUTES` | 15 | VERIFY-7 resolved |
@@ -604,7 +607,11 @@ Errors:
 | `reviewCount` | int | ✓ | 0 | |
 | `isActive` | boolean | ✓ | true | |
 
-A hotel with no `cancellationPolicy` is not bookable.
+A hotel with no `cancellationPolicy` is not bookable. (Not enforced yet: no requirement states it, and the HTL-18 hold does not check it; PAY-02 shows the policy before payment.)
+
+**Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount }`, sorted by `name`, then `_id`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`). HTL-12 filters and sorting are not implemented yet.
+
+**Free rooms (HTL-02, HTL-15):** `GET /api/hotels/:id?checkInDate&checkOutDate` lists `availableRooms`: the hotel's `ACTIVE`, non-deleted rooms free for every night of the stay (same rule as the search), each with `{ id, roomNumber, roomType, bedCount, maxOccupancy, bedConfiguration, amenities, images, currency, pricePerNightMinor, nightCount, totalMinor, nights: [{ localDate, priceMinor }] }`. `pricePerNightMinor` is the room's current `basePriceMinor`, and `totalMinor = nightCount × pricePerNightMinor`, exactly what HTL-16 would charge now.
 
 `POST /hotels` (HTL-01), admin only, and `PATCH /hotels/:id` (HTL-01), by the assigned hotel moderator only. `PATCH` edits `name`, `address`, `cityId`, `description`, `starRating` and `amenities`, adds `photos` and removes `removePhotoIds`. A new city also sets `timeZone` from the city, or from an optional `timeZone` sent with it. Photos go through the shared GEN-08 pipeline (JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY` per hotel). Removed photos have their stored files deleted after the update. If the hotel's photos changed during the request, return 409 `HOTEL_PHOTOS_CHANGED` and apply nothing.
 Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, `{ cityId: 1, avgRating: -1 }`
@@ -668,17 +675,17 @@ Indexes: `{ hotelId: 1, roomNumber: 1 }` unique, `{ hotelId: 1, status: 1 }`
 ### 7.1 `hotel_bookings` — `HotelBooking`
 Creating a reservation requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
 
-State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED → COMPLETED | CANCELLED`.
+State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONFIRMED | EXPIRED`; `CONFIRMED → COMPLETED | CANCELLED`. There is no `PENDING_PAYMENT → CANCELLED`.
 
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `userId` | ObjectId(User) | ✓ | | |
 | `hotelId` | ObjectId(Hotel) | ✓ | | every room must belong to this hotel |
-| `rooms` | `[{ roomId, roomNumber, roomType, maxOccupancy, nights: [{ localDate, priceMinor }], subtotalMinor }]` (`_id: false`) | ✓ | | ≥1 room, no duplicates |
+| `rooms` | `[{ roomId, roomNumber, roomType, maxOccupancy, adults, childAges, pricePerNightMinor, nights: [{ localDate, priceMinor }], subtotalMinor }]` (`_id: false`) | ✓ | | 1..`MAX_ROOMS_PER_RESERVATION` rooms, no duplicates. HTL-16: each room has ≥1 guest and `adults + childAges.length ≤ maxOccupancy`; each child age 0..17; `subtotalMinor = nights × pricePerNightMinor` (the room's price at booking time) |
 | `checkInDate` | `YYYY-MM-DD` | ✓ | | ≥ today in `hotel.timeZone` |
 | `checkOutDate` | `YYYY-MM-DD` | ✓ | | > `checkInDate` |
 | `nightCount` | int | ✓ | | |
-| `guestCount` | int ≥1 | ✓ | | ≤ sum of the rooms' `maxOccupancy` |
+| `guestCount` | int ≥1 | ✓ | | the sum of every room's adults and children; at least one adult per reservation (HTL-16) |
 | `status` | enum `BookingStatus` | ✓ | `PENDING_PAYMENT` | |
 | `holdExpiresAt` | Date | ✓ | | `now + HOTEL_HOLD_MINUTES` |
 | `priceSnapshot` | `{ currency, totalMinor }` | ✓ | | sum of the room subtotals |
@@ -689,17 +696,19 @@ State machine: `PENDING_PAYMENT → CONFIRMED | EXPIRED | CANCELLED`; `CONFIRMED
 | `paymentStatus` / `latestPaymentId` | as in FlightBooking | | null | |
 | `cancelledAt` / `cancelledBy` / `cancellationReason` / `refundDueMinor` | as in FlightBooking (`cancelledBy`: `USER \| HOTEL \| ADMIN \| SYSTEM`) | | null | |
 
-**`POST /api/hotel-bookings` (HTL-16, HTL-18).** One **transaction**:
-1. `updateMany({ roomId: { $in: roomIds }, localDate: { $in: nights }, status: 'AVAILABLE' }, { $set: { status: 'HELD', bookingId, heldUntil } })`.
-2. If `modifiedCount !== rooms × nights`, abort and return 409 `ROOMS_UNAVAILABLE`.
-2a. Read the rooms in the same transaction; unless every one is `ACTIVE` with `deletedAt = null`, abort and return 409 `ROOMS_UNAVAILABLE` (HTL-06). Room deactivation, room deletion and the availability block/remove PATCH write the room's AVAILABLE nights in their own transaction, so with this check a hold racing any of them always loses or wins cleanly.
-3. Read the held rows to build the `nights` prices.
-4. Insert the booking.
+**`POST /api/hotel-bookings` (HTL-16, HTL-18)**, traveler only (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ hotelId, checkInDate, checkOutDate, rooms: [{ roomId, adults, childAges? }] }`; prices are never sent. An unknown or inactive hotel → 404; check-in in the past in the hotel's zone → 400. First, reservations whose hold has ended but still hold one of the requested nights are expired (so only an unexpired hold blocks). Then one **transaction** (`HotelCheckoutService.book`):
+1. `claimActiveHotel` (a write, so an ACC-15 deactivation racing this conflicts) — inactive → 404.
+2. Read the rooms in the transaction: a room not in this hotel → 404 `NOT_FOUND` on `rooms.<i>.roomId`; a room not `ACTIVE` or with `deletedAt` → 409 `ROOMS_UNAVAILABLE` (HTL-06). Room deactivation, room deletion and the availability block/remove PATCH write the room's AVAILABLE nights in their own transaction, so a hold racing any of them always loses or wins cleanly.
+3. Each room's guests ≤ its `maxOccupancy`, and ≥1 guest → else 400 on `rooms.<i>`.
+4. Per room, `updateMany({ roomId, localDate: { $in: nights }, status: 'AVAILABLE' }, { $set: { status: 'HELD', bookingId, heldUntil, priceMinor: room.basePriceMinor } })`. If the total `modifiedCount !== rooms × nights`, abort and return 409 `ROOMS_UNAVAILABLE`: nothing stays held.
+5. Insert the booking: `PENDING_PAYMENT`, `holdExpiresAt = now + HOTEL_HOLD_MINUTES`, each room priced `nights × basePriceMinor` read in the transaction.
 
-Retry on `TransientTransactionError`. (Atlas runs a replica set, so transactions are available.)
+A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (nothing held). (Atlas runs a replica set, so transactions are available.)
+
+**`GET /api/hotel-bookings/:id`** (HTL-18): the owner's reservation (anyone else → 404, ACC-11). A Pending Payment reservation whose hold has ended is expired first.
 
 **Transitions**
-- **Expiry sweep:** for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its rows back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`.
+- **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
 - **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
 - **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
