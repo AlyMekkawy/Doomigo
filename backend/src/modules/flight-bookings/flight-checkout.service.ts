@@ -50,6 +50,7 @@ import {
   TripType,
 } from './flight-bookings.enums';
 import { FlightBooking } from './schemas/flight-booking.schema';
+import { FlightSeatAssignment } from './schemas/flight-seat-assignment.schema';
 
 const MS_PER_MINUTE = 60_000;
 // The latest time zone is UTC+14: no one anywhere was born on a later date than this.
@@ -162,7 +163,7 @@ const bookingBusy = () =>
 
 // A WriteConflict, or anything MongoDB labels TransientTransactionError (the same check as
 // withTransaction, which has already retried it until its deadline).
-const isTransientTransactionError = (error: unknown): boolean => {
+export const isTransientTransactionError = (error: unknown): boolean => {
   const candidate = error as {
     code?: number;
     hasErrorLabel?: (label: string) => boolean;
@@ -321,6 +322,8 @@ export class FlightCheckoutService {
     private readonly flightsService: FlightsService,
     private readonly notificationsService: NotificationsService,
     private readonly paymentsService: PaymentsService,
+    @InjectModel(FlightSeatAssignment.name)
+    private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
   ) {}
 
   // FLT-21: "a booking summary (flight, passengers, baggage, total) before payment". Validates
@@ -701,6 +704,11 @@ export class FlightCheckoutService {
         session,
       );
     }
+    // FLT-28: the seats chosen on this booking are released with it.
+    await this.seatAssignmentModel.deleteMany(
+      { bookingId: booking._id },
+      { session },
+    );
   }
 
   private toSummary(prepared: PreparedBooking): BookingSummary {
