@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 
 import { ImageUploadService } from '../../common/media/image-upload.service';
 import { StorageService } from '../../common/media/storage.service';
+import { HotelsService } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
@@ -50,6 +51,7 @@ describe('ItinerariesService', () => {
   };
   const imageUploadService = { processUpload: jest.fn() };
   const storageService = { delete: jest.fn() };
+  const hotelsService = { searchHotels: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -62,6 +64,7 @@ describe('ItinerariesService', () => {
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: ImageUploadService, useValue: imageUploadService },
         { provide: StorageService, useValue: storageService },
+        { provide: HotelsService, useValue: hotelsService },
       ],
     }).compile();
 
@@ -477,6 +480,72 @@ describe('ItinerariesService', () => {
     it('returns null for a malformed id without querying', async () => {
       await expect(service.findLinkSummary('bad')).resolves.toBeNull();
       expect(model.findById).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('searchGroupHotels (ITN-25)', () => {
+    const day = (cityId: string) => ({
+      _id: new Types.ObjectId(),
+      cityId,
+      activities: [],
+      budgetEntries: [],
+    });
+    const query = { fromDay: 3, guests: 2, rooms: 1, page: 1, limit: 10 };
+    const page = { items: [], page: 1, limit: 10, total: 0 };
+
+    beforeEach(() => {
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          stored({
+            startDate: '2026-12-30',
+            days: [day('cairo'), day('cairo'), day('luxor'), day('luxor'), day('cairo')],
+            transportCosts: [],
+          }),
+        ),
+      });
+      hotelsService.searchHotels.mockResolvedValue(page);
+    });
+
+    it('searches the group city from its first day to the day after its last, across a year boundary', async () => {
+      const result = await service.searchGroupHotels(OWNER_ID, ITINERARY_ID, query);
+
+      expect(hotelsService.searchHotels).toHaveBeenCalledWith({
+        cityId: 'luxor',
+        checkInDate: '2027-01-01',
+        checkOutDate: '2027-01-03',
+        guests: 2,
+        rooms: 1,
+        page: 1,
+        limit: 10,
+      });
+      expect(result).toEqual({
+        cityId: 'luxor',
+        fromDay: 3,
+        toDay: 4,
+        checkInDate: '2027-01-01',
+        checkOutDate: '2027-01-03',
+        ...page,
+      });
+    });
+
+    it('rejects a day that does not start a city group without searching', async () => {
+      await expect(
+        service.searchGroupHotels(OWNER_ID, ITINERARY_ID, { ...query, fromDay: 4 }),
+      ).rejects.toMatchObject({ status: 400, response: { code: 'VALIDATION_FAILED' } });
+      expect(hotelsService.searchHotels).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 for another user's itinerary without searching", async () => {
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(null),
+      });
+
+      await expect(
+        service.searchGroupHotels(OWNER_ID, ITINERARY_ID, query),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(hotelsService.searchHotels).not.toHaveBeenCalled();
     });
   });
 

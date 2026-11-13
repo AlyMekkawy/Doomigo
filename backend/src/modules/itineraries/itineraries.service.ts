@@ -28,11 +28,14 @@ import {
   MAX_ITINERARY_DAYS,
   MAX_TRANSPORT_COSTS,
 } from '../../config/business.constants';
+import { HotelsService } from '../hotels/hotels.service';
+import type { HotelSearchResult } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
 import { UpdateTransportCostDto } from './dto/update-transport-cost.dto';
@@ -289,6 +292,15 @@ export interface CityGroup {
   budgetSubtotals: CurrencyAmount[];
 }
 
+// ITN-25: hotels free for a city group's dates, with the dates searched.
+export interface ItineraryGroupHotels extends Paginated<HotelSearchResult> {
+  cityId: string;
+  fromDay: number;
+  toDay: number;
+  checkInDate: string;
+  checkOutDate: string;
+}
+
 export interface TransportCostView {
   id: string;
   fromCityId: string;
@@ -476,6 +488,7 @@ export class ItinerariesService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly imageUploadService: ImageUploadService,
     private readonly storageService: StorageService,
+    private readonly hotelsService: HotelsService,
   ) {}
 
   // GEN-10 / SCHEMA §9: set by the administration module, which closes the OPEN reports on
@@ -612,6 +625,42 @@ export class ItinerariesService {
       .exec();
     if (!itinerary) throw itineraryNotFound();
     return toDetail(itinerary);
+  }
+
+  // ITN-25: owner only. Reuses the hotel search (HTL-11) for the picked city group:
+  // check-in is the date of its first day, check-out the day after its last day.
+  async searchGroupHotels(
+    ownerUserId: string,
+    id: string,
+    query: SearchItineraryHotelsQueryDto,
+  ): Promise<ItineraryGroupHotels> {
+    const itinerary = await this.getById(ownerUserId, id);
+    const group = itinerary.cityGroups.find(
+      (candidate) => candidate.fromDay === query.fromDay,
+    );
+    if (!group) {
+      throw fieldError('fromDay', 'No city group starts on this day');
+    }
+    const lastDay = itinerary.days[group.toDay - 1];
+    const checkInDate = itinerary.days[group.fromDay - 1].date;
+    const checkOutDate = addDaysToDate(lastDay.date, 1);
+    const results = await this.hotelsService.searchHotels({
+      cityId: group.cityId,
+      checkInDate,
+      checkOutDate,
+      guests: query.guests,
+      rooms: query.rooms,
+      page: query.page,
+      limit: query.limit,
+    });
+    return {
+      cityId: group.cityId,
+      fromDay: group.fromDay,
+      toDay: group.toDay,
+      checkInDate,
+      checkOutDate,
+      ...results,
+    };
   }
 
   // BLG-13: what the blog needs to decide whether an itinerary can be linked from a post
