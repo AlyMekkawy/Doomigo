@@ -40,6 +40,11 @@ import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
 import {
+  buildItineraryPdfContent,
+  pdfFileName,
+  renderItineraryPdf,
+} from './itinerary-pdf';
+import {
   Activity,
   BudgetEntry,
   ClonedFrom,
@@ -612,6 +617,35 @@ export class ItinerariesService {
       .exec();
     if (!itinerary) throw itineraryNotFound();
     return toDetail(itinerary);
+  }
+
+  // ITN-28: the owner's itinerary as a PDF, with city and country names resolved. It goes
+  // through getById, so the ownership and not-found rules are exactly those of ITN-03.
+  async exportPdf(
+    ownerUserId: string,
+    id: string,
+  ): Promise<{ fileName: string; pdf: Buffer }> {
+    const itinerary = await this.getById(ownerUserId, id);
+    const cityIds = [
+      ...itinerary.days.map((day) => day.cityId),
+      ...itinerary.transportCosts.flatMap((cost) => [
+        cost.fromCityId,
+        cost.toCityId,
+      ]),
+    ];
+    const [cities, countries] = await Promise.all([
+      this.referenceDataService.findCityNamesByIds([...new Set(cityIds)]),
+      this.referenceDataService.findCountryNamesByIds(itinerary.countryIds),
+    ]);
+    const content = buildItineraryPdfContent(
+      itinerary,
+      { cities, countries },
+      new Date(),
+    );
+    return {
+      fileName: pdfFileName(itinerary.title),
+      pdf: await renderItineraryPdf(content),
+    };
   }
 
   // BLG-13: what the blog needs to decide whether an itinerary can be linked from a post

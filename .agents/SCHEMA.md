@@ -938,7 +938,15 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **Itinerary-context search (ITN-09, ITN-26):** use the day's `cityId` → hotels in that city, and → airports in that city for the flight search. Search dates come from the computed day dates.
 
-**Bonus, not implemented:** attaching bookings (ITN-27), PDF export (ITN-28).
+**PDF export (ITN-28, bonus)**
+- `GET /api/itineraries/:id/pdf`: owner only, with the same not-found rules as `GET /api/itineraries/:id` (ITN-03). Other users' public itineraries cannot be exported.
+- Generated on each request with pdfkit and never stored. The response is `application/pdf` with `Content-Disposition: inline; filename="<title slug>.pdf"` and `Cache-Control: no-store`.
+- The PDF contains the title, country names, dates, every day (city, notes, activities, budget entries), the transport costs, and a budget summary per currency. Amounts are not converted, so there is no FxService call.
+- Text uses embedded OFL fonts in `itineraries/fonts/` (copied to `dist` through `nest-cli.json` assets): Noto Sans for Latin, Greek and Cyrillic, and Tajawal for Arabic. Tajawal is used instead of Noto Sans Arabic because Noto shares one glyph between several letters, so copied or searched Arabic came out wrong.
+- Arabic is shaped (joined letters) and laid out right to left with the Unicode bidi algorithm (bidi-js). Paragraphs that start with Arabic are right-aligned, and Latin words and numbers inside them stay left to right. Only control characters are removed; nothing is replaced with `?`.
+- Not covered: scripts outside these fonts (CJK, emoji, the Persian/Urdu-only letters چ ژ گ ک ی) show the font's empty glyph. Images are not included.
+
+**Bonus, not implemented:** attaching bookings (ITN-27).
 
 **Indexes**
 - `{ ownerUserId: 1, updatedAt: -1 }`
