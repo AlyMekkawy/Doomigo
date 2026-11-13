@@ -55,6 +55,8 @@ export enum AuditAction {
   POLICY_UPDATED = 'POLICY_UPDATED',
   REFUND_ISSUED = 'REFUND_ISSUED',
   LATE_PAYMENT_AUTO_REFUND = 'LATE_PAYMENT_AUTO_REFUND',
+  // GEN-07: an admin created a hotel or airline (targetType HOTEL or AIRLINE).
+  PROVIDER_CREATED = 'PROVIDER_CREATED',
 }
 
 // ACC-17: booking types shown in the admin booking list.

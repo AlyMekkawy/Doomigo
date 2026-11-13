@@ -67,30 +67,43 @@ describe('AirlinesController (FLT-01)', () => {
       name: 'EgyptAir',
       code: 'ms',
     };
+    // GEN-07: the admin and the request IP are passed on for the audit entry.
+    const admin: AuthenticatedUser = {
+      id: new Types.ObjectId().toString(),
+      role: Role.ADMIN,
+      sessionId: new Types.ObjectId().toString(),
+    };
+    const req = { ip: '10.0.0.1' } as never;
 
     it('delegates to flightsService.createAirline and returns the created airline', async () => {
       mockService.createAirline.mockResolvedValue(mockAirline);
 
-      const result = await controller.create(dto, undefined);
+      const result = await controller.create(dto, admin, req, undefined);
 
-      expect(mockService.createAirline).toHaveBeenCalledWith(dto, undefined);
+      expect(mockService.createAirline).toHaveBeenCalledWith(dto, undefined, {
+        id: admin.id,
+        ip: '10.0.0.1',
+      });
       expect(result).toEqual(mockAirline);
     });
 
     it('passes the single uploaded logo through', async () => {
       mockService.createAirline.mockResolvedValue(mockAirline);
 
-      await controller.create(dto, [logoFile]);
+      await controller.create(dto, admin, req, [logoFile]);
 
-      expect(mockService.createAirline).toHaveBeenCalledWith(dto, logoFile);
+      expect(mockService.createAirline).toHaveBeenCalledWith(dto, logoFile, {
+        id: admin.id,
+        ip: '10.0.0.1',
+      });
     });
 
     it('propagates ConflictException on duplicate code', async () => {
       mockService.createAirline.mockRejectedValue(new ConflictException());
 
-      await expect(controller.create(dto, undefined)).rejects.toThrow(
-        ConflictException,
-      );
+      await expect(
+        controller.create(dto, admin, req, undefined),
+      ).rejects.toThrow(ConflictException);
     });
   });
 

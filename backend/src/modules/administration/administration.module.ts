@@ -10,6 +10,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { BlogModule } from '../blog/blog.module';
 import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { AdminAccountsController } from './admin-accounts.controller';
+import { AdminAuditLogsController } from './admin-audit-logs.controller';
 import { AdminReportsController } from './admin-reports.controller';
 import { ContentReportsService } from './content-reports.service';
 import { ReportsController } from './reports.controller';
@@ -18,6 +19,7 @@ import { AdminProvidersController } from './admin-providers.controller';
 import { AdministrationController } from './administration.controller';
 import { AdministrationService } from './administration.service';
 import { AuditService } from './audit.service';
+import { ProviderAuditRegistrar } from './provider-audit.registrar';
 import { AuditLog, AuditLogSchema } from './schemas/audit-log.schema';
 import {
   ContentReport,
@@ -51,8 +53,16 @@ import {
     AdminProvidersController,
     AdminReportsController,
     ReportsController,
+    // GEN-07: read-only audit log.
+    AdminAuditLogsController,
   ],
-  providers: [AdministrationService, AuditService, ContentReportsService],
+  providers: [
+    AdministrationService,
+    AuditService,
+    ContentReportsService,
+    // GEN-07: lets flights and hotels write audit entries (airline/hotel creation, FLT-05).
+    ProviderAuditRegistrar,
+  ],
   exports: [AuditService],
 })
 export class AdministrationModule {}
