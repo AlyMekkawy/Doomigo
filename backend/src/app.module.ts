@@ -16,6 +16,7 @@ import { ItinerariesModule } from './modules/itineraries/itineraries.module';
 import { BlogModule } from './modules/blog/blog.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { AdministrationModule } from './modules/administration/administration.module';
+import { FavouritesModule } from './modules/favourites/favourites.module';
 import { ReferenceDataModule } from './modules/reference-data/reference-data.module';
 
 @Module({
@@ -56,6 +57,8 @@ import { ReferenceDataModule } from './modules/reference-data/reference-data.mod
     ItinerariesModule,
 
     BlogModule,
+
+    FavouritesModule,
 
     NotificationsModule,
 

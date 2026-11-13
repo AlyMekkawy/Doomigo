@@ -530,3 +530,13 @@ Prompt: Implement GET /api/itineraries/:id/hotels (ITN-25: pick a city group and
 
 How the output was used: Black-box e2e tests were written first (test/itineraries-hotels.e2e-spec.ts) and confirmed failing. The city group is identified by its fromDay (as exposed by cityGroups); check-in is that day's date and check-out the date of the group's last day + 1; the search itself is delegated to HotelsService.searchHotels (HTL-11), which ItinerariesModule now imports from HotelsModule. New SearchItineraryHotelsQueryDto (PickType of the HTL-11 DTO plus fromDay), ItinerariesService.searchGroupHotels and a Swagger-documented route. Response is { cityId, fromDay, toDay, checkInDate, checkOutDate, items, page, limit, total }. Not committed. Reviewed before keeping.
 ================================================
+
+Date: 2026-11-13
+Student: Mahmoud Wael
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BON-02 (bonus; not in requirements.md or SCHEMA.md)
+
+Prompt: Implement BON-02: a registered user can save hotels and public itineraries to a favourites list and view it. Read AGENTS.md, write black-box tests first, do not commit.
+
+How the output was used: BON-02 has no owner module, so the student chose (via question) a new `favourites` module and the /api/favourites API shape; SCHEMA.md got section 9.4 and the ownership row. Decisions: travelers only (RolesGuard), POST idempotent (200) and DELETE idempotent (204) as the blog likes are, target must be an active hotel or a PUBLIC, not hidden itinerary by an active author (404 otherwise), and an entry whose target later becomes unavailable stays listed with item null so paging stays over stored entries and the user can remove it. Generated: Favourite schema (unique user+target index), FavouritesService (upsert-style add that survives parallel requests), controller with Swagger, DTOs, HotelsService.findActiveSummariesByIds and PublicItinerariesService.findPublicSummariesByIds (read-only batch lookups; the owners keep their data). Black-box e2e tests (test/favourites.e2e-spec.ts) were written first. Not committed. Reviewed before keeping.
+================================================

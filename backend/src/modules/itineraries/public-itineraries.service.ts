@@ -154,6 +154,28 @@ export class PublicItinerariesService {
     );
   }
 
+  // BON-02: the PUBLIC, not hidden itineraries among `ids` whose owner is not deactivated,
+  // by id. Unknown, malformed, private, hidden and deactivated-author ids are left out.
+  async findPublicSummariesByIds(
+    ids: string[],
+  ): Promise<Map<string, PublicItinerarySummary>> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0) return new Map();
+
+    const deactivatedIds = await this.usersService.findDeactivatedUserIds();
+    const { items } = await this.queryPublicSummaries(
+      {
+        _id: { $in: validIds.map((id) => new Types.ObjectId(id)) },
+        visibility: Visibility.PUBLIC,
+        'moderation.isHidden': { $ne: true },
+        ownerUserId: { $nin: deactivatedIds },
+      },
+      1,
+      validIds.length,
+    );
+    return new Map(items.map((item) => [item.id, item]));
+  }
+
   private async queryPublicSummaries(
     filter: Record<string, unknown>,
     page: number,

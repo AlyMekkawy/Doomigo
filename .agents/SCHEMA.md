@@ -103,7 +103,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 
 ---
 
-## 1. Module → collection ownership (25 collections)
+## 1. Module → collection ownership (26 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
@@ -119,6 +119,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `payments` | `payments`, `refunds`, `stripe_events` | |
 | `itineraries` | `itineraries` | `FxService` lives here (or in a small `fx` provider); no collection |
 | `blog` | `blog_posts`, `comments`, `likes` | |
+| `favourites` | `favourites` | BON-02 (bonus); approved new module; reads hotels and public itineraries through `HotelsService` and `PublicItinerariesService` |
 
 Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
 
@@ -941,6 +942,16 @@ Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 - `DELETE` decrements the count only if a document was actually deleted.
 
 Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
+
+---
+
+### 9.4 `favourites` — `Favourite` (BON-02, module `favourites`)
+`userId` (✓) · `targetType` (✓ `HOTEL` | `ITINERARY`) · `targetId` (✓) · `createdAt`
+- `POST /api/favourites` is idempotent (200, existing entry unchanged). The target must be an active hotel or a PUBLIC, not hidden itinerary whose author is not deactivated, else 404. Travelers only.
+- `GET /api/favourites?type=&page=&limit=` lists the caller's entries newest first with a summary `item`; an entry whose target is no longer available stays in the list with `item: null`.
+- `DELETE /api/favourites/:targetType/:targetId` is idempotent (204).
+
+Indexes: `{ userId: 1, targetType: 1, targetId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 
 ---
 
