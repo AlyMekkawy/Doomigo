@@ -115,6 +115,32 @@ export class ReferenceDataService {
     );
   }
 
+  // FLT-02 / ITN-28: city names by id, in one query; unknown ids are simply absent.
+  async findCityNamesByIds(ids: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+
+    const cities = await this.cityModel
+      .find({ _id: { $in: unique } })
+      .select({ name: 1 })
+      .lean<{ _id: string; name: string }[]>()
+      .exec();
+    return new Map(cities.map((city) => [city._id, city.name]));
+  }
+
+  // FLT-02 / ITN-28: country names by code, in one query; unknown codes are simply absent.
+  async findCountryNamesByIds(ids: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+
+    const countries = await this.countryModel
+      .find({ _id: { $in: unique } })
+      .select({ name: 1 })
+      .lean<{ _id: string; name: string }[]>()
+      .exec();
+    return new Map(countries.map((country) => [country._id, country.name]));
+  }
+
   async findCityById(id: string): Promise<CityReference | null> {
     const city = await this.cityModel
       .findById(id)
@@ -238,26 +264,12 @@ export class ReferenceDataService {
   ): Promise<AirportReference[]> {
     if (airports.length === 0) return [];
 
-    const cityIds = [...new Set(airports.map((airport) => airport.cityId))];
-    const countryCodes = [
-      ...new Set(airports.map((airport) => airport.countryCode)),
-    ];
-    const [cities, countries] = await Promise.all([
-      this.cityModel
-        .find({ _id: { $in: cityIds } })
-        .select({ name: 1 })
-        .lean<{ _id: string; name: string }[]>()
-        .exec(),
-      this.countryModel
-        .find({ _id: { $in: countryCodes } })
-        .select({ name: 1 })
-        .lean<{ _id: string; name: string }[]>()
-        .exec(),
+    const [cityNames, countryNames] = await Promise.all([
+      this.findCityNamesByIds(airports.map((airport) => airport.cityId)),
+      this.findCountryNamesByIds(
+        airports.map((airport) => airport.countryCode),
+      ),
     ]);
-    const cityNames = new Map(cities.map((city) => [city._id, city.name]));
-    const countryNames = new Map(
-      countries.map((country) => [country._id, country.name]),
-    );
 
     // The seed guarantees both rows exist; fall back to the id rather than fail.
     return airports.map((airport) => ({

@@ -4,12 +4,14 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
   Query,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -20,6 +22,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiProduces,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -104,6 +107,33 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.getById(current.id, id);
+  }
+
+  @Get(':id/pdf')
+  @Header('Cache-Control', 'no-store')
+  @ApiProduces('application/pdf')
+  @ApiOperation({
+    summary: 'Export or print one of your itineraries as PDF (ITN-28)',
+    description:
+      'The PDF lists the countries and dates, every day with its city, notes, activities and budget entries, the transport costs and a budget summary per currency (amounts are not converted). It is sent inline so the browser can show, print or save it; the file name comes from the title.',
+  })
+  @ApiOkResponse({
+    description: 'The PDF (application/pdf), with Content-Disposition: inline; filename="<title>.pdf".',
+    schema: { type: 'string', format: 'binary' },
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Other users' public itineraries cannot be exported.`,
+  })
+  async exportPdf(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<StreamableFile> {
+    const { fileName, pdf } = await this.itinerariesService.exportPdf(current.id, id);
+    return new StreamableFile(pdf, {
+      type: 'application/pdf',
+      disposition: `inline; filename="${fileName}"`,
+      length: pdf.length,
+    });
   }
 
   @Patch(':id')

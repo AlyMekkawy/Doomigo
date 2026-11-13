@@ -1,3 +1,4 @@
+import { StreamableFile } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
@@ -19,6 +20,7 @@ describe('ItinerariesController', () => {
     removeDay: jest.fn(),
     reorderDays: jest.fn(),
     addActivity: jest.fn(),
+    exportPdf: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
@@ -161,5 +163,20 @@ describe('ItinerariesController', () => {
 
     await expect(controller.addActivity('itinerary-id', 'day-id', dto, user)).resolves.toBe(detail);
     expect(itinerariesService.addActivity).toHaveBeenCalledWith('user-id', 'itinerary-id', 'day-id', dto);
+  });
+
+  it("exports the signed-in user's itinerary as an inline PDF (ITN-28)", async () => {
+    const pdf = Buffer.from('%PDF-1.3 test');
+    itinerariesService.exportPdf.mockResolvedValue({ fileName: 'cairo-trip.pdf', pdf });
+
+    const file = await controller.exportPdf('itinerary-id', user);
+
+    expect(itinerariesService.exportPdf).toHaveBeenCalledWith('user-id', 'itinerary-id');
+    expect(file).toBeInstanceOf(StreamableFile);
+    expect(file.getHeaders()).toEqual({
+      type: 'application/pdf',
+      disposition: 'inline; filename="cairo-trip.pdf"',
+      length: pdf.length,
+    });
   });
 });

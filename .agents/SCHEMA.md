@@ -873,7 +873,13 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **Itinerary-context search (ITN-09, ITN-26):** use the day's `cityId` → hotels in that city, and → airports in that city for the flight search. Search dates come from the computed day dates.
 
-**Bonus, not implemented:** attaching bookings (ITN-27), PDF export (ITN-28).
+**PDF export (ITN-28, bonus)**
+- `GET /api/itineraries/:id/pdf`: owner only, with the same not-found rules as `GET /api/itineraries/:id` (ITN-03). Other users' public itineraries cannot be exported.
+- Generated on each request with pdfkit and never stored. The response is `application/pdf` with `Content-Disposition: inline; filename="<title slug>.pdf"` and `Cache-Control: no-store`.
+- The PDF contains the title, country names, dates, every day (city, notes, activities, budget entries), the transport costs, and a budget summary per currency. Amounts are not converted, so there is no FxService call.
+- The built-in PDF font covers Latin-1 only; other characters are printed as `?`. Images are not included.
+
+**Bonus, not implemented:** attaching bookings (ITN-27).
 
 **Indexes**
 - `{ ownerUserId: 1, updatedAt: -1 }`
