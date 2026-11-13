@@ -7,6 +7,7 @@ import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module'
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { PaymentsModule } from '../payments/payments.module';
 import { BlogModule } from '../blog/blog.module';
 import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { AdminAccountsController } from './admin-accounts.controller';
@@ -41,6 +42,8 @@ import {
     NotificationsModule,
     // GEN-01-b: the ACC-13 moderator invitation email.
     MailModule,
+    // SCHEMA.md §7.4: LATE_PAYMENT_AUTO_REFUND entries through ProviderAuditRegistrar.
+    PaymentsModule,
     MongooseModule.forFeature([
       { name: ContentReport.name, schema: ContentReportSchema },
       { name: AuditLog.name, schema: AuditLogSchema },

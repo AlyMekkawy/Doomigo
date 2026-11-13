@@ -6,7 +6,10 @@ import type { ClientSession, Types } from 'mongoose';
 // of the action it audits, so the action and its entry commit together or not at all.
 // Values match AuditAction and AuditActorRole in the administration module.
 // GEN-07 covers admin actions; the only one flights and hotels record is creating them.
-export type RecordedAuditAction = 'PROVIDER_CREATED';
+// Payments records LATE_PAYMENT_AUTO_REFUND (SCHEMA.md §7.4 step 6), as SYSTEM.
+export type RecordedAuditAction =
+  | 'PROVIDER_CREATED'
+  | 'LATE_PAYMENT_AUTO_REFUND';
 
 export type RecordedActorRole = 'ADMIN' | 'SYSTEM';
 

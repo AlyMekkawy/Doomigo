@@ -24,9 +24,23 @@ export const envValidationSchema = Joi.object({
   SMTP_USER: Joi.string().optional().allow(''),
   SMTP_PASS: Joi.string().optional().allow(''),
   MAIL_FROM: Joi.string().default('Doomigo <no-reply@doomigo.local>'),
-}).custom((env: Record<string, unknown>, helpers) =>
+
+  // PAY-01: Stripe in test mode. Without them, the payment routes answer 503
+  // PAYMENTS_UNAVAILABLE (development and tests); production must configure both.
+  STRIPE_SECRET_KEY: Joi.string().optional().allow(''),
+  STRIPE_WEBHOOK_SECRET: Joi.string().optional().allow(''),
+}).custom((env: Record<string, unknown>, helpers) => {
+  if (env.NODE_ENV !== 'production') return env;
   // ACC-02: production must really send verification emails.
-  env.NODE_ENV === 'production' && !env.SMTP_HOST
-    ? helpers.message({ custom: '"SMTP_HOST" is required in production' })
-    : env,
-);
+  if (!env.SMTP_HOST) {
+    return helpers.message({ custom: '"SMTP_HOST" is required in production' });
+  }
+  // PAY-01: production must really take payments.
+  if (!env.STRIPE_SECRET_KEY || !env.STRIPE_WEBHOOK_SECRET) {
+    return helpers.message({
+      custom:
+        '"STRIPE_SECRET_KEY" and "STRIPE_WEBHOOK_SECRET" are required in production',
+    });
+  }
+  return env;
+});

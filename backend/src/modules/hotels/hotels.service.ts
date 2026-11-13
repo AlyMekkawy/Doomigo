@@ -230,6 +230,17 @@ export interface RoomForBooking {
   bookable: boolean;
 }
 
+// PAY-02: the policies a guest accepts before paying for a reservation.
+export interface HotelBookingPolicies {
+  hotelId: string;
+  hotelName: string;
+  checkInTime: string;
+  checkOutTime: string;
+  timeZone: string;
+  houseRules: string | null;
+  cancellationPolicy: CancellationPolicy | null;
+}
+
 export interface HotelDetails extends HotelResponse {
   houseRules?: string;
   cancellationPolicy: CancellationPolicy | null;
@@ -1543,6 +1554,63 @@ export class HotelsService {
       )
       .exec();
     return result.modifiedCount;
+  }
+
+  // HTL-17: "set the reservation (all its rooms) to Confirmed": the reservation's HELD nights
+  // become BOOKED, inside the caller's transaction. Returns how many changed; the caller aborts
+  // unless that is every night of every room.
+  async bookHeldNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.HELD },
+        { $set: { status: AvailabilityStatus.BOOKED, heldUntil: null } },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // PAY-02: "hotel: cancellation policy and check-in/check-out times", shown before payment and
+  // snapshotted on the reservation when accepted. Null for an unknown or deactivated hotel
+  // (ACC-15: it cannot be booked).
+  async findPoliciesForBooking(
+    hotelId: Types.ObjectId,
+  ): Promise<HotelBookingPolicies | null> {
+    const hotel = await this.hotelModel
+      .findOne({ _id: hotelId, isActive: true })
+      .select({
+        name: 1,
+        timeZone: 1,
+        checkInTime: 1,
+        checkOutTime: 1,
+        cancellationPolicy: 1,
+        houseRules: 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        name: string;
+        timeZone: string;
+        checkInTime: string;
+        checkOutTime: string;
+        cancellationPolicy?: CancellationPolicy | null;
+        houseRules?: string;
+      }>()
+      .exec();
+    if (!hotel) return null;
+    return {
+      hotelId: hotel._id.toString(),
+      hotelName: hotel.name,
+      checkInTime: hotel.checkInTime,
+      checkOutTime: hotel.checkOutTime,
+      timeZone: hotel.timeZone,
+      houseRules: hotel.houseRules ?? null,
+      cancellationPolicy: hotel.cancellationPolicy
+        ? toCancellationPolicyResponse(hotel.cancellationPolicy)
+        : null,
+    };
   }
 
   // HTL-18: the reservations whose hold has ended but still holds some of these nights (the

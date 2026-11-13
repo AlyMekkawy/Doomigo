@@ -7,6 +7,7 @@ import type {
 } from '../../common/audit/audit-recorder';
 import { FlightsService } from '../flights/flights.service';
 import { HotelsService } from '../hotels/hotels.service';
+import { PaymentsService } from '../payments/payments.service';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
 import { ProviderAuditRegistrar } from './provider-audit.registrar';
@@ -17,10 +18,12 @@ describe('ProviderAuditRegistrar (GEN-07)', () => {
   const auditService = { record: jest.fn() };
   const flightsService = { onAudit: jest.fn() };
   const hotelsService = { onAudit: jest.fn() };
+  const paymentsService = { onAudit: jest.fn() };
 
   const registered = async (): Promise<{
     flights: AuditRecorder;
     hotels: AuditRecorder;
+    payments: AuditRecorder;
   }> => {
     jest.resetAllMocks();
     auditService.record.mockResolvedValue(undefined);
@@ -30,12 +33,14 @@ describe('ProviderAuditRegistrar (GEN-07)', () => {
         { provide: AuditService, useValue: auditService },
         { provide: FlightsService, useValue: flightsService },
         { provide: HotelsService, useValue: hotelsService },
+        { provide: PaymentsService, useValue: paymentsService },
       ],
     }).compile();
     module.get(ProviderAuditRegistrar);
     return {
       flights: flightsService.onAudit.mock.calls[0][0] as AuditRecorder,
       hotels: hotelsService.onAudit.mock.calls[0][0] as AuditRecorder,
+      payments: paymentsService.onAudit.mock.calls[0][0] as AuditRecorder,
     };
   };
 
@@ -50,12 +55,14 @@ describe('ProviderAuditRegistrar (GEN-07)', () => {
     ...fields,
   });
 
-  it('registers one recorder on both services when the app starts', async () => {
-    const { flights, hotels } = await registered();
+  it('registers one recorder on every service when the app starts', async () => {
+    const { flights, hotels, payments } = await registered();
 
     expect(flightsService.onAudit).toHaveBeenCalledTimes(1);
     expect(hotelsService.onAudit).toHaveBeenCalledTimes(1);
+    expect(paymentsService.onAudit).toHaveBeenCalledTimes(1);
     expect(flights).toBe(hotels);
+    expect(payments).toBe(hotels);
   });
 
   it('writes the entry through AuditService with the same session', async () => {
@@ -78,6 +85,7 @@ describe('ProviderAuditRegistrar (GEN-07)', () => {
   it.each([
     ['PROVIDER_CREATED', 'ADMIN'],
     ['PROVIDER_CREATED', 'SYSTEM'],
+    ['LATE_PAYMENT_AUTO_REFUND', 'SYSTEM'],
   ] as const)('maps %s by %s onto the enums', async (action, actorRole) => {
     const { flights } = await registered();
 

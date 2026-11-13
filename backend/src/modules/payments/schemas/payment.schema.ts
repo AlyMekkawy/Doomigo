@@ -102,4 +102,10 @@ PaymentSchema.index(
   { unique: true, partialFilterExpression: { status: 'SUCCEEDED' } },
 );
 PaymentSchema.index({ bookingType: 1, bookingId: 1, createdAt: -1 });
+// PAY-01: two parallel starts or retries for one booking cannot both create the same attempt;
+// the loser gets 409 PAYMENT_IN_PROGRESS.
+PaymentSchema.index(
+  { bookingType: 1, bookingId: 1, attemptNumber: 1 },
+  { unique: true },
+);
 PaymentSchema.index({ userId: 1, createdAt: -1 });

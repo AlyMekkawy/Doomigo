@@ -11,7 +11,12 @@ import { HotelCheckoutService } from './hotel-checkout.service';
 
 describe('HotelBookingsController', () => {
   let controller: HotelBookingsController;
-  const checkout = { book: jest.fn(), getForUser: jest.fn() };
+  const checkout = {
+    book: jest.fn(),
+    getForUser: jest.fn(),
+    getPolicies: jest.fn(),
+    acceptPolicies: jest.fn(),
+  };
   const handler = (name: keyof HotelBookingsController) =>
     Object.getOwnPropertyDescriptor(HotelBookingsController.prototype, name)!
       .value as object;
@@ -33,7 +38,7 @@ describe('HotelBookingsController', () => {
     controller = module.get<HotelBookingsController>(HotelBookingsController);
   });
 
-  it.each(['book', 'findOne'] as const)(
+  it.each(['book', 'findOne', 'getPolicies', 'acceptPolicies'] as const)(
     '%s needs a session and the traveler role',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
@@ -45,12 +50,31 @@ describe('HotelBookingsController', () => {
     },
   );
 
-  it('booking (proceeding to payment) needs a verified email (ACC-02)', () => {
-    expect(Reflect.getMetadata(GUARDS_METADATA, handler('book'))).toEqual([
-      JwtAuthGuard,
-      RolesGuard,
-      EmailVerifiedGuard,
-    ]);
+  it.each(['book', 'acceptPolicies'] as const)(
+    '%s (part of booking) needs a verified email (ACC-02)',
+    (name) => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual([
+        JwtAuthGuard,
+        RolesGuard,
+        EmailVerifiedGuard,
+      ]);
+    },
+  );
+
+  it("shows and accepts the signed-in user's reservation policies (PAY-02)", async () => {
+    checkout.getPolicies.mockResolvedValue({ accepted: false });
+    checkout.acceptPolicies.mockResolvedValue({ accepted: true });
+
+    await expect(
+      controller.getPolicies('r1', { id: 'user-1' } as never),
+    ).resolves.toEqual({ accepted: false });
+    await expect(
+      controller.acceptPolicies('r1', { accepted: true }, {
+        id: 'user-1',
+      } as never),
+    ).resolves.toEqual({ accepted: true });
+    expect(checkout.getPolicies).toHaveBeenCalledWith('user-1', 'r1');
+    expect(checkout.acceptPolicies).toHaveBeenCalledWith('user-1', 'r1');
   });
 
   it('should be defined', () => {

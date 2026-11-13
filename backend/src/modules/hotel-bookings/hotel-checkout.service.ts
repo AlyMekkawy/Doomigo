@@ -5,13 +5,19 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { Connection, Model, Types, isValidObjectId } from 'mongoose';
 
+import {
+  generateBookingReference,
+  isDuplicateReferenceError,
+} from '../../common/booking/booking-reference';
 import { withTransaction } from '../../common/database/with-transaction';
-import { BookingStatus } from '../../common/enums/shared.enums';
+import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import {
   HOLD_SWEEP_CRON,
   HOTEL_HOLD_MINUTES,
@@ -23,6 +29,13 @@ import {
   todayInZone,
 } from '../hotels/hotels.service';
 import type { RoomForBooking } from '../hotels/hotels.service';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import type {
+  BookingPaymentHandler,
+  ConfirmOutcome,
+  PayableBooking,
+} from '../payments/booking-payment-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
@@ -32,10 +45,39 @@ const MS_PER_MINUTE = 60_000;
 
 // ---------- Views ----------
 
-// HTL-16 / HTL-18: the reservation as its owner sees it.
+// PAY-02: the hotel policies accepted before payment, snapshotted on the reservation.
+export interface HotelPolicySnapshotView {
+  checkInTime: string;
+  checkOutTime: string;
+  timeZone: string;
+  houseRules: string | null;
+  cancellationPolicy: CancellationPolicy;
+}
+
+// PAY-02: "show the provider's policies (hotel: cancellation policy and check-in/check-out
+// times)": the accepted snapshot once accepted, else the hotel's current policies.
+export interface HotelReservationPoliciesView {
+  reservationId: string;
+  hotel: { id: string; name: string | null };
+  checkInTime: string;
+  checkOutTime: string;
+  timeZone: string;
+  houseRules: string | null;
+  cancellationPolicy: CancellationPolicy | null;
+  accepted: boolean;
+  policyAcceptedAt: Date | null;
+}
+
+// HTL-16 / HTL-18: the reservation as its owner sees it. HTL-17: once Confirmed it also
+// carries what the confirmation page shows (reference, confirmation time, accepted policies).
 export interface HotelReservationView {
   id: string;
   status: BookingStatus;
+  bookingReference: string | null;
+  confirmedAt: Date | null;
+  paymentStatus: PaymentStatus | null;
+  policyAcceptedAt: Date | null;
+  policies: HotelPolicySnapshotView | null;
   holdExpiresAt: Date;
   createdAt: Date;
   hotel: { id: string; name: string | null };
@@ -100,6 +142,46 @@ const roomsUnavailable = () =>
     message:
       'One or more of the rooms are not available for these dates; nothing was held',
   });
+
+// PAY-01 / PAY-02: the reservation is no longer Pending Payment (paid, expired, ...).
+const notPendingPayment = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message: `The reservation is ${status.toLowerCase().replace('_', ' ')}, not pending payment`,
+  });
+
+// HTL-18: the 10-minute hold has ended, so nothing more can be accepted or paid.
+const holdExpired = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'HOLD_EXPIRED',
+    message: 'The hold on these rooms has ended; please book again',
+  });
+
+// PAY-02: "Payment is blocked until accepted".
+const policiesNotAccepted = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'POLICIES_NOT_ACCEPTED',
+    message: "Accept the hotel's policies before paying",
+  });
+
+// hotel.schema SERVICE-RULE: a hotel with no cancellationPolicy is not bookable.
+const hotelHasNoPolicy = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'CONFLICT',
+    message:
+      'This hotel has not published a cancellation policy yet, so it cannot be paid for',
+  });
+
+// HTL-17: the reservation's nights are no longer held for it, so it cannot be confirmed.
+class NoInventoryToConfirm extends Error {}
+
+// HTL-17: a duplicate reference is retried with a new one; 36^6 references make more than one
+// collision in a row practically impossible.
+const MAX_REFERENCE_ATTEMPTS = 5;
 
 // A reservation whose transaction kept conflicting with parallel writes until withTransaction's
 // retry deadline: nothing was written; the user can retry.
@@ -186,8 +268,43 @@ interface StoredReservation {
   status: BookingStatus;
   holdExpiresAt: Date;
   priceSnapshot: { currency: string; totalMinor: number };
+  policySnapshot?: {
+    cancellationPolicy: CancellationPolicy;
+    houseRules?: string | null;
+    checkInTime: string;
+    checkOutTime: string;
+    timeZone: string;
+  } | null;
+  policyAcceptedAt?: Date | null;
+  bookingReference?: string | null;
+  confirmedAt?: Date | null;
+  paymentStatus?: PaymentStatus | null;
   createdAt: Date;
 }
+
+const toPolicySnapshotView = (
+  snapshot: NonNullable<StoredReservation['policySnapshot']>,
+): HotelPolicySnapshotView => ({
+  checkInTime: snapshot.checkInTime,
+  checkOutTime: snapshot.checkOutTime,
+  timeZone: snapshot.timeZone,
+  houseRules: snapshot.houseRules ?? null,
+  cancellationPolicy: {
+    version: snapshot.cancellationPolicy.version,
+    updatedAt: snapshot.cancellationPolicy.updatedAt,
+    refundable: snapshot.cancellationPolicy.refundable,
+    tiers: snapshot.cancellationPolicy.tiers.map((tier) => ({
+      minHoursBefore: tier.minHoursBefore,
+      refundPercent: tier.refundPercent,
+      flatFeeMinor: tier.flatFeeMinor,
+    })),
+    description: snapshot.cancellationPolicy.description,
+  },
+});
+
+// HTL-17: amounts are minor units of the single platform currency (PAY-04, two decimals).
+const formatAmount = (minor: number, currency: string): string =>
+  `${(minor / 100).toFixed(2)} ${currency}`;
 
 const toView = (
   reservation: StoredReservation,
@@ -195,6 +312,13 @@ const toView = (
 ): HotelReservationView => ({
   id: reservation._id.toString(),
   status: reservation.status,
+  bookingReference: reservation.bookingReference ?? null,
+  confirmedAt: reservation.confirmedAt ?? null,
+  paymentStatus: reservation.paymentStatus ?? null,
+  policyAcceptedAt: reservation.policyAcceptedAt ?? null,
+  policies: reservation.policySnapshot
+    ? toPolicySnapshotView(reservation.policySnapshot)
+    : null,
   holdExpiresAt: reservation.holdExpiresAt,
   createdAt: reservation.createdAt,
   hotel: { id: reservation.hotelId.toString(), name: hotelName },
@@ -230,8 +354,16 @@ const toView = (
 // unexpired hold or a blocked range, the whole request is rejected and nothing is held. If
 // payment does not succeed within the hold, the reservation becomes Expired and the rooms are
 // released. Dates must satisfy check-out after check-in and check-in not in the past."
+//
+// PAY-02 (hotel side): show the hotel's policies and record their acceptance before payment.
+// HTL-17: "After successful payment, the system shall set the reservation (all its rooms) to
+// Confirmed, generate a unique booking reference, show a confirmation page and send an in-app
+// notification with the reservation details." PaymentsService calls this service through the
+// BookingPaymentHandler registered below, only after Stripe verified the payment (PAY-01).
 @Injectable()
-export class HotelCheckoutService {
+export class HotelCheckoutService
+  implements OnModuleInit, BookingPaymentHandler
+{
   private readonly logger = new Logger(HotelCheckoutService.name);
 
   constructor(
@@ -240,7 +372,14 @@ export class HotelCheckoutService {
     @InjectConnection() private readonly connection: Connection,
     private readonly hotelsService: HotelsService,
     private readonly paymentsService: PaymentsService,
+    private readonly notificationsService: NotificationsService,
   ) {}
+
+  // PAY-01 / HTL-17: payments reaches hotel reservations through this handler; the module
+  // imports PaymentsModule, never the other way round (ARCHITECTURE.md §5).
+  onModuleInit(): void {
+    this.paymentsService.registerHandler(BookingType.HOTEL, this);
+  }
 
   // HTL-16 + HTL-18. Holds that have already ended but are not swept yet are expired first, so
   // only unexpired holds block the request. Then one transaction: claim the hotel as active (a
@@ -365,6 +504,289 @@ export class HotelCheckoutService {
       reservation,
       names.get(reservation.hotelId.toString()) ?? null,
     );
+  }
+
+  // ---------- PAY-02 ----------
+
+  // PAY-02: the policies to show before payment: the accepted snapshot once accepted, else the
+  // hotel's current policies. The owner's reservation only (ACC-11).
+  async getPolicies(
+    userId: string,
+    id: string,
+  ): Promise<HotelReservationPoliciesView> {
+    const reservation = await this.findOwned(userId, id);
+    if (reservation.policySnapshot && reservation.policyAcceptedAt) {
+      const names = await this.hotelsService.findNamesByIds([
+        reservation.hotelId.toString(),
+      ]);
+      return this.toPoliciesView(
+        reservation,
+        names.get(reservation.hotelId.toString()) ?? null,
+        toPolicySnapshotView(reservation.policySnapshot),
+      );
+    }
+    const current = await this.hotelsService.findPoliciesForBooking(
+      reservation.hotelId,
+    );
+    if (!current) throw hotelNotFound();
+    return this.toPoliciesView(reservation, current.hotelName, {
+      checkInTime: current.checkInTime,
+      checkOutTime: current.checkOutTime,
+      timeZone: current.timeZone,
+      houseRules: current.houseRules,
+      cancellationPolicy: current.cancellationPolicy,
+    });
+  }
+
+  // PAY-02: "require an acceptance checkbox ... acceptance is stored with a timestamp". The
+  // hotel's policies as they are now are snapshotted on the reservation, so a later change by
+  // the moderator never alters what this guest accepted (HTL-10, HTL-21). Only while the
+  // reservation is Pending Payment and inside its hold; accepting again changes nothing.
+  async acceptPolicies(
+    userId: string,
+    id: string,
+  ): Promise<HotelReservationPoliciesView> {
+    await this.findOwned(userId, id);
+    await this.expireBooking(id);
+    const reservation = await this.findOwned(userId, id);
+    if (reservation.policyAcceptedAt) return this.getPolicies(userId, id);
+    if (reservation.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(reservation.status);
+    }
+
+    const policies = await this.hotelsService.findPoliciesForBooking(
+      reservation.hotelId,
+    );
+    if (!policies) throw hotelNotFound();
+    if (!policies.cancellationPolicy) throw hotelHasNoPolicy();
+
+    const now = new Date();
+    await this.reservationModel
+      .updateOne(
+        {
+          _id: reservation._id,
+          userId: reservation.userId,
+          ...pendingAndUnexpired(now),
+          policyAcceptedAt: null,
+        },
+        {
+          $set: {
+            policySnapshot: {
+              cancellationPolicy: policies.cancellationPolicy,
+              ...(policies.houseRules !== null && {
+                houseRules: policies.houseRules,
+              }),
+              checkInTime: policies.checkInTime,
+              checkOutTime: policies.checkOutTime,
+              timeZone: policies.timeZone,
+            },
+            policyAcceptedAt: now,
+          },
+        },
+      )
+      .exec();
+
+    // Accepted now, or by a parallel request (either way it is the stored acceptance). If
+    // neither, the hold ended in between.
+    const after = await this.findOwned(userId, id);
+    if (!after.policyAcceptedAt) {
+      if (after.status !== BookingStatus.PENDING_PAYMENT) {
+        throw notPendingPayment(after.status);
+      }
+      throw holdExpired();
+    }
+    return this.getPolicies(userId, id);
+  }
+
+  // ---------- PAY-01 handler (BookingPaymentHandler) ----------
+
+  // SCHEMA.md §7.3 preconditions for a payment: the caller's own reservation, Pending Payment,
+  // inside its hold, policies accepted. The amount is the reservation's price snapshot.
+  async getPayable(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<PayableBooking> {
+    const reservation = await this.findOwned(userId, bookingId);
+    if (reservation.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(reservation.status);
+    }
+    if (reservation.holdExpiresAt.getTime() <= now.getTime()) {
+      throw holdExpired();
+    }
+    if (!reservation.policyAcceptedAt) throw policiesNotAccepted();
+    return {
+      amountMinor: reservation.priceSnapshot.totalMinor,
+      currency: reservation.priceSnapshot.currency,
+      holdExpiresAt: reservation.holdExpiresAt,
+    };
+  }
+
+  // The latest payment attempt, shown on a Pending Payment reservation. A Confirmed one gets
+  // SUCCEEDED from confirmPaid; an Expired one keeps what it had.
+  async recordPaymentStatus(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    status: PaymentStatus,
+  ): Promise<void> {
+    await this.reservationModel
+      .updateOne(
+        { _id: bookingId, status: BookingStatus.PENDING_PAYMENT },
+        { $set: { paymentStatus: status, latestPaymentId: paymentId } },
+      )
+      .exec();
+  }
+
+  // ---------- HTL-17 ----------
+
+  // HTL-17, after Stripe verified the payment (never from the client). One transaction: every
+  // HELD night of the reservation becomes BOOKED ("all its rooms"), and the reservation goes
+  // PENDING_PAYMENT -> CONFIRMED (GEN-11) with a new unique reference. If not every night is
+  // still held for it, nothing changes and the money must go back (NO_INVENTORY). A payment
+  // whose success arrives after the hold ended but before the sweep expired the reservation
+  // still finds its nights held, so it is confirmed (SCHEMA.md §7.4 step 6, "reacquire"); once
+  // Expired it cannot be (GEN-11 has no Expired -> Confirmed). Repeated calls are no-ops.
+  async confirmPaid(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+  ): Promise<ConfirmOutcome> {
+    if (
+      !canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED)
+    ) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> CONFIRMED');
+    }
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await withTransaction(
+          this.connection,
+          async (session) => {
+            const reservation = await this.reservationModel
+              .findById(bookingId)
+              .session(session)
+              .lean<StoredReservation>()
+              .exec();
+            if (!reservation) {
+              throw new Error(`Hotel reservation ${bookingId} does not exist`);
+            }
+            if (
+              reservation.status === BookingStatus.CONFIRMED ||
+              reservation.status === BookingStatus.COMPLETED
+            ) {
+              return { outcome: 'ALREADY_CONFIRMED' as const };
+            }
+            if (reservation.status !== BookingStatus.PENDING_PAYMENT) {
+              return { outcome: 'NO_INVENTORY' as const };
+            }
+
+            const nights = reservation.rooms.length * reservation.nightCount;
+            const booked = await this.hotelsService.bookHeldNights(
+              reservation._id,
+              session,
+            );
+            if (booked !== nights) throw new NoInventoryToConfirm();
+
+            const confirmed = await this.reservationModel
+              .findOneAndUpdate(
+                { _id: reservation._id, status: BookingStatus.PENDING_PAYMENT },
+                {
+                  $set: {
+                    status: BookingStatus.CONFIRMED,
+                    bookingReference: generateBookingReference(),
+                    confirmedAt: new Date(),
+                    paymentStatus: PaymentStatus.SUCCEEDED,
+                    latestPaymentId: paymentId,
+                  },
+                },
+                { session, new: true },
+              )
+              .lean<StoredReservation>()
+              .exec();
+            if (!confirmed) throw new NoInventoryToConfirm();
+            return { outcome: 'CONFIRMED' as const, reservation: confirmed };
+          },
+        );
+        if (result.outcome === 'CONFIRMED') {
+          await this.notifyConfirmed(result.reservation);
+        }
+        return result.outcome;
+      } catch (error) {
+        if (error instanceof NoInventoryToConfirm) return 'NO_INVENTORY';
+        if (
+          isDuplicateReferenceError(error) &&
+          attempt < MAX_REFERENCE_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  // HTL-17: "send an in-app notification with the reservation details". After the commit; a
+  // failure is logged and never undoes the confirmation.
+  private async notifyConfirmed(reservation: StoredReservation): Promise<void> {
+    try {
+      const names = await this.hotelsService.findNamesByIds([
+        reservation.hotelId.toString(),
+      ]);
+      const hotelName = names.get(reservation.hotelId.toString()) ?? 'the hotel';
+      const policy = reservation.policySnapshot;
+      const rooms = reservation.rooms
+        .map((room) => `${room.roomNumber} (${room.roomType})`)
+        .join(', ');
+      const nights = `${reservation.nightCount} night${reservation.nightCount === 1 ? '' : 's'}`;
+      const guests = `${reservation.guestCount} guest${reservation.guestCount === 1 ? '' : 's'}`;
+      await this.notificationsService.notify(reservation.userId, {
+        type: NotificationType.BOOKING_CONFIRMED,
+        title: `Hotel reservation confirmed: ${reservation.bookingReference}`,
+        message:
+          `Your reservation at ${hotelName} is confirmed. Booking reference ${reservation.bookingReference}. ` +
+          `Check-in ${reservation.checkInDate}${policy ? ` from ${policy.checkInTime}` : ''}, ` +
+          `check-out ${reservation.checkOutDate}${policy ? ` by ${policy.checkOutTime}` : ''} (${nights}). ` +
+          `Room${reservation.rooms.length === 1 ? '' : 's'}: ${rooms}; ${guests}. ` +
+          `Total paid: ${formatAmount(reservation.priceSnapshot.totalMinor, reservation.priceSnapshot.currency)}.`,
+        payload: {
+          bookingType: BookingType.HOTEL,
+          bookingId: reservation._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Hotel reservation ${reservation._id.toString()} was confirmed, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
+  // The caller's own reservation; anyone else's, unknown or malformed → the same 404 (ACC-11).
+  private async findOwned(
+    userId: string,
+    id: string,
+  ): Promise<StoredReservation> {
+    if (!isValidObjectId(id)) throw reservationNotFound();
+    const reservation = await this.reservationModel
+      .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+    return reservation;
+  }
+
+  private toPoliciesView(
+    reservation: StoredReservation,
+    hotelName: string | null,
+    policies: Omit<HotelPolicySnapshotView, 'cancellationPolicy'> & {
+      cancellationPolicy: CancellationPolicy | null;
+    },
+  ): HotelReservationPoliciesView {
+    return {
+      reservationId: reservation._id.toString(),
+      hotel: { id: reservation.hotelId.toString(), name: hotelName },
+      ...policies,
+      accepted: reservation.policyAcceptedAt != null,
+      policyAcceptedAt: reservation.policyAcceptedAt ?? null,
+    };
   }
 
   // HTL-18: "If payment does not succeed within the hold, the reservation becomes Expired and
