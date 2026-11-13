@@ -657,6 +657,120 @@ describe('Flight bookings (e2e, FLT-19, FLT-21, FLT-22)', () => {
       expect((await cabinOf(inbound.flightId)).heldCount).toBe(1);
     });
 
+    // FLT-12(a)+(b): "round-trip search returning outbound and return options, booked as one
+    // booking with two segments, one payment and one reference"; "adults and children pay the
+    // cabin fare and occupy a seat, infants pay 10% of the fare and occupy no seat".
+    it('books an outbound and a return option from a round-trip search as one booking (FLT-12)', async () => {
+      const outbound = await insertFlight({ departInHours: 24 * 40 });
+      const inbound = await insertFlight({
+        origin: 'DXB',
+        destination: 'CAI',
+        departInHours: 24 * 47,
+      });
+
+      const found = await http().get('/api/flights/search').query({
+        originAirportId: 'CAI',
+        destinationAirportId: 'DXB',
+        departureDate: outbound.departureLocalDate,
+        returnDate: inbound.departureLocalDate,
+        adults: 2,
+        children: 1,
+        infants: 1,
+        cabinClass: 'ECONOMY',
+        limit: 100,
+      });
+      expect(found.status).toBe(200);
+      type Option = {
+        id: string;
+        cabins: { id: string; cabinClass: string }[];
+      };
+      const outOption = (found.body.outbound.items as Option[]).find(
+        (item) => item.id === outbound.flightId,
+      );
+      const backOption = (found.body.return.items as Option[]).find(
+        (item) => item.id === inbound.flightId,
+      );
+      expect(outOption?.cabins.map((c) => c.id)).toEqual([outbound.cabinId]);
+      expect(backOption?.cabins.map((c) => c.id)).toEqual([inbound.cabinId]);
+
+      const before = await bookings().countDocuments();
+      const res = await book({
+        tripType: 'ROUND_TRIP',
+        segments: [
+          {
+            direction: 'OUTBOUND',
+            flightId: outOption!.id,
+            cabinId: outOption!.cabins[0].id,
+          },
+          {
+            direction: 'RETURN',
+            flightId: backOption!.id,
+            cabinId: backOption!.cabins[0].id,
+          },
+        ],
+        passengers: [
+          passenger(),
+          passenger({ fullName: 'John Traveler' }),
+          child(),
+          infant(),
+        ],
+      });
+
+      expect(res.status).toBe(201);
+      // One booking for both flights.
+      expect(await bookings().countDocuments()).toBe(before + 1);
+      const stored = await bookings().findOne({
+        _id: new Types.ObjectId(res.body.id as string),
+      });
+      expect(stored).toMatchObject({
+        tripType: 'ROUND_TRIP',
+        status: 'PENDING_PAYMENT',
+        passengerCounts: { adults: 2, children: 1, infants: 1 },
+        // One reference for the whole trip, assigned at confirmation (FLT-23).
+        bookingReference: null,
+      });
+      expect(
+        (
+          stored!.segments as { direction: string; flightId: Types.ObjectId }[]
+        ).map((segment) => [segment.direction, segment.flightId.toString()]),
+      ).toEqual([
+        ['OUTBOUND', outbound.flightId],
+        ['RETURN', inbound.flightId],
+      ]);
+      // One total (one payment): per segment 2 adults and 1 child at the cabin fare, and the
+      // infant at 10% of it.
+      expect(
+        res.body.price.lines.map(
+          (line: {
+            direction: string;
+            passengerType: string;
+            unitMinor: number;
+            quantity: number;
+          }) => [
+            line.direction,
+            line.passengerType,
+            line.unitMinor,
+            line.quantity,
+          ],
+        ),
+      ).toEqual([
+        ['OUTBOUND', 'ADULT', 10000, 2],
+        ['OUTBOUND', 'CHILD', 10000, 1],
+        ['OUTBOUND', 'INFANT', 1000, 1],
+        ['RETURN', 'ADULT', 10000, 2],
+        ['RETURN', 'CHILD', 10000, 1],
+        ['RETURN', 'INFANT', 1000, 1],
+      ]);
+      expect(res.body.price.totalMinor).toBe(2 * (3 * 10000 + 1000));
+      expect(stored!.priceSnapshot.totalMinor).toBe(res.body.price.totalMinor);
+      // Three seats on each flight: the infant takes none.
+      for (const flightId of [outbound.flightId, inbound.flightId]) {
+        const cabin = await cabinOf(flightId);
+        expect(cabin.heldCount).toBe(3);
+        expectInvariant(cabin);
+      }
+    });
+
     it('never books more seats than available when many requests arrive at once (ported)', async () => {
       const seats = 5;
       const flight = await insertFlight({ seats });
