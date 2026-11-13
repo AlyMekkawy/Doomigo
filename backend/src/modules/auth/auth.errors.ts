@@ -57,6 +57,15 @@ export const invalidVerificationToken = () =>
       'This verification link is invalid or has expired. Please request a new one.',
   });
 
+// ACC-07: unknown, expired, replaced or already used reset link (one message for all).
+export const invalidPasswordResetToken = () =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'INVALID_PASSWORD_RESET_TOKEN',
+    message:
+      'This password reset link is invalid or has expired. Please request a new one.',
+  });
+
 export const emailAlreadyVerified = () =>
   new ConflictException({
     statusCode: HttpStatus.CONFLICT,

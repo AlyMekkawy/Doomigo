@@ -96,6 +96,12 @@ export const TRANSACTION_RETRY_MAX_DELAY_MS = 200;
 export const EMAIL_VERIFICATION_TTL_HOURS = 24; // TODO(VERIFY-24)
 export const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60; // TODO(VERIFY-24)
 
+// ACC-07: a forgotten-password reset link works once, for this long, and only until a newer
+// link is requested. The link opens the frontend page <APP_URL>/reset-password?token=...
+export const PASSWORD_RESET_TOKEN_TTL_MINUTES = 30;
+export const PASSWORD_RESET_TOKEN_BYTES = 32;
+export const PASSWORD_RESET_PATH = '/reset-password';
+
 // FLT-22: a flight hold keeps its seats this long. The requirement's 10 minutes wins over the
 // earlier 15 in SCHEMA.md (VERIFY-5); always use this constant, never the number.
 export const FLIGHT_HOLD_MINUTES = 10;

@@ -85,6 +85,22 @@ export class EmailVerification {
 export const EmailVerificationSchema =
   SchemaFactory.createForClass(EmailVerification);
 
+// ACC-07: the pending forgotten-password link. Only the SHA-256 hash of the emailed token is
+// stored; a newer request overwrites it, and using it (or any password change) clears it.
+@Schema({ _id: false })
+export class PasswordReset {
+  @Prop({ type: String, required: true })
+  tokenHash: string;
+
+  @Prop({ type: Date, required: true })
+  expiresAt: Date;
+
+  @Prop({ type: Date, required: true })
+  sentAt: Date;
+}
+
+export const PasswordResetSchema = SchemaFactory.createForClass(PasswordReset);
+
 // SERVICE-RULE: ADMIN accounts come only from the seed script; registration DTOs never accept role.
 // SERVICE-RULE: deactivation sets deactivatedAt, increments tokenVersion and keeps the email reserved.
 // SERVICE-RULE: follow the auth contract in SCHEMA.md §2.1 for login lockout, tokenVersion and the status check on every request.
@@ -146,6 +162,9 @@ export class User {
 
   @Prop({ type: EmailVerificationSchema, default: null, select: false })
   emailVerification: EmailVerification | null;
+
+  @Prop({ type: PasswordResetSchema, default: null, select: false })
+  passwordReset: PasswordReset | null;
 
   @Prop({
     type: Number,
@@ -212,4 +231,8 @@ UserSchema.index({ 'moderatorAssignment.providerId': 1 });
 UserSchema.index(
   { 'emailVerification.tokenHash': 1 },
   { partialFilterExpression: { 'emailVerification.tokenHash': { $type: 'string' } } },
+);
+UserSchema.index(
+  { 'passwordReset.tokenHash': 1 },
+  { partialFilterExpression: { 'passwordReset.tokenHash': { $type: 'string' } } },
 );
