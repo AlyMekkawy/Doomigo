@@ -1183,10 +1183,282 @@ describe('GET /api/flights/search (e2e, FLT-11)', () => {
     });
 
     it('rejects an unknown query parameter', async () => {
+      await expectFieldError(route(date, { airline: 'MS' }), 'airline');
+    });
+
+    it('rejects an unknown cabin class (FLT-12(c))', async () => {
       await expectFieldError(
-        route(date, { cabinClass: 'ECONOMY' }),
+        route(date, { cabinClass: 'COACH' }),
         'cabinClass',
       );
+    });
+
+    it('rejects a returnDate that is not a real date or is before departureDate (FLT-12(a))', async () => {
+      await expectFieldError(
+        route(date, { returnDate: '2026-02-30' }),
+        'returnDate',
+      );
+      const dayBefore = new Date(Date.parse(date) - DAY_MS)
+        .toISOString()
+        .slice(0, 10);
+      await expectFieldError(
+        route(date, { returnDate: dayBefore }),
+        'returnDate',
+      );
+    });
+  });
+
+  // FLT-12(c): "an optional cabin-class filter in search".
+  describe('FLT-12 cabin-class filter', () => {
+    it('lists only flights with a cabin of that class, and only that cabin', async () => {
+      const date = freshDate();
+      const both = await createFlight({
+        date,
+        departure: '08:00',
+        arrival: '12:00',
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5 },
+          { cabinClass: 'BUSINESS', capacity: 2, priceMinor: 90000 },
+        ],
+      });
+      const economyOnly = await createFlight({ date, departure: '09:00' });
+
+      const business = await search(route(date, { cabinClass: 'business' }));
+      expect(business.status).toBe(200);
+      expect(ids(business)).toEqual([both.flightId]);
+      expect(business.body.total).toBe(1);
+      expect(items(business)[0].cabins.map((c) => c.cabinClass)).toEqual([
+        'BUSINESS',
+      ]);
+
+      const economy = await search(route(date, { cabinClass: 'ECONOMY' }));
+      expect(ids(economy)).toEqual([both.flightId, economyOnly.flightId]);
+      for (const item of items(economy)) {
+        expect(item.cabins.map((c) => c.cabinClass)).toEqual(['ECONOMY']);
+      }
+
+      expect(ids(await search(route(date, { cabinClass: 'FIRST' })))).toEqual(
+        [],
+      );
+      // Without the filter every cabin with enough seats is listed.
+      const all = await search(route(date));
+      expect(
+        items(all)
+          .find((item) => item.id === both.flightId)!
+          .cabins.map((c) => c.cabinClass)
+          .sort(),
+      ).toEqual(['BUSINESS', 'ECONOMY']);
+    });
+
+    it('needs the cabin of that class to have enough seats', async () => {
+      const date = freshDate();
+      await createFlight({
+        date,
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 9 },
+          { cabinClass: 'FIRST', capacity: 2 },
+        ],
+      });
+      expect(
+        (await search(route(date, { cabinClass: 'FIRST', adults: 2 }))).body
+          .total,
+      ).toBe(1);
+      // Three seats: Economy has them, but First does not, so nothing matches.
+      expect(
+        (await search(route(date, { cabinClass: 'FIRST', adults: 3 }))).body
+          .total,
+      ).toBe(0);
+    });
+
+    it('needs the same cabin to be of that class and inside the price range', async () => {
+      const date = freshDate();
+      await createFlight({
+        date,
+        cabins: [
+          { cabinClass: 'ECONOMY', capacity: 5, priceMinor: 20000 },
+          { cabinClass: 'BUSINESS', capacity: 5, priceMinor: 80000 },
+        ],
+      });
+      // A cheap Economy fare does not let the Business cabin match a low range.
+      expect(
+        (
+          await search(
+            route(date, { cabinClass: 'BUSINESS', maxPriceMinor: 30000 }),
+          )
+        ).body.total,
+      ).toBe(0);
+      const inRange = await search(
+        route(date, { cabinClass: 'BUSINESS', minPriceMinor: 80000 }),
+      );
+      expect(inRange.body.total).toBe(1);
+      expect(items(inRange)[0].cabins.map((c) => c.priceMinor)).toEqual([
+        80000,
+      ]);
+    });
+  });
+
+  // FLT-12(a): "round-trip search returning outbound and return options".
+  describe('FLT-12 round trip', () => {
+    interface RoundTripBody {
+      outbound: {
+        items: SearchItem[];
+        page: number;
+        limit: number;
+        total: number;
+      };
+      return: {
+        items: SearchItem[];
+        page: number;
+        limit: number;
+        total: number;
+      };
+    }
+
+    it('returns the outbound flights on departureDate and the return flights on returnDate', async () => {
+      const outDate = freshDate();
+      const backDate = freshDate();
+      const out = await createFlight({ date: outDate });
+      const back = await createFlight({
+        date: backDate,
+        origin: 'DXB',
+        destination: 'CAI',
+        departure: '09:00',
+        arrival: '11:00',
+      });
+      // Not options: the return route on the outbound date, and the outbound route on the
+      // return date.
+      await createFlight({ date: outDate, origin: 'DXB', destination: 'CAI' });
+      await createFlight({ date: backDate });
+
+      const res = await search(route(outDate, { returnDate: backDate }));
+      expect(res.status).toBe(200);
+      const body = res.body as RoundTripBody;
+      expect(body.outbound.items.map((item) => item.id)).toEqual([
+        out.flightId,
+      ]);
+      expect(body.return.items.map((item) => item.id)).toEqual([back.flightId]);
+      expect(body.outbound).toMatchObject({ page: 1, limit: 10, total: 1 });
+      expect(body.return).toMatchObject({ page: 1, limit: 10, total: 1 });
+      // GEN-06: the return's times are in Dubai (departure) and Cairo (arrival) time.
+      expect(body.return.items[0]).toMatchObject({
+        originAirportId: 'DXB',
+        destinationAirportId: 'CAI',
+        departureLocal: `${backDate}T09:00`,
+        originTimeZone: 'Asia/Dubai',
+        destinationTimeZone: 'Africa/Cairo',
+      });
+    });
+
+    it('applies the same passengers, cabin class and paging to both lists', async () => {
+      const outDate = freshDate();
+      const backDate = freshDate();
+      const outFlights = [];
+      for (const departure of ['06:00', '07:00', '08:00']) {
+        outFlights.push(
+          await createFlight({
+            date: outDate,
+            departure,
+            arrival: '12:00',
+            cabins: [{ cabinClass: 'BUSINESS', capacity: 4 }],
+          }),
+        );
+      }
+      const backBusiness = await createFlight({
+        date: backDate,
+        origin: 'DXB',
+        destination: 'CAI',
+        cabins: [{ cabinClass: 'BUSINESS', capacity: 4 }],
+      });
+      // Economy only, and a Business cabin too small for 3 seats: neither is a return option.
+      await createFlight({ date: backDate, origin: 'DXB', destination: 'CAI' });
+      await createFlight({
+        date: backDate,
+        origin: 'DXB',
+        destination: 'CAI',
+        cabins: [{ cabinClass: 'BUSINESS', capacity: 2 }],
+      });
+
+      const res = await search(
+        route(outDate, {
+          returnDate: backDate,
+          cabinClass: 'BUSINESS',
+          adults: 2,
+          children: 1,
+          infants: 1,
+          page: 2,
+          limit: 2,
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = res.body as RoundTripBody;
+      expect(body.outbound).toMatchObject({ page: 2, limit: 2, total: 3 });
+      expect(body.outbound.items.map((item) => item.id)).toEqual([
+        outFlights[2].flightId,
+      ]);
+      // One return option, so page 2 is empty but the total still counts it.
+      expect(body.return).toEqual({ items: [], page: 2, limit: 2, total: 1 });
+
+      const firstPage = await search(
+        route(outDate, {
+          returnDate: backDate,
+          cabinClass: 'BUSINESS',
+          adults: 2,
+          children: 1,
+          infants: 1,
+        }),
+      );
+      expect(
+        (firstPage.body as RoundTripBody).return.items.map((item) => item.id),
+      ).toEqual([backBusiness.flightId]);
+    });
+
+    it('allows a same-day return, and returns an empty return list when nothing comes back', async () => {
+      const date = freshDate();
+      const out = await createFlight({
+        date,
+        departure: '06:00',
+        arrival: '12:00',
+      });
+      const back = await createFlight({
+        date,
+        origin: 'DXB',
+        destination: 'CAI',
+        departure: '20:00',
+        arrival: '22:00',
+      });
+      const sameDay = await search(route(date, { returnDate: date }));
+      expect(sameDay.status).toBe(200);
+      expect(
+        (sameDay.body as RoundTripBody).outbound.items.map((item) => item.id),
+      ).toEqual([out.flightId]);
+      expect(
+        (sameDay.body as RoundTripBody).return.items.map((item) => item.id),
+      ).toEqual([back.flightId]);
+
+      const nothingBack = await search(
+        route(date, { returnDate: freshDate() }),
+      );
+      expect(nothingBack.status).toBe(200);
+      expect((nothingBack.body as RoundTripBody).outbound.total).toBe(1);
+      expect((nothingBack.body as RoundTripBody).return).toEqual({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
+    });
+
+    it('keeps the one-way response unchanged when there is no returnDate', async () => {
+      const date = freshDate();
+      await createFlight({ date });
+      const res = await search(route(date));
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body).sort()).toEqual([
+        'items',
+        'limit',
+        'page',
+        'total',
+      ]);
     });
   });
 });

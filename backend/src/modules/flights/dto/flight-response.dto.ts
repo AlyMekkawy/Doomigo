@@ -164,3 +164,21 @@ export class FlightSearchPageDto {
   @ApiProperty({ example: 0 })
   total: number;
 }
+
+// FLT-12(a): a round-trip search (returnDate sent): the outbound flights and the return flights
+// as two independent pages. Pick one of each; POST /api/flight-bookings checks that the return
+// leaves from the outbound's destination after the outbound arrives.
+export class RoundTripFlightSearchDto {
+  @ApiProperty({
+    type: FlightSearchPageDto,
+    description: 'Flights from the departure airport on departureDate',
+  })
+  outbound: FlightSearchPageDto;
+
+  @ApiProperty({
+    type: FlightSearchPageDto,
+    description:
+      'Flights from the arrival airport back to the departure airport on returnDate',
+  })
+  return: FlightSearchPageDto;
+}
