@@ -16,6 +16,7 @@ import {
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 describe('AuthController', () => {
@@ -29,6 +30,7 @@ describe('AuthController', () => {
   };
   const usersService = { findForAuth: jest.fn() };
   const emailVerification = { verify: jest.fn(), resend: jest.fn() };
+  const passwordReset = { request: jest.fn(), reset: jest.fn() };
   const tokens = { accessToken: 'access-jwt', refreshToken: 'refresh-raw' };
   const user = { id: '1', name: 'Jane', email: 'jane@example.com', role: 'TRAVELER' };
   const response = () => ({ cookie: jest.fn(), clearCookie: jest.fn() });
@@ -53,6 +55,7 @@ describe('AuthController', () => {
         { provide: AuthService, useValue: authService },
         { provide: UsersService, useValue: usersService },
         { provide: EmailVerificationService, useValue: emailVerification },
+        { provide: PasswordResetService, useValue: passwordReset },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -199,6 +202,33 @@ describe('AuthController', () => {
     await expect(
       controller.me({ id: id.toString(), role: 'TRAVELER' as never, sessionId: 's' }),
     ).resolves.toEqual(expect.objectContaining({ emailVerified: true }));
+  });
+
+  it('forgot-password always gives the same answer (ACC-07)', async () => {
+    passwordReset.request.mockResolvedValue(undefined);
+
+    await expect(
+      controller.forgotPassword({ email: 'jane@example.com' }),
+    ).resolves.toEqual({
+      message:
+        'If an account exists for that email, a password reset link has been sent.',
+    });
+    expect(passwordReset.request).toHaveBeenCalledWith('jane@example.com');
+  });
+
+  it('password-reset sets the new password, starts no session and clears the cookies (ACC-07)', async () => {
+    passwordReset.reset.mockResolvedValue(undefined);
+    const res = response();
+
+    const body = await controller.completePasswordResetByEmail(
+      { token: 'tok', newPassword: 'brandnew42' },
+      res as never,
+    );
+
+    expect(passwordReset.reset).toHaveBeenCalledWith('tok', 'brandnew42');
+    expect(body.message).toMatch(/log in/i);
+    expect(res.cookie).not.toHaveBeenCalled();
+    expectCleared(res);
   });
 
   it('verify-email passes the token to EmailVerificationService (ACC-02)', async () => {

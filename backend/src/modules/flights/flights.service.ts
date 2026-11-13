@@ -1821,6 +1821,47 @@ export class FlightsService {
       return airline;
     });
   }
+
+  // FLT-28: what seat selection needs from one cabin of a flight: whether the flight still takes
+  // seat choices (FLT-30: Scheduled, departure in the future) and the cabin's class and seat
+  // count, from which its seat map is generated. A read only; with a session, read inside the
+  // caller's transaction. Null for an unknown flight or a cabin that is not on it.
+  async findCabinForSeats(
+    flightId: string,
+    cabinId: string,
+    session?: import('mongoose').ClientSession,
+  ): Promise<{
+    status: FlightStatus;
+    departureUtc: Date;
+    cabinClass: CabinClass;
+    capacity: number;
+  } | null> {
+    if (!isValidObjectId(flightId) || !isValidObjectId(cabinId)) return null;
+    const flight = await this.flightModel
+      .findById(flightId)
+      .select({ status: 1, departureUtc: 1, cabins: 1 })
+      .session(session ?? null)
+      .lean<{
+        status: FlightStatus;
+        departureUtc: Date;
+        cabins: {
+          _id: Types.ObjectId;
+          cabinClass: CabinClass;
+          capacity: number;
+        }[];
+      }>()
+      .exec();
+    const cabin = flight?.cabins.find(
+      (each) => each._id.toString() === cabinId,
+    );
+    if (!flight || !cabin) return null;
+    return {
+      status: flight.status,
+      departureUtc: flight.departureUtc,
+      cabinClass: cabin.cabinClass,
+      capacity: cabin.capacity,
+    };
+  }
 }
 
 // FLT-19 / FLT-21 / FLT-22: one flight as a booking sees it (findFlightsForBooking).

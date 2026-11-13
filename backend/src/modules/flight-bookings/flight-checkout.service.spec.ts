@@ -89,6 +89,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
   };
   const notificationsService = { notify: jest.fn() };
   const paymentsService = { onBookingExpired: jest.fn() };
+  const seatAssignmentModel = { deleteMany: jest.fn() };
   let service: FlightCheckoutService;
 
   const chain = (value: unknown) => ({
@@ -126,6 +127,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       flightsService as never,
       notificationsService as never,
       paymentsService as never,
+      seatAssignmentModel as never,
     );
   });
 
@@ -352,6 +354,25 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       );
       expect(session.commitTransaction).not.toHaveBeenCalled();
       expect(session.abortTransaction).toHaveBeenCalled();
+    });
+
+    it('deletes the seats chosen on the booking in the same transaction, and commits nothing if that fails (FLT-28)', async () => {
+      bookingModel.findOneAndUpdate.mockReturnValue(chain(expired));
+
+      await service.expireBooking(expired._id.toString(), now);
+
+      expect(seatAssignmentModel.deleteMany).toHaveBeenCalledWith(
+        { bookingId: expired._id },
+        { session },
+      );
+      expect(
+        seatAssignmentModel.deleteMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(session.commitTransaction.mock.invocationCallOrder[0]);
+
+      session.commitTransaction.mockClear();
+      seatAssignmentModel.deleteMany.mockRejectedValue(new Error('down'));
+      await expect(service.expireBooking('x', now)).rejects.toThrow('down');
+      expect(session.commitTransaction).not.toHaveBeenCalled();
     });
   });
 
