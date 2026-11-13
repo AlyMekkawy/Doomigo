@@ -8,11 +8,13 @@ import { INFANTS_OCCUPY_SEAT } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersService } from '../users/users.service';
 import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
-import { FlightStatus } from './flights.enums';
+import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
 import {
   FLIGHT_BOOKING_NOTIFIER,
   FlightsService,
   SearchedFlight,
+  searchCabinCondition,
+  searchSortStage,
   seatsNeededFor,
   toFlightSearchResult,
 } from './flights.service';
@@ -44,15 +46,23 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
       limit: 10,
       ...fields,
     });
-  const cabin = (seatsAvailable: number, cabinClass = 'ECONOMY') => ({
+  const cabin = (
+    seatsAvailable: number,
+    cabinClass = 'ECONOMY',
+    priceMinor = 10000,
+  ) => ({
     _id: new Types.ObjectId(),
     cabinClass,
     capacity: 10,
     seatsAvailable,
     heldCount: 10 - seatsAvailable,
     confirmedCount: 0,
-    priceMinor: 10000,
-    fares: { adultMinor: 10000, childMinor: 10000, infantMinor: 1000 },
+    priceMinor,
+    fares: {
+      adultMinor: priceMinor,
+      childMinor: priceMinor,
+      infantMinor: Math.floor(priceMinor / 10),
+    },
     currency: 'USD',
     freeBagCount: 1,
     maxWeightKgPerBag: 23,
@@ -155,8 +165,71 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
     expect(pipeline[1].$lookup.from).toBe('airlines');
     expect(pipeline[1].$lookup.pipeline[0].$match.isActive).toBe(true);
     expect(pipeline[2]).toEqual({ $unwind: '$airline' });
-    expect(pipeline[3]).toEqual({ $sort: { departureUtc: 1, _id: 1 } });
-    expect(pipeline[4].$facet.items).toEqual([{ $skip: 8 }, { $limit: 4 }]);
+    // FLT-15: no price range by default, sorted by departure time ascending.
+    expect(match.cabins.$elemMatch).not.toHaveProperty(['fares.adultMinor']);
+    expect(pipeline[3].$addFields).toHaveProperty('lowestPriceMinor');
+    expect(pipeline[3].$addFields.durationMs).toEqual({
+      $subtract: ['$arrivalUtc', '$departureUtc'],
+    });
+    expect(pipeline[4]).toEqual({ $sort: { departureUtc: 1, _id: 1 } });
+    // The sort keys are internal: they are dropped before the items are returned.
+    expect(pipeline[5].$facet.items).toEqual([
+      { $skip: 8 },
+      { $limit: 4 },
+      { $unset: ['lowestPriceMinor', 'durationMs'] },
+    ]);
+  });
+
+  it('FLT-15: puts the price range on the same cabin as the seat check, and sorts as asked', async () => {
+    aggregateReturns([]);
+
+    await service.searchFlights(
+      query({
+        minPriceMinor: 5000,
+        maxPriceMinor: 20000,
+        sortBy: FlightSearchSortBy.PRICE,
+        sortOrder: SortOrder.DESC,
+      }),
+    );
+
+    const [pipeline] = aggregate.mock.calls[0] as [Record<string, any>[]];
+    expect(pipeline[0].$match.cabins).toEqual({
+      $elemMatch: {
+        seatsAvailable: { $gte: 3 },
+        'fares.adultMinor': { $gte: 5000, $lte: 20000 },
+      },
+    });
+    // The price sort key only looks at the cabins the result will list.
+    expect(
+      pipeline[3].$addFields.lowestPriceMinor.$min.$map.input.$filter.cond,
+    ).toEqual({
+      $and: [
+        { $gte: ['$$cabin.seatsAvailable', 3] },
+        { $gte: ['$$cabin.fares.adultMinor', 5000] },
+        { $lte: ['$$cabin.fares.adultMinor', 20000] },
+      ],
+    });
+    expect(pipeline[4]).toEqual({
+      $sort: { lowestPriceMinor: -1, departureUtc: 1, _id: 1 },
+    });
+  });
+
+  it('FLT-15: lists only the cabins with enough seats inside the price range', async () => {
+    const cheap = cabin(5, 'ECONOMY', 10000);
+    const inRange = cabin(5, 'PREMIUM_ECONOMY', 30000);
+    const inRangeTooFew = cabin(2, 'BUSINESS', 40000);
+    const tooDear = cabin(5, 'FIRST', 90000);
+    aggregateReturns([
+      searchedFlight([cheap, inRange, inRangeTooFew, tooDear]),
+    ]);
+
+    const page = await service.searchFlights(
+      query({ minPriceMinor: 30000, maxPriceMinor: 50000 }),
+    );
+
+    expect(page.items[0].cabins.map((c) => c.id)).toEqual([
+      inRange._id.toString(),
+    ]);
   });
 
   it('returns an empty page when no flight matches (no flights found)', async () => {
@@ -232,5 +305,71 @@ describe('toFlightSearchResult', () => {
     );
     expect(result.airline.logoUrl).toBeNull();
     expect(result.cabins).toEqual([]);
+  });
+});
+
+describe('searchCabinCondition (FLT-11, FLT-15)', () => {
+  it('only checks the seats without a price range', () => {
+    expect(searchCabinCondition(2)).toEqual({ seatsAvailable: { $gte: 2 } });
+    expect(searchCabinCondition(2, {})).toEqual({
+      seatsAvailable: { $gte: 2 },
+    });
+  });
+
+  it('adds each bound that is given, inclusive, including 0', () => {
+    expect(searchCabinCondition(1, { minPriceMinor: 0 })).toEqual({
+      seatsAvailable: { $gte: 1 },
+      'fares.adultMinor': { $gte: 0 },
+    });
+    expect(searchCabinCondition(1, { maxPriceMinor: 500 })).toEqual({
+      seatsAvailable: { $gte: 1 },
+      'fares.adultMinor': { $lte: 500 },
+    });
+    expect(
+      searchCabinCondition(1, { minPriceMinor: 500, maxPriceMinor: 500 }),
+    ).toEqual({
+      seatsAvailable: { $gte: 1 },
+      'fares.adultMinor': { $gte: 500, $lte: 500 },
+    });
+  });
+});
+
+describe('searchSortStage (FLT-15)', () => {
+  it.each([
+    [
+      FlightSearchSortBy.DEPARTURE_TIME,
+      SortOrder.ASC,
+      { departureUtc: 1, _id: 1 },
+    ],
+    [
+      FlightSearchSortBy.DEPARTURE_TIME,
+      SortOrder.DESC,
+      { departureUtc: -1, _id: 1 },
+    ],
+    [
+      FlightSearchSortBy.PRICE,
+      SortOrder.ASC,
+      { lowestPriceMinor: 1, departureUtc: 1, _id: 1 },
+    ],
+    [
+      FlightSearchSortBy.PRICE,
+      SortOrder.DESC,
+      { lowestPriceMinor: -1, departureUtc: 1, _id: 1 },
+    ],
+    [
+      FlightSearchSortBy.DURATION,
+      SortOrder.ASC,
+      { durationMs: 1, departureUtc: 1, _id: 1 },
+    ],
+    [
+      FlightSearchSortBy.DURATION,
+      SortOrder.DESC,
+      { durationMs: -1, departureUtc: 1, _id: 1 },
+    ],
+  ])('%s %s', (sortBy, sortOrder, expected) => {
+    const stage = searchSortStage(sortBy, sortOrder);
+    expect(stage).toEqual(expected);
+    // Key order matters to MongoDB; every sort ends with _id so equal keys never swap pages.
+    expect(Object.keys(stage)).toEqual(Object.keys(expected));
   });
 });

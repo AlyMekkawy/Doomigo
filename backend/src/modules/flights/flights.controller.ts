@@ -81,7 +81,7 @@ export class FlightsController {
   @Get('search')
   @ApiOperation({
     summary:
-      'Search flights by route, local departure date and passengers (FLT-11)',
+      'Search flights by route, local departure date and passengers; filter by price and sort (FLT-11, FLT-15)',
     description:
       'Public (guests and registered users). Lists Scheduled flights of active airlines from the ' +
       'departure airport to the arrival airport that depart on departureDate, a local date at ' +
@@ -89,7 +89,12 @@ export class FlightsController {
       'held) cover the passengers. Adults and children take a seat; infants sit on a lap. Each ' +
       'result lists only the cabins with enough seats; the user selects a flight and a cabin and ' +
       'continues with the passenger details and summary (POST /api/flight-bookings/summary, ' +
-      'FLT-19/21) and then POST /api/flight-bookings (FLT-22). Sorted by departure time.',
+      'FLT-19/21) and then POST /api/flight-bookings (FLT-22). FLT-15: minPriceMinor / ' +
+      'maxPriceMinor are an optional inclusive range on the per-person cabin fare (priceMinor); ' +
+      'with a range, a flight needs a cabin with enough seats inside it, only those cabins are ' +
+      'listed, and every other criterion still applies. sortBy is DEPARTURE_TIME (default), ' +
+      'DURATION (arrival minus departure, in UTC) or PRICE (lowest listed per-person fare); ' +
+      'sortOrder is ASC (default) or DESC. Ties are ordered by departure time.',
   })
   @ApiOkResponse({
     description:
@@ -99,7 +104,9 @@ export class FlightsController {
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: a missing or malformed field, an impossible date, an airport not in ' +
-      'the list, identical airports, no adult, more infants than adults, or too many passengers',
+      'the list, identical airports, no adult, more infants than adults, too many passengers, ' +
+      'a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, minPriceMinor ' +
+      'greater than maxPriceMinor (reported on maxPriceMinor), or an unknown sortBy / sortOrder',
   })
   search(
     @Query() query: SearchFlightsQueryDto,

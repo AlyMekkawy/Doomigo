@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  IsEnum,
   IsInt,
+  IsOptional,
   IsString,
   Matches,
   Max,
@@ -10,7 +12,11 @@ import {
 } from 'class-validator';
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
-import { MAX_PASSENGERS_PER_BOOKING } from '../../../config/business.constants';
+import {
+  MAX_AMOUNT_MINOR,
+  MAX_PASSENGERS_PER_BOOKING,
+} from '../../../config/business.constants';
+import { FlightSearchSortBy, SortOrder } from '../flights.enums';
 import { toUppercase, trim } from './create-airline.dto';
 
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -27,6 +33,27 @@ export const isCalendarDate = (value: unknown): boolean => {
     date.getUTCDate() === day
   );
 };
+
+// FLT-15: applied to maxPriceMinor and only checked once both bounds are whole numbers, so a
+// malformed bound reports its own error. The bounds are inclusive, so min == max is allowed.
+const IsNotBelowMinPrice = () =>
+  ValidateBy({
+    name: 'isNotBelowMinPrice',
+    validator: {
+      validate: (value: unknown, args) => {
+        const min = (args?.object as { minPriceMinor?: unknown } | undefined)
+          ?.minPriceMinor;
+        // A malformed bound arrives as NaN, which is still typeof 'number'.
+        return (
+          !Number.isInteger(value) ||
+          !Number.isInteger(min) ||
+          (value as number) >= (min as number)
+        );
+      },
+      defaultMessage: () =>
+        'maxPriceMinor must be greater than or equal to minPriceMinor',
+    },
+  });
 
 // FLT-11: GET /api/flights/search. The passenger counts follow the same rules as the hold
 // request (FLT-22, PassengerCountsDto), so the user can hold a result with the same counts.
@@ -130,4 +157,55 @@ export class SearchFlightsQueryDto extends PaginationQueryDto {
     },
   })
   infants: number = 0;
+
+  // FLT-15: an inclusive price range on the per-person cabin fare (priceMinor, minor units of the
+  // booking currency). A flight matches if one of its cabins with enough seats is in the range,
+  // and only those cabins are listed. All the other search criteria still apply.
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: MAX_AMOUNT_MINOR,
+    example: 10000,
+    description:
+      'Lowest per-person cabin fare to include, in minor units (inclusive) (FLT-15)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'minPriceMinor must be a whole number' })
+  @Min(0)
+  @Max(MAX_AMOUNT_MINOR)
+  minPriceMinor?: number;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: MAX_AMOUNT_MINOR,
+    example: 50000,
+    description:
+      'Highest per-person cabin fare to include, in minor units (inclusive); not below minPriceMinor (FLT-15)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'maxPriceMinor must be a whole number' })
+  @Min(0)
+  @Max(MAX_AMOUNT_MINOR)
+  @IsNotBelowMinPrice()
+  maxPriceMinor?: number;
+
+  @ApiPropertyOptional({
+    enum: FlightSearchSortBy,
+    default: FlightSearchSortBy.DEPARTURE_TIME,
+    description:
+      'PRICE: lowest listed per-person cabin fare; DURATION: arrival minus departure (UTC); DEPARTURE_TIME: departure instant (FLT-15)',
+  })
+  @IsOptional()
+  @IsEnum(FlightSearchSortBy)
+  sortBy: FlightSearchSortBy = FlightSearchSortBy.DEPARTURE_TIME;
+
+  @ApiPropertyOptional({
+    enum: SortOrder,
+    default: SortOrder.ASC,
+    description: 'Sort direction (FLT-15)',
+  })
+  @IsOptional()
+  @IsEnum(SortOrder)
+  sortOrder: SortOrder = SortOrder.ASC;
 }
