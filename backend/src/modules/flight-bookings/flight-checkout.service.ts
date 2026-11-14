@@ -186,6 +186,14 @@ const holdExpired = () =>
     message: 'The hold on this booking has ended; please book again',
   });
 
+// PAY-02: "Payment is blocked until accepted".
+const policiesNotAccepted = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'POLICIES_NOT_ACCEPTED',
+    message: "Accept the airline's policies before paying",
+  });
+
 // PAY-01: only a Pending Payment booking can be paid.
 const notPendingPayment = (status: BookingStatus) =>
   new ConflictException({
@@ -412,9 +420,9 @@ export class FlightCheckoutService
 
   // ---------- PAY-01 (PaymentBookingHandler) ----------
 
-  // The caller's own booking, payable now: PENDING_PAYMENT and inside its hold. The amount is
-  // the booking's price snapshot.
-  // TODO(PAY-02): also require the airline's policies to have been accepted (policyAcceptedAt).
+  // The caller's own booking, payable now: PENDING_PAYMENT, inside its hold, and (PAY-02:
+  // "Payment is blocked until accepted") its airline policies accepted. The amount is the
+  // booking's price snapshot.
   async getPayable(
     bookingId: string,
     userId: string,
@@ -433,6 +441,7 @@ export class FlightCheckoutService
     if (!booking.holdExpiresAt || booking.holdExpiresAt <= now) {
       throw holdExpired();
     }
+    if (!booking.policyAcceptedAt) throw policiesNotAccepted();
     return {
       amountMinor: booking.priceSnapshot.totalMinor,
       currency: booking.priceSnapshot.currency,
@@ -534,6 +543,42 @@ export class FlightCheckoutService
         };
       }),
     };
+  }
+
+  // PAY-02: the acceptance checkbox, stored with its timestamp. One conditional update: only the
+  // caller's own booking, only while it is Pending Payment inside its hold, only if not accepted
+  // yet; accepting again keeps the first timestamp. The status never changes here: a booking is
+  // confirmed only after Stripe verified its payment (FLT-23).
+  async acceptPolicies(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<FlightPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.bookingModel.exists(owned).exec())) {
+      throw bookingNotFound();
+    }
+    await this.expireBooking(bookingId, now);
+    await this.bookingModel
+      .updateOne(
+        { ...owned, ...pendingAndUnexpired(now), policyAcceptedAt: null },
+        { $set: { policyAcceptedAt: now } },
+      )
+      .exec();
+
+    const after = await this.bookingModel
+      .findOne(owned)
+      .select({ status: 1, policyAcceptedAt: 1 })
+      .lean<{ status: BookingStatus; policyAcceptedAt?: Date | null }>()
+      .exec();
+    if (!after) throw bookingNotFound();
+    if (!after.policyAcceptedAt) {
+      if (after.status === BookingStatus.PENDING_PAYMENT) throw holdExpired();
+      if (after.status === BookingStatus.EXPIRED) throw holdExpired();
+      throw notPendingPayment(after.status);
+    }
+    return this.getPolicies(bookingId, userId);
   }
 
   async getStatus(bookingId: string): Promise<{

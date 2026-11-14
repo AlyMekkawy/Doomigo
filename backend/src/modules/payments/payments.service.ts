@@ -230,6 +230,20 @@ export class PaymentsService {
     return this.policyHandlerFor(type).getPolicies(bookingId, userId);
   }
 
+  // PAY-02: the acceptance checkbox, stored with a timestamp by the booking module. It never
+  // confirms anything: only a verified payment does (webhook).
+  async acceptPolicies(
+    type: string,
+    bookingId: string,
+    userId: string,
+  ): Promise<BookingPoliciesView> {
+    return this.policyHandlerFor(type).acceptPolicies(
+      bookingId,
+      userId,
+      new Date(),
+    );
+  }
+
   private policyHandlerFor(type: string): PaymentBookingHandler {
     const bookingType = type.toUpperCase() as BookingType;
     const handler = Object.values(BookingType).includes(bookingType)

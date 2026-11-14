@@ -99,7 +99,18 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
     });
     return { flightId: flightId.toString(), cabinId: cabinId.toString() };
   };
-  const bookFlight = async (cookie = traveler, passengers = 2) => {
+  // PAY-02: payment is blocked until the policies are accepted, so the fixtures accept them as
+  // the checkout does; tests of the gate itself pass { accept: false }.
+  const acceptPolicies = (type: string, id: string, cookie = traveler) =>
+    http()
+      .post(`/api/bookings/${type}/${id}/accept-policies`)
+      .set('Cookie', cookie)
+      .send({ accepted: true });
+  const bookFlight = async (
+    cookie = traveler,
+    passengers = 2,
+    { accept = true } = {},
+  ) => {
     const flight = await insertFlight();
     const res = await http()
       .post('/api/flight-bookings')
@@ -115,6 +126,11 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         })),
       });
     expect(res.status).toBe(201);
+    if (accept) {
+      expect(
+        (await acceptPolicies('FLIGHT', res.body.id as string, cookie)).status,
+      ).toBe(200);
+    }
     return { id: res.body.id as string, ...flight };
   };
 
@@ -123,6 +139,7 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
   const bookHotel = async (
     cookie = traveler,
     hotelFields: Record<string, unknown> = {},
+    { accept = true } = {},
   ) => {
     const hotelId = new Types.ObjectId();
     const roomId = new Types.ObjectId();
@@ -185,6 +202,11 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         rooms: [{ roomId: roomId.toString(), adults: 2 }],
       });
     expect(res.status).toBe(201);
+    if (accept) {
+      expect(
+        (await acceptPolicies('HOTEL', res.body.id as string, cookie)).status,
+      ).toBe(200);
+    }
     return { id: res.body.id as string, roomId, hotelId };
   };
 
@@ -284,7 +306,7 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
           },
         },
       );
-      const booking = await bookFlight();
+      const booking = await bookFlight(traveler, 2, { accept: false });
       // The airline changes its policies after the hold: the booking keeps the old ones.
       await col('airlines').updateOne(
         { _id: airlineId },
@@ -340,10 +362,14 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
     });
 
     it("shows the hotel's cancellation tiers and check-in/out times as they were at the hold", async () => {
-      const booking = await bookHotel(traveler, {
-        cancellationPolicy: tiers([3, 100]),
-        houseRules: 'No smoking',
-      });
+      const booking = await bookHotel(
+        traveler,
+        {
+          cancellationPolicy: tiers([3, 100]),
+          houseRules: 'No smoking',
+        },
+        { accept: false },
+      );
       // The moderator changes the hotel after the hold: the reservation keeps the old policies.
       await col('hotels').updateOne(
         { _id: booking.hotelId },
@@ -424,6 +450,191 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         ),
       ).toEqual([404, 404, 404, 404, 404]);
       expect(guest.status).toBe(401);
+    });
+  });
+
+  // ==========================================
+  // PAY-02: POST /api/bookings/:type/:id/accept-policies
+  // ==========================================
+
+  describe('POST /api/bookings/:type/:id/accept-policies (PAY-02)', () => {
+    const accept = (
+      type: string,
+      id: string,
+      body: object = { accepted: true },
+      cookie = traveler,
+    ) =>
+      http()
+        .post(`/api/bookings/${type}/${id}/accept-policies`)
+        .set('Cookie', cookie)
+        .send(body);
+
+    it.each(['FLIGHT', 'HOTEL'] as const)(
+      'payment of a %s booking is blocked until its policies are accepted (409 POLICIES_NOT_ACCEPTED)',
+      async (bookingType) => {
+        const booking =
+          bookingType === 'FLIGHT'
+            ? await bookFlight(traveler, 2, { accept: false })
+            : await bookHotel(traveler, {}, { accept: false });
+
+        const blocked = await pay({ bookingType, bookingId: booking.id });
+        const accepted = await accept(bookingType.toLowerCase(), booking.id);
+        const allowed = await pay({ bookingType, bookingId: booking.id });
+
+        expect(blocked.status).toBe(409);
+        expect(blocked.body.code).toBe('POLICIES_NOT_ACCEPTED');
+        expect(
+          await col('payments').countDocuments({
+            bookingId: new Types.ObjectId(booking.id),
+          }),
+        ).toBe(1);
+        expect(accepted.status).toBe(200);
+        expect(accepted.body).toMatchObject({
+          bookingType,
+          bookingId: booking.id,
+          accepted: true,
+          policyAcceptedAt: expect.any(String),
+        });
+        expect(allowed.status).toBe(201);
+      },
+    );
+
+    it('stores the acceptance with its timestamp, and accepting again keeps the first one', async () => {
+      const booking = await bookHotel(traveler, {}, { accept: false });
+      const before = Date.now();
+
+      const first = await accept('HOTEL', booking.id);
+      const stored = await col('hotel_bookings').findOne({
+        _id: new Types.ObjectId(booking.id),
+      });
+      const again = await accept('HOTEL', booking.id);
+
+      const at = stored!.policyAcceptedAt as Date;
+      expect(at.getTime()).toBeGreaterThanOrEqual(before);
+      expect(at.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(first.body.policyAcceptedAt).toBe(at.toISOString());
+      expect(again.status).toBe(200);
+      expect(again.body.policyAcceptedAt).toBe(at.toISOString());
+    });
+
+    it('parallel acceptances store one timestamp', async () => {
+      const booking = await bookFlight(traveler, 2, { accept: false });
+
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => accept('FLIGHT', booking.id)),
+      );
+
+      expect(results.every((res) => res.status === 200)).toBe(true);
+      expect(
+        new Set(results.map((res) => res.body.policyAcceptedAt)).size,
+      ).toBe(1);
+    });
+
+    it('accepting never confirms: the booking stays Pending Payment until a verified payment', async () => {
+      const booking = await bookFlight(traveler, 2, { accept: false });
+
+      await accept('FLIGHT', booking.id);
+      const started = await pay({
+        bookingType: 'FLIGHT',
+        bookingId: booking.id,
+      });
+
+      expect(started.status).toBe(201);
+      expect(
+        await col('flight_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({
+        status: 'PENDING_PAYMENT',
+        bookingReference: null,
+        confirmedAt: null,
+      });
+      const flight = await col('flights').findOne({
+        _id: new Types.ObjectId(booking.flightId),
+      });
+      expect(flight!.cabins[0]).toMatchObject({
+        heldCount: 2,
+        confirmedCount: 0,
+      });
+    });
+
+    it('refuses after the hold ended (409 HOLD_EXPIRED) and stores nothing', async () => {
+      const booking = await bookHotel(traveler, {}, { accept: false });
+      await col('hotel_bookings').updateOne(
+        { _id: new Types.ObjectId(booking.id) },
+        { $set: { holdExpiresAt: new Date(Date.now() - MINUTE) } },
+      );
+
+      const res = await accept('HOTEL', booking.id);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('HOLD_EXPIRED');
+      expect(
+        (await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }))!.policyAcceptedAt,
+      ).toBeNull();
+    });
+
+    it('refuses a booking that is not Pending Payment (409 INVALID_STATE_TRANSITION)', async () => {
+      const booking = await bookFlight(traveler, 2, { accept: false });
+      await col('flight_bookings').updateOne(
+        { _id: new Types.ObjectId(booking.id) },
+        { $set: { status: 'CONFIRMED' } },
+      );
+
+      const res = await accept('FLIGHT', booking.id);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('INVALID_STATE_TRANSITION');
+    });
+
+    it.each([
+      ['not ticked', { accepted: false }],
+      ['missing', {}],
+      ['a string', { accepted: 'yes' }],
+      ['an unknown field', { accepted: true, policyAcceptedAt: '2020-01-01' }],
+    ])('rejects a checkbox that is %s (400)', async (_label, body) => {
+      const booking = await bookHotel(traveler, {}, { accept: false });
+
+      const res = await accept('HOTEL', booking.id, body);
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+    });
+
+    it("hides someone else's or unknown bookings (404); needs a session and a verified email", async () => {
+      const booking = await bookHotel(traveler, {}, { accept: false });
+
+      const theirs = await accept(
+        'HOTEL',
+        booking.id,
+        { accepted: true },
+        other,
+      );
+      const badType = await accept('CAR', booking.id);
+      const unknown = await accept('HOTEL', new Types.ObjectId().toString());
+      const notVerified = await accept(
+        'HOTEL',
+        booking.id,
+        { accepted: true },
+        unverified,
+      );
+      const guest = await http()
+        .post(`/api/bookings/HOTEL/${booking.id}/accept-policies`)
+        .send({ accepted: true });
+
+      expect([theirs.status, badType.status, unknown.status]).toEqual([
+        404, 404, 404,
+      ]);
+      expect(notVerified.status).toBe(403);
+      expect(notVerified.body.code).toBe('EMAIL_NOT_VERIFIED');
+      expect(guest.status).toBe(401);
+      expect(
+        (await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }))!.policyAcceptedAt,
+      ).toBeNull();
     });
   });
 

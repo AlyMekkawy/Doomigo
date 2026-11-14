@@ -88,6 +88,16 @@ export interface PaymentBookingHandler {
   // PAY-02: the caller's own booking's provider policies (404 for anyone else's, ACC-11).
   getPolicies(bookingId: string, userId: string): Promise<BookingPoliciesView>;
 
+  // PAY-02: "require an acceptance checkbox … acceptance is stored with a timestamp". Stamps
+  // policyAcceptedAt on the caller's own booking, only while it is PENDING_PAYMENT and inside its
+  // hold; accepting again keeps the first timestamp. Never changes the booking's status: only a
+  // verified payment confirms it. 409 HOLD_EXPIRED / INVALID_STATE_TRANSITION otherwise.
+  acceptPolicies(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<BookingPoliciesView>;
+
   // The caller's own booking, payable now: PENDING_PAYMENT and inside its hold. Throws the HTTP
   // error to return otherwise: 404 NOT_FOUND (unknown, malformed or someone else's),
   // 409 HOLD_EXPIRED, 409 INVALID_STATE_TRANSITION.

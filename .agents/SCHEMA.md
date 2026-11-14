@@ -557,7 +557,8 @@ Errors:
 
 ### 5.6 PAY-01 (payments, in progress)
 Payments are implemented in `payments/` (§7.3). The booking modules import `PaymentsModule`, so payments never imports them back (ARCHITECTURE §5): each of `FlightCheckoutService` and `HotelCheckoutService` registers itself as a `PaymentBookingHandler` (`payments/payment-booking-handler.ts`) in `onModuleInit`:
-- `getPayable(bookingId, userId, now)`: the caller's own booking, `PENDING_PAYMENT` and inside its hold → `{ amountMinor, currency, holdExpiresAt, latestPaymentId }` (from `priceSnapshot`). Otherwise 404 `NOT_FOUND`, 409 `HOLD_EXPIRED` (also for an `EXPIRED` booking) or 409 `INVALID_STATE_TRANSITION`. `TODO(PAY-02)`: the policy acceptance check is not added yet.
+- `getPayable(bookingId, userId, now)`: the caller's own booking, `PENDING_PAYMENT` and inside its hold → `{ amountMinor, currency, holdExpiresAt, latestPaymentId }` (from `priceSnapshot`). Otherwise 404 `NOT_FOUND`, 409 `HOLD_EXPIRED` (also for an `EXPIRED` booking), 409 `INVALID_STATE_TRANSITION`, or (PAY-02: "Payment is blocked until accepted") 409 `POLICIES_NOT_ACCEPTED` while `policyAcceptedAt` is null.
+- `getPolicies(bookingId, userId)` / `acceptPolicies(bookingId, userId, now)`: PAY-02 (§7.2a).
 - `claimPayment(bookingId, expectedLatestPaymentId, newPaymentId, now)`: compare-and-set on `latestPaymentId` under `pendingAndUnexpired(now)` (§5.5), so of two parallel starts exactly one wins.
 - `syncPaymentStatus(bookingId, paymentId, status)`: mirrors the latest payment's status on `booking.paymentStatus`.
 - `getStatus(bookingId)`: `{ status, bookingReference }`.
@@ -585,7 +586,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 | `passengerCounts` | `{ adults ≥ 1, children, infants ≤ adults }` | ✓ | | derived from the passengers |
 | `priceSnapshot` | `PriceSnapshot` | ✓ | | §5.3 pricing |
 | `policySnapshots` | `[{ airlineId, airlineName, baggagePolicy?, cancellationPolicy? }]` | | `[]` | one per distinct airline, written at booking |
-| `policyAcceptedAt` | Date \| null | | null | PAY-02 (not implemented) |
+| `policyAcceptedAt` | Date \| null | | null | PAY-02: when the traveler accepted the snapshotted policies (§7.2a); required before payment |
 | `status` | enum `BookingStatus`: `PENDING_PAYMENT \| CONFIRMED \| COMPLETED \| EXPIRED \| CANCELLED` | ✓ | `PENDING_PAYMENT` | GEN-11 |
 | `bookingReference` | string \| null | | null | 6 chars `[A-Z0-9]`; assigned only at confirmation (FLT-23) |
 | `confirmedAt` | Date \| null | | null | |
@@ -833,6 +834,12 @@ Routes in `payments/booking-policies.controller.ts`; each booking module answers
 - FLIGHT: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, airlines: [{ airlineId, airlineName, cancellation: { refundable, tiers: [{ daysBeforeDeparture, refundPercent }] }, baggage: { extraBagPriceMinor (null = no policy), maxExtraBagsPerPassenger (0 = no extra bags) } }], freeBaggage: [{ direction, flightNumber, cabinClass, freeBagCount, maxWeightKgPerBag }] }`. `freeBaggage` is each flight's cabin allowance (FLT-04; its weight is also each extra bag's limit, FLT-08), read from the flight because bookings do not snapshot it.
 - HOTEL: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, hotel: { id, name, checkInTime, checkOutTime, timeZone, houseRules, cancellation: { refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } } }`. A reservation made before snapshots existed shows the hotel's current policies.
 
+**`POST /api/bookings/:type/:id/accept-policies`** (also `EmailVerifiedGuard`: part of booking, ACC-02). Body `{ accepted: true }`, the checkbox; anything else (false, missing, other fields) → 400.
+- The booking is expired first if its hold has ended. Then one conditional update `{ _id, userId, status: PENDING_PAYMENT, holdExpiresAt > now, policyAcceptedAt: null }` → `policyAcceptedAt = now` ("acceptance is stored with a timestamp").
+- Accepting again returns the stored acceptance unchanged (parallel accepts keep one timestamp). Never accepted and the hold ended → 409 `HOLD_EXPIRED`; not Pending Payment → 409 `INVALID_STATE_TRANSITION`.
+- Returns the policies view with `accepted: true` and `policyAcceptedAt`.
+- It **never changes the booking's status**: a booking is confirmed only after Stripe verified its payment (PAY-01 webhook, §7.4). `POST /api/payments` and its retry return 409 `POLICIES_NOT_ACCEPTED` until this is done.
+
 ### 7.3 `payments` — `Payment`
 Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
 
@@ -873,7 +880,7 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 **`POST /api/payments` preconditions**
 - The caller owns the booking.
 - The booking is `PENDING_PAYMENT`.
-- `policyAcceptedAt != null`.
+- `policyAcceptedAt != null` (PAY-02; otherwise 409 `POLICIES_NOT_ACCEPTED`, also for a retry).
 - The hold (flight) or `holdExpiresAt` (hotel) has not expired.
 - No other payment for the booking is `PENDING` or `PROCESSING`.
 

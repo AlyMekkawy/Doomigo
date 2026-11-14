@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator';
+import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { BookingPoliciesController } from './booking-policies.controller';
@@ -10,7 +11,7 @@ import { PaymentsService } from './payments.service';
 
 describe('BookingPoliciesController (PAY-02)', () => {
   let controller: BookingPoliciesController;
-  const payments = { getPolicies: jest.fn() };
+  const payments = { getPolicies: jest.fn(), acceptPolicies: jest.fn() };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof BookingPoliciesController) =>
     Object.getOwnPropertyDescriptor(BookingPoliciesController.prototype, name)!
@@ -25,6 +26,8 @@ describe('BookingPoliciesController (PAY-02)', () => {
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(RolesGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(EmailVerifiedGuard)
       .useValue({ canActivate: () => true })
       .compile();
     controller = module.get(BookingPoliciesController);
@@ -43,6 +46,20 @@ describe('BookingPoliciesController (PAY-02)', () => {
       Reflect.getMetadata(GUARDS_METADATA, handler('getPolicies')),
     ).toEqual([JwtAuthGuard, RolesGuard]);
     expect(Reflect.getMetadata(ROLES_KEY, handler('getPolicies'))).toEqual([
+      Role.TRAVELER,
+    ]);
+  });
+
+  it('accepts for the session user; accepting is part of booking, so it needs a verified email (ACC-02)', async () => {
+    payments.acceptPolicies.mockResolvedValue({ accepted: true });
+
+    await controller.acceptPolicies('FLIGHT', 'b1', { accepted: true }, user);
+
+    expect(payments.acceptPolicies).toHaveBeenCalledWith('FLIGHT', 'b1', 'u1');
+    expect(
+      Reflect.getMetadata(GUARDS_METADATA, handler('acceptPolicies')),
+    ).toEqual([JwtAuthGuard, RolesGuard, EmailVerifiedGuard]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler('acceptPolicies'))).toEqual([
       Role.TRAVELER,
     ]);
   });
