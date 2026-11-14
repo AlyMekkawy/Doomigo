@@ -16,6 +16,7 @@ describe('FlightsService provider methods (ACC-13, ACC-15)', () => {
   const airlineModel = {
     findById: jest.fn(),
     updateOne: jest.fn(),
+    find: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -156,6 +157,52 @@ describe('FlightsService provider methods (ACC-13, ACC-15)', () => {
         service.claimActiveAirline('not-an-id', session),
       ).resolves.toBe(false);
       expect(airlineModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findNamesByIds and findAllSummaries (BON-01)', () => {
+    it('returns a map of airline names by valid id', async () => {
+      const id1 = new Types.ObjectId();
+      const id2 = new Types.ObjectId();
+      airlineModel.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockReturnValue({
+            exec: jest.fn().mockResolvedValue([
+              { _id: id1, name: 'Sky Air' },
+              { _id: id2, name: 'Blue Wings' },
+            ]),
+          }),
+        }),
+      });
+
+      const map = await service.findNamesByIds([
+        id1.toString(),
+        id2.toString(),
+        'not-a-mongo-id',
+      ]);
+      expect(map.get(id1.toString())).toBe('Sky Air');
+      expect(map.get(id2.toString())).toBe('Blue Wings');
+    });
+
+    it('returns empty map when no valid ids are provided', async () => {
+      const map = await service.findNamesByIds(['bad-id']);
+      expect(map.size).toBe(0);
+      expect(airlineModel.find).not.toHaveBeenCalled();
+    });
+
+    it('returns all active airline summaries for findAllSummaries', async () => {
+      const id1 = new Types.ObjectId();
+      airlineModel.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockReturnValue({
+            exec: jest.fn().mockResolvedValue([{ _id: id1, name: 'Sky Air' }]),
+          }),
+        }),
+      });
+
+      const list = await service.findAllSummaries();
+      expect(airlineModel.find).toHaveBeenCalledWith({ isActive: true });
+      expect(list).toEqual([{ id: id1.toString(), name: 'Sky Air' }]);
     });
   });
 });
