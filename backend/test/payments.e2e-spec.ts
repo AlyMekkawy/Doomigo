@@ -449,6 +449,164 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
   });
 
   // ==========================================
+  // POST /api/payments/:id/retry
+  // ==========================================
+
+  describe('POST /api/payments/:id/retry: "the user may retry until the hold expires"', () => {
+    const retry = (paymentId: string, cookie = traveler) =>
+      http()
+        .post(`/api/payments/${paymentId}/retry`)
+        .set('Cookie', cookie)
+        .send();
+    const intentOf = async (paymentId: string) =>
+      (await paymentDoc(paymentId))!.stripePaymentIntentId as string;
+    // As the webhook would record a declined card (commit 4 records it for real).
+    const decline = async (paymentId: string) => {
+      stripe.decline(await intentOf(paymentId));
+      await col('payments').updateOne(
+        { _id: new Types.ObjectId(paymentId) },
+        { $set: { status: 'FAILED' } },
+      );
+    };
+
+    it('retries a declined payment: the old PaymentIntent is cancelled and attempt 2 starts', async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+      await decline(first.body.id as string);
+      const oldIntent = await intentOf(first.body.id as string);
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({
+        bookingId: id,
+        attemptNumber: 2,
+        amountMinor: 30000,
+        status: 'PENDING',
+        clientSecret: expect.stringMatching(/_secret_/),
+      });
+      expect(res.body.id).not.toBe(first.body.id);
+      expect(stripe.intents.get(oldIntent)!.status).toBe('canceled');
+      expect(await paymentDoc(first.body.id as string)).toMatchObject({
+        status: 'CANCELED',
+      });
+      expect(
+        await col('hotel_bookings').findOne({ _id: new Types.ObjectId(id) }),
+      ).toMatchObject({
+        latestPaymentId: new Types.ObjectId(res.body.id as string),
+        paymentStatus: 'PENDING',
+      });
+    });
+
+    it('retries an abandoned checkout (PENDING) by cancelling its PaymentIntent first', async () => {
+      const { id } = await bookFlight();
+      const first = await pay({ bookingType: 'FLIGHT', bookingId: id });
+      const oldIntent = await intentOf(first.body.id as string);
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(201);
+      expect(stripe.intents.get(oldIntent)!.status).toBe('canceled');
+      expect(await paymentDoc(first.body.id as string)).toMatchObject({
+        status: 'CANCELED',
+      });
+    });
+
+    it('never charges twice: if Stripe already took the old payment, it is recorded and no new attempt starts', async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+      stripe.succeed(await intentOf(first.body.id as string));
+      const before = stripe.paymentIntents.create.mock.calls.length;
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('PAYMENT_IN_PROGRESS');
+      expect(await paymentDoc(first.body.id as string)).toMatchObject({
+        status: 'SUCCEEDED',
+      });
+      expect(stripe.paymentIntents.create.mock.calls.length).toBe(before);
+    });
+
+    it('only the latest attempt can be retried (409 INVALID_STATE_TRANSITION)', async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+      await decline(first.body.id as string);
+      const second = await retry(first.body.id as string);
+      expect(second.status).toBe(201);
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('INVALID_STATE_TRANSITION');
+    });
+
+    it('refuses a payment Stripe is still processing (409 PAYMENT_IN_PROGRESS)', async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+      await col('payments').updateOne(
+        { _id: new Types.ObjectId(first.body.id as string) },
+        { $set: { status: 'PROCESSING' } },
+      );
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('PAYMENT_IN_PROGRESS');
+    });
+
+    it('refuses after the hold ended (409 HOLD_EXPIRED)', async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+      await decline(first.body.id as string);
+      await col('hotel_bookings').updateOne(
+        { _id: new Types.ObjectId(id) },
+        { $set: { holdExpiresAt: new Date(Date.now() - MINUTE) } },
+      );
+
+      const res = await retry(first.body.id as string);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('HOLD_EXPIRED');
+    });
+
+    it("hides someone else's, unknown or malformed payments behind 404 (ACC-11)", async () => {
+      const { id } = await bookHotel();
+      const first = await pay({ bookingType: 'HOTEL', bookingId: id });
+
+      const theirs = await retry(first.body.id as string, other);
+      const unknown = await retry(new Types.ObjectId().toString());
+      const malformed = await retry('nope');
+
+      expect([theirs.status, unknown.status, malformed.status]).toEqual([
+        404, 404, 404,
+      ]);
+    });
+
+    it('lets exactly one of many parallel retries through', async () => {
+      const { id } = await bookFlight();
+      const first = await pay({ bookingType: 'FLIGHT', bookingId: id });
+      await decline(first.body.id as string);
+
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => retry(first.body.id as string)),
+      );
+
+      const created = results.filter((res) => res.status === 201);
+      expect(created).toHaveLength(1);
+      expect(results.every((res) => [201, 409].includes(res.status))).toBe(
+        true,
+      );
+      expect(
+        await col('payments').countDocuments({
+          bookingId: new Types.ObjectId(id),
+          status: 'PENDING',
+        }),
+      ).toBe(1);
+    });
+  });
+
+  // ==========================================
   // Hold expiry: "when the hold expires the PaymentIntent is cancelled"
   // ==========================================
 

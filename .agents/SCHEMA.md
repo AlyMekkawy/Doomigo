@@ -853,7 +853,11 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 - The hold (flight) or `holdExpiresAt` (hotel) has not expired.
 - No other payment for the booking is `PENDING` or `PROCESSING`.
 
-`POST /payments/:id/retry` creates a **new** Payment with the next `attemptNumber`.
+**`POST /api/payments/:id/retry` (PAY-01: "the user may retry until the hold expires")**, same guards. Creates a **new** Payment with the next `attemptNumber`.
+- The payment must be the caller's (otherwise 404) and the booking's latest (`latestPaymentId`; otherwise 409 `INVALID_STATE_TRANSITION`), and the booking must still be payable (`getPayable`: 409 `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`).
+- `FAILED` or `CANCELED`: retried. `PENDING` (an abandoned checkout): retried after cancelling its PaymentIntent. `PROCESSING` → 409 `PAYMENT_IN_PROGRESS`. `SUCCEEDED` or `EXPIRED` → 409 `INVALID_STATE_TRANSITION`.
+- The old PaymentIntent is cancelled first so it can never succeed later. If Stripe reports it processing or succeeded, that status is recorded and 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+- Then the same creation path as `POST /api/payments` (insert, compare-and-set from the old payment's id, PaymentIntent). Of parallel retries exactly one gets 201.
 
 **Indexes**
 - `{ idempotencyKey: 1 }` unique

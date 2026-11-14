@@ -70,6 +70,20 @@ const bookingNotFound = () =>
     message: 'Booking not found',
   });
 
+const paymentNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Payment not found',
+  });
+
+const invalidState = (message: string) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message,
+  });
+
 const paymentInProgress = (paymentId?: Types.ObjectId) =>
   new ConflictException({
     statusCode: HttpStatus.CONFLICT,
@@ -151,6 +165,60 @@ export class PaymentsService {
       stripe,
       handler,
       bookingType,
+      bookingId,
+      userId,
+      payable,
+    );
+  }
+
+  // ---------- POST /api/payments/:id/retry ----------
+
+  // PAY-01: "On failure an error is shown and the user may retry until the hold expires". A new
+  // attempt with the next attemptNumber, for the caller's own payment that is still the
+  // booking's latest, while the booking is payable. FAILED and CANCELED attempts are retried; a
+  // PENDING one (the payer left the checkout) has its PaymentIntent cancelled first. The old
+  // PaymentIntent is always cancelled so it can never succeed later; if Stripe reports it
+  // processing or succeeded, that status is recorded and no new attempt starts.
+  async retryPayment(
+    paymentId: string,
+    userId: string,
+  ): Promise<PaymentStartView> {
+    const stripe = this.client();
+    if (!isValidObjectId(paymentId)) throw paymentNotFound();
+    const payment = await this.paymentModel
+      .findOne({ _id: paymentId, userId: new Types.ObjectId(userId) })
+      .lean<StoredPayment>()
+      .exec();
+    if (!payment) throw paymentNotFound();
+
+    const handler = this.handlerFor(payment.bookingType);
+    const bookingId = payment.bookingId.toString();
+    const payable = await handler.getPayable(bookingId, userId, new Date());
+    if (!payable.latestPaymentId?.equals(payment._id)) {
+      throw invalidState('Only the latest payment attempt can be retried');
+    }
+    if (payment.status === PaymentStatus.PROCESSING) {
+      throw paymentInProgress(payment._id);
+    }
+    if (
+      ![
+        PaymentStatus.PENDING,
+        PaymentStatus.FAILED,
+        PaymentStatus.CANCELED,
+      ].includes(payment.status)
+    ) {
+      throw invalidState(
+        `A ${payment.status.toLowerCase()} payment cannot be retried`,
+      );
+    }
+
+    if (payment.status !== PaymentStatus.CANCELED) {
+      await this.retireAttempt(stripe, payment, payment.bookingType, bookingId);
+    }
+    return this.createAttempt(
+      stripe,
+      handler,
+      payment.bookingType,
       bookingId,
       userId,
       payable,

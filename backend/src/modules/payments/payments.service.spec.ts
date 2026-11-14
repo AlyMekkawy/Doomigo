@@ -34,6 +34,7 @@ describe('PaymentsService (PAY-01)', () => {
 
   const paymentModel = {
     findById: jest.fn(),
+    findOne: jest.fn(),
     find: jest.fn(),
     countDocuments: jest.fn(),
     create: jest.fn(),
@@ -292,6 +293,102 @@ describe('PaymentsService (PAY-01)', () => {
       expect(status).toBe(409);
       expect(body.code).toBe('PAYMENT_IN_PROGRESS');
       expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('retryPayment', () => {
+    const own = (status: PaymentStatus) => ({
+      ...stored(status, 'pi_old'),
+      bookingType: BookingType.HOTEL,
+      bookingId: new Types.ObjectId(bookingId),
+      attemptNumber: 1,
+    });
+    const asLatest = (payment: { _id: Types.ObjectId }) =>
+      handlerMocks.getPayable.mockResolvedValue({
+        amountMinor: 20000,
+        currency: 'USD',
+        holdExpiresAt,
+        latestPaymentId: payment._id,
+      });
+
+    it("404s a payment that is not the caller's", async () => {
+      paymentModel.findOne.mockReturnValue(chain(null));
+      const service = await build();
+
+      const { status } = await errorOf(
+        service.retryPayment(new Types.ObjectId().toString(), userId),
+      );
+
+      expect(status).toBe(404);
+      expect(paymentModel.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: new Types.ObjectId(userId) }),
+      );
+    });
+
+    it('refuses an attempt that is not the latest', async () => {
+      const payment = own(PaymentStatus.FAILED);
+      paymentModel.findOne.mockReturnValue(chain(payment));
+      asLatest({ _id: new Types.ObjectId() });
+      const service = await build();
+
+      const { status, body } = await errorOf(
+        service.retryPayment(payment._id.toString(), userId),
+      );
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('INVALID_STATE_TRANSITION');
+      expect(stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [PaymentStatus.SUCCEEDED, 'INVALID_STATE_TRANSITION'],
+      [PaymentStatus.EXPIRED, 'INVALID_STATE_TRANSITION'],
+      [PaymentStatus.PROCESSING, 'PAYMENT_IN_PROGRESS'],
+    ])('refuses a %s payment (%s)', async (status, code) => {
+      const payment = own(status);
+      paymentModel.findOne.mockReturnValue(chain(payment));
+      asLatest(payment);
+      const service = await build();
+
+      const error = await errorOf(
+        service.retryPayment(payment._id.toString(), userId),
+      );
+
+      expect(error.status).toBe(409);
+      expect(error.body.code).toBe(code);
+      expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+    });
+
+    it('cancels the old PaymentIntent, then starts the next attempt from it', async () => {
+      const payment = own(PaymentStatus.FAILED);
+      paymentModel.findOne.mockReturnValue(chain(payment));
+      paymentModel.countDocuments.mockReturnValue(chain(1));
+      asLatest(payment);
+      stripe.paymentIntents.cancel.mockResolvedValue({ status: 'canceled' });
+      const service = await build();
+
+      const view = await service.retryPayment(payment._id.toString(), userId);
+
+      expect(stripe.paymentIntents.cancel).toHaveBeenCalledWith('pi_old');
+      expect(view.attemptNumber).toBe(2);
+      expect(handlerMocks.claimPayment).toHaveBeenCalledWith(
+        bookingId,
+        payment._id,
+        expect.any(Types.ObjectId),
+        expect.any(Date),
+      );
+    });
+
+    it('a CANCELED attempt has nothing left to cancel', async () => {
+      const payment = own(PaymentStatus.CANCELED);
+      paymentModel.findOne.mockReturnValue(chain(payment));
+      asLatest(payment);
+      const service = await build();
+
+      await service.retryPayment(payment._id.toString(), userId);
+
+      expect(stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+      expect(stripe.paymentIntents.create).toHaveBeenCalledTimes(1);
     });
   });
 

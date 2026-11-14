@@ -12,7 +12,7 @@ import { PaymentsService } from './payments.service';
 
 describe('PaymentsController (PAY-01)', () => {
   let controller: PaymentsController;
-  const payments = { startPayment: jest.fn() };
+  const payments = { startPayment: jest.fn(), retryPayment: jest.fn() };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof PaymentsController) =>
     Object.getOwnPropertyDescriptor(PaymentsController.prototype, name)!
@@ -53,6 +53,21 @@ describe('PaymentsController (PAY-01)', () => {
       EmailVerifiedGuard,
     ]);
     expect(Reflect.getMetadata(ROLES_KEY, handler('start'))).toEqual([
+      Role.TRAVELER,
+    ]);
+  });
+
+  it('retries as the session user, with the same guards', async () => {
+    payments.retryPayment.mockResolvedValue({ id: 'p2' });
+
+    await expect(controller.retry('p1', user)).resolves.toEqual({ id: 'p2' });
+    expect(payments.retryPayment).toHaveBeenCalledWith('p1', 'u1');
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('retry'))).toEqual([
+      JwtAuthGuard,
+      RolesGuard,
+      EmailVerifiedGuard,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler('retry'))).toEqual([
       Role.TRAVELER,
     ]);
   });

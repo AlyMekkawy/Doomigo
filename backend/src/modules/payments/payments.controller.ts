@@ -3,6 +3,7 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -15,6 +16,7 @@ import {
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOperation,
+  ApiParam,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -86,5 +88,43 @@ export class PaymentsController {
       dto.bookingId,
       current.id,
     );
+  }
+
+  @Post(':id/retry')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Retry a failed or abandoned payment (PAY-01)',
+    description:
+      "Creates a new attempt (next attemptNumber) with a new PaymentIntent for the same booking, until its hold ends. Only your own payment, and only the booking's latest attempt: FAILED or CANCELED, or PENDING (an abandoned checkout). The old PaymentIntent is cancelled first so it can never succeed later.",
+  })
+  @ApiParam({ name: 'id', description: 'Payment id' })
+  @ApiCreatedResponse({ description: `Returns ${START_VIEW}.` })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'EMAIL_NOT_VERIFIED (ACC-02). FORBIDDEN: only travelers pay.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: an unknown, malformed or someone else's payment (ACC-11).",
+  })
+  @ApiConflictResponse({
+    description:
+      'HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: not the latest attempt, a SUCCEEDED or EXPIRED payment, or a booking that is not Pending Payment. PAYMENT_IN_PROGRESS: Stripe is processing the payment (or it already succeeded), or a parallel retry won.',
+  })
+  @ApiBadGatewayResponse({
+    description:
+      'PAYMENT_PROVIDER_ERROR: Stripe could not be reached; the new attempt is FAILED.',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'PAYMENTS_UNAVAILABLE: Stripe is not configured.',
+  })
+  retry(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<PaymentStartView> {
+    return this.paymentsService.retryPayment(id, current.id);
   }
 }
