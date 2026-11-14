@@ -174,4 +174,110 @@ describe('FlightBookingsService', () => {
       });
     });
   });
+
+  describe('getAnalytics (BON-01)', () => {
+    it('aggregates bookings and revenue per airline correctly', async () => {
+      const sky = new Types.ObjectId();
+      const blue = new Types.ObjectId();
+
+      const bookings = [
+        // Confirmed single airline
+        {
+          _id: new Types.ObjectId(),
+          status: BookingStatus.CONFIRMED,
+          priceSnapshot: { totalMinor: 25_000, lines: [] },
+          segments: [
+            {
+              direction: 'OUTBOUND',
+              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
+            },
+          ],
+        },
+        // Completed single airline
+        {
+          _id: new Types.ObjectId(),
+          status: BookingStatus.COMPLETED,
+          priceSnapshot: { totalMinor: 15_000, lines: [] },
+          segments: [
+            {
+              direction: 'OUTBOUND',
+              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
+            },
+          ],
+        },
+        // Cancelled booking
+        {
+          _id: new Types.ObjectId(),
+          status: BookingStatus.CANCELLED,
+          priceSnapshot: { totalMinor: 10_000, lines: [] },
+          segments: [
+            {
+              direction: 'OUTBOUND',
+              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
+            },
+          ],
+        },
+        // Multi-airline round trip with price lines
+        {
+          _id: new Types.ObjectId(),
+          status: BookingStatus.CONFIRMED,
+          priceSnapshot: {
+            totalMinor: 50_000,
+            lines: [
+              { direction: 'OUTBOUND', totalMinor: 30_000 },
+              { direction: 'RETURN', totalMinor: 20_000 },
+            ],
+          },
+          segments: [
+            {
+              direction: 'OUTBOUND',
+              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
+            },
+            {
+              direction: 'RETURN',
+              flightSnapshot: { airlineId: blue, airlineName: 'Blue Wings' },
+            },
+          ],
+        },
+      ];
+
+      model.find.mockReturnValue(chain(bookings));
+
+      const res = await service.getAnalytics({});
+
+      const skyRow = res.get(sky.toString());
+      expect(skyRow).toBeDefined();
+      expect(skyRow?.totalBookings).toBe(4);
+      expect(skyRow?.confirmedBookings).toBe(3);
+      expect(skyRow?.cancelledBookings).toBe(1);
+      expect(skyRow?.revenueMinor).toBe(25_000 + 15_000 + 30_000); // 70_000
+
+      const blueRow = res.get(blue.toString());
+      expect(blueRow).toBeDefined();
+      expect(blueRow?.totalBookings).toBe(1);
+      expect(blueRow?.confirmedBookings).toBe(1);
+      expect(blueRow?.revenueMinor).toBe(20_000);
+    });
+
+    it('passes date range and providerId filters to query', async () => {
+      const from = new Date('2026-10-01T00:00:00.000Z');
+      const before = new Date('2026-11-01T00:00:00.000Z');
+      const providerId = new Types.ObjectId().toString();
+
+      model.find.mockReturnValue(chain([]));
+
+      await service.getAnalytics({
+        createdFrom: from,
+        createdBefore: before,
+        status: BookingStatus.CONFIRMED,
+        providerId,
+      });
+
+      expect(model.find).toHaveBeenCalledWith({
+        status: BookingStatus.CONFIRMED,
+        createdAt: { $gte: from, $lt: before },
+        'segments.flightSnapshot.airlineId': new Types.ObjectId(providerId),
+      });
+    });
+  });
 });
