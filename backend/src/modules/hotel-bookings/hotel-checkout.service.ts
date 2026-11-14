@@ -5,13 +5,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { Connection, Model, Types, isValidObjectId } from 'mongoose';
 
 import { withTransaction } from '../../common/database/with-transaction';
-import { BookingStatus } from '../../common/enums/shared.enums';
+import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import {
   HOLD_SWEEP_CRON,
   HOTEL_HOLD_MINUTES,
@@ -23,6 +24,10 @@ import {
   todayInZone,
 } from '../hotels/hotels.service';
 import type { RoomForBooking } from '../hotels/hotels.service';
+import type {
+  PayableBooking,
+  PaymentBookingHandler,
+} from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
@@ -99,6 +104,22 @@ const roomsUnavailable = () =>
     code: 'ROOMS_UNAVAILABLE',
     message:
       'One or more of the rooms are not available for these dates; nothing was held',
+  });
+
+// PAY-01: the 10-minute hold has ended, so the reservation can no longer be paid.
+const holdExpired = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'HOLD_EXPIRED',
+    message: 'The hold on these rooms has ended; please book again',
+  });
+
+// PAY-01: only a Pending Payment reservation can be paid.
+const notPendingPayment = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message: `The reservation is ${status.toLowerCase().replace('_', ' ')}, not pending payment`,
   });
 
 // A reservation whose transaction kept conflicting with parallel writes until withTransaction's
@@ -186,6 +207,8 @@ interface StoredReservation {
   status: BookingStatus;
   holdExpiresAt: Date;
   priceSnapshot: { currency: string; totalMinor: number };
+  bookingReference?: string | null;
+  latestPaymentId?: Types.ObjectId | null;
   createdAt: Date;
 }
 
@@ -231,7 +254,9 @@ const toView = (
 // payment does not succeed within the hold, the reservation becomes Expired and the rooms are
 // released. Dates must satisfy check-out after check-in and check-in not in the past."
 @Injectable()
-export class HotelCheckoutService {
+export class HotelCheckoutService
+  implements OnModuleInit, PaymentBookingHandler
+{
   private readonly logger = new Logger(HotelCheckoutService.name);
 
   constructor(
@@ -241,6 +266,100 @@ export class HotelCheckoutService {
     private readonly hotelsService: HotelsService,
     private readonly paymentsService: PaymentsService,
   ) {}
+
+  // PAY-01: payments reaches hotel reservations through this handler; this module imports
+  // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
+  onModuleInit(): void {
+    this.paymentsService.registerBookingHandler(BookingType.HOTEL, this);
+  }
+
+  // ---------- PAY-01 (PaymentBookingHandler) ----------
+
+  // The caller's own reservation, payable now: PENDING_PAYMENT and inside its hold. The amount
+  // is the reservation's price snapshot.
+  // TODO(PAY-02): also require the hotel's policies to have been accepted (policyAcceptedAt).
+  async getPayable(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<PayableBooking> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+    const reservation = await this.reservationModel
+      .findOne({ _id: bookingId, userId: new Types.ObjectId(userId) })
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+    if (reservation.status === BookingStatus.EXPIRED) throw holdExpired();
+    if (reservation.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(reservation.status);
+    }
+    if (reservation.holdExpiresAt <= now) throw holdExpired();
+    return {
+      amountMinor: reservation.priceSnapshot.totalMinor,
+      currency: reservation.priceSnapshot.currency,
+      holdExpiresAt: reservation.holdExpiresAt,
+      latestPaymentId: reservation.latestPaymentId ?? null,
+    };
+  }
+
+  // Compare-and-set on latestPaymentId, only while the reservation is payable.
+  async claimPayment(
+    bookingId: string,
+    expectedLatestPaymentId: Types.ObjectId | null,
+    newPaymentId: Types.ObjectId,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.reservationModel
+      .updateOne(
+        {
+          _id: bookingId,
+          ...pendingAndUnexpired(now),
+          latestPaymentId: expectedLatestPaymentId,
+        },
+        {
+          $set: {
+            latestPaymentId: newPaymentId,
+            paymentStatus: PaymentStatus.PENDING,
+          },
+        },
+      )
+      .exec();
+    return result.modifiedCount === 1;
+  }
+
+  // Mirrors the latest payment's status on the reservation.
+  async syncPaymentStatus(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    status: PaymentStatus,
+  ): Promise<void> {
+    await this.reservationModel
+      .updateOne(
+        { _id: bookingId, latestPaymentId: paymentId },
+        { $set: { paymentStatus: status } },
+      )
+      .exec();
+  }
+
+  async getStatus(
+    bookingId: string,
+  ): Promise<{
+    status: BookingStatus;
+    bookingReference: string | null;
+  } | null> {
+    if (!isValidObjectId(bookingId)) return null;
+    const reservation = await this.reservationModel
+      .findById(bookingId)
+      .select({ status: 1, bookingReference: 1 })
+      .lean<{ status: BookingStatus; bookingReference?: string | null }>()
+      .exec();
+    return reservation
+      ? {
+          status: reservation.status,
+          bookingReference: reservation.bookingReference ?? null,
+        }
+      : null;
+  }
 
   // HTL-16 + HTL-18. Holds that have already ended but are not swept yet are expired first, so
   // only unexpired holds block the request. Then one transaction: claim the hotel as active (a

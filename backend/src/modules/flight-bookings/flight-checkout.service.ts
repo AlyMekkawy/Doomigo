@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
@@ -17,7 +18,11 @@ import {
 } from 'mongoose';
 
 import { withTransaction } from '../../common/database/with-transaction';
-import { BookingStatus, CabinClass } from '../../common/enums/shared.enums';
+import {
+  BookingStatus,
+  CabinClass,
+  PaymentStatus,
+} from '../../common/enums/shared.enums';
 import {
   FLIGHT_HOLD_MINUTES,
   HOLD_SWEEP_CRON,
@@ -31,6 +36,10 @@ import {
 } from '../flights/utils/flight-time.util';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
+import type {
+  PayableBooking,
+  PaymentBookingHandler,
+} from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { canTransition } from './booking-lifecycle';
@@ -151,6 +160,22 @@ const notEnoughSeats = () =>
     message: 'Not enough seats are available on this flight',
   });
 
+// PAY-01: the 10-minute hold has ended, so the booking can no longer be paid.
+const holdExpired = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'HOLD_EXPIRED',
+    message: 'The hold on this booking has ended; please book again',
+  });
+
+// PAY-01: only a Pending Payment booking can be paid.
+const notPendingPayment = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message: `The booking is ${status.toLowerCase().replace('_', ' ')}, not pending payment`,
+  });
+
 // A booking whose transaction kept conflicting with parallel writes (e.g. many bookings on the
 // same flight) until withTransaction's retry deadline: nothing was written; the user can retry.
 const bookingBusy = () =>
@@ -225,6 +250,8 @@ interface StoredBooking {
   priceSnapshot: PriceValue;
   status: BookingStatus;
   holdExpiresAt: Date | null;
+  bookingReference?: string | null;
+  latestPaymentId?: Types.ObjectId | null;
   createdAt: Date;
 }
 
@@ -312,7 +339,9 @@ interface PreparedBooking {
 // If payment does not succeed within the hold, the booking becomes Expired and the seats are
 // released. Concurrent requests shall never result in more seats booked than available."
 @Injectable()
-export class FlightCheckoutService {
+export class FlightCheckoutService
+  implements OnModuleInit, PaymentBookingHandler
+{
   private readonly logger = new Logger(FlightCheckoutService.name);
 
   constructor(
@@ -325,6 +354,102 @@ export class FlightCheckoutService {
     @InjectModel(FlightSeatAssignment.name)
     private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
   ) {}
+
+  // PAY-01: payments reaches flight bookings through this handler; this module imports
+  // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
+  onModuleInit(): void {
+    this.paymentsService.registerBookingHandler(BookingType.FLIGHT, this);
+  }
+
+  // ---------- PAY-01 (PaymentBookingHandler) ----------
+
+  // The caller's own booking, payable now: PENDING_PAYMENT and inside its hold. The amount is
+  // the booking's price snapshot.
+  // TODO(PAY-02): also require the airline's policies to have been accepted (policyAcceptedAt).
+  async getPayable(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<PayableBooking> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const booking = await this.bookingModel
+      .findOne({ _id: bookingId, userId: new Types.ObjectId(userId) })
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    if (booking.status === BookingStatus.EXPIRED) throw holdExpired();
+    if (booking.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(booking.status);
+    }
+    if (!booking.holdExpiresAt || booking.holdExpiresAt <= now) {
+      throw holdExpired();
+    }
+    return {
+      amountMinor: booking.priceSnapshot.totalMinor,
+      currency: booking.priceSnapshot.currency,
+      holdExpiresAt: booking.holdExpiresAt,
+      latestPaymentId: booking.latestPaymentId ?? null,
+    };
+  }
+
+  // Compare-and-set on latestPaymentId, only while the booking is payable (SCHEMA.md §5.5).
+  async claimPayment(
+    bookingId: string,
+    expectedLatestPaymentId: Types.ObjectId | null,
+    newPaymentId: Types.ObjectId,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.bookingModel
+      .updateOne(
+        {
+          _id: bookingId,
+          ...pendingAndUnexpired(now),
+          latestPaymentId: expectedLatestPaymentId,
+        },
+        {
+          $set: {
+            latestPaymentId: newPaymentId,
+            paymentStatus: PaymentStatus.PENDING,
+          },
+        },
+      )
+      .exec();
+    return result.modifiedCount === 1;
+  }
+
+  // Mirrors the latest payment's status on the booking.
+  async syncPaymentStatus(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    status: PaymentStatus,
+  ): Promise<void> {
+    await this.bookingModel
+      .updateOne(
+        { _id: bookingId, latestPaymentId: paymentId },
+        { $set: { paymentStatus: status } },
+      )
+      .exec();
+  }
+
+  async getStatus(
+    bookingId: string,
+  ): Promise<{
+    status: BookingStatus;
+    bookingReference: string | null;
+  } | null> {
+    if (!isValidObjectId(bookingId)) return null;
+    const booking = await this.bookingModel
+      .findById(bookingId)
+      .select({ status: 1, bookingReference: 1 })
+      .lean<{ status: BookingStatus; bookingReference?: string | null }>()
+      .exec();
+    return booking
+      ? {
+          status: booking.status,
+          bookingReference: booking.bookingReference ?? null,
+        }
+      : null;
+  }
 
   // FLT-21: "a booking summary (flight, passengers, baggage, total) before payment". Validates
   // and prices the request against the flights as they are now; reserves and writes nothing.

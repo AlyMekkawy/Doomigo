@@ -546,12 +546,18 @@ Errors:
 
 ### 5.5 Expiry (FLT-22: "the booking becomes Expired and the seats are released")
 - `expireBooking(id)` runs one transaction: a conditional update `{ _id, status: PENDING_PAYMENT, holdExpiresAt: { $lte: now } } → EXPIRED`. Only if that matched, it releases the seats of every segment (§4.2 "Release hold n") and deletes the booking's seat assignments (§5.8). So a booking is released **at most once**, however many sweeps or reads race.
-- After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired`, the PAY-01 placeholder for "when the hold expires the PaymentIntent is cancelled". A failure in either is logged and never undoes the expiry.
+- After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired` (PAY-01: "when the hold expires the PaymentIntent is cancelled"; §5.6). A failure in either is logged and never undoes the expiry.
 - The sweep runs every minute (cron `HOLD_SWEEP_CRON`, `@nestjs/schedule`; not scheduled in tests). It handles each due booking in its own transaction. Reading a booking also expires it.
 - **For FLT-23 / PAY-01:** every payment or confirmation write must include `pendingAndUnexpired(now)` (`{ status: PENDING_PAYMENT, holdExpiresAt: { $gt: now } }`). Then the 10 minutes is exact even between sweep runs.
 
-### 5.6 PAY-01 (placeholder only)
-`PaymentsService.startPayment` returns 501 `NOT_IMPLEMENTED`. `onBookingExpired` does nothing. There are no payment routes and no Stripe code; §7.3-§7.5 describe the intended design.
+### 5.6 PAY-01 (payments, in progress)
+Payments are implemented in `payments/` (§7.3). The booking modules import `PaymentsModule`, so payments never imports them back (ARCHITECTURE §5): each of `FlightCheckoutService` and `HotelCheckoutService` registers itself as a `PaymentBookingHandler` (`payments/payment-booking-handler.ts`) in `onModuleInit`:
+- `getPayable(bookingId, userId, now)`: the caller's own booking, `PENDING_PAYMENT` and inside its hold → `{ amountMinor, currency, holdExpiresAt, latestPaymentId }` (from `priceSnapshot`). Otherwise 404 `NOT_FOUND`, 409 `HOLD_EXPIRED` (also for an `EXPIRED` booking) or 409 `INVALID_STATE_TRANSITION`. `TODO(PAY-02)`: the policy acceptance check is not added yet.
+- `claimPayment(bookingId, expectedLatestPaymentId, newPaymentId, now)`: compare-and-set on `latestPaymentId` under `pendingAndUnexpired(now)` (§5.5), so of two parallel starts exactly one wins.
+- `syncPaymentStatus(bookingId, paymentId, status)`: mirrors the latest payment's status on `booking.paymentStatus`.
+- `getStatus(bookingId)`: `{ status, bookingReference }`.
+
+`PaymentsService.onBookingExpired` (called after the expiry commits): every `PENDING`/`FAILED` payment of the booking has its PaymentIntent cancelled and becomes `EXPIRED` (source `SWEEP`); one Stripe can no longer cancel keeps the status Stripe reports.
 
 ### 5.7 `flight_bookings` — `FlightBooking`
 | Field | Type | Req | Default | Notes |
@@ -806,7 +812,22 @@ Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1
 ### 7.3 `payments` — `Payment`
 Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
 
-State machine: `PENDING → PROCESSING → SUCCEEDED | FAILED | CANCELED`; `PENDING → EXPIRED`.
+State machine (`payments/payment-lifecycle.ts`; every write is conditional on the allowed `from` statuses):
+- `PENDING → PROCESSING | SUCCEEDED | FAILED | CANCELED | EXPIRED`
+- `PROCESSING → SUCCEEDED | FAILED | CANCELED`
+- `FAILED → PROCESSING | SUCCEEDED | CANCELED | EXPIRED` (a card decline skips PROCESSING, and Stripe Elements may confirm the same PaymentIntent again after a decline)
+- `SUCCEEDED`, `CANCELED` and `EXPIRED` are final.
+
+Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires_action` → `PENDING`; `requires_payment_method` with `last_payment_error` → `FAILED`; `processing` → `PROCESSING`; `succeeded` → `SUCCEEDED`; `canceled` → `CANCELED`.
+
+**Stripe (test mode only).** `STRIPE_SECRET_KEY` (must start `sk_test_`), `STRIPE_WEBHOOK_SECRET` (`whsec_`), `STRIPE_PUBLISHABLE_KEY` (`pk_test_`, returned to the frontend). Without the secret key the client (`STRIPE_CLIENT`, `payments/stripe.provider.ts`) is null and every payment route answers 503 `PAYMENTS_UNAVAILABLE`.
+
+**`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL, bookingId }`; nothing else (an amount → 400).
+1. `getPayable` (above). If the booking's latest payment is `PENDING` or `PROCESSING` → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+2. Insert the Payment (`PENDING`, `attemptNumber` = attempts so far + 1, `idempotencyKey = randomUUID()`), **then** `claimPayment`. Inserting first means a parallel start that reads the new `latestPaymentId` always finds an open payment. The loser's payment becomes `CANCELED` → 409 `PAYMENT_IN_PROGRESS`.
+3. `paymentIntents.create({ amount, currency (lowercase), automatic_payment_methods, metadata: { paymentId, bookingType, bookingId } }, { idempotencyKey })`. If Stripe fails: the payment → `FAILED` and 502 `PAYMENT_PROVIDER_ERROR`.
+4. Store `stripePaymentIntentId`; `booking.paymentStatus = PENDING`.
+5. 201 `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, holdExpiresAt, clientSecret, publishableKey }`.
 
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
@@ -1045,7 +1066,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

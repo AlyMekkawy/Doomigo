@@ -24,6 +24,22 @@ export const envValidationSchema = Joi.object({
   SMTP_USER: Joi.string().optional().allow(''),
   SMTP_PASS: Joi.string().optional().allow(''),
   MAIL_FROM: Joi.string().default('Doomigo <no-reply@doomigo.local>'),
+
+  // PAY-01: Stripe in TEST MODE only, so the key prefixes are enforced. Without
+  // STRIPE_SECRET_KEY every payment route answers 503 PAYMENTS_UNAVAILABLE (development and
+  // tests); without STRIPE_WEBHOOK_SECRET the webhook does.
+  STRIPE_SECRET_KEY: Joi.string()
+    .pattern(/^sk_test_/, 'a Stripe test-mode secret key (sk_test_...)')
+    .optional()
+    .allow(''),
+  STRIPE_WEBHOOK_SECRET: Joi.string()
+    .pattern(/^whsec_/, 'a Stripe webhook signing secret (whsec_...)')
+    .optional()
+    .allow(''),
+  STRIPE_PUBLISHABLE_KEY: Joi.string()
+    .pattern(/^pk_test_/, 'a Stripe test-mode publishable key (pk_test_...)')
+    .optional()
+    .allow(''),
 }).custom((env: Record<string, unknown>, helpers) =>
   // ACC-02: production must really send verification emails.
   env.NODE_ENV === 'production' && !env.SMTP_HOST

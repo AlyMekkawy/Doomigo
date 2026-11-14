@@ -1,43 +1,353 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
-import { Test, TestingModule } from '@nestjs/testing';
+import { HttpException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { getModelToken } from '@nestjs/mongoose';
+import { Test } from '@nestjs/testing';
+import { Types } from 'mongoose';
 
+import { PaymentStatus } from '../../common/enums/shared.enums';
+import type { PaymentBookingHandler } from './payment-booking-handler';
 import { BookingType } from './payments.enums';
 import { PaymentsService } from './payments.service';
+import { Payment } from './schemas/payment.schema';
+import { STRIPE_CLIENT } from './stripe.provider';
 
-describe('PaymentsService', () => {
-  let service: PaymentsService;
+const chain = (result: unknown) => ({
+  lean: jest.fn().mockReturnThis(),
+  exec: jest.fn().mockResolvedValue(result),
+});
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [PaymentsService],
+const errorOf = async (promise: Promise<unknown>) => {
+  const error = (await promise.catch(
+    (caught: unknown) => caught,
+  )) as HttpException;
+  expect(error).toBeInstanceOf(HttpException);
+  return {
+    status: error.getStatus(),
+    body: error.getResponse() as Record<string, unknown>,
+  };
+};
+
+describe('PaymentsService (PAY-01)', () => {
+  const bookingId = new Types.ObjectId().toString();
+  const userId = new Types.ObjectId().toString();
+  const holdExpiresAt = new Date(Date.now() + 5 * 60_000);
+
+  const paymentModel = {
+    findById: jest.fn(),
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    create: jest.fn(),
+    updateOne: jest.fn(),
+  };
+  const stripe = {
+    paymentIntents: {
+      create: jest.fn(),
+      cancel: jest.fn(),
+      retrieve: jest.fn(),
+    },
+    webhooks: {},
+  };
+  // Plain jest.fn properties (not interface methods), registered through a cast below.
+  const handlerMocks = {
+    getPayable: jest.fn(),
+    claimPayment: jest.fn(),
+    syncPaymentStatus: jest.fn(),
+    getStatus: jest.fn(),
+  };
+  const handler = handlerMocks as unknown as PaymentBookingHandler;
+
+  const build = async (client: unknown = stripe) => {
+    const module = await Test.createTestingModule({
+      providers: [
+        PaymentsService,
+        { provide: getModelToken(Payment.name), useValue: paymentModel },
+        { provide: STRIPE_CLIENT, useValue: client },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) =>
+              key === 'STRIPE_PUBLISHABLE_KEY' ? 'pk_test_x' : undefined,
+          },
+        },
+      ],
     }).compile();
+    const service = module.get(PaymentsService);
+    service.registerBookingHandler(BookingType.HOTEL, handler);
+    return service;
+  };
 
-    service = module.get<PaymentsService>(PaymentsService);
+  const stored = (status: PaymentStatus, intent: string | null = 'pi_old') => ({
+    _id: new Types.ObjectId(),
+    status,
+    stripePaymentIntentId: intent,
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  beforeEach(() => {
+    jest.resetAllMocks();
+    handlerMocks.getPayable.mockResolvedValue({
+      amountMinor: 20000,
+      currency: 'USD',
+      holdExpiresAt,
+      latestPaymentId: null,
+    });
+    handlerMocks.claimPayment.mockResolvedValue(true);
+    paymentModel.countDocuments.mockReturnValue(chain(0));
+    paymentModel.create.mockImplementation((doc: object) =>
+      Promise.resolve({ toObject: () => ({ ...doc }) }),
+    );
+    paymentModel.updateOne.mockReturnValue(chain({ modifiedCount: 1 }));
+    stripe.paymentIntents.create.mockResolvedValue({
+      id: 'pi_new',
+      client_secret: 'pi_new_secret',
+    });
   });
 
-  // PAY-01 is a placeholder skeleton: these pin that it does nothing yet, so it is obvious when
-  // someone implements it (and updates them).
-  describe('PAY-01 placeholder', () => {
-    it('startPayment is not implemented: 501 NOT_IMPLEMENTED', async () => {
-      const error = (await service
-        .startPayment(BookingType.FLIGHT, 'b1', 'u1')
-        .catch((caught: unknown) => caught)) as HttpException;
+  it('refuses a second handler for the same booking type', async () => {
+    const service = await build();
+    expect(() =>
+      service.registerBookingHandler(BookingType.HOTEL, handler),
+    ).toThrow();
+  });
 
-      expect(error).toBeInstanceOf(HttpException);
-      expect(error.getStatus()).toBe(HttpStatus.NOT_IMPLEMENTED);
-      expect(error.getResponse()).toMatchObject({
-        statusCode: 501,
-        code: 'NOT_IMPLEMENTED',
+  describe('startPayment', () => {
+    it("charges the booking's own total and returns the client secret without storing it", async () => {
+      const service = await build();
+
+      const view = await service.startPayment(
+        BookingType.HOTEL,
+        bookingId,
+        userId,
+      );
+
+      expect(view).toMatchObject({
+        bookingType: BookingType.HOTEL,
+        bookingId,
+        attemptNumber: 1,
+        amountMinor: 20000,
+        currency: 'USD',
+        status: PaymentStatus.PENDING,
+        holdExpiresAt,
+        clientSecret: 'pi_new_secret',
+        publishableKey: 'pk_test_x',
       });
+      const created = paymentModel.create.mock.calls[0][0] as Record<
+        string,
+        unknown
+      >;
+      expect(created).toMatchObject({
+        amountMinor: 20000,
+        currency: 'USD',
+        status: 'PENDING',
+      });
+      expect(JSON.stringify(created)).not.toContain('secret');
+      expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 20000, currency: 'usd' }),
+        { idempotencyKey: created.idempotencyKey },
+      );
+      expect(handlerMocks.claimPayment).toHaveBeenCalledWith(
+        bookingId,
+        null,
+        created._id,
+        expect.any(Date),
+      );
     });
 
-    it('onBookingExpired is a no-op hook that never throws', async () => {
+    it('answers 503 PAYMENTS_UNAVAILABLE when Stripe is not configured', async () => {
+      const service = await build(null);
+
+      const { status, body } = await errorOf(
+        service.startPayment(BookingType.HOTEL, bookingId, userId),
+      );
+
+      expect(status).toBe(503);
+      expect(body.code).toBe('PAYMENTS_UNAVAILABLE');
+      expect(handlerMocks.getPayable).not.toHaveBeenCalled();
+    });
+
+    it.each([PaymentStatus.PENDING, PaymentStatus.PROCESSING])(
+      'refuses while the latest attempt is %s (409 PAYMENT_IN_PROGRESS)',
+      async (status) => {
+        const latest = stored(status);
+        handlerMocks.getPayable.mockResolvedValue({
+          amountMinor: 1,
+          currency: 'USD',
+          holdExpiresAt,
+          latestPaymentId: latest._id,
+        });
+        paymentModel.findById.mockReturnValue(chain(latest));
+        const service = await build();
+
+        const { status: code, body } = await errorOf(
+          service.startPayment(BookingType.HOTEL, bookingId, userId),
+        );
+
+        expect(code).toBe(409);
+        expect(body).toMatchObject({
+          code: 'PAYMENT_IN_PROGRESS',
+          details: { paymentId: [latest._id.toString()] },
+        });
+        expect(handlerMocks.claimPayment).not.toHaveBeenCalled();
+      },
+    );
+
+    it('loses a parallel start cleanly: 409, its attempt cancelled, Stripe never called', async () => {
+      handlerMocks.claimPayment.mockResolvedValue(false);
+      const service = await build();
+
+      const { status, body } = await errorOf(
+        service.startPayment(BookingType.HOTEL, bookingId, userId),
+      );
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('PAYMENT_IN_PROGRESS');
+      // The Payment is recorded before the claim, so a parallel start always sees it.
+      expect(paymentModel.create.mock.invocationCallOrder[0]).toBeLessThan(
+        handlerMocks.claimPayment.mock.invocationCallOrder[0],
+      );
+      expect(paymentModel.updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentStatus.CANCELED }),
+        }),
+      );
+      expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+    });
+
+    it('marks the attempt FAILED and answers 502 when Stripe cannot be reached', async () => {
+      stripe.paymentIntents.create.mockRejectedValue(new Error('network'));
+      const service = await build();
+
+      const { status, body } = await errorOf(
+        service.startPayment(BookingType.HOTEL, bookingId, userId),
+      );
+
+      expect(status).toBe(502);
+      expect(body.code).toBe('PAYMENT_PROVIDER_ERROR');
+      expect(paymentModel.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: { $in: expect.arrayContaining([PaymentStatus.PENDING]) },
+        }),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentStatus.FAILED }),
+        }),
+      );
+      expect(handlerMocks.syncPaymentStatus).toHaveBeenCalledWith(
+        bookingId,
+        expect.any(Types.ObjectId),
+        PaymentStatus.FAILED,
+      );
+    });
+
+    it('cancels a FAILED earlier PaymentIntent before starting a new one', async () => {
+      const latest = stored(PaymentStatus.FAILED);
+      handlerMocks.getPayable.mockResolvedValue({
+        amountMinor: 20000,
+        currency: 'USD',
+        holdExpiresAt,
+        latestPaymentId: latest._id,
+      });
+      paymentModel.findById.mockReturnValue(chain(latest));
+      paymentModel.countDocuments.mockReturnValue(chain(1));
+      stripe.paymentIntents.cancel.mockResolvedValue({ status: 'canceled' });
+      const service = await build();
+
+      const view = await service.startPayment(
+        BookingType.HOTEL,
+        bookingId,
+        userId,
+      );
+
+      expect(stripe.paymentIntents.cancel).toHaveBeenCalledWith('pi_old');
+      expect(
+        stripe.paymentIntents.cancel.mock.invocationCallOrder[0],
+      ).toBeLessThan(stripe.paymentIntents.create.mock.invocationCallOrder[0]);
+      expect(view.attemptNumber).toBe(2);
+      expect(handlerMocks.claimPayment).toHaveBeenCalledWith(
+        bookingId,
+        latest._id,
+        expect.any(Types.ObjectId),
+        expect.any(Date),
+      );
+    });
+
+    it('never charges twice: an earlier PaymentIntent that already succeeded stops the new attempt', async () => {
+      const latest = stored(PaymentStatus.FAILED);
+      handlerMocks.getPayable.mockResolvedValue({
+        amountMinor: 20000,
+        currency: 'USD',
+        holdExpiresAt,
+        latestPaymentId: latest._id,
+      });
+      paymentModel.findById.mockReturnValue(chain(latest));
+      stripe.paymentIntents.cancel.mockRejectedValue(
+        new Error('cannot cancel'),
+      );
+      stripe.paymentIntents.retrieve.mockResolvedValue({ status: 'succeeded' });
+      const service = await build();
+
+      const { status, body } = await errorOf(
+        service.startPayment(BookingType.HOTEL, bookingId, userId),
+      );
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('PAYMENT_IN_PROGRESS');
+      expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onBookingExpired', () => {
+    it('cancels each open PaymentIntent and expires the payment', async () => {
+      const pending = stored(PaymentStatus.PENDING, 'pi_1');
+      paymentModel.find.mockReturnValue(chain([pending]));
+      stripe.paymentIntents.cancel.mockResolvedValue({ status: 'canceled' });
+      const service = await build();
+
+      await service.onBookingExpired(BookingType.HOTEL, bookingId);
+
+      expect(stripe.paymentIntents.cancel).toHaveBeenCalledWith('pi_1');
+      expect(paymentModel.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: pending._id }),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentStatus.EXPIRED }),
+        }),
+      );
+    });
+
+    it('keeps the status Stripe reports when the PaymentIntent already succeeded', async () => {
+      const pending = stored(PaymentStatus.PENDING, 'pi_1');
+      paymentModel.find.mockReturnValue(chain([pending]));
+      stripe.paymentIntents.cancel.mockRejectedValue(
+        new Error('cannot cancel'),
+      );
+      stripe.paymentIntents.retrieve.mockResolvedValue({ status: 'succeeded' });
+      const service = await build();
+
+      await service.onBookingExpired(BookingType.HOTEL, bookingId);
+
+      expect(paymentModel.updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentStatus.SUCCEEDED }),
+        }),
+      );
+      expect(paymentModel.updateOne).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentStatus.EXPIRED }),
+        }),
+      );
+    });
+
+    it('never throws, even when Stripe is down', async () => {
+      paymentModel.find.mockReturnValue(
+        chain([stored(PaymentStatus.PENDING, 'pi_1')]),
+      );
+      stripe.paymentIntents.cancel.mockRejectedValue(new Error('down'));
+      stripe.paymentIntents.retrieve.mockRejectedValue(new Error('down'));
+      const service = await build();
+
       await expect(
-        service.onBookingExpired(BookingType.FLIGHT, 'b1'),
+        service.onBookingExpired(BookingType.HOTEL, bookingId),
       ).resolves.toBeUndefined();
     });
   });
