@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Model, QueryFilter, Types } from 'mongoose';
+import { ClientSession, Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
@@ -47,6 +47,22 @@ export interface AdminHotelBookingFilter {
   createdFrom?: Date; // inclusive
   createdBefore?: Date; // exclusive
   take: number; // the newest `take` bookings are returned
+}
+
+export interface AdminAnalyticsFilter {
+  createdFrom?: Date;
+  createdBefore?: Date;
+  status?: BookingStatus;
+  providerId?: string;
+}
+
+export interface HotelAnalyticsRow {
+  hotelId: string;
+  totalBookings: number;
+  confirmedBookings: number;
+  cancelledBookings: number;
+  pendingBookings: number;
+  revenueMinor: number;
 }
 
 // ACC-17: one hotel booking as shown in the admin booking list.
@@ -379,6 +395,75 @@ export class HotelBookingsService {
       })),
       total,
     };
+  }
+
+  // BON-01: bookings count and revenue per hotel over a selected period.
+  async getAnalytics(
+    filter: AdminAnalyticsFilter,
+  ): Promise<Map<string, HotelAnalyticsRow>> {
+    const query: QueryFilter<HotelBooking> = {};
+    if (filter.status) query.status = filter.status;
+    if (filter.createdFrom || filter.createdBefore) {
+      query.createdAt = {
+        ...(filter.createdFrom && { $gte: filter.createdFrom }),
+        ...(filter.createdBefore && { $lt: filter.createdBefore }),
+      };
+    }
+    if (filter.providerId && isValidObjectId(filter.providerId)) {
+      query.hotelId = new Types.ObjectId(filter.providerId);
+    }
+
+    const bookings = await this.hotelBookingModel
+      .find(query)
+      .select({
+        hotelId: 1,
+        status: 1,
+        'priceSnapshot.totalMinor': 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        hotelId: Types.ObjectId;
+        status: BookingStatus;
+        priceSnapshot: { totalMinor: number };
+      }[]>()
+      .exec();
+
+    const map = new Map<string, HotelAnalyticsRow>();
+
+    for (const booking of bookings) {
+      const hId = booking.hotelId.toString();
+      let row = map.get(hId);
+      if (!row) {
+        row = {
+          hotelId: hId,
+          totalBookings: 0,
+          confirmedBookings: 0,
+          cancelledBookings: 0,
+          pendingBookings: 0,
+          revenueMinor: 0,
+        };
+        map.set(hId, row);
+      }
+
+      row.totalBookings += 1;
+      const isPaid =
+        booking.status === BookingStatus.CONFIRMED ||
+        booking.status === BookingStatus.COMPLETED;
+      const isCancelled = booking.status === BookingStatus.CANCELLED;
+      const isPending = booking.status === BookingStatus.PENDING_PAYMENT;
+
+      if (isPaid) {
+        row.confirmedBookings += 1;
+        row.revenueMinor += booking.priceSnapshot.totalMinor;
+      } else if (filter.status) {
+        row.revenueMinor += booking.priceSnapshot.totalMinor;
+      }
+
+      if (isCancelled) row.cancelledBookings += 1;
+      if (isPending) row.pendingBookings += 1;
+    }
+
+    return map;
   }
 
   // ACC-15: travelers whose Confirmed stay at this hotel has not ended yet (check-out

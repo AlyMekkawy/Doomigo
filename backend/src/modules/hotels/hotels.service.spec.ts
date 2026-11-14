@@ -98,6 +98,20 @@ describe('HotelsService', () => {
       await expect(service.findNamesByIds(['bad'])).resolves.toEqual(new Map());
       expect(model.find).not.toHaveBeenCalled();
     });
+
+    it('returns all active hotel summaries for findAllSummaries (BON-01)', async () => {
+      const id = new Types.ObjectId();
+      const query = {
+        select: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue([{ _id: id, name: 'Nile Palace' }]),
+      };
+      model.find.mockReturnValue(query);
+
+      const list = await service.findAllSummaries();
+      expect(model.find).toHaveBeenCalledWith({ isActive: true });
+      expect(list).toEqual([{ id: id.toString(), name: 'Nile Palace' }]);
+    });
   });
 
   describe('create (HTL-01)', () => {

@@ -103,6 +103,82 @@ describe('HotelBookingsService', () => {
     });
   });
 
+  describe('getAnalytics (BON-01)', () => {
+    it('aggregates bookings and revenue per hotel correctly', async () => {
+      const h1 = new Types.ObjectId();
+      const h2 = new Types.ObjectId();
+
+      const bookings = [
+        // Confirmed booking for h1
+        {
+          _id: new Types.ObjectId(),
+          hotelId: h1,
+          status: BookingStatus.CONFIRMED,
+          priceSnapshot: { totalMinor: 50_000 },
+        },
+        // Completed booking for h1
+        {
+          _id: new Types.ObjectId(),
+          hotelId: h1,
+          status: BookingStatus.COMPLETED,
+          priceSnapshot: { totalMinor: 30_000 },
+        },
+        // Cancelled booking for h1
+        {
+          _id: new Types.ObjectId(),
+          hotelId: h1,
+          status: BookingStatus.CANCELLED,
+          priceSnapshot: { totalMinor: 20_000 },
+        },
+        // Confirmed booking for h2
+        {
+          _id: new Types.ObjectId(),
+          hotelId: h2,
+          status: BookingStatus.CONFIRMED,
+          priceSnapshot: { totalMinor: 100_000 },
+        },
+      ];
+
+      model.find.mockReturnValue(chain(bookings));
+
+      const res = await service.getAnalytics({});
+
+      const h1Row = res.get(h1.toString());
+      expect(h1Row).toBeDefined();
+      expect(h1Row?.totalBookings).toBe(3);
+      expect(h1Row?.confirmedBookings).toBe(2);
+      expect(h1Row?.cancelledBookings).toBe(1);
+      expect(h1Row?.revenueMinor).toBe(80_000);
+
+      const h2Row = res.get(h2.toString());
+      expect(h2Row).toBeDefined();
+      expect(h2Row?.totalBookings).toBe(1);
+      expect(h2Row?.confirmedBookings).toBe(1);
+      expect(h2Row?.revenueMinor).toBe(100_000);
+    });
+
+    it('passes date range and providerId filters to query', async () => {
+      const from = new Date('2026-10-01T00:00:00.000Z');
+      const before = new Date('2026-11-01T00:00:00.000Z');
+      const providerId = new Types.ObjectId().toString();
+
+      model.find.mockReturnValue(chain([]));
+
+      await service.getAnalytics({
+        createdFrom: from,
+        createdBefore: before,
+        status: BookingStatus.CONFIRMED,
+        providerId,
+      });
+
+      expect(model.find).toHaveBeenCalledWith({
+        status: BookingStatus.CONFIRMED,
+        createdAt: { $gte: from, $lt: before },
+        hotelId: new Types.ObjectId(providerId),
+      });
+    });
+  });
+
   describe('getHotelDetails', () => {
     const hotelId = new Types.ObjectId().toString();
     const query = { page: 2, limit: 5 } as GetHotelDetailsQueryDto;
