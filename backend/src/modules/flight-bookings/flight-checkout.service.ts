@@ -42,8 +42,11 @@ import {
 } from '../flights/utils/flight-time.util';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
+import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import type {
   ConfirmOutcome,
+  FlightPoliciesView,
   PayableBooking,
   PaymentBookingHandler,
 } from '../payments/payment-booking-handler';
@@ -272,8 +275,30 @@ interface StoredBooking {
   confirmedAt?: Date | null;
   paymentStatus?: PaymentStatus | null;
   latestPaymentId?: Types.ObjectId | null;
+  policySnapshots?: {
+    airlineId: Types.ObjectId;
+    airlineName: string;
+    baggagePolicy?: BaggagePolicy | null;
+    cancellationPolicy?: CancellationPolicy | null;
+  }[];
+  policyAcceptedAt?: Date | null;
   createdAt: Date;
 }
+
+// PAY-02 / FLT-09: a snapshotted cancellation policy as tiers in days before departure. No policy,
+// or one without tiers, is non-refundable ("if no tier applies, the refund is 0%").
+export const toCancellationView = (
+  policy: CancellationPolicy | null | undefined,
+): FlightPoliciesView['airlines'][number]['cancellation'] => {
+  const tiers = (policy?.tiers ?? []).map((tier) => ({
+    daysBeforeDeparture: tier.minHoursBefore / 24,
+    refundPercent: tier.refundPercent,
+  }));
+  return {
+    refundable: (policy?.refundable ?? false) && tiers.length > 0,
+    tiers,
+  };
+};
 
 const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
   utc,
@@ -453,6 +478,62 @@ export class FlightCheckoutService
         { $set: { paymentStatus: status } },
       )
       .exec();
+  }
+
+  // PAY-02: "show the provider's policies (airline: cancellation and baggage policies)". The
+  // caller's own booking (ACC-11); its hold is expired first if it has ended, so the status shown
+  // is current. The policies are the ones snapshotted when the seats were held, so a later change
+  // by the airline never alters what this booking is shown or accepts.
+  async getPolicies(
+    bookingId: string,
+    userId: string,
+  ): Promise<FlightPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.bookingModel.exists(owned).exec())) {
+      throw bookingNotFound();
+    }
+    await this.expireBooking(bookingId);
+    const booking = await this.bookingModel
+      .findOne(owned)
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+
+    const flights = await this.flightsService.findFlightsForBooking(
+      booking.segments.map((segment) => segment.flightId.toString()),
+    );
+    return {
+      bookingType: 'FLIGHT',
+      bookingId: booking._id.toString(),
+      status: booking.status,
+      holdExpiresAt: booking.holdExpiresAt ?? null,
+      accepted: booking.policyAcceptedAt != null,
+      policyAcceptedAt: booking.policyAcceptedAt ?? null,
+      airlines: (booking.policySnapshots ?? []).map((snapshot) => ({
+        airlineId: snapshot.airlineId.toString(),
+        airlineName: snapshot.airlineName,
+        cancellation: toCancellationView(snapshot.cancellationPolicy),
+        baggage: {
+          extraBagPriceMinor:
+            snapshot.baggagePolicy?.extraBag.priceMinor ?? null,
+          maxExtraBagsPerPassenger:
+            snapshot.baggagePolicy?.extraBag.maxExtraBagsPerPassenger ?? 0,
+        },
+      })),
+      freeBaggage: booking.segments.map((segment) => {
+        const cabin = flights
+          .get(segment.flightId.toString())
+          ?.cabins.find((each) => each.id === segment.cabinId.toString());
+        return {
+          direction: segment.direction,
+          flightNumber: segment.flightSnapshot.flightNumber,
+          cabinClass: segment.cabinClass,
+          freeBagCount: cabin?.freeBagCount ?? null,
+          maxWeightKgPerBag: cabin?.maxWeightKgPerBag ?? null,
+        };
+      }),
+    };
   }
 
   async getStatus(bookingId: string): Promise<{

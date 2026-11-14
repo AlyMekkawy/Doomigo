@@ -26,7 +26,68 @@ export interface PayableBooking {
 export type ConfirmOutcome =
   'CONFIRMED' | 'ALREADY_CONFIRMED' | 'NOT_CONFIRMABLE';
 
+// ---------- PAY-02: the provider's policies shown before payment ----------
+
+interface PoliciesViewBase {
+  bookingId: string;
+  status: BookingStatus;
+  holdExpiresAt: Date | null;
+  // PAY-02: "acceptance is stored with a timestamp".
+  accepted: boolean;
+  policyAcceptedAt: Date | null;
+}
+
+// "airline: cancellation and baggage policies", as snapshotted when the seats were held (FLT-22).
+// No tiers → non-refundable (FLT-09: "if no tier applies, the refund is 0%"); no extra-bag policy
+// → no extra bags (FLT-19). freeBaggage is each flight's cabin allowance (FLT-04), whose weight
+// is also each extra bag's limit (FLT-08).
+export interface FlightPoliciesView extends PoliciesViewBase {
+  bookingType: 'FLIGHT';
+  airlines: {
+    airlineId: string;
+    airlineName: string;
+    cancellation: {
+      refundable: boolean;
+      tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+    };
+    baggage: {
+      extraBagPriceMinor: number | null;
+      maxExtraBagsPerPassenger: number;
+    };
+  }[];
+  freeBaggage: {
+    direction: string;
+    flightNumber: string;
+    cabinClass: string;
+    freeBagCount: number | null;
+    maxWeightKgPerBag: number | null;
+  }[];
+}
+
+// "hotel: cancellation policy and check-in/check-out times", as snapshotted when the rooms were
+// held (HTL-18). No tiers → non-refundable.
+export interface HotelPoliciesView extends PoliciesViewBase {
+  bookingType: 'HOTEL';
+  hotel: {
+    id: string;
+    name: string | null;
+    checkInTime: string;
+    checkOutTime: string;
+    timeZone: string;
+    houseRules: string | null;
+    cancellation: {
+      refundable: boolean;
+      tiers: { daysBeforeCheckIn: number; refundPercent: number }[];
+    };
+  };
+}
+
+export type BookingPoliciesView = FlightPoliciesView | HotelPoliciesView;
+
 export interface PaymentBookingHandler {
+  // PAY-02: the caller's own booking's provider policies (404 for anyone else's, ACC-11).
+  getPolicies(bookingId: string, userId: string): Promise<BookingPoliciesView>;
+
   // The caller's own booking, payable now: PENDING_PAYMENT and inside its hold. Throws the HTTP
   // error to return otherwise: 404 NOT_FOUND (unknown, malformed or someone else's),
   // 409 HOLD_EXPIRED, 409 INVALID_STATE_TRANSITION.

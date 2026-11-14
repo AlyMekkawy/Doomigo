@@ -120,7 +120,10 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
 
   // ---------- Hotel fixture: one room for two nights, reserved by the traveler ----------
 
-  const bookHotel = async (cookie = traveler) => {
+  const bookHotel = async (
+    cookie = traveler,
+    hotelFields: Record<string, unknown> = {},
+  ) => {
     const hotelId = new Types.ObjectId();
     const roomId = new Types.ObjectId();
     const now = new Date();
@@ -140,6 +143,7 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
       isActive: true,
       createdAt: now,
       updatedAt: now,
+      ...hotelFields,
     });
     await col('rooms').insertOne({
       _id: roomId,
@@ -181,7 +185,7 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         rooms: [{ roomId: roomId.toString(), adults: 2 }],
       });
     expect(res.status).toBe(201);
-    return { id: res.body.id as string, roomId };
+    return { id: res.body.id as string, roomId, hotelId };
   };
 
   beforeAll(async () => {
@@ -238,6 +242,189 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
 
   afterAll(async () => {
     await testApp?.close();
+  });
+
+  // ==========================================
+  // PAY-02: GET /api/bookings/:type/:id/policies
+  // ==========================================
+
+  describe('GET /api/bookings/:type/:id/policies (PAY-02)', () => {
+    const policiesOf = (type: string, id: string, cookie = traveler) =>
+      http().get(`/api/bookings/${type}/${id}/policies`).set('Cookie', cookie);
+    // A policy in the stored shape (FLT-09 / HTL-10: hours before departure or check-in).
+    const tiers = (...pairs: [number, number][]) => ({
+      version: 1,
+      updatedAt: new Date(),
+      refundable: true,
+      tiers: pairs.map(([days, percent]) => ({
+        minHoursBefore: days * 24,
+        refundPercent: percent,
+        flatFeeMinor: 0,
+      })),
+    });
+
+    afterEach(async () => {
+      await col('airlines').updateOne(
+        { _id: airlineId },
+        { $set: { baggagePolicy: null, cancellationPolicy: null } },
+      );
+    });
+
+    it("shows the airline's cancellation and baggage policies as they were at the hold", async () => {
+      await col('airlines').updateOne(
+        { _id: airlineId },
+        {
+          $set: {
+            cancellationPolicy: tiers([7, 100], [1, 50]),
+            baggagePolicy: {
+              version: 1,
+              updatedAt: new Date(),
+              extraBag: { priceMinor: 2500, maxExtraBagsPerPassenger: 2 },
+            },
+          },
+        },
+      );
+      const booking = await bookFlight();
+      // The airline changes its policies after the hold: the booking keeps the old ones.
+      await col('airlines').updateOne(
+        { _id: airlineId },
+        { $set: { cancellationPolicy: tiers([0, 0]) } },
+      );
+
+      const res = await policiesOf('FLIGHT', booking.id);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        bookingType: 'FLIGHT',
+        bookingId: booking.id,
+        status: 'PENDING_PAYMENT',
+        holdExpiresAt: expect.any(String),
+        accepted: false,
+        policyAcceptedAt: null,
+        airlines: [
+          {
+            airlineId: airlineId.toString(),
+            airlineName: 'Nile Air',
+            cancellation: {
+              refundable: true,
+              tiers: [
+                { daysBeforeDeparture: 7, refundPercent: 100 },
+                { daysBeforeDeparture: 1, refundPercent: 50 },
+              ],
+            },
+            baggage: { extraBagPriceMinor: 2500, maxExtraBagsPerPassenger: 2 },
+          },
+        ],
+        freeBaggage: [
+          {
+            direction: 'OUTBOUND',
+            flightNumber: expect.stringMatching(/^NL\d+$/),
+            cabinClass: 'ECONOMY',
+            freeBagCount: 1,
+            maxWeightKgPerBag: 23,
+          },
+        ],
+      });
+    });
+
+    it('an airline without policies is shown as non-refundable with no extra bags', async () => {
+      const booking = await bookFlight();
+
+      const res = await policiesOf('flight', booking.id);
+
+      expect(res.status).toBe(200);
+      expect(res.body.airlines[0]).toMatchObject({
+        cancellation: { refundable: false, tiers: [] },
+        baggage: { extraBagPriceMinor: null, maxExtraBagsPerPassenger: 0 },
+      });
+    });
+
+    it("shows the hotel's cancellation tiers and check-in/out times as they were at the hold", async () => {
+      const booking = await bookHotel(traveler, {
+        cancellationPolicy: tiers([3, 100]),
+        houseRules: 'No smoking',
+      });
+      // The moderator changes the hotel after the hold: the reservation keeps the old policies.
+      await col('hotels').updateOne(
+        { _id: booking.hotelId },
+        {
+          $set: {
+            cancellationPolicy: tiers([0, 0]),
+            checkInTime: '16:00',
+          },
+        },
+      );
+
+      const res = await policiesOf('hotel', booking.id);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        bookingType: 'HOTEL',
+        bookingId: booking.id,
+        status: 'PENDING_PAYMENT',
+        holdExpiresAt: expect.any(String),
+        accepted: false,
+        policyAcceptedAt: null,
+        hotel: {
+          id: booking.hotelId.toString(),
+          name: 'Nile Palace',
+          checkInTime: '14:00',
+          checkOutTime: '12:00',
+          timeZone: 'Africa/Cairo',
+          houseRules: 'No smoking',
+          cancellation: {
+            refundable: true,
+            tiers: [{ daysBeforeCheckIn: 3, refundPercent: 100 }],
+          },
+        },
+      });
+    });
+
+    it('a hotel without a cancellation policy is shown as non-refundable', async () => {
+      const booking = await bookHotel();
+
+      const res = await policiesOf('HOTEL', booking.id);
+
+      expect(res.body.hotel.cancellation).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+    });
+
+    it('shows an ended hold as expired', async () => {
+      const booking = await bookHotel();
+      await col('hotel_bookings').updateOne(
+        { _id: new Types.ObjectId(booking.id) },
+        { $set: { holdExpiresAt: new Date(Date.now() - MINUTE) } },
+      );
+
+      const res = await policiesOf('HOTEL', booking.id);
+
+      expect(res.body.status).toBe('EXPIRED');
+    });
+
+    it("hides someone else's, unknown or malformed bookings, and unknown types, behind 404", async () => {
+      const booking = await bookHotel();
+
+      const theirs = await policiesOf('HOTEL', booking.id, other);
+      const wrongType = await policiesOf('FLIGHT', booking.id);
+      const badType = await policiesOf('CAR', booking.id);
+      const unknown = await policiesOf(
+        'HOTEL',
+        new Types.ObjectId().toString(),
+      );
+      const malformed = await policiesOf('HOTEL', 'nope');
+      const guest = await http().get(
+        `/api/bookings/HOTEL/${booking.id}/policies`,
+      );
+
+      expect(
+        [theirs, wrongType, badType, unknown, malformed].map(
+          (res) => res.status,
+        ),
+      ).toEqual([404, 404, 404, 404, 404]);
+      expect(guest.status).toBe(401);
+    });
   });
 
   // ==========================================

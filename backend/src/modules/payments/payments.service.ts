@@ -17,6 +17,7 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import { STATUS_HISTORY_MAX } from '../../config/business.constants';
 import type {
+  BookingPoliciesView,
   PayableBooking,
   PaymentBookingHandler,
 } from './payment-booking-handler';
@@ -214,6 +215,28 @@ export class PaymentsService {
       userId,
       payable,
     );
+  }
+
+  // ---------- PAY-02: /api/bookings/:type/:id/policies ----------
+
+  // PAY-02: the booking's provider policies, from the booking module that owns it. `type` is
+  // FLIGHT or HOTEL in any case; anything else is a booking that does not exist (404). Works
+  // without Stripe: it reads stored state only.
+  async getPolicies(
+    type: string,
+    bookingId: string,
+    userId: string,
+  ): Promise<BookingPoliciesView> {
+    return this.policyHandlerFor(type).getPolicies(bookingId, userId);
+  }
+
+  private policyHandlerFor(type: string): PaymentBookingHandler {
+    const bookingType = type.toUpperCase() as BookingType;
+    const handler = Object.values(BookingType).includes(bookingType)
+      ? this.handlers.get(bookingType)
+      : undefined;
+    if (!handler) throw bookingNotFound();
+    return handler;
   }
 
   // ---------- GET /api/payments/:id ----------

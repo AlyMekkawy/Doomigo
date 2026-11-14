@@ -776,7 +776,7 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 | `status` | enum `BookingStatus` | ✓ | `PENDING_PAYMENT` | |
 | `holdExpiresAt` | Date | ✓ | | `now + HOTEL_HOLD_MINUTES` |
 | `priceSnapshot` | `{ currency, totalMinor }` | ✓ | | sum of the room subtotals |
-| `policySnapshot` | `{ cancellationPolicy, houseRules, checkInTime, checkOutTime, timeZone }` \| null | | null | written at acceptance |
+| `policySnapshot` | `{ cancellationPolicy \| null, houseRules, checkInTime, checkOutTime, timeZone }` \| null | | null | PAY-02: written **at the hold** (HTL-18 `book()`), from the hotel as it is then; a null `cancellationPolicy` means non-refundable. GET policies shows it and accepting stamps `policyAcceptedAt`, so a later moderator change never alters what the guest accepted |
 | `policyAcceptedAt` | Date \| null | | null | |
 | `bookingReference` | string \| null | | null | assigned at confirmation |
 | `confirmedAt` / `completedAt` | Date \| null | | null | |
@@ -823,6 +823,15 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 - Moderator reply (HTL-26) is a bonus and is **not implemented**.
 
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
+
+### 7.2a PAY-02: provider policies before payment
+PAY-02: "Before payment, the system shall show the provider's policies (airline: cancellation and baggage policies; hotel: cancellation policy and check-in/check-out times) and require an acceptance checkbox. Payment is blocked until accepted, and acceptance is stored with a timestamp."
+
+Routes in `payments/booking-policies.controller.ts`; each booking module answers through its registered `PaymentBookingHandler` (§5.6). `:type` is `FLIGHT` or `HOTEL` in any case; anything else → 404. Traveler only; the caller's own booking only (anyone else's, unknown or malformed → 404, ACC-11).
+
+**`GET /api/bookings/:type/:id/policies`** (`JwtAuthGuard`, `RolesGuard`). The booking is expired first if its hold has ended. The policies are those **in force when the seats or rooms were held** (flights: `policySnapshots`, FLT-22; hotels: `policySnapshot`, §7.1), never the provider's current ones. No cancellation policy, or no tiers → `{ refundable: false, tiers: [] }` (non-refundable: "if no tier applies, the refund is 0%").
+- FLIGHT: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, airlines: [{ airlineId, airlineName, cancellation: { refundable, tiers: [{ daysBeforeDeparture, refundPercent }] }, baggage: { extraBagPriceMinor (null = no policy), maxExtraBagsPerPassenger (0 = no extra bags) } }], freeBaggage: [{ direction, flightNumber, cabinClass, freeBagCount, maxWeightKgPerBag }] }`. `freeBaggage` is each flight's cabin allowance (FLT-04; its weight is also each extra bag's limit, FLT-08), read from the flight because bookings do not snapshot it.
+- HOTEL: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, hotel: { id, name, checkInTime, checkOutTime, timeZone, houseRules, cancellation: { refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } } }`. A reservation made before snapshots existed shows the hotel's current policies.
 
 ### 7.3 `payments` — `Payment`
 Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).

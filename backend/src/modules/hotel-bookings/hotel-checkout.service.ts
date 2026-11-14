@@ -16,6 +16,7 @@ import {
   generateBookingReference,
   isDuplicateReferenceError,
 } from '../../common/booking/booking-reference';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { withTransaction } from '../../common/database/with-transaction';
 import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import {
@@ -28,11 +29,12 @@ import {
   stayNights,
   todayInZone,
 } from '../hotels/hotels.service';
-import type { RoomForBooking } from '../hotels/hotels.service';
+import type { HotelForBooking, RoomForBooking } from '../hotels/hotels.service';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
 import type {
   ConfirmOutcome,
+  HotelPoliciesView,
   PayableBooking,
   PaymentBookingHandler,
 } from '../payments/payment-booking-handler';
@@ -223,6 +225,14 @@ interface StoredReservation {
   confirmedAt?: Date | null;
   paymentStatus?: PaymentStatus | null;
   latestPaymentId?: Types.ObjectId | null;
+  policySnapshot?: {
+    cancellationPolicy: CancellationPolicy | null;
+    houseRules?: string | null;
+    checkInTime: string;
+    checkOutTime: string;
+    timeZone: string;
+  } | null;
+  policyAcceptedAt?: Date | null;
   createdAt: Date;
 }
 
@@ -357,6 +367,75 @@ export class HotelCheckoutService
         { $set: { paymentStatus: status } },
       )
       .exec();
+  }
+
+  // PAY-02: "show the provider's policies (hotel: cancellation policy and check-in/check-out
+  // times)". The caller's own reservation (ACC-11); its hold is expired first if it has ended.
+  // The policies are the ones snapshotted when the rooms were held, so a later change by the
+  // moderator never alters what this reservation is shown or accepts. A reservation from before
+  // snapshots existed falls back to the hotel's current policies.
+  async getPolicies(
+    bookingId: string,
+    userId: string,
+  ): Promise<HotelPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.reservationModel.exists(owned).exec())) {
+      throw reservationNotFound();
+    }
+    await this.expireBooking(bookingId);
+    const reservation = await this.reservationModel
+      .findOne(owned)
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+
+    const hotelId = reservation.hotelId.toString();
+    let policies = reservation.policySnapshot ?? null;
+    let name: string | null;
+    if (policies) {
+      name =
+        (await this.hotelsService.findNamesByIds([hotelId])).get(hotelId) ??
+        null;
+    } else {
+      const current = await this.hotelsService.findHotelForBooking(hotelId);
+      if (!current) throw hotelNotFound();
+      name = current.name;
+      policies = {
+        cancellationPolicy: current.cancellationPolicy,
+        houseRules: current.houseRules,
+        checkInTime: current.checkInTime,
+        checkOutTime: current.checkOutTime,
+        timeZone: current.timeZone,
+      };
+    }
+
+    const tiers = (policies.cancellationPolicy?.tiers ?? []).map((tier) => ({
+      daysBeforeCheckIn: tier.minHoursBefore / 24,
+      refundPercent: tier.refundPercent,
+    }));
+    return {
+      bookingType: 'HOTEL',
+      bookingId: reservation._id.toString(),
+      status: reservation.status,
+      holdExpiresAt: reservation.holdExpiresAt,
+      accepted: reservation.policyAcceptedAt != null,
+      policyAcceptedAt: reservation.policyAcceptedAt ?? null,
+      hotel: {
+        id: hotelId,
+        name,
+        checkInTime: policies.checkInTime,
+        checkOutTime: policies.checkOutTime,
+        timeZone: policies.timeZone,
+        houseRules: policies.houseRules ?? null,
+        cancellation: {
+          refundable:
+            (policies.cancellationPolicy?.refundable ?? false) &&
+            tiers.length > 0,
+          tiers,
+        },
+      },
+    };
   }
 
   async getStatus(bookingId: string): Promise<{
@@ -597,6 +676,7 @@ export class HotelCheckoutService
               nights,
               rooms,
               holdExpiresAt,
+              hotel,
             ),
           ],
           { session },
@@ -738,6 +818,7 @@ export class HotelCheckoutService
       room: RoomForBooking;
     }[],
     holdExpiresAt: Date,
+    hotel: HotelForBooking,
   ) {
     const currencies = new Set(rooms.map(({ room }) => room.currency));
     if (currencies.size !== 1) {
@@ -767,6 +848,15 @@ export class HotelCheckoutService
       ),
       status: BookingStatus.PENDING_PAYMENT,
       holdExpiresAt,
+      // PAY-02: the policies the guest is shown and accepts before paying, as they are now;
+      // a later change by the moderator never alters them (HTL-10, HTL-21).
+      policySnapshot: {
+        cancellationPolicy: hotel.cancellationPolicy,
+        ...(hotel.houseRules !== null && { houseRules: hotel.houseRules }),
+        checkInTime: hotel.checkInTime,
+        checkOutTime: hotel.checkOutTime,
+        timeZone: hotel.timeZone,
+      },
       priceSnapshot: {
         currency: [...currencies][0],
         totalMinor: bookedRooms.reduce(
