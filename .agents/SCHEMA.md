@@ -379,7 +379,7 @@ Indexes: `{ cityId: 1, name: 1 }`
 | `description` | string | | | |
 | `logo` | Image \| null | | null | |
 | `baggagePolicy` | BaggagePolicy \| null | | null | FLT-08 extra-bag price and maximum; set by `PUT /api/airlines/:id/baggage-policy` |
-| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /airlines/:id/cancellation-policy` (FLT-09, not implemented yet) |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | FLT-09 tiers; set by `PUT /api/airlines/:id/cancellation-policy` |
 | `isActive` | boolean | ✓ | true | |
 
 - A policy PUT replaces the subdoc and increments `version` in one update, so parallel PUTs never lose a version.
@@ -389,6 +389,11 @@ Indexes: `{ cityId: 1, name: 1 }`
 **API (FLT-08)**
 - `PUT /api/airlines/:id/baggage-policy` (the airline moderator assigned to this airline; other roles and other airlines' moderators 403; guest 401): body `{ extraBagPriceMinor: int > 0 (≤ MAX_AMOUNT_MINOR), maxExtraBagsPerPassenger: int ≥ 0 (≤ MAX_FREE_BAGS) }`, both required; unknown fields (e.g. a weight) → 400. Unknown, malformed or inactive airline → 404. Returns `{ version, updatedAt, extraBagPriceMinor, maxExtraBagsPerPassenger }`.
 - `GET /api/airlines/:id/baggage-policy` (public): the same shape, or an empty body (200) when the airline has none. Unknown, malformed or inactive airline → 404.
+
+**API (FLT-09)**
+- `PUT /api/airlines/:id/cancellation-policy` (the airline's own moderator; others 403; guest 401): body `{ cancellationTiers: [{ daysBeforeDeparture: int ≥ 0, unique, refundPercent: int 0-100 }] }` (at most 20 tiers; unknown fields → 400). Replaces the whole policy. Stored like hotel tiers (HTL-10): `minHoursBefore = days × 24` sorted descending, `flatFeeMinor: 0`, `refundable = tiers.length > 0`, `version` +1 and `updatedAt` in the same update. An empty list means no refunds. Unknown, malformed or inactive airline → 404. Returns `{ version, updatedAt, cancellationTiers: [{ daysBeforeDeparture, refundPercent }] }`, highest threshold first.
+- `GET /api/airlines/:id/cancellation-policy` (public): the same shape, or an empty body (200) when none is set.
+- An airline without a `cancellationPolicy` is **non-refundable** (FLT-09: "if no tier applies, the refund is 0%") and still bookable. New bookings snapshot the policy (`policySnapshots`), and `bookingRefund` (FLT-12(a), FLT-26) reads that snapshot.
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
@@ -689,7 +694,7 @@ Errors:
 | `reviewCount` | int | ✓ | 0 | |
 | `isActive` | boolean | ✓ | true | |
 
-A hotel with no `cancellationPolicy` is not bookable. (Not enforced yet: no requirement states it, and the HTL-18 hold does not check it; PAY-02 shows the policy before payment.)
+A hotel with no `cancellationPolicy` stays bookable (no requirement blocks it): it is **non-refundable**, and PAY-02 shows exactly that before payment.
 
 **Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount }`, sorted by `name`, then `_id`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`). HTL-12 filters and sorting are not implemented yet.
 

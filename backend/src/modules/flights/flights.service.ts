@@ -43,6 +43,7 @@ import { CreateFlightDto } from './dto/create-flight.dto';
 import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
@@ -105,6 +106,29 @@ export interface BaggagePolicyResponse {
   extraBagPriceMinor: number;
   maxExtraBagsPerPassenger: number;
 }
+
+// FLT-09: the cancellation tiers as clients see them, in days before departure.
+export interface CancellationPolicyResponse {
+  version: number;
+  updatedAt: Date;
+  cancellationTiers: { daysBeforeDeparture: number; refundPercent: number }[];
+}
+
+const HOURS_PER_DAY = 24;
+
+export const toCancellationPolicyResponse = (
+  policy: CancellationPolicy | null,
+): CancellationPolicyResponse | null =>
+  policy
+    ? {
+        version: policy.version,
+        updatedAt: policy.updatedAt,
+        cancellationTiers: policy.tiers.map((tier) => ({
+          daysBeforeDeparture: tier.minHoursBefore / HOURS_PER_DAY,
+          refundPercent: tier.refundPercent,
+        })),
+      }
+    : null;
 
 export const toBaggagePolicyResponse = (
   policy: BaggagePolicy | null,
@@ -814,6 +838,82 @@ export class FlightsService {
       .exec();
     if (!airline) throw airlineNotFound();
     return toBaggagePolicyResponse(airline.baggagePolicy ?? null);
+  }
+
+  // ==========================================
+  // FLT-09: cancellation tiers
+  // ==========================================
+
+  // FLT-09: the moderator of this airline replaces its cancellation tiers. Stored in the shared
+  // CancellationPolicy shape exactly as hotels store theirs (HTL-10): hours before departure
+  // (days x 24), sorted descending, so the shared refund rule (SCHEMA.md §0.4, bookingRefund)
+  // applies to both. The version is incremented inside the update, so parallel PUTs never reuse
+  // one; $mergeObjects replaces the old policy as a whole and $literal keeps the moderator's
+  // values from being read as expressions. New bookings snapshot it (FLT-22).
+  async setCancellationPolicy(
+    id: string,
+    moderatorUserId: string,
+    dto: UpdateCancellationPolicyDto,
+  ): Promise<CancellationPolicyResponse> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const assignedAirlineId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.AIRLINE,
+    );
+    if (assignedAirlineId !== id) throw notAssignedAirline();
+
+    const tiers = [...dto.cancellationTiers]
+      .sort((a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture)
+      .map((tier) => ({
+        minHoursBefore: tier.daysBeforeDeparture * HOURS_PER_DAY,
+        refundPercent: tier.refundPercent,
+        flatFeeMinor: 0,
+      }));
+    const updated = await this.airlineModel
+      .findOneAndUpdate(
+        { _id: id, isActive: true },
+        [
+          {
+            $set: {
+              cancellationPolicy: {
+                $mergeObjects: [
+                  { $literal: { refundable: tiers.length > 0, tiers } },
+                  {
+                    version: {
+                      $add: [
+                        { $ifNull: ['$cancellationPolicy.version', 0] },
+                        1,
+                      ],
+                    },
+                    updatedAt: '$$NOW',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { returnDocument: 'after', updatePipeline: true },
+      )
+      .select({ cancellationPolicy: 1 })
+      .lean<{ cancellationPolicy: CancellationPolicy }>()
+      .exec();
+    if (!updated) throw airlineNotFound();
+    return toCancellationPolicyResponse(updated.cancellationPolicy)!;
+  }
+
+  // FLT-09: an active airline's cancellation tiers, or null when it has not set any (then its
+  // bookings are non-refundable: "if no tier applies, the refund is 0%").
+  async getCancellationPolicy(
+    id: string,
+  ): Promise<CancellationPolicyResponse | null> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const airline = await this.airlineModel
+      .findOne({ _id: id, isActive: true })
+      .select({ cancellationPolicy: 1 })
+      .lean<{ cancellationPolicy?: CancellationPolicy | null }>()
+      .exec();
+    if (!airline) throw airlineNotFound();
+    return toCancellationPolicyResponse(airline.cancellationPolicy ?? null);
   }
 
   // ==========================================
