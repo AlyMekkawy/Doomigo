@@ -607,6 +607,77 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
   });
 
   // ==========================================
+  // GET /api/payments/:id
+  // ==========================================
+
+  describe('GET /api/payments/:id: the status the checkout polls', () => {
+    const getPayment = (id: string, cookie = traveler) =>
+      http().get(`/api/payments/${id}`).set('Cookie', cookie);
+
+    it("shows the owner's payment with its booking's status and reference", async () => {
+      const { id } = await bookFlight();
+      const started = await pay({ bookingType: 'FLIGHT', bookingId: id });
+
+      const res = await getPayment(started.body.id as string);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: started.body.id,
+        bookingType: 'FLIGHT',
+        bookingId: id,
+        attemptNumber: 1,
+        amountMinor: 20000,
+        currency: 'USD',
+        status: 'PENDING',
+        failureReason: null,
+        verifiedAt: null,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+        booking: { status: 'PENDING_PAYMENT', bookingReference: null },
+      });
+      expect(JSON.stringify(res.body)).not.toMatch(/secret|pi_fake/);
+    });
+
+    it('shows why a payment failed', async () => {
+      const { id } = await bookHotel();
+      const started = await pay({ bookingType: 'HOTEL', bookingId: id });
+      await col('payments').updateOne(
+        { _id: new Types.ObjectId(started.body.id as string) },
+        {
+          $set: { status: 'FAILED', failureReason: 'Your card was declined.' },
+        },
+      );
+
+      const res = await getPayment(started.body.id as string);
+
+      expect(res.body).toMatchObject({
+        status: 'FAILED',
+        failureReason: 'Your card was declined.',
+        booking: { status: 'PENDING_PAYMENT' },
+      });
+    });
+
+    it("hides someone else's, unknown or malformed payments behind 404 (ACC-11); guests get 401", async () => {
+      const { id } = await bookHotel();
+      const started = await pay({ bookingType: 'HOTEL', bookingId: id });
+
+      const theirs = await getPayment(started.body.id as string, other);
+      const unknown = await getPayment(new Types.ObjectId().toString());
+      const malformed = await getPayment('nope');
+      const guest = await http().get(
+        `/api/payments/${started.body.id as string}`,
+      );
+
+      expect([
+        theirs.status,
+        unknown.status,
+        malformed.status,
+        guest.status,
+      ]).toEqual([404, 404, 404, 401]);
+    });
+  });
+
+  // ==========================================
   // Hold expiry: "when the hold expires the PaymentIntent is cancelled"
   // ==========================================
 

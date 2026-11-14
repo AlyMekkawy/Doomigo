@@ -12,7 +12,11 @@ import { PaymentsService } from './payments.service';
 
 describe('PaymentsController (PAY-01)', () => {
   let controller: PaymentsController;
-  const payments = { startPayment: jest.fn(), retryPayment: jest.fn() };
+  const payments = {
+    startPayment: jest.fn(),
+    retryPayment: jest.fn(),
+    getForUser: jest.fn(),
+  };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof PaymentsController) =>
     Object.getOwnPropertyDescriptor(PaymentsController.prototype, name)!
@@ -69,6 +73,16 @@ describe('PaymentsController (PAY-01)', () => {
     ]);
     expect(Reflect.getMetadata(ROLES_KEY, handler('retry'))).toEqual([
       Role.TRAVELER,
+    ]);
+  });
+
+  it('reads a payment as the session user; it needs only a session (owner check in the service, ACC-11)', async () => {
+    payments.getForUser.mockResolvedValue({ id: 'p1' });
+
+    await expect(controller.findOne('p1', user)).resolves.toEqual({ id: 'p1' });
+    expect(payments.getForUser).toHaveBeenCalledWith('p1', 'u1');
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('findOne'))).toEqual([
+      JwtAuthGuard,
     ]);
   });
 });

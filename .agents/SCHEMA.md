@@ -859,6 +859,8 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 - The old PaymentIntent is cancelled first so it can never succeed later. If Stripe reports it processing or succeeded, that status is recorded and 409 `PAYMENT_IN_PROGRESS` (never charge twice).
 - Then the same creation path as `POST /api/payments` (insert, compare-and-set from the old payment's id, PaymentIntent). Of parallel retries exactly one gets 201.
 
+**`GET /api/payments/:id` (PAY-01)**, `JwtAuthGuard`; the caller's own payment only (anyone else's, unknown or malformed → 404, ACC-11). Returns `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }` from stored state (never calls Stripe). The checkout polls it after Stripe Elements confirms the card, until the webhook has recorded the outcome.
+
 **Indexes**
 - `{ idempotencyKey: 1 }` unique
 - `{ stripePaymentIntentId: 1 }` unique, `partialFilterExpression: { stripePaymentIntentId: { $type: 'string' } }` (do **not** use `sparse`: Mongoose may write explicit `null`)

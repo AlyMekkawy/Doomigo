@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
@@ -15,6 +16,7 @@ import {
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
+  ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiServiceUnavailableResponse,
@@ -32,7 +34,7 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { PaymentsService } from './payments.service';
-import type { PaymentStartView } from './payments.service';
+import type { PaymentStartView, PaymentView } from './payments.service';
 
 const START_VIEW =
   '{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status: "PENDING", holdExpiresAt, clientSecret, publishableKey }';
@@ -126,5 +128,30 @@ export class PaymentsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<PaymentStartView> {
     return this.paymentsService.retryPayment(id, current.id);
+  }
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: "One of your payments, with its booking's status (PAY-01)",
+    description:
+      "Poll this after Stripe Elements confirms the card: the payment's status (and failureReason after a decline) and booking: { status, bookingReference } once the webhook has confirmed the booking. Stored state only; never calls Stripe.",
+  })
+  @ApiParam({ name: 'id', description: 'Payment id' })
+  @ApiOkResponse({
+    description:
+      'Returns { id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: an unknown, malformed or someone else's payment (ACC-11).",
+  })
+  findOne(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<PaymentView> {
+    return this.paymentsService.getForUser(id, current.id);
   }
 }

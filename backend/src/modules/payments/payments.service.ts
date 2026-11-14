@@ -13,7 +13,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'node:crypto';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
-import { PaymentStatus } from '../../common/enums/shared.enums';
+import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import { STATUS_HISTORY_MAX } from '../../config/business.constants';
 import type {
   PayableBooking,
@@ -33,6 +33,24 @@ import type { StripeClient } from './stripe.provider';
 
 // PAY-01: what the payer needs to confirm the PaymentIntent with Stripe Elements. The client
 // secret is returned here only and never stored (SCHEMA.md §7.3).
+// PAY-01: one payment attempt, as its owner sees it. The frontend polls this after Stripe
+// Elements confirms the card, until the webhook has recorded the outcome and the booking shows
+// it (CONFIRMED with its reference, or still PENDING_PAYMENT after a failure).
+export interface PaymentView {
+  id: string;
+  bookingType: BookingType;
+  bookingId: string;
+  attemptNumber: number;
+  amountMinor: number;
+  currency: string;
+  status: PaymentStatus;
+  failureReason: string | null;
+  verifiedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  booking: { status: BookingStatus; bookingReference: string | null } | null;
+}
+
 export interface PaymentStartView {
   id: string;
   bookingType: BookingType;
@@ -169,6 +187,37 @@ export class PaymentsService {
       userId,
       payable,
     );
+  }
+
+  // ---------- GET /api/payments/:id ----------
+
+  // The caller's own payment (ACC-11: anyone else's, unknown or malformed → the same 404), with
+  // the booking's status and reference. Works without Stripe: it reads stored state only.
+  async getForUser(paymentId: string, userId: string): Promise<PaymentView> {
+    if (!isValidObjectId(paymentId)) throw paymentNotFound();
+    const payment = await this.paymentModel
+      .findOne({ _id: paymentId, userId: new Types.ObjectId(userId) })
+      .lean<StoredPayment>()
+      .exec();
+    if (!payment) throw paymentNotFound();
+    const booking =
+      (await this.handlers
+        .get(payment.bookingType)
+        ?.getStatus(payment.bookingId.toString())) ?? null;
+    return {
+      id: payment._id.toString(),
+      bookingType: payment.bookingType,
+      bookingId: payment.bookingId.toString(),
+      attemptNumber: payment.attemptNumber,
+      amountMinor: payment.amountMinor,
+      currency: payment.currency,
+      status: payment.status,
+      failureReason: payment.failureReason ?? null,
+      verifiedAt: payment.verifiedAt ?? null,
+      createdAt: payment.createdAt,
+      updatedAt: payment.updatedAt,
+      booking,
+    };
   }
 
   // ---------- POST /api/payments/:id/retry ----------
