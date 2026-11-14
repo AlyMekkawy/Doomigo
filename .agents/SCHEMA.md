@@ -273,6 +273,13 @@ Rules: users cannot report their own content, and report an item at most once (G
 
 Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07). Flights and hotels, which the administration module imports, write theirs (`PROVIDER_CREATED` when an admin creates an airline or hotel; GEN-07 covers admin actions, so moderator edits such as FLT-05 schedule changes are not audited) through a recorder that module registers on their services, in the action's transaction.
 
+**Admin Analytics (BON-01):**
+`GET /api/admin/analytics` (ADMIN only; filters `from`, `to` (inclusive UTC days), `type` (`AIRLINE` | `HOTEL`), `status` (`BookingStatus`), `providerId`, `page`, `limit`; sorted by revenue descending).
+Returns `{ period: { from, to }, summary: { totalBookings, confirmedBookings, cancelledBookings, pendingBookings, totalRevenue: { totalMinor, currency } }, items: [{ providerId, providerName, providerType, totalBookings, confirmedBookings, cancelledBookings, pendingBookings, revenue: { totalMinor, currency } }], page, limit, total }`.
+- Encapsulation: `AdministrationService` orchestrates `FlightBookingsService.getAnalytics` and `HotelBookingsService.getAnalytics` without direct model injection.
+- Revenue calculation: Invariant with `PAY-01`, `PAY-04`, `GEN-11`: only `CONFIRMED` and `COMPLETED` bookings contribute to revenue unless an explicit `status` filter is passed; `PENDING_PAYMENT`, `EXPIRED`, and `CANCELLED` bookings contribute 0 earned revenue.
+- Provider inclusivity: Active providers with 0 bookings in the period are included with 0 revenue; inactive/historical providers with bookings are preserved and resolved.
+
 ### 2.4 `notifications` — model `Notification`
 | Field | Type | Req | Notes |
 |---|---|---|---|
