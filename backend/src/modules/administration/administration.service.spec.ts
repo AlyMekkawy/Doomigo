@@ -6,6 +6,7 @@ import { FlightBookingsService } from '../flight-bookings/flight-bookings.servic
 import type { AdminHotelBookingRow } from '../hotel-bookings/hotel-bookings.service';
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
+import { FlightsService } from '../flights/flights.service';
 import { UsersService } from '../users/users.service';
 import { AdminBookingType } from './administration.enums';
 import { AdministrationService } from './administration.service';
@@ -43,7 +44,8 @@ describe('AdministrationService', () => {
   let service: AdministrationService;
   const flightBookingsService = { listForAdmin: jest.fn() };
   const hotelBookingsService = { listForAdmin: jest.fn() };
-  const hotelsService = { findNamesByIds: jest.fn() };
+  const hotelsService = { findNamesByIds: jest.fn(), findAllSummaries: jest.fn() };
+  const flightsService = { findNamesByIds: jest.fn(), findAllSummaries: jest.fn() };
   const usersService = { findSummariesByIds: jest.fn() };
 
   beforeEach(async () => {
@@ -55,6 +57,9 @@ describe('AdministrationService', () => {
       ]),
     );
     hotelsService.findNamesByIds.mockResolvedValue(new Map([['h1', 'Nile Palace']]));
+    flightsService.findNamesByIds.mockResolvedValue(new Map());
+    flightsService.findAllSummaries.mockResolvedValue([]);
+    hotelsService.findAllSummaries.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -62,6 +67,7 @@ describe('AdministrationService', () => {
         { provide: FlightBookingsService, useValue: flightBookingsService },
         { provide: HotelBookingsService, useValue: hotelBookingsService },
         { provide: HotelsService, useValue: hotelsService },
+        { provide: FlightsService, useValue: flightsService },
         { provide: UsersService, useValue: usersService },
       ],
     }).compile();

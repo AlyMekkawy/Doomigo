@@ -2,18 +2,24 @@ import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
-import { MAX_ADMIN_BOOKINGS_WINDOW } from '../../config/business.constants';
+import {
+  DEFAULT_BOOKING_CURRENCY,
+  MAX_ADMIN_BOOKINGS_WINDOW,
+} from '../../config/business.constants';
 import {
   AdminFlightBookingRow,
   FlightBookingsService,
 } from '../flight-bookings/flight-bookings.service';
+import { FlightsService } from '../flights/flights.service';
 import {
   AdminHotelBookingRow,
   HotelBookingsService,
 } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
+import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AdminBookingType } from './administration.enums';
+import { AdminAnalyticsQueryDto } from './dto/admin-analytics-query.dto';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,6 +55,43 @@ export interface AdminBookingListItem {
   travelEndUtcOffset?: string;
 }
 
+// BON-01: one provider's analytics entry
+export interface ProviderAnalyticsItem {
+  providerId: string;
+  providerName: string;
+  providerType: ProviderType;
+  totalBookings: number;
+  confirmedBookings: number;
+  cancelledBookings: number;
+  pendingBookings: number;
+  revenue: {
+    totalMinor: number;
+    currency: string;
+  };
+}
+
+// BON-01: overall summary across all providers in the selected period
+export interface AdminAnalyticsSummary {
+  totalBookings: number;
+  confirmedBookings: number;
+  cancelledBookings: number;
+  pendingBookings: number;
+  totalRevenue: {
+    totalMinor: number;
+    currency: string;
+  };
+}
+
+// BON-01: response of GET /api/admin/analytics (GEN-05: extends Paginated)
+export interface AdminAnalyticsResponse
+  extends Paginated<ProviderAnalyticsItem> {
+  period: {
+    from: string | null;
+    to: string | null;
+  };
+  summary: AdminAnalyticsSummary;
+}
+
 type MergedRow =
   | { type: AdminBookingType.FLIGHT; row: AdminFlightBookingRow }
   | { type: AdminBookingType.HOTEL; row: AdminHotelBookingRow };
@@ -64,6 +107,7 @@ export class AdministrationService {
     private readonly flightBookingsService: FlightBookingsService,
     private readonly hotelBookingsService: HotelBookingsService,
     private readonly hotelsService: HotelsService,
+    private readonly flightsService: FlightsService,
     private readonly usersService: UsersService,
   ) {}
 
@@ -169,6 +213,172 @@ export class AdministrationService {
       page: input.page,
       limit: input.limit,
       total: flights.total + hotels.total,
+    };
+  }
+
+  // BON-01: admin analytics dashboard showing bookings and revenue per provider over a period.
+  async getAnalytics(
+    query: AdminAnalyticsQueryDto,
+  ): Promise<AdminAnalyticsResponse> {
+    const filter = {
+      status: query.status,
+      createdFrom: query.from
+        ? new Date(`${query.from}T00:00:00.000Z`)
+        : undefined,
+      createdBefore: query.to
+        ? new Date(Date.parse(`${query.to}T00:00:00.000Z`) + DAY_MS)
+        : undefined,
+      providerId: query.providerId,
+    };
+
+    const wantsAirlines = !query.type || query.type === ProviderType.AIRLINE;
+    const wantsHotels = !query.type || query.type === ProviderType.HOTEL;
+
+    const [airlinesList, hotelsList, flightAnalytics, hotelAnalytics] =
+      await Promise.all([
+        wantsAirlines ? this.flightsService.findAllSummaries() : [],
+        wantsHotels ? this.hotelsService.findAllSummaries() : [],
+        wantsAirlines
+          ? this.flightBookingsService.getAnalytics(filter)
+          : new Map(),
+        wantsHotels
+          ? this.hotelBookingsService.getAnalytics(filter)
+          : new Map(),
+      ]);
+
+    const providerMap = new Map<string, ProviderAnalyticsItem>();
+
+    if (wantsAirlines) {
+      for (const a of airlinesList) {
+        if (!query.providerId || a.id === query.providerId) {
+          providerMap.set(`AIRLINE:${a.id}`, {
+            providerId: a.id,
+            providerName: a.name,
+            providerType: ProviderType.AIRLINE,
+            totalBookings: 0,
+            confirmedBookings: 0,
+            cancelledBookings: 0,
+            pendingBookings: 0,
+            revenue: { totalMinor: 0, currency: DEFAULT_BOOKING_CURRENCY },
+          });
+        }
+      }
+      for (const [aId, row] of flightAnalytics) {
+        if (!query.providerId || aId === query.providerId) {
+          const key = `AIRLINE:${aId}`;
+          const existing = providerMap.get(key);
+          providerMap.set(key, {
+            providerId: aId,
+            providerName:
+              existing?.providerName || row.airlineName || 'Unknown Airline',
+            providerType: ProviderType.AIRLINE,
+            totalBookings: row.totalBookings,
+            confirmedBookings: row.confirmedBookings,
+            cancelledBookings: row.cancelledBookings,
+            pendingBookings: row.pendingBookings,
+            revenue: {
+              totalMinor: row.revenueMinor,
+              currency: DEFAULT_BOOKING_CURRENCY,
+            },
+          });
+        }
+      }
+    }
+
+    if (wantsHotels) {
+      for (const h of hotelsList) {
+        if (!query.providerId || h.id === query.providerId) {
+          providerMap.set(`HOTEL:${h.id}`, {
+            providerId: h.id,
+            providerName: h.name,
+            providerType: ProviderType.HOTEL,
+            totalBookings: 0,
+            confirmedBookings: 0,
+            cancelledBookings: 0,
+            pendingBookings: 0,
+            revenue: { totalMinor: 0, currency: DEFAULT_BOOKING_CURRENCY },
+          });
+        }
+      }
+
+      const missingHotelIds = [...hotelAnalytics.keys()].filter(
+        (id) => !providerMap.has(`HOTEL:${id}`),
+      );
+      const missingNames = missingHotelIds.length
+        ? await this.hotelsService.findNamesByIds(missingHotelIds)
+        : new Map<string, string>();
+
+      for (const [hId, row] of hotelAnalytics) {
+        if (!query.providerId || hId === query.providerId) {
+          const key = `HOTEL:${hId}`;
+          const existing = providerMap.get(key);
+          providerMap.set(key, {
+            providerId: hId,
+            providerName:
+              existing?.providerName ||
+              missingNames.get(hId) ||
+              'Unknown Hotel',
+            providerType: ProviderType.HOTEL,
+            totalBookings: row.totalBookings,
+            confirmedBookings: row.confirmedBookings,
+            cancelledBookings: row.cancelledBookings,
+            pendingBookings: row.pendingBookings,
+            revenue: {
+              totalMinor: row.revenueMinor,
+              currency: DEFAULT_BOOKING_CURRENCY,
+            },
+          });
+        }
+      }
+    }
+
+    const allProviders = [...providerMap.values()];
+
+    const summary: AdminAnalyticsSummary = {
+      totalBookings: allProviders.reduce((sum, p) => sum + p.totalBookings, 0),
+      confirmedBookings: allProviders.reduce(
+        (sum, p) => sum + p.confirmedBookings,
+        0,
+      ),
+      cancelledBookings: allProviders.reduce(
+        (sum, p) => sum + p.cancelledBookings,
+        0,
+      ),
+      pendingBookings: allProviders.reduce(
+        (sum, p) => sum + p.pendingBookings,
+        0,
+      ),
+      totalRevenue: {
+        totalMinor: allProviders.reduce(
+          (sum, p) => sum + p.revenue.totalMinor,
+          0,
+        ),
+        currency: DEFAULT_BOOKING_CURRENCY,
+      },
+    };
+
+    allProviders.sort(
+      (a, b) =>
+        b.revenue.totalMinor - a.revenue.totalMinor ||
+        b.totalBookings - a.totalBookings ||
+        a.providerName.localeCompare(b.providerName),
+    );
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const start = (page - 1) * limit;
+    const items = allProviders.slice(start, start + limit);
+
+    return {
+      period: {
+        from: query.from ?? null,
+        to: query.to ?? null,
+      },
+      summary,
+      items,
+      page,
+      limit,
+      total: allProviders.length,
     };
   }
 }
