@@ -678,6 +678,366 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
   });
 
   // ==========================================
+  // POST /api/payments/webhook + FLT-23 / HTL-17 confirmation
+  // ==========================================
+
+  describe('webhook and confirmation (PAY-01, FLT-23, HTL-17)', () => {
+    const deliver = (delivery: { payload: string; signature: string }) =>
+      http()
+        .post('/api/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', delivery.signature)
+        .send(delivery.payload);
+    const intentOf = async (paymentId: string) =>
+      (await paymentDoc(paymentId))!.stripePaymentIntentId as string;
+    const notificationsOf = (type: string) =>
+      col('notifications').find({ userId: travelerId, type }).toArray();
+    const startAndPay = async (bookingType: 'FLIGHT' | 'HOTEL') => {
+      const booking: {
+        id: string;
+        flightId?: string;
+        roomId?: Types.ObjectId;
+      } = bookingType === 'FLIGHT' ? await bookFlight() : await bookHotel();
+      const started = await pay({ bookingType, bookingId: booking.id });
+      expect(started.status).toBe(201);
+      const intentId = await intentOf(started.body.id as string);
+      return { booking, paymentId: started.body.id as string, intentId };
+    };
+
+    beforeEach(async () => {
+      await col('notifications').deleteMany({});
+    });
+
+    it('FLT-23: a verified success confirms the flight booking, books its seats and sends the details', async () => {
+      const { booking, paymentId, intentId } = await startAndPay('FLIGHT');
+      stripe.succeed(intentId);
+
+      const res = await deliver(
+        stripe.event('payment_intent.succeeded', intentId),
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ received: true });
+      const stored = await col('flight_bookings').findOne({
+        _id: new Types.ObjectId(booking.id),
+      });
+      expect(stored).toMatchObject({
+        status: 'CONFIRMED',
+        paymentStatus: 'SUCCEEDED',
+        confirmedAt: expect.any(Date),
+        bookingReference: expect.stringMatching(/^[A-Z0-9]{6}$/),
+      });
+      const reference = stored!.bookingReference as string;
+      expect(
+        (stored!.passengers as { ticketNumber: string }[]).map(
+          (p) => p.ticketNumber,
+        ),
+      ).toEqual([`${reference}-1`, `${reference}-2`]);
+      const flight = await col('flights').findOne({
+        _id: new Types.ObjectId(booking.flightId!),
+      });
+      expect(flight!.cabins[0]).toMatchObject({
+        capacity: 5,
+        seatsAvailable: 3,
+        heldCount: 0,
+        confirmedCount: 2,
+      });
+      expect(await paymentDoc(paymentId)).toMatchObject({
+        status: 'SUCCEEDED',
+        verifiedAt: expect.any(Date),
+      });
+      const sent = await notificationsOf('BOOKING_CONFIRMED');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].title).toContain(reference);
+      expect(sent[0].message).toContain('NL');
+      expect(sent[0].payload).toEqual({
+        bookingType: 'FLIGHT',
+        bookingId: booking.id,
+      });
+
+      // "show a confirmation page": the booking and the payment both show the reference.
+      const page = await http()
+        .get(`/api/flight-bookings/${booking.id}`)
+        .set('Cookie', traveler);
+      expect(page.body).toMatchObject({
+        status: 'CONFIRMED',
+        bookingReference: reference,
+        confirmedAt: expect.any(String),
+        paymentStatus: 'SUCCEEDED',
+        passengers: [
+          { ticketNumber: `${reference}-1` },
+          { ticketNumber: `${reference}-2` },
+        ],
+      });
+      const polled = await http()
+        .get(`/api/payments/${paymentId}`)
+        .set('Cookie', traveler);
+      expect(polled.body).toMatchObject({
+        status: 'SUCCEEDED',
+        booking: { status: 'CONFIRMED', bookingReference: reference },
+      });
+    });
+
+    it('HTL-17: a verified success confirms the reservation, books every night and sends the details', async () => {
+      const { booking, intentId } = await startAndPay('HOTEL');
+      stripe.succeed(intentId);
+
+      const res = await deliver(
+        stripe.event('payment_intent.succeeded', intentId),
+      );
+
+      expect(res.status).toBe(200);
+      const stored = await col('hotel_bookings').findOne({
+        _id: new Types.ObjectId(booking.id),
+      });
+      expect(stored).toMatchObject({
+        status: 'CONFIRMED',
+        paymentStatus: 'SUCCEEDED',
+        bookingReference: expect.stringMatching(/^[A-Z0-9]{6}$/),
+      });
+      const nights = await col('room_availabilities')
+        .find({ roomId: booking.roomId! })
+        .toArray();
+      expect(nights.map((night) => night.status)).toEqual(['BOOKED', 'BOOKED']);
+      expect(nights.every((night) => night.heldUntil === null)).toBe(true);
+      expect(
+        nights.every((night) => night.bookingId?.toString() === booking.id),
+      ).toBe(true);
+      const sent = await notificationsOf('BOOKING_CONFIRMED');
+      expect(sent).toHaveLength(1);
+      expect(sent[0].message).toContain('Nile Palace');
+      expect(sent[0].message).toContain(stored!.bookingReference as string);
+      const page = await http()
+        .get(`/api/hotel-bookings/${booking.id}`)
+        .set('Cookie', traveler);
+      expect(page.body).toMatchObject({
+        status: 'CONFIRMED',
+        bookingReference: stored!.bookingReference,
+      });
+
+      // A confirmed reservation is never released by the expiry sweep.
+      await testApp.app
+        .get(HotelCheckoutService)
+        .sweepExpiredBookings(new Date(Date.now() + HOUR));
+      expect(
+        (
+          await col('room_availabilities')
+            .find({ roomId: booking.roomId! })
+            .toArray()
+        ).map((night) => night.status),
+      ).toEqual(['BOOKED', 'BOOKED']);
+    });
+
+    it('nothing but a verified success confirms: a forged body or signature is rejected', async () => {
+      const { booking, intentId } = await startAndPay('HOTEL');
+      stripe.succeed(intentId);
+      const genuine = stripe.event('payment_intent.succeeded', intentId);
+
+      const forged = await deliver({ ...genuine, signature: 't=1,v1=forged' });
+      const tampered = await deliver({
+        payload: genuine.payload.replace(
+          'payment_intent.succeeded',
+          'payment_intent.created',
+        ),
+        signature: genuine.signature,
+      });
+      const unsigned = await http()
+        .post('/api/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .send(genuine.payload);
+
+      expect([forged.status, tampered.status, unsigned.status]).toEqual([
+        400, 400, 400,
+      ]);
+      expect(forged.body.code).toBe('INVALID_STRIPE_SIGNATURE');
+      expect(
+        await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'PENDING_PAYMENT' });
+    });
+
+    it('a success not reported by Stripe itself is never trusted (the PaymentIntent is re-read)', async () => {
+      const { booking, intentId } = await startAndPay('FLIGHT');
+      // Signed, but Stripe still has the PaymentIntent unpaid.
+      const res = await deliver(
+        stripe.event('payment_intent.succeeded', intentId),
+      );
+
+      expect(res.status).toBe(200);
+      expect(
+        await col('flight_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'PENDING_PAYMENT', bookingReference: null });
+    });
+
+    it('a repeated delivery changes nothing, and parallel successes confirm once', async () => {
+      const { booking, intentId } = await startAndPay('FLIGHT');
+      stripe.succeed(intentId);
+      const delivery = stripe.event(
+        'payment_intent.succeeded',
+        intentId,
+        'evt_same',
+      );
+
+      const first = await deliver(delivery);
+      const again = await deliver(delivery);
+      const parallel = await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          deliver(
+            stripe.event(
+              'payment_intent.succeeded',
+              intentId,
+              `evt_other_${i}`,
+            ),
+          ),
+        ),
+      );
+
+      expect(first.body).toEqual({ received: true });
+      expect(again.body).toEqual({ received: true, duplicate: true });
+      expect(parallel.every((res) => res.status === 200)).toBe(true);
+      expect(await notificationsOf('BOOKING_CONFIRMED')).toHaveLength(1);
+      const flight = await col('flights').findOne({
+        _id: new Types.ObjectId(booking.flightId!),
+      });
+      expect(flight!.cabins[0]).toMatchObject({
+        heldCount: 0,
+        confirmedCount: 2,
+      });
+    });
+
+    it('a declined card: FAILED with the reason, PAYMENT_FAILED once, still payable; a retry then confirms', async () => {
+      const { booking, paymentId, intentId } = await startAndPay('HOTEL');
+      stripe.decline(intentId, 'Your card has insufficient funds.');
+
+      await deliver(
+        stripe.event('payment_intent.payment_failed', intentId, 'evt_decline'),
+      );
+      await deliver(
+        stripe.event(
+          'payment_intent.payment_failed',
+          intentId,
+          'evt_decline_2',
+        ),
+      );
+
+      expect(await paymentDoc(paymentId)).toMatchObject({
+        status: 'FAILED',
+        failureReason: 'Your card has insufficient funds.',
+      });
+      expect(await notificationsOf('PAYMENT_FAILED')).toHaveLength(1);
+      expect(
+        await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'PENDING_PAYMENT', paymentStatus: 'FAILED' });
+
+      const retried = await http()
+        .post(`/api/payments/${paymentId}/retry`)
+        .set('Cookie', traveler)
+        .send();
+      expect(retried.status).toBe(201);
+      const newIntent = await intentOf(retried.body.id as string);
+      stripe.succeed(newIntent);
+      await deliver(stripe.event('payment_intent.succeeded', newIntent));
+
+      expect(
+        await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({
+        status: 'CONFIRMED',
+        latestPaymentId: new Types.ObjectId(retried.body.id as string),
+      });
+    });
+
+    it('confirms a success Stripe recorded within the hold, even if the webhook arrives after it', async () => {
+      const { booking, intentId } = await startAndPay('FLIGHT');
+      // The hold ended a second ago (the sweep has not run yet); Stripe charged the card two
+      // minutes ago, inside the hold; only now is the webhook delivered.
+      await col('flight_bookings').updateOne(
+        { _id: new Types.ObjectId(booking.id) },
+        { $set: { holdExpiresAt: new Date(Date.now() - 1000) } },
+      );
+      stripe.succeed(intentId, new Date(Date.now() - 2 * MINUTE));
+
+      await deliver(stripe.event('payment_intent.succeeded', intentId));
+
+      expect(
+        await col('flight_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'CONFIRMED' });
+    });
+
+    it('never confirms a success Stripe recorded after the hold ended (refund is PAY-03)', async () => {
+      const { booking, paymentId, intentId } = await startAndPay('HOTEL');
+      await col('hotel_bookings').updateOne(
+        { _id: new Types.ObjectId(booking.id) },
+        { $set: { holdExpiresAt: new Date(Date.now() - 2 * MINUTE) } },
+      );
+      stripe.succeed(intentId, new Date());
+
+      const res = await deliver(
+        stripe.event('payment_intent.succeeded', intentId),
+      );
+
+      expect(res.status).toBe(200);
+      expect(await paymentDoc(paymentId)).toMatchObject({
+        status: 'SUCCEEDED',
+      });
+      expect(
+        await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'PENDING_PAYMENT', bookingReference: null });
+      expect(await notificationsOf('BOOKING_CONFIRMED')).toHaveLength(0);
+    });
+
+    it('never takes back inventory: a success after the booking expired and its room was rebooked stays unconfirmed', async () => {
+      const { booking, intentId } = await startAndPay('HOTEL');
+      // The hold ends and the sweep releases the room.
+      const holdEnd = (await col('hotel_bookings').findOne({
+        _id: new Types.ObjectId(booking.id),
+      }))!.holdExpiresAt as Date;
+      await testApp.app
+        .get(HotelCheckoutService)
+        .expireBooking(booking.id, new Date(holdEnd.getTime() + 1000));
+      // Stripe charged just before the cancel landed (simulated: the intent succeeded).
+      const intent = stripe.intents.get(intentId)!;
+      intent.status = 'requires_payment_method';
+      stripe.succeed(intentId, new Date(holdEnd.getTime() - MINUTE));
+      // Someone else takes the room in the meantime.
+      await col('room_availabilities').updateMany(
+        { roomId: booking.roomId! },
+        {
+          $set: {
+            status: 'HELD',
+            bookingId: new Types.ObjectId(),
+            heldUntil: new Date(Date.now() + 5 * MINUTE),
+          },
+        },
+      );
+
+      await deliver(stripe.event('payment_intent.succeeded', intentId));
+
+      expect(
+        await col('hotel_bookings').findOne({
+          _id: new Types.ObjectId(booking.id),
+        }),
+      ).toMatchObject({ status: 'EXPIRED' });
+      const nights = await col('room_availabilities')
+        .find({ roomId: booking.roomId! })
+        .toArray();
+      expect(
+        nights.every((night) => night.bookingId?.toString() !== booking.id),
+      ).toBe(true);
+    });
+  });
+
+  // ==========================================
   // Hold expiry: "when the hold expires the PaymentIntent is cancelled"
   // ==========================================
 

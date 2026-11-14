@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { Payment, PaymentSchema } from './schemas/payment.schema';
@@ -10,9 +11,10 @@ import { stripeClientProvider } from './stripe.provider';
 
 @Module({
   imports: [
-    // PAY-01: guards for the payment routes. AuthModule imports no booking module, so there is
-    // no cycle (the booking modules import this one).
+    // PAY-01: guards for the payment routes, and the PAYMENT_FAILED notification. Neither imports
+    // a booking module, so there is no cycle (the booking modules import this one).
     AuthModule,
+    NotificationsModule,
     MongooseModule.forFeature([
       { name: Payment.name, schema: PaymentSchema },
       { name: Refund.name, schema: RefundSchema },

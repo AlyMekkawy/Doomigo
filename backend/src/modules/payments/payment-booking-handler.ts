@@ -19,6 +19,13 @@ export interface PayableBooking {
   latestPaymentId: Types.ObjectId | null;
 }
 
+// CONFIRMED: this call confirmed the booking. ALREADY_CONFIRMED: an earlier delivery of the same
+// success did. NOT_CONFIRMABLE: the success came after the hold ended, the booking already
+// expired (its inventory released, possibly taken by someone else), or another payment is the
+// latest; the money is owed back (TODO(PAY-03): full refund).
+export type ConfirmOutcome =
+  'CONFIRMED' | 'ALREADY_CONFIRMED' | 'NOT_CONFIRMABLE';
+
 export interface PaymentBookingHandler {
   // The caller's own booking, payable now: PENDING_PAYMENT and inside its hold. Throws the HTTP
   // error to return otherwise: 404 NOT_FOUND (unknown, malformed or someone else's),
@@ -44,6 +51,16 @@ export interface PaymentBookingHandler {
     paymentId: Types.ObjectId,
     status: PaymentStatus,
   ): Promise<void>;
+
+  // FLT-23 / HTL-17: called only after the backend verified with Stripe that this payment
+  // succeeded. `succeededAt` is when Stripe recorded the success: the booking is confirmed only
+  // if that is within its hold, it is still PENDING_PAYMENT (its seats or nights still held) and
+  // this is its latest payment. Must be idempotent: the same success can be delivered many times.
+  confirm(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    succeededAt: Date,
+  ): Promise<ConfirmOutcome>;
 
   // The booking's status and reference, for GET /api/payments/:id.
   getStatus(

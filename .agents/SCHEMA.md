@@ -493,7 +493,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 
 ### 5.2 Lifecycle (GEN-11)
 `flight-bookings/booking-lifecycle.ts` holds the only list of allowed transitions:
-- `PENDING_PAYMENT → CONFIRMED`: **placeholder**, FLT-23 / PAY-01.
+- `PENDING_PAYMENT → CONFIRMED`: **implemented**, FLT-23 (`FlightCheckoutService.confirm`) and HTL-17 (`HotelCheckoutService.confirm`), called by the PAY-01 webhook only after Stripe verified the payment (§5.6, §7.4).
 - `CONFIRMED → COMPLETED`: **placeholder**, completion job.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
 - `CONFIRMED → CANCELLED`: **placeholder**, FLT-26 user cancellation and FLT-06 airline cancellation.
@@ -558,6 +558,14 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 - `getStatus(bookingId)`: `{ status, bookingReference }`.
 
 `PaymentsService.onBookingExpired` (called after the expiry commits): every `PENDING`/`FAILED` payment of the booking has its PaymentIntent cancelled and becomes `EXPIRED` (source `SWEEP`); one Stripe can no longer cancel keeps the status Stripe reports.
+
+**Confirmation (FLT-23)**, `confirm(bookingId, paymentId, succeededAt)`, called by the webhook only after Stripe verified the payment; `succeededAt` is when Stripe recorded it (the charge's creation time), never the webhook's arrival. One transaction:
+1. Read the booking. Already `CONFIRMED`/`COMPLETED` with this payment as its latest → `ALREADY_CONFIRMED` (webhooks repeat). Not `PENDING_PAYMENT`, another payment is the latest, or `succeededAt > holdExpiresAt` → `NOT_CONFIRMABLE`: nothing changes. A success after the hold ended, or after the sweep already expired the booking (its seats released, perhaps sold again), is never confirmed: no overselling, and GEN-11 has no `EXPIRED → CONFIRMED`. The money is owed back: `TODO(PAY-03)` automatic full refund; until then an error is logged.
+2. Conditional update `{ _id, status: PENDING_PAYMENT, latestPaymentId }` → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, `bookingReference` (6 × `[A-Z0-9]` from `crypto.randomInt`, `common/booking/booking-reference.ts`) and `passengers.<i>.ticketNumber = <reference>-<i+1>`. A duplicate-key error on either index → a new reference, up to 5 times.
+3. Every segment: §4.2 **Confirm n** (`FlightsService.confirmSeats`: `heldCount -= n`, `confirmedCount += n`, conditional on `heldCount >= n`, otherwise the transaction aborts). FLT-28 seat assignments are kept.
+4. After the commit: the `BOOKING_CONFIRMED` notification with the reference and the flights (a failure is logged, never undoes the confirmation).
+
+`GET /api/flight-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and each passenger's `ticketNumber` (the confirmation page).
 
 ### 5.7 `flight_bookings` — `FlightBooking`
 | Field | Type | Req | Default | Notes |
@@ -781,7 +789,7 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 
 **Transitions**
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
-- **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
+- **Confirm (HTL-17, `HotelCheckoutService.confirm`):** the same rules as flights (§5.6 "Confirmation"): only after Stripe verified the payment, only if Stripe recorded it within the hold, the reservation is still `PENDING_PAYMENT` and this is its latest payment (otherwise `NOT_CONFIRMABLE`, `TODO(PAY-03)` refund). One transaction: conditional update → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, a new `bookingReference`; then `HotelsService.bookHeldNights`: the reservation's rows `HELD → BOOKED` with `heldUntil = null`, which must be all rooms × nights or the transaction aborts. After the commit, `BOOKING_CONFIRMED` with the hotel, dates, rooms, guests and total. `GET /api/hotel-bookings/:id` also returns `bookingReference`, `confirmedAt` and `paymentStatus`.
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
 - **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
 
@@ -878,14 +886,15 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 | `processedAt` | Date \| null | | |
 | `createdAt` | Date | ✓ | |
 
-**Webhook (`POST /api/payments/webhook`)**
-1. Verify the Stripe signature against the **raw body**.
-2. Insert the `StripeEvent`. On a duplicate-key error, return 200 and stop.
-3. **Re-retrieve the PaymentIntent from Stripe.** Do not trust the event payload alone.
-4. Update the Payment with a conditional status transition and sync `booking.paymentStatus`.
-5. On `SUCCEEDED`, run booking confirmation (§5.3 step 6 / §7.1). The booking module decides; payments never set booking status directly.
-6. **Late success:** the hold or room hold has already expired. Try to reacquire the inventory in one transaction. If that fails, create a full Refund (`reason: LATE_PAYMENT_NO_INVENTORY`), set the booking to `EXPIRED`, notify the user, and write AuditLog `LATE_PAYMENT_AUTO_REFUND`.
-7. On `FAILED` or `CANCELED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry. Send the `PAYMENT_FAILED` notification.
+**Webhook (`POST /api/payments/webhook`)**, public (no session; Stripe authenticates by signature). The app is created with `rawBody: true` (`main.ts` and the e2e `createTestApp`). Without the Stripe client or `STRIPE_WEBHOOK_SECRET` → 503 `PAYMENTS_UNAVAILABLE`.
+1. Verify the Stripe signature against the **raw body**. Missing or wrong → 400 `INVALID_STRIPE_SIGNATURE`, nothing recorded.
+2. Insert the `StripeEvent` (`RECEIVED`). On a duplicate-key error: if the stored event is `PROCESSED`, return 200 `{ received: true, duplicate: true }` and stop; if it is `FAILED` or still `RECEIVED`, process it again (everything below is idempotent).
+3. **Re-retrieve the PaymentIntent from Stripe** (with `expand: ['latest_charge']`). Do not trust the event payload. A PaymentIntent with no Payment is ignored.
+4. Update the Payment with a conditional status transition (§7.3; the decline message becomes `failureReason`, `SUCCEEDED` sets `verifiedAt`) and sync `booking.paymentStatus`. A succeeded PaymentIntent whose amount or currency differs from the Payment is never confirmed (error).
+5. On `SUCCEEDED`, the booking module's `confirm` (FLT-23 §5.6, HTL-17 §7.1), also on a repeated success (it is idempotent). Payments never set booking status.
+6. **Late success** (`NOT_CONFIRMABLE`: Stripe recorded it after the hold ended, or the booking already expired and its inventory was released): never confirmed and inventory is never taken back. The payment stays `SUCCEEDED`. `TODO(PAY-03)`: create a full Refund (`reason: LATE_PAYMENT_NO_INVENTORY`), notify the user and write AuditLog `LATE_PAYMENT_AUTO_REFUND`; until then an error is logged.
+7. On `FAILED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry; the `PAYMENT_FAILED` notification is sent once per transition.
+8. The event becomes `PROCESSED`. Any error → `FAILED` (with the message) and 500, so Stripe delivers it again.
 
 Indexes: `{ eventId: 1 }` unique
 
@@ -1072,7 +1081,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502)`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

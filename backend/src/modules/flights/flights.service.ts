@@ -1731,6 +1731,43 @@ export class FlightsService {
     }
   }
 
+  // FLT-23: "convert the held seats into booked seats" (SCHEMA.md §4.2 "Confirm n":
+  // heldCount -= n, confirmedCount += n), inside the confirmation transaction. Conditional on
+  // heldCount >= n; otherwise it throws and the confirmation aborts.
+  async confirmSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    if (seatCount === 0) return;
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              heldCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.heldCount': -seatCount,
+            'cabins.$.confirmedCount': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot confirm ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+
   // ACC-15: an admin deactivates (active = false) or reactivates the airline. One
   // conditional update on the expected current state, so of two requests at once only one
   // changes it; the other gets INVALID_STATE. `session`: the caller's transaction (GEN-07:

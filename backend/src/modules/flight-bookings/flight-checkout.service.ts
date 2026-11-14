@@ -17,6 +17,12 @@ import {
   isValidObjectId,
 } from 'mongoose';
 
+import {
+  MAX_REFERENCE_ATTEMPTS,
+  generateBookingReference,
+  isDuplicateReferenceError,
+  ticketNumber,
+} from '../../common/booking/booking-reference';
 import { withTransaction } from '../../common/database/with-transaction';
 import {
   BookingStatus,
@@ -37,6 +43,7 @@ import {
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
 import type {
+  ConfirmOutcome,
   PayableBooking,
   PaymentBookingHandler,
 } from '../payments/payment-booking-handler';
@@ -103,11 +110,18 @@ export interface BookingSummary {
   price: PriceValue;
 }
 
-// FLT-22: the Pending Payment booking (and, later, its other states).
-export interface BookingView extends BookingSummary {
+// FLT-22: the Pending Payment booking. FLT-23: once Confirmed, also what the confirmation page
+// shows: the reference, when it was confirmed, and each passenger's ticket number.
+export interface BookingView extends Omit<BookingSummary, 'passengers'> {
   id: string;
   status: BookingStatus;
   holdExpiresAt: Date | null;
+  bookingReference: string | null;
+  confirmedAt: Date | null;
+  paymentStatus: PaymentStatus | null;
+  passengers: (BookingSummary['passengers'][number] & {
+    ticketNumber: string | null;
+  })[];
   createdAt: Date;
 }
 
@@ -245,12 +259,16 @@ interface StoredBooking {
       arrivalUtc: Date;
     };
   }[];
-  passengers: BookingSummary['passengers'];
+  passengers: (BookingSummary['passengers'][number] & {
+    ticketNumber?: string | null;
+  })[];
   passengerCounts: PassengerCountsValue;
   priceSnapshot: PriceValue;
   status: BookingStatus;
   holdExpiresAt: Date | null;
   bookingReference?: string | null;
+  confirmedAt?: Date | null;
+  paymentStatus?: PaymentStatus | null;
   latestPaymentId?: Types.ObjectId | null;
   createdAt: Date;
 }
@@ -264,6 +282,9 @@ const toBookingView = (booking: StoredBooking): BookingView => ({
   id: booking._id.toString(),
   status: booking.status,
   holdExpiresAt: booking.holdExpiresAt ?? null,
+  bookingReference: booking.bookingReference ?? null,
+  confirmedAt: booking.confirmedAt ?? null,
+  paymentStatus: booking.paymentStatus ?? null,
   createdAt: booking.createdAt,
   tripType: booking.tripType,
   segments: booking.segments.map((segment) => ({
@@ -299,6 +320,7 @@ const toBookingView = (booking: StoredBooking): BookingView => ({
       count: bags.count,
       weightKgPerBag: bags.weightKgPerBag,
     })),
+    ticketNumber: passenger.ticketNumber ?? null,
   })),
   passengerCounts: {
     adults: booking.passengerCounts.adults,
@@ -431,9 +453,7 @@ export class FlightCheckoutService
       .exec();
   }
 
-  async getStatus(
-    bookingId: string,
-  ): Promise<{
+  async getStatus(bookingId: string): Promise<{
     status: BookingStatus;
     bookingReference: string | null;
   } | null> {
@@ -449,6 +469,150 @@ export class FlightCheckoutService
           bookingReference: booking.bookingReference ?? null,
         }
       : null;
+  }
+
+  // ---------- FLT-23: confirmation ----------
+
+  // FLT-23: "After successful payment, the system shall set the flight booking to Confirmed,
+  // convert the held seats into booked seats, generate a unique booking reference, show a
+  // confirmation page, send an in-app notification with the booking details, and offer a
+  // downloadable e-ticket (PDF)." Called by payments only after Stripe verified the payment.
+  // One transaction: PENDING_PAYMENT -> CONFIRMED (GEN-11) with a new reference and one ticket
+  // number per passenger, conditional on the booking still being Pending Payment with this
+  // payment as its latest; then every segment's held seats become confirmed. Only a payment that
+  // succeeded within the hold is confirmed. FLT-28 seat assignments are kept.
+  async confirm(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    succeededAt: Date,
+  ): Promise<ConfirmOutcome> {
+    if (
+      !canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED)
+    ) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> CONFIRMED');
+    }
+    if (!isValidObjectId(bookingId)) return 'NOT_CONFIRMABLE';
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await withTransaction(
+          this.connection,
+          async (session) => {
+            const booking = await this.bookingModel
+              .findById(bookingId)
+              .session(session)
+              .lean<StoredBooking>()
+              .exec();
+            if (!booking) return { outcome: 'NOT_CONFIRMABLE' as const };
+            const isLatest =
+              booking.latestPaymentId?.equals(paymentId) ?? false;
+            if (
+              isLatest &&
+              (booking.status === BookingStatus.CONFIRMED ||
+                booking.status === BookingStatus.COMPLETED)
+            ) {
+              return { outcome: 'ALREADY_CONFIRMED' as const };
+            }
+            if (
+              !isLatest ||
+              booking.status !== BookingStatus.PENDING_PAYMENT ||
+              !booking.holdExpiresAt ||
+              succeededAt.getTime() > booking.holdExpiresAt.getTime()
+            ) {
+              return { outcome: 'NOT_CONFIRMABLE' as const };
+            }
+
+            const reference = generateBookingReference();
+            const tickets = Object.fromEntries(
+              booking.passengers.map((_, index) => [
+                `passengers.${index}.ticketNumber`,
+                ticketNumber(reference, index),
+              ]),
+            );
+            const confirmed = await this.bookingModel
+              .findOneAndUpdate(
+                {
+                  _id: booking._id,
+                  status: BookingStatus.PENDING_PAYMENT,
+                  latestPaymentId: paymentId,
+                },
+                {
+                  $set: {
+                    status: BookingStatus.CONFIRMED,
+                    bookingReference: reference,
+                    confirmedAt: new Date(),
+                    paymentStatus: PaymentStatus.SUCCEEDED,
+                    ...tickets,
+                  },
+                },
+                { session, returnDocument: 'after' },
+              )
+              .lean<StoredBooking>()
+              .exec();
+            if (!confirmed) return { outcome: 'NOT_CONFIRMABLE' as const };
+
+            const seats = seatsNeeded(confirmed.passengerCounts);
+            for (const segment of confirmed.segments) {
+              await this.flightsService.confirmSeats(
+                segment.flightId.toString(),
+                segment.cabinId.toString(),
+                seats,
+                session,
+              );
+            }
+            return { outcome: 'CONFIRMED' as const, booking: confirmed };
+          },
+        );
+        if (result.outcome === 'CONFIRMED') {
+          await this.notifyConfirmed(result.booking);
+        }
+        return result.outcome;
+      } catch (error) {
+        if (
+          isDuplicateReferenceError(error) &&
+          attempt < MAX_REFERENCE_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  // FLT-23: "send an in-app notification with the booking details". After the commit; a failure
+  // is logged and never undoes the confirmation.
+  private async notifyConfirmed(booking: StoredBooking): Promise<void> {
+    try {
+      const flights = booking.segments
+        .map((segment) => {
+          const snapshot = segment.flightSnapshot;
+          const departure = toLocalFlightTime(
+            snapshot.departureUtc,
+            snapshot.originTimeZone,
+          );
+          return `${snapshot.airlineCode} ${snapshot.flightNumber} ${snapshot.originAirportId}-${snapshot.destinationAirportId} on ${departure.local.replace('T', ' ')} (${departure.timeZone})`;
+        })
+        .join('; ');
+      const passengers = booking.passengers.length;
+      await this.notificationsService.notify(booking.userId, {
+        type: NotificationType.BOOKING_CONFIRMED,
+        title: `Flight booking confirmed: ${booking.bookingReference}`,
+        message:
+          `Your flight booking is confirmed. Booking reference ${booking.bookingReference}. ` +
+          `${flights}. ${passengers} passenger${passengers === 1 ? '' : 's'}. ` +
+          `Total paid: ${(booking.priceSnapshot.totalMinor / 100).toFixed(2)} ${booking.priceSnapshot.currency}. ` +
+          'Your e-ticket is ready to download.',
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: booking._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${booking._id.toString()} was confirmed, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // FLT-21: "a booking summary (flight, passengers, baggage, total) before payment". Validates

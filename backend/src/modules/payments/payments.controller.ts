@@ -2,12 +2,16 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
 import {
   ApiBadRequestResponse,
   ApiBadGatewayResponse,
@@ -15,6 +19,7 @@ import {
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -90,6 +95,36 @@ export class PaymentsController {
       dto.bookingId,
       current.id,
     );
+  }
+
+  @Post('webhook')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Stripe webhook (Stripe only) (PAY-01, FLT-23, HTL-17)',
+    description:
+      "Called by Stripe, never by the frontend: no session; Stripe authenticates with the Stripe-Signature header, checked against the raw body. Each event is processed once (a repeated delivery is acknowledged and skipped). The PaymentIntent is re-read from Stripe; a success confirms the booking only if Stripe recorded it within the booking's hold.",
+  })
+  @ApiHeader({
+    name: 'stripe-signature',
+    required: true,
+    description: "Stripe's signature of the raw body",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { received: true } (with duplicate: true for a repeated delivery).',
+  })
+  @ApiBadRequestResponse({
+    description: 'INVALID_STRIPE_SIGNATURE: the signature is missing or wrong.',
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      'PAYMENTS_UNAVAILABLE: Stripe or its webhook secret is not configured.',
+  })
+  webhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('stripe-signature') signature: string | undefined,
+  ): Promise<{ received: true; duplicate?: true }> {
+    return this.paymentsService.handleWebhook(req.rawBody, signature);
   }
 
   @Post(':id/retry')

@@ -8,7 +8,9 @@ import { PaymentStatus } from '../../common/enums/shared.enums';
 import type { PaymentBookingHandler } from './payment-booking-handler';
 import { BookingType } from './payments.enums';
 import { PaymentsService } from './payments.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { Payment } from './schemas/payment.schema';
+import { StripeEvent } from './schemas/stripe-event.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
 
 const chain = (result: unknown) => ({
@@ -40,13 +42,18 @@ describe('PaymentsService (PAY-01)', () => {
     create: jest.fn(),
     updateOne: jest.fn(),
   };
+  const eventModel = {
+    create: jest.fn(),
+    updateOne: jest.fn(),
+  };
+  const notifications = { notify: jest.fn() };
   const stripe = {
     paymentIntents: {
       create: jest.fn(),
       cancel: jest.fn(),
       retrieve: jest.fn(),
     },
-    webhooks: {},
+    webhooks: { constructEvent: jest.fn() },
   };
   // Plain jest.fn properties (not interface methods), registered through a cast below.
   const handlerMocks = {
@@ -54,6 +61,7 @@ describe('PaymentsService (PAY-01)', () => {
     claimPayment: jest.fn(),
     syncPaymentStatus: jest.fn(),
     getStatus: jest.fn(),
+    confirm: jest.fn(),
   };
   const handler = handlerMocks as unknown as PaymentBookingHandler;
 
@@ -62,12 +70,18 @@ describe('PaymentsService (PAY-01)', () => {
       providers: [
         PaymentsService,
         { provide: getModelToken(Payment.name), useValue: paymentModel },
+        { provide: getModelToken(StripeEvent.name), useValue: eventModel },
+        { provide: NotificationsService, useValue: notifications },
         { provide: STRIPE_CLIENT, useValue: client },
         {
           provide: ConfigService,
           useValue: {
             get: (key: string) =>
-              key === 'STRIPE_PUBLISHABLE_KEY' ? 'pk_test_x' : undefined,
+              key === 'STRIPE_PUBLISHABLE_KEY'
+                ? 'pk_test_x'
+                : key === 'STRIPE_WEBHOOK_SECRET'
+                  ? 'whsec_test'
+                  : undefined,
           },
         },
       ],
@@ -389,6 +403,159 @@ describe('PaymentsService (PAY-01)', () => {
 
       expect(stripe.paymentIntents.cancel).not.toHaveBeenCalled();
       expect(stripe.paymentIntents.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('handleWebhook', () => {
+    const raw = Buffer.from('{}');
+    const intentEvent = (type = 'payment_intent.succeeded') => ({
+      id: 'evt_1',
+      type,
+      data: { object: { id: 'pi_1', object: 'payment_intent' } },
+    });
+    const ourPayment = {
+      ...stored(PaymentStatus.PENDING, 'pi_1'),
+      userId: new Types.ObjectId(),
+      bookingType: BookingType.HOTEL,
+      bookingId: new Types.ObjectId(bookingId),
+      amountMinor: 20000,
+      currency: 'USD',
+    };
+    const chargedAt = new Date('2026-11-14T10:05:00.000Z');
+
+    beforeEach(() => {
+      eventModel.create.mockResolvedValue({});
+      eventModel.updateOne.mockReturnValue(chain({ matchedCount: 1 }));
+      paymentModel.findOne.mockReturnValue(chain({ ...ourPayment }));
+      handlerMocks.confirm.mockResolvedValue('CONFIRMED');
+      stripe.webhooks.constructEvent.mockReturnValue(intentEvent());
+      stripe.paymentIntents.retrieve.mockResolvedValue({
+        id: 'pi_1',
+        status: 'succeeded',
+        amount: 20000,
+        currency: 'usd',
+        latest_charge: { created: chargedAt.getTime() / 1000 },
+      });
+    });
+
+    it('rejects a missing or wrong signature (400) and records nothing', async () => {
+      stripe.webhooks.constructEvent.mockImplementation(() => {
+        throw new Error('No signatures found matching the expected signature');
+      });
+      const service = await build();
+
+      const missing = await errorOf(service.handleWebhook(raw, undefined));
+      const wrong = await errorOf(service.handleWebhook(raw, 't=1,v1=bad'));
+
+      expect([missing.status, wrong.status]).toEqual([400, 400]);
+      expect(wrong.body.code).toBe('INVALID_STRIPE_SIGNATURE');
+      expect(eventModel.create).not.toHaveBeenCalled();
+    });
+
+    it('re-reads the PaymentIntent and confirms with the time Stripe recorded the success', async () => {
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+      });
+
+      expect(stripe.paymentIntents.retrieve).toHaveBeenCalledWith('pi_1', {
+        expand: ['latest_charge'],
+      });
+      expect(handlerMocks.confirm).toHaveBeenCalledWith(
+        bookingId,
+        ourPayment._id,
+        chargedAt,
+      );
+      expect(eventModel.updateOne).toHaveBeenLastCalledWith(
+        { eventId: 'evt_1' },
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: 'PROCESSED' }),
+        }),
+      );
+    });
+
+    it('skips a delivery that was already processed', async () => {
+      eventModel.create.mockRejectedValue({ code: 11000 });
+      eventModel.updateOne.mockReturnValue(chain({ matchedCount: 0 }));
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+        duplicate: true,
+      });
+      expect(stripe.paymentIntents.retrieve).not.toHaveBeenCalled();
+    });
+
+    it('never confirms a success for a different amount; the event is FAILED and Stripe retries', async () => {
+      stripe.paymentIntents.retrieve.mockResolvedValue({
+        id: 'pi_1',
+        status: 'succeeded',
+        amount: 100,
+        currency: 'usd',
+        latest_charge: null,
+      });
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).rejects.toThrow();
+
+      expect(handlerMocks.confirm).not.toHaveBeenCalled();
+      expect(eventModel.updateOne).toHaveBeenLastCalledWith(
+        { eventId: 'evt_1' },
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: 'FAILED' }),
+        }),
+      );
+    });
+
+    it('a success the booking cannot take is acknowledged, not retried forever (refund is PAY-03)', async () => {
+      handlerMocks.confirm.mockResolvedValue('NOT_CONFIRMABLE');
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+      });
+    });
+
+    it('records a decline with its reason and notifies the payer once', async () => {
+      stripe.webhooks.constructEvent.mockReturnValue(
+        intentEvent('payment_intent.payment_failed'),
+      );
+      stripe.paymentIntents.retrieve.mockResolvedValue({
+        id: 'pi_1',
+        status: 'requires_payment_method',
+        amount: 20000,
+        currency: 'usd',
+        last_payment_error: { message: 'Your card was declined.' },
+      });
+      const service = await build();
+
+      await service.handleWebhook(raw, 'sig');
+
+      expect(paymentModel.updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            status: PaymentStatus.FAILED,
+            failureReason: 'Your card was declined.',
+          }),
+        }),
+      );
+      expect(notifications.notify).toHaveBeenCalledWith(
+        ourPayment.userId,
+        expect.objectContaining({ type: 'PAYMENT_FAILED' }),
+      );
+      expect(handlerMocks.confirm).not.toHaveBeenCalled();
+    });
+
+    it('ignores PaymentIntents that are not ours', async () => {
+      paymentModel.findOne.mockReturnValue(chain(null));
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+      });
+      expect(handlerMocks.confirm).not.toHaveBeenCalled();
     });
   });
 

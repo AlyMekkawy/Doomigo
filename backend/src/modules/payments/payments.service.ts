@@ -1,5 +1,6 @@
 import {
   BadGatewayException,
+  BadRequestException,
   ConflictException,
   HttpStatus,
   Inject,
@@ -24,8 +25,15 @@ import {
   allowedFrom,
   toPaymentStatus,
 } from './payment-lifecycle';
-import { BookingType, PaymentEventSource } from './payments.enums';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  BookingType,
+  PaymentEventSource,
+  StripeEventStatus,
+} from './payments.enums';
 import { Payment } from './schemas/payment.schema';
+import { StripeEvent } from './schemas/stripe-event.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
 import type { StripeClient } from './stripe.provider';
 
@@ -111,6 +119,22 @@ const paymentInProgress = (paymentId?: Types.ObjectId) =>
     ...(paymentId && { details: { paymentId: [paymentId.toString()] } }),
   });
 
+const invalidSignature = () =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    code: 'INVALID_STRIPE_SIGNATURE',
+    message:
+      'The Stripe-Signature header is missing or does not match the body',
+  });
+
+const isDuplicateKey = (error: unknown): boolean =>
+  (error as { code?: number } | null)?.code === 11000;
+
+const BOOKING_LABEL: Record<BookingType, string> = {
+  [BookingType.FLIGHT]: 'flight booking',
+  [BookingType.HOTEL]: 'hotel reservation',
+};
+
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -142,6 +166,9 @@ export class PaymentsService {
     @InjectModel(Payment.name) private readonly paymentModel: Model<Payment>,
     @Inject(STRIPE_CLIENT) private readonly stripe: StripeClient | null,
     private readonly config: ConfigService,
+    @InjectModel(StripeEvent.name)
+    private readonly stripeEventModel: Model<StripeEvent>,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   // Called by FlightCheckoutService and HotelCheckoutService when the app starts.
@@ -272,6 +299,211 @@ export class PaymentsService {
       userId,
       payable,
     );
+  }
+
+  // ---------- POST /api/payments/webhook ----------
+
+  // PAY-01: "The booking is confirmed only after the backend verifies that the PaymentIntent
+  // succeeded (via Stripe webhook)." SCHEMA.md §7.4: verify the signature on the raw body, record
+  // the event once (a delivery already PROCESSED stops here; one that FAILED or never finished is
+  // processed again), re-read the PaymentIntent from Stripe (the payload is never trusted), apply
+  // its status and let the booking module confirm. A processing error marks the event FAILED and
+  // is rethrown (500), so Stripe delivers it again.
+  async handleWebhook(
+    rawBody: Buffer | undefined,
+    signature: string | undefined,
+  ): Promise<{ received: true; duplicate?: true }> {
+    const stripe = this.client();
+    const secret = this.config.get<string>('STRIPE_WEBHOOK_SECRET');
+    if (!secret) throw paymentsUnavailable();
+    if (!rawBody || !signature) throw invalidSignature();
+
+    let event: { id: string; type: string; data: { object: unknown } };
+    try {
+      event = stripe.webhooks.constructEvent(rawBody, signature, secret);
+    } catch {
+      throw invalidSignature();
+    }
+
+    if (!(await this.claimEvent(event.id, event.type))) {
+      return { received: true, duplicate: true };
+    }
+    try {
+      const object = event.data.object as { id?: unknown; object?: unknown };
+      if (
+        event.type.startsWith('payment_intent.') &&
+        object.object === 'payment_intent' &&
+        typeof object.id === 'string'
+      ) {
+        await this.syncIntent(stripe, object.id);
+      }
+      await this.stripeEventModel
+        .updateOne(
+          { eventId: event.id },
+          {
+            $set: {
+              status: StripeEventStatus.PROCESSED,
+              processedAt: new Date(),
+              error: null,
+            },
+          },
+        )
+        .exec();
+    } catch (error) {
+      this.logger.error(
+        `Stripe event ${event.id} (${event.type}) failed; Stripe will deliver it again`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      await this.stripeEventModel
+        .updateOne(
+          { eventId: event.id },
+          {
+            $set: {
+              status: StripeEventStatus.FAILED,
+              error: errorText(error).slice(0, 500),
+            },
+          },
+        )
+        .exec();
+      throw error;
+    }
+    return { received: true };
+  }
+
+  // Records the event. A repeated delivery stops here unless the earlier one FAILED or never
+  // finished (still RECEIVED), in which case this delivery processes it again; everything it does
+  // is idempotent. Returns whether this call should process the event.
+  private async claimEvent(eventId: string, type: string): Promise<boolean> {
+    try {
+      await this.stripeEventModel.create({
+        eventId,
+        type,
+        status: StripeEventStatus.RECEIVED,
+      });
+      return true;
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+    }
+    const reclaimed = await this.stripeEventModel
+      .updateOne(
+        {
+          eventId,
+          status: {
+            $in: [StripeEventStatus.FAILED, StripeEventStatus.RECEIVED],
+          },
+        },
+        { $set: { status: StripeEventStatus.RECEIVED, error: null } },
+      )
+      .exec();
+    return reclaimed.matchedCount === 1;
+  }
+
+  // SCHEMA.md §7.4 steps 3-7: the PaymentIntent as Stripe has it now. PaymentIntents that are not
+  // ours (no Payment) are ignored.
+  private async syncIntent(
+    stripe: StripeClient,
+    intentId: string,
+  ): Promise<void> {
+    const intent = await stripe.paymentIntents.retrieve(intentId, {
+      expand: ['latest_charge'],
+    });
+    const payment = await this.paymentModel
+      .findOne({ stripePaymentIntentId: intentId })
+      .lean<StoredPayment>()
+      .exec();
+    if (!payment) {
+      this.logger.warn(`Stripe event for an unknown PaymentIntent ${intentId}`);
+      return;
+    }
+    const handler = this.handlerFor(payment.bookingType);
+    const bookingId = payment.bookingId.toString();
+    const status = toPaymentStatus(intent);
+
+    if (status === PaymentStatus.SUCCEEDED) {
+      if (
+        intent.amount !== payment.amountMinor ||
+        intent.currency.toUpperCase() !== payment.currency
+      ) {
+        // Never confirm a booking for a different amount than it costs.
+        throw new Error(
+          `PaymentIntent ${intentId} is ${intent.amount} ${intent.currency}, but payment ${payment._id.toString()} is ${payment.amountMinor} ${payment.currency}`,
+        );
+      }
+      const now = new Date();
+      try {
+        await this.applyStatus(payment, status, PaymentEventSource.WEBHOOK, {
+          verifiedAt: now,
+        });
+      } catch (error) {
+        // At most one successful payment per booking (unique index). Cancelling the old
+        // PaymentIntent before every new attempt prevents it; if it still happens, the money
+        // is owed back. TODO(PAY-03): full refund.
+        if (!isDuplicateKey(error)) throw error;
+        this.logger.error(
+          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} already has a successful payment; it must be refunded (TODO PAY-03)`,
+        );
+        return;
+      }
+      await handler.syncPaymentStatus(bookingId, payment._id, status);
+      // Repeated successes call this again: confirm is idempotent, and this also finishes a
+      // delivery whose confirmation failed half-way.
+      const outcome = await handler.confirm(
+        bookingId,
+        payment._id,
+        this.succeededAt(intent, now),
+      );
+      if (outcome === 'NOT_CONFIRMABLE') {
+        // The success came after the hold ended, or the booking already expired and its
+        // inventory may belong to someone else: it is never confirmed (no overselling, GEN-11
+        // has no Expired -> Confirmed). TODO(PAY-03): automatic full refund and notification.
+        this.logger.error(
+          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} ${bookingId} could not be confirmed; it must be refunded (TODO PAY-03)`,
+        );
+      }
+      return;
+    }
+
+    const lastError = intent.last_payment_error as {
+      message?: string;
+    } | null;
+    const changed = await this.applyStatus(
+      payment,
+      status,
+      PaymentEventSource.WEBHOOK,
+      status === PaymentStatus.FAILED
+        ? { failureReason: lastError?.message ?? 'The payment was declined' }
+        : {},
+    );
+    if (!changed) return;
+    await handler.syncPaymentStatus(bookingId, payment._id, status);
+    if (status === PaymentStatus.FAILED) {
+      // PAY-01: "On failure an error is shown and the user may retry until the hold expires".
+      try {
+        await this.notificationsService.notify(payment.userId, {
+          type: NotificationType.PAYMENT_FAILED,
+          title: 'Payment failed',
+          message: `Your payment for your ${BOOKING_LABEL[payment.bookingType]} did not go through${lastError?.message ? `: ${lastError.message}` : ''}. You can try again until the hold ends.`,
+          payload: { bookingType: payment.bookingType, bookingId },
+        });
+      } catch (error) {
+        this.logger.error(
+          `Payment ${payment._id.toString()} failed, but its notification failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+  }
+
+  // When Stripe recorded the success: the charge's creation time (the hold is judged against
+  // it, not against the webhook's arrival). Falls back to now when Stripe gives no charge.
+  private succeededAt(
+    intent: { latest_charge?: unknown },
+    fallback: Date,
+  ): Date {
+    const charge = intent.latest_charge as { created?: unknown } | null;
+    return typeof charge?.created === 'number'
+      ? new Date(charge.created * 1000)
+      : fallback;
   }
 
   // ---------- Hold expiry ----------
