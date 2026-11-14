@@ -15,6 +15,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     summary: jest.fn(),
     book: jest.fn(),
     getForUser: jest.fn(),
+    getETicket: jest.fn(),
   };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof FlightBookingsController) =>
@@ -64,8 +65,25 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     expect(checkout.getForUser).toHaveBeenCalledWith('u1', 'b1');
   });
 
+  it("sends the session user's e-ticket as a PDF attachment (FLT-23)", async () => {
+    const pdf = Buffer.from('%PDF-1.3 test');
+    checkout.getETicket.mockResolvedValue({
+      fileName: 'e-ticket-AB12CD.pdf',
+      pdf,
+    });
+
+    const file = await controller.eTicket('b1', user);
+
+    expect(checkout.getETicket).toHaveBeenCalledWith('u1', 'b1');
+    expect(file.getHeaders()).toEqual({
+      type: 'application/pdf',
+      disposition: 'attachment; filename="e-ticket-AB12CD.pdf"',
+      length: pdf.length,
+    });
+  });
+
   describe('guards', () => {
-    it.each(['summary', 'book', 'findOne'] as const)(
+    it.each(['summary', 'book', 'findOne', 'eTicket'] as const)(
       '%s needs a session and the traveler role',
       (name) => {
         const guards = Reflect.getMetadata(GUARDS_METADATA, handler(name));

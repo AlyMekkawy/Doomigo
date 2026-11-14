@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -18,6 +20,7 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiProduces,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -142,5 +145,46 @@ export class FlightBookingsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<BookingView> {
     return this.checkout.getForUser(current.id, id);
+  }
+
+  @Get(':id/e-ticket')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @Header('Cache-Control', 'no-store')
+  @ApiProduces('application/pdf')
+  @ApiOperation({
+    summary: 'Download the e-ticket of a confirmed flight booking (FLT-23)',
+    description:
+      'The PDF shows the booking reference, every flight with its local departure and arrival times (GEN-06), and each passenger with their ticket number, document, seat (FLT-28) and extra bags, and the total paid. Built from the booking as it was confirmed; never stored.',
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'The PDF (application/pdf), as an attachment named e-ticket-<reference>.pdf.',
+    schema: { type: 'string', format: 'binary' },
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11).",
+  })
+  @ApiConflictResponse({
+    description:
+      'INVALID_STATE_TRANSITION: the booking is not confirmed (no e-ticket yet).',
+  })
+  async eTicket(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<StreamableFile> {
+    const { fileName, pdf } = await this.checkout.getETicket(current.id, id);
+    return new StreamableFile(pdf, {
+      type: 'application/pdf',
+      disposition: `attachment; filename="${fileName}"`,
+      length: pdf.length,
+    });
   }
 }

@@ -60,6 +60,7 @@ import {
   seatsNeeded,
 } from './booking-rules';
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
+import { buildETicketContent, renderETicketPdf } from './e-ticket-pdf';
 import {
   PassengerType,
   TripDirection,
@@ -260,6 +261,7 @@ interface StoredBooking {
     };
   }[];
   passengers: (BookingSummary['passengers'][number] & {
+    _id?: Types.ObjectId;
     ticketNumber?: string | null;
   })[];
   passengerCounts: PassengerCountsValue;
@@ -577,6 +579,98 @@ export class FlightCheckoutService
         throw error;
       }
     }
+  }
+
+  // FLT-23: "offer a downloadable e-ticket (PDF)". The owner's booking only (ACC-11: anyone
+  // else's, unknown or malformed → 404), and only once it is CONFIRMED (otherwise 409). Built
+  // from the booking's snapshots, the ticket numbers and the FLT-28 seats; never stored.
+  async getETicket(
+    userId: string,
+    id: string,
+  ): Promise<{ fileName: string; pdf: Buffer }> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    const booking = await this.bookingModel
+      .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    if (
+      booking.status !== BookingStatus.CONFIRMED ||
+      !booking.bookingReference ||
+      !booking.confirmedAt
+    ) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'INVALID_STATE_TRANSITION',
+        message: 'The e-ticket is available once the booking is confirmed',
+      });
+    }
+
+    const assignments = await this.seatAssignmentModel
+      .find({ bookingId: booking._id })
+      .select({ passengerId: 1, flightId: 1, seat: 1 })
+      .lean<
+        {
+          passengerId: Types.ObjectId;
+          flightId: Types.ObjectId;
+          seat: string;
+        }[]
+      >()
+      .exec();
+    const directionOf = new Map(
+      booking.segments.map((segment) => [
+        segment.flightId.toString(),
+        segment.direction,
+      ]),
+    );
+    const reference = booking.bookingReference;
+    const content = buildETicketContent({
+      bookingReference: reference,
+      confirmedAt: booking.confirmedAt,
+      segments: booking.segments.map((segment) => {
+        const snapshot = segment.flightSnapshot;
+        return {
+          direction: segment.direction,
+          cabinClass: segment.cabinClass,
+          airlineName: snapshot.airlineName,
+          airlineCode: snapshot.airlineCode,
+          flightNumber: snapshot.flightNumber,
+          originAirportId: snapshot.originAirportId,
+          destinationAirportId: snapshot.destinationAirportId,
+          departure: toLocalFlightTime(
+            snapshot.departureUtc,
+            snapshot.originTimeZone,
+          ),
+          arrival: toLocalFlightTime(
+            snapshot.arrivalUtc,
+            snapshot.destinationTimeZone,
+          ),
+        };
+      }),
+      passengers: booking.passengers.map((passenger, index) => ({
+        fullName: passenger.fullName,
+        passengerType: passenger.passengerType,
+        documentNumber: passenger.documentNumber,
+        ticketNumber: passenger.ticketNumber ?? ticketNumber(reference, index),
+        extraBags: passenger.extraBags,
+        seats: Object.fromEntries(
+          assignments
+            .filter(
+              (each) => passenger._id && each.passengerId.equals(passenger._id),
+            )
+            .map((each) => [
+              directionOf.get(each.flightId.toString()),
+              each.seat,
+            ]),
+        ),
+      })),
+      totalMinor: booking.priceSnapshot.totalMinor,
+      currency: booking.priceSnapshot.currency,
+    });
+    return {
+      fileName: `e-ticket-${reference}.pdf`,
+      pdf: await renderETicketPdf(content),
+    };
   }
 
   // FLT-23: "send an in-app notification with the booking details". After the commit; a failure

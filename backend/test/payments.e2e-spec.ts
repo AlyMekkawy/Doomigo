@@ -3,6 +3,7 @@
 // webhook signatures use Stripe's real offline code. Bookings are made through the real booking
 // routes; the expiry sweeps are called directly, so no test waits for the clock.
 import { Connection, Types } from 'mongoose';
+import { PDFParse } from 'pdf-parse';
 import request from 'supertest';
 
 import { FlightCheckoutService } from '../src/modules/flight-bookings/flight-checkout.service';
@@ -1034,6 +1035,98 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
       expect(
         nights.every((night) => night.bookingId?.toString() !== booking.id),
       ).toBe(true);
+    });
+  });
+
+  // ==========================================
+  // FLT-23: GET /api/flight-bookings/:id/e-ticket
+  // ==========================================
+
+  describe('GET /api/flight-bookings/:id/e-ticket (FLT-23)', () => {
+    // supertest buffers application/pdf as a Buffer only with an explicit parser.
+    const binary = (
+      res: request.Response,
+      done: (err: Error | null, body: Buffer) => void,
+    ) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    };
+    const eTicket = (id: string, cookie = traveler) =>
+      http()
+        .get(`/api/flight-bookings/${id}/e-ticket`)
+        .set('Cookie', cookie)
+        .buffer(true)
+        .parse(binary);
+    const confirmFlight = async () => {
+      const booking = await bookFlight();
+      const started = await pay({
+        bookingType: 'FLIGHT',
+        bookingId: booking.id,
+      });
+      const intentId = (await paymentDoc(started.body.id as string))!
+        .stripePaymentIntentId as string;
+      stripe.succeed(intentId);
+      const delivery = stripe.event('payment_intent.succeeded', intentId);
+      const res = await http()
+        .post('/api/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', delivery.signature)
+        .send(delivery.payload);
+      expect(res.status).toBe(200);
+      return booking;
+    };
+
+    it('downloads the e-ticket of a confirmed booking with its reference and ticket numbers', async () => {
+      const booking = await confirmFlight();
+      const reference = (await col('flight_bookings').findOne({
+        _id: new Types.ObjectId(booking.id),
+      }))!.bookingReference as string;
+
+      const res = await eTicket(booking.id);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('application/pdf');
+      expect(res.headers['content-disposition']).toBe(
+        `attachment; filename="e-ticket-${reference}.pdf"`,
+      );
+      expect(res.headers['cache-control']).toBe('no-store');
+      const pdf = res.body as Buffer;
+      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+      const parser = new PDFParse({ data: new Uint8Array(pdf) });
+      try {
+        const { text } = await parser.getText();
+        expect(text).toContain(reference);
+        expect(text).toContain(`${reference}-1`);
+        expect(text).toContain(`${reference}-2`);
+        expect(text).toContain('CAI to DXB');
+        expect(text).toContain('Africa/Cairo');
+      } finally {
+        await parser.destroy();
+      }
+    });
+
+    it('is not available before the booking is confirmed (409)', async () => {
+      const booking = await bookFlight();
+
+      const res = await eTicket(booking.id);
+
+      expect(res.status).toBe(409);
+      expect(JSON.parse((res.body as Buffer).toString()).code).toBe(
+        'INVALID_STATE_TRANSITION',
+      );
+    });
+
+    it("hides someone else's, unknown or malformed bookings behind 404 (ACC-11)", async () => {
+      const booking = await confirmFlight();
+
+      const theirs = await eTicket(booking.id, other);
+      const unknown = await eTicket(new Types.ObjectId().toString());
+      const malformed = await eTicket('nope');
+
+      expect([theirs.status, unknown.status, malformed.status]).toEqual([
+        404, 404, 404,
+      ]);
     });
   });
 

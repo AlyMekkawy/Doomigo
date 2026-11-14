@@ -567,6 +567,8 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 
 `GET /api/flight-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and each passenger's `ticketNumber` (the confirmation page).
 
+**E-ticket (FLT-23: "offer a downloadable e-ticket (PDF)")**, `GET /api/flight-bookings/:id/e-ticket`, traveler, owner only (anyone else's, unknown or malformed → 404, ACC-11), only once `CONFIRMED` (otherwise 409 `INVALID_STATE_TRANSITION`). Generated on each request with pdfkit from the booking's snapshots and never stored (`flight-bookings/e-ticket-pdf.ts`: a pure content builder plus a renderer). It shows the reference, every flight with its local departure and arrival times and zones (GEN-06), each passenger with ticket number, document, FLT-28 seat (or "on lap" for an infant) and extra bags, and the total paid. It reuses the ITN-28 embedded fonts and Arabic/bidi helpers, so Arabic names print correctly. `application/pdf`, `Content-Disposition: attachment; filename="e-ticket-<reference>.pdf"`, `Cache-Control: no-store`.
+
 ### 5.7 `flight_bookings` — `FlightBooking`
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
