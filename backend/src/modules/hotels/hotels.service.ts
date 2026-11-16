@@ -160,8 +160,7 @@ export interface HotelPoliciesResponse {
   checkInTime: string;
   checkOutTime: string;
   cancellationTiers:
-    | { daysBeforeCheckIn: number; refundPercent: number }[]
-    | null;
+    { daysBeforeCheckIn: number; refundPercent: number }[] | null;
   cancellationPolicyVersion: number | null;
   updatedAt: Date;
 }
@@ -459,7 +458,11 @@ export class HotelsService {
     session: ClientSession,
   ): Promise<void> {
     await this.hotelModel
-      .updateOne({ _id: hotelId }, { $set: { reviewCount, avgRating } }, { session })
+      .updateOne(
+        { _id: hotelId },
+        { $set: { reviewCount, avgRating } },
+        { session },
+      )
       .exec();
   }
 
@@ -478,7 +481,10 @@ export class HotelsService {
       checkOutTime === undefined &&
       cancellationTiers === undefined
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
     await this.findManagedHotel(hotelId, moderatorUserId);
 
@@ -657,7 +663,10 @@ export class HotelsService {
       basePriceMinor === undefined &&
       status === undefined
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
     if (
       status !== undefined &&
@@ -678,7 +687,9 @@ export class HotelsService {
       return this.deactivateRoom(hotelId, roomId, hotel.timeZone);
     }
 
-    const changes: Partial<Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>> = {};
+    const changes: Partial<
+      Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>
+    > = {};
     if (bedCount !== undefined) changes.bedCount = bedCount;
     if (maxOccupancy !== undefined) changes.maxOccupancy = maxOccupancy;
     if (basePriceMinor !== undefined) changes.basePriceMinor = basePriceMinor;
@@ -732,7 +743,12 @@ export class HotelsService {
       await this.assertNoReservations(roomObjectId, fromToday, session);
       const updated = await this.roomModel
         .findOneAndUpdate(
-          { _id: roomObjectId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
+          {
+            _id: roomObjectId,
+            hotelId,
+            status: RoomStatus.ACTIVE,
+            deletedAt: null,
+          },
           { $set: { status: RoomStatus.INACTIVE } },
           { new: true, session },
         )
@@ -779,6 +795,15 @@ export class HotelsService {
       .exec();
   }
 
+  // HTL-22 / ACC-11: only the hotel assigned to this moderator, and only while it is active.
+  // Another hotel (or a malformed id) -> 403 FORBIDDEN; their deactivated hotel -> 404.
+  async assertManagedHotel(
+    hotelId: string,
+    moderatorUserId: string,
+  ): Promise<void> {
+    await this.findManagedHotel(hotelId, moderatorUserId);
+  }
+
   // HTL-08: every active room of the moderator's hotel with its stored nights in the range.
   async listRoomNights(
     hotelId: string,
@@ -812,7 +837,13 @@ export class HotelsService {
 
     // Grouped once, so the work grows with rooms + nights, not rooms × nights.
     const nightsByRoom = new Map<string, ManagedRoomNight[]>();
-    for (const { roomId, localDate, status, bookingId, blockedReason } of nights) {
+    for (const {
+      roomId,
+      localDate,
+      status,
+      bookingId,
+      blockedReason,
+    } of nights) {
       const key = roomId.toString();
       const list = nightsByRoom.get(key) ?? [];
       list.push({
@@ -940,7 +971,11 @@ export class HotelsService {
       const updatedNights =
         status === 'BLOCKED'
           ? await withTransaction(this.connection, async (session) => {
-              await this.assertNoReservations(room._id, nights.localDate, session);
+              await this.assertNoReservations(
+                room._id,
+                nights.localDate,
+                session,
+              );
               const result = await this.availabilityModel
                 .updateMany(
                   { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
@@ -982,16 +1017,19 @@ export class HotelsService {
     let removedNights = 0;
     let repricedNights = 0;
     if (remove === true) {
-      removedNights = await withTransaction(this.connection, async (session) => {
-        await this.assertNoReservations(room._id, nights.localDate, session);
-        const result = await this.availabilityModel
-          .deleteMany(
-            { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
-            { session },
-          )
-          .exec();
-        return result.deletedCount;
-      });
+      removedNights = await withTransaction(
+        this.connection,
+        async (session) => {
+          await this.assertNoReservations(room._id, nights.localDate, session);
+          const result = await this.availabilityModel
+            .deleteMany(
+              { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
+              { session },
+            )
+            .exec();
+          return result.deletedCount;
+        },
+      );
     } else {
       const result = await this.availabilityModel
         .updateMany(
@@ -1124,7 +1162,10 @@ export class HotelsService {
       photos.length === 0 &&
       Object.values(dto).every((value) => value === undefined)
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
 
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
@@ -1152,7 +1193,9 @@ export class HotelsService {
 
     const removedIds = new Set(removePhotoIds);
     const currentImages = hotel.images ?? [];
-    const currentIds = new Set(currentImages.map((image) => image._id.toString()));
+    const currentIds = new Set(
+      currentImages.map((image) => image._id.toString()),
+    );
     if ([...removedIds].some((id) => !currentIds.has(id))) {
       throw validationFailed(
         'removePhotoIds',
@@ -1247,11 +1290,16 @@ export class HotelsService {
   async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
     if (!isValidObjectId(id)) throw hotelNotFound();
 
-    const hotel = await this.hotelModel.findOne({ _id: id, isActive: true }).exec();
+    const hotel = await this.hotelModel
+      .findOne({ _id: id, isActive: true })
+      .exec();
     if (!hotel) throw hotelNotFound();
 
     if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
-      throw validationFailed('checkInDate', 'Check-in date cannot be in the past');
+      throw validationFailed(
+        'checkInDate',
+        'Check-in date cannot be in the past',
+      );
     }
 
     const [city, availableRooms] = await Promise.all([
@@ -1289,7 +1337,10 @@ export class HotelsService {
     const nightsByRoom = new Map<string, string[]>();
     for (const night of nights) {
       const key = night.roomId.toString();
-      nightsByRoom.set(key, [...(nightsByRoom.get(key) ?? []), night.localDate]);
+      nightsByRoom.set(key, [
+        ...(nightsByRoom.get(key) ?? []),
+        night.localDate,
+      ]);
     }
 
     const nightCount = countNights(stay);
@@ -1360,7 +1411,9 @@ export class HotelsService {
       .lean<{ _id: Types.ObjectId; timeZone: string }[]>()
       .exec();
     const hotelIds = hotels
-      .filter((hotel) => criteria.checkInDate >= todayInZone(hotel.timeZone, now))
+      .filter(
+        (hotel) => criteria.checkInDate >= todayInZone(hotel.timeZone, now),
+      )
       .map((hotel) => hotel._id);
     if (hotelIds.length === 0) return empty;
 
@@ -1370,7 +1423,10 @@ export class HotelsService {
         {
           $match: {
             hotelId: { $in: hotelIds },
-            localDate: { $gte: criteria.checkInDate, $lt: criteria.checkOutDate },
+            localDate: {
+              $gte: criteria.checkInDate,
+              $lt: criteria.checkOutDate,
+            },
             ...freeNightCondition(now),
           },
         },
@@ -1407,7 +1463,11 @@ export class HotelsService {
     const freeRoomCount = new Map(
       freeRooms
         .filter((hotel) =>
-          freeRoomsCoverGuests(hotel.occupancies, criteria.rooms, criteria.guests),
+          freeRoomsCoverGuests(
+            hotel.occupancies,
+            criteria.rooms,
+            criteria.guests,
+          ),
         )
         .map((hotel) => [hotel._id.toString(), hotel.occupancies.length]),
     );
@@ -1451,7 +1511,9 @@ export class HotelsService {
     criteria: Pick<HotelSearchCriteria, 'cityId' | 'countryCode'>,
   ): Promise<Map<string, string>> {
     if (criteria.cityId !== undefined) {
-      const city = await this.referenceDataService.findCityById(criteria.cityId);
+      const city = await this.referenceDataService.findCityById(
+        criteria.cityId,
+      );
       if (!city) throw validationFailed('cityId', 'Unknown city');
       return new Map([[city.id, city.countryCode]]);
     }

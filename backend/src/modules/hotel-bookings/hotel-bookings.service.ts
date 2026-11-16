@@ -16,6 +16,10 @@ import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { GetAvailabilityQueryDto } from './dto/get-availability-query.dto';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
+import {
+  ListHotelReservationsQueryDto,
+  MODERATOR_VISIBLE_STATUSES,
+} from './dto/list-hotel-reservations-query.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 import { Review } from './schemas/review.schema';
 
@@ -72,6 +76,50 @@ interface StoredAdminHotelBooking {
   priceSnapshot: { totalMinor: number; currency: string };
   status: BookingStatus;
   createdAt: Date;
+}
+
+// HTL-22: one reservation as the hotel's moderator sees it: the guest (name only), the dates and
+// the status, with the rooms and guest count.
+export interface HotelReservationRow {
+  id: string;
+  bookingReference: string | null;
+  status: BookingStatus;
+  guest: { id: string; name: string | null };
+  guestCount: number;
+  rooms: {
+    roomId: string;
+    roomNumber: string;
+    roomType: string;
+    adults: number;
+    childAges: number[];
+  }[];
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+  createdAt: Date;
+  confirmedAt: Date | null;
+  cancelledAt: Date | null;
+}
+
+interface StoredHotelReservation {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  bookingReference?: string | null;
+  status: BookingStatus;
+  guestCount: number;
+  rooms: {
+    roomId: Types.ObjectId;
+    roomNumber: string;
+    roomType: string;
+    adults: number;
+    childAges: number[];
+  }[];
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+  createdAt: Date;
+  confirmedAt?: Date | null;
+  cancelledAt?: Date | null;
 }
 
 export type ViewedNightStatus = 'AVAILABLE' | 'BOOKED' | 'BLOCKED';
@@ -214,7 +262,9 @@ export class HotelBookingsService {
     );
 
     const bookingIds = rooms.flatMap((room) =>
-      room.nights.flatMap((night) => (night.bookingId ? [night.bookingId] : [])),
+      room.nights.flatMap((night) =>
+        night.bookingId ? [night.bookingId] : [],
+      ),
     );
     const bookings = bookingIds.length
       ? await this.hotelBookingModel
@@ -321,6 +371,87 @@ export class HotelBookingsService {
         authorName: authorName(row.authorUserId.toString()),
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,
+      })),
+      page,
+      limit,
+      total,
+    };
+  }
+
+  // HTL-22: "view reservations for their hotel (guest, dates, status)". ACC-11: only the
+  // moderator's own, active hotel. Only booked reservations (Confirmed, Completed, Cancelled),
+  // optionally one status and stays overlapping [from, to] (a stay overlaps when one of its
+  // nights, check-in up to the night before check-out, is in the range); soonest check-in first.
+  // The guest is shown by name only (never the email); a deactivated guest keeps their name, as
+  // the stay is real.
+  async listForHotel(
+    hotelId: string,
+    moderatorUserId: string,
+    { status, from, to, page, limit }: ListHotelReservationsQueryDto,
+  ): Promise<Paginated<HotelReservationRow>> {
+    await this.hotelsService.assertManagedHotel(hotelId, moderatorUserId);
+
+    const query: QueryFilter<HotelBooking> = {
+      hotelId: new Types.ObjectId(hotelId),
+      status: status ?? { $in: [...MODERATOR_VISIBLE_STATUSES] },
+      ...(to && { checkInDate: { $lte: to } }),
+      ...(from && { checkOutDate: { $gt: from } }),
+    };
+
+    const [rows, total] = await Promise.all([
+      this.hotelBookingModel
+        .find(query)
+        .sort({ checkInDate: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select({
+          userId: 1,
+          bookingReference: 1,
+          status: 1,
+          guestCount: 1,
+          'rooms.roomId': 1,
+          'rooms.roomNumber': 1,
+          'rooms.roomType': 1,
+          'rooms.adults': 1,
+          'rooms.childAges': 1,
+          checkInDate: 1,
+          checkOutDate: 1,
+          nightCount: 1,
+          createdAt: 1,
+          confirmedAt: 1,
+          cancelledAt: 1,
+        })
+        .lean<StoredHotelReservation[]>()
+        .exec(),
+      this.hotelBookingModel.countDocuments(query).exec(),
+    ]);
+
+    const guests = await this.usersService.findPublicAuthorsByIds(
+      rows.map((row) => row.userId.toString()),
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row._id.toString(),
+        bookingReference: row.bookingReference ?? null,
+        status: row.status,
+        guest: {
+          id: row.userId.toString(),
+          name: guests.get(row.userId.toString())?.name ?? null,
+        },
+        guestCount: row.guestCount,
+        rooms: row.rooms.map((room) => ({
+          roomId: room.roomId.toString(),
+          roomNumber: room.roomNumber,
+          roomType: room.roomType,
+          adults: room.adults,
+          childAges: [...room.childAges],
+        })),
+        checkInDate: row.checkInDate,
+        checkOutDate: row.checkOutDate,
+        nightCount: row.nightCount,
+        createdAt: row.createdAt,
+        confirmedAt: row.confirmedAt ?? null,
+        cancelledAt: row.cancelledAt ?? null,
       })),
       page,
       limit,
