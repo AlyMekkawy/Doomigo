@@ -1376,13 +1376,14 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
       ).toMatchObject({ status: 'CONFIRMED' });
     });
 
-    it('never confirms a success Stripe recorded after the hold ended (refund is PAY-03)', async () => {
+    it('never confirms a success Stripe recorded after the hold ended; it is refunded in full and notified (PAY-01, PAY-03)', async () => {
       const { booking, paymentId, intentId } = await startAndPay('HOTEL');
       await col('hotel_bookings').updateOne(
         { _id: new Types.ObjectId(booking.id) },
         { $set: { holdExpiresAt: new Date(Date.now() - 2 * MINUTE) } },
       );
       stripe.succeed(intentId, new Date());
+      const refundCalls = stripe.refunds.create.mock.calls.length;
 
       const res = await deliver(
         stripe.event('payment_intent.succeeded', intentId),
@@ -1398,10 +1399,45 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         }),
       ).toMatchObject({ status: 'PENDING_PAYMENT', bookingReference: null });
       expect(await notificationsOf('BOOKING_CONFIRMED')).toHaveLength(0);
+      // PAY-03: the whole amount goes back to the card that paid, in the platform currency.
+      const refunds = await col('refunds')
+        .find({ paymentId: new Types.ObjectId(paymentId) })
+        .toArray();
+      expect(refunds).toHaveLength(1);
+      expect(refunds[0]).toMatchObject({
+        amountMinor: 30000,
+        currency: 'USD',
+        status: 'PENDING',
+        reason: 'LATE_PAYMENT_NO_INVENTORY',
+        appliedPolicy: null,
+        stripeRefundId: expect.stringMatching(/^re_fake_/),
+      });
+      expect(stripe.refunds.create.mock.calls.slice(refundCalls)).toEqual([
+        [
+          expect.objectContaining({ payment_intent: intentId, amount: 30000 }),
+          { idempotencyKey: `refund-${String(refunds[0]._id)}` },
+        ],
+      ]);
+      const issued = await notificationsOf('REFUND_ISSUED');
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toMatchObject({
+        title: 'Refund issued',
+        payload: { bookingType: 'HOTEL', bookingId: booking.id },
+      });
+
+      // Stripe delivers the success again: nothing is refunded or notified twice.
+      await deliver(stripe.event('payment_intent.succeeded', intentId));
+      expect(
+        await col('refunds').countDocuments({
+          paymentId: new Types.ObjectId(paymentId),
+        }),
+      ).toBe(1);
+      expect(stripe.refunds.create.mock.calls.length).toBe(refundCalls + 1);
+      expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(1);
     });
 
-    it('never takes back inventory: a success after the booking expired and its room was rebooked stays unconfirmed', async () => {
-      const { booking, intentId } = await startAndPay('HOTEL');
+    it('never takes back inventory: a success after the booking expired and its room was rebooked stays unconfirmed and is refunded', async () => {
+      const { booking, paymentId, intentId } = await startAndPay('HOTEL');
       // The hold ends and the sweep releases the room.
       const holdEnd = (await col('hotel_bookings').findOne({
         _id: new Types.ObjectId(booking.id),
@@ -1438,6 +1474,16 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
       expect(
         nights.every((night) => night.bookingId?.toString() !== booking.id),
       ).toBe(true);
+      expect(
+        await col('refunds').findOne({
+          paymentId: new Types.ObjectId(paymentId),
+        }),
+      ).toMatchObject({
+        amountMinor: 30000,
+        reason: 'LATE_PAYMENT_NO_INVENTORY',
+        stripeRefundId: expect.stringMatching(/^re_fake_/),
+      });
+      expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(1);
     });
 
     // ==========================================
@@ -1494,6 +1540,77 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
           expect(String(id)).toBe(String(first));
         }
         expect(await refundsOf(booking.id)).toHaveLength(1);
+      });
+
+      // A hotel payment Stripe charged after the hold ended, delivered by the webhook.
+      const latePayment = async () => {
+        const paid = await startAndPay('HOTEL');
+        await col('hotel_bookings').updateOne(
+          { _id: new Types.ObjectId(paid.booking.id) },
+          { $set: { holdExpiresAt: new Date(Date.now() - 2 * MINUTE) } },
+        );
+        stripe.succeed(paid.intentId);
+        return paid;
+      };
+
+      it('a refund Stripe rejects is FAILED with the reason, and the user is told once', async () => {
+        const { booking, intentId } = await latePayment();
+        stripe.failNextRefund = 'rejected';
+
+        const res = await deliver(
+          stripe.event('payment_intent.succeeded', intentId),
+        );
+
+        expect(res.status).toBe(200);
+        const [refund] = await refundsOf(booking.id);
+        expect(refund).toMatchObject({
+          status: 'FAILED',
+          failureReason: 'Charge has already been refunded.',
+          stripeRefundId: null,
+        });
+        const told = await notificationsOf('REFUND_ISSUED');
+        expect(told).toHaveLength(1);
+        expect(told[0]).toMatchObject({ title: 'Refund failed' });
+
+        // A repeated delivery neither sends it again nor notifies again.
+        await deliver(stripe.event('payment_intent.succeeded', intentId));
+        expect(await refundsOf(booking.id)).toHaveLength(1);
+        expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(1);
+      });
+
+      it('a refund that cannot reach Stripe stays Pending, and the sweep sends it later', async () => {
+        const { booking, intentId } = await latePayment();
+        stripe.failNextRefund = 'unreachable';
+
+        const res = await deliver(
+          stripe.event('payment_intent.succeeded', intentId),
+        );
+
+        expect(res.status).toBe(200);
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'PENDING',
+          stripeRefundId: null,
+        });
+        expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(0);
+
+        await testApp.app.get(RefundsService).submitUnsubmitted();
+
+        const [sent] = await refundsOf(booking.id);
+        expect(sent).toMatchObject({
+          status: 'PENDING',
+          stripeRefundId: expect.stringMatching(/^re_fake_/),
+        });
+        expect(
+          stripe.refundsById.get(sent.stripeRefundId as string),
+        ).toMatchObject({
+          payment_intent: intentId,
+          amount: 30000,
+        });
+        expect(
+          (await notificationsOf('REFUND_ISSUED')).filter(
+            (n) => n.payload?.bookingId === booking.id,
+          ),
+        ).toHaveLength(1);
       });
     });
   });

@@ -9,6 +9,7 @@ import type { PaymentBookingHandler } from './payment-booking-handler';
 import { BookingType } from './payments.enums';
 import { PaymentsService } from './payments.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RefundsService } from './refunds.service';
 import { Payment } from './schemas/payment.schema';
 import { StripeEvent } from './schemas/stripe-event.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
@@ -47,6 +48,7 @@ describe('PaymentsService (PAY-01)', () => {
     updateOne: jest.fn(),
   };
   const notifications = { notify: jest.fn() };
+  const refunds = { refundLatePayment: jest.fn() };
   const stripe = {
     paymentIntents: {
       create: jest.fn(),
@@ -72,6 +74,7 @@ describe('PaymentsService (PAY-01)', () => {
         { provide: getModelToken(Payment.name), useValue: paymentModel },
         { provide: getModelToken(StripeEvent.name), useValue: eventModel },
         { provide: NotificationsService, useValue: notifications },
+        { provide: RefundsService, useValue: refunds },
         { provide: STRIPE_CLIENT, useValue: client },
         {
           provide: ConfigService,
@@ -508,13 +511,59 @@ describe('PaymentsService (PAY-01)', () => {
       );
     });
 
-    it('a success the booking cannot take is acknowledged, not retried forever (refund is PAY-03)', async () => {
+    it('a success the booking cannot take is refunded in full (PAY-03) and acknowledged', async () => {
       handlerMocks.confirm.mockResolvedValue('NOT_CONFIRMABLE');
       const service = await build();
 
       await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
         received: true,
       });
+      expect(refunds.refundLatePayment).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: ourPayment._id, amountMinor: 20000 }),
+      );
+    });
+
+    it('a confirmed or repeated success is never refunded', async () => {
+      handlerMocks.confirm.mockResolvedValueOnce('CONFIRMED');
+      handlerMocks.confirm.mockResolvedValueOnce('ALREADY_CONFIRMED');
+      const service = await build();
+
+      await service.handleWebhook(raw, 'sig');
+      await service.handleWebhook(raw, 'sig');
+
+      expect(refunds.refundLatePayment).not.toHaveBeenCalled();
+    });
+
+    it('a second success for an already-paid booking is refunded, never confirmed', async () => {
+      paymentModel.updateOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockRejectedValue({ code: 11000 }),
+      });
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+      });
+      expect(refunds.refundLatePayment).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: ourPayment._id }),
+      );
+      expect(handlerMocks.confirm).not.toHaveBeenCalled();
+    });
+
+    it('a refund that cannot be recorded fails the event, so Stripe delivers it again', async () => {
+      handlerMocks.confirm.mockResolvedValue('NOT_CONFIRMABLE');
+      refunds.refundLatePayment.mockRejectedValue(new Error('db down'));
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).rejects.toThrow(
+        'db down',
+      );
+      expect(eventModel.updateOne).toHaveBeenLastCalledWith(
+        { eventId: 'evt_1' },
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: 'FAILED' }),
+        }),
+      );
     });
 
     it('records a decline with its reason and notifies the payer once', async () => {

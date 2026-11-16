@@ -34,6 +34,7 @@ import {
   PaymentEventSource,
   StripeEventStatus,
 } from './payments.enums';
+import { RefundsService } from './refunds.service';
 import { Payment } from './schemas/payment.schema';
 import { StripeEvent } from './schemas/stripe-event.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
@@ -166,6 +167,7 @@ export class PaymentsService {
     @InjectModel(StripeEvent.name)
     private readonly stripeEventModel: Model<StripeEvent>,
     private readonly notificationsService: NotificationsService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   // Called by FlightCheckoutService and HotelCheckoutService when the app starts.
@@ -469,12 +471,13 @@ export class PaymentsService {
         });
       } catch (error) {
         // At most one successful payment per booking (unique index). Cancelling the old
-        // PaymentIntent before every new attempt prevents it; if it still happens, the money
-        // is owed back. TODO(PAY-03): full refund.
+        // PaymentIntent before every new attempt prevents it; if it still happens, this second
+        // charge is refunded in full (PAY-03).
         if (!isDuplicateKey(error)) throw error;
-        this.logger.error(
-          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} already has a successful payment; it must be refunded (TODO PAY-03)`,
+        this.logger.warn(
+          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} already has a successful payment; refunding it`,
         );
+        await this.refundsService.refundLatePayment(payment);
         return;
       }
       await handler.syncPaymentStatus(bookingId, payment._id, status);
@@ -488,10 +491,13 @@ export class PaymentsService {
       if (outcome === 'NOT_CONFIRMABLE') {
         // The success came after the hold ended, or the booking already expired and its
         // inventory may belong to someone else: it is never confirmed (no overselling, GEN-11
-        // has no Expired -> Confirmed). TODO(PAY-03): automatic full refund and notification.
-        this.logger.error(
-          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} ${bookingId} could not be confirmed; it must be refunded (TODO PAY-03)`,
+        // has no Expired -> Confirmed). PAY-01: the user is refunded in full and notified
+        // (PAY-03). A failure throws, so the event is FAILED and Stripe delivers it again;
+        // the refund is one per payment and sent with an idempotency key, so that is safe.
+        this.logger.warn(
+          `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} ${bookingId} could not be confirmed; refunding it`,
         );
+        await this.refundsService.refundLatePayment(payment);
       }
       return;
     }
