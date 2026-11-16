@@ -40,6 +40,8 @@ import type {
 } from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
+import { RefundsService } from '../payments/refunds.service';
+import type { RefundView } from '../payments/refunds.service';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 
@@ -74,6 +76,8 @@ export interface HotelReservationView {
     subtotalMinor: number;
   }[];
   price: { currency: string; totalMinor: number };
+  // PAY-03: the reservation's refund and its status (Pending, Refunded, Failed), or null.
+  refund: RefundView | null;
 }
 
 // ---------- Errors ----------
@@ -247,7 +251,9 @@ interface StoredReservation {
 const toView = (
   reservation: StoredReservation,
   hotelName: string | null,
+  refund: RefundView | null = null,
 ): HotelReservationView => ({
+  refund,
   id: reservation._id.toString(),
   status: reservation.status,
   bookingReference: reservation.bookingReference ?? null,
@@ -301,6 +307,7 @@ export class HotelCheckoutService
     private readonly hotelsService: HotelsService,
     private readonly paymentsService: PaymentsService,
     private readonly notificationsService: NotificationsService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   // PAY-01: payments reaches hotel reservations through this handler; this module imports
@@ -757,6 +764,10 @@ export class HotelCheckoutService
     return toView(
       reservation,
       names.get(reservation.hotelId.toString()) ?? null,
+      await this.refundsService.getForBooking(
+        BookingType.HOTEL,
+        reservation._id,
+      ),
     );
   }
 

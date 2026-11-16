@@ -52,6 +52,8 @@ import type {
 } from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
+import { RefundsService } from '../payments/refunds.service';
+import type { RefundView } from '../payments/refunds.service';
 import { canTransition } from './booking-lifecycle';
 import {
   PassengerCountsValue,
@@ -127,6 +129,8 @@ export interface BookingView extends Omit<BookingSummary, 'passengers'> {
     ticketNumber: string | null;
   })[];
   createdAt: Date;
+  // PAY-03: the booking's refund and its status (Pending, Refunded, Failed), or null.
+  refund: RefundView | null;
 }
 
 // ---------- Errors ----------
@@ -313,7 +317,11 @@ const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
   ...toLocalFlightTime(utc, timeZone),
 });
 
-const toBookingView = (booking: StoredBooking): BookingView => ({
+const toBookingView = (
+  booking: StoredBooking,
+  refund: RefundView | null = null,
+): BookingView => ({
+  refund,
   id: booking._id.toString(),
   status: booking.status,
   holdExpiresAt: booking.holdExpiresAt ?? null,
@@ -410,6 +418,7 @@ export class FlightCheckoutService
     private readonly paymentsService: PaymentsService,
     @InjectModel(FlightSeatAssignment.name)
     private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
+    private readonly refundsService: RefundsService,
   ) {}
 
   // PAY-01: payments reaches flight bookings through this handler; this module imports
@@ -922,7 +931,10 @@ export class FlightCheckoutService
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();
-    return toBookingView(booking);
+    return toBookingView(
+      booking,
+      await this.refundsService.getForBooking(BookingType.FLIGHT, booking._id),
+    );
   }
 
   // FLT-22: "If payment does not succeed within the hold, the booking becomes Expired and the

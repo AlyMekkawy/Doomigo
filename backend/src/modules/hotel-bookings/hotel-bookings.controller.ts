@@ -93,7 +93,9 @@ export class HotelBookingsController {
       'A Pending Payment reservation whose hold has ended is expired first, so it is never shown as payable.',
   })
   @ApiParam({ name: 'id', description: 'Reservation id' })
-  @ApiOkResponse({ description: `Returns ${VIEW}.` })
+  @ApiOkResponse({
+    description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus and refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03).`,
+  })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have hotel reservations.',

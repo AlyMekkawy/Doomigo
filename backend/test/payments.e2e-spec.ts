@@ -1698,6 +1698,59 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         expect(await failedNotices(booking.id)).toHaveLength(1);
       });
 
+      it.each([
+        ['FLIGHT', 'flight-bookings', 'flight_bookings', 20000],
+        ['HOTEL', 'hotel-bookings', 'hotel_bookings', 30000],
+      ] as const)(
+        'the %s booking details show its refund and status (Pending, then Refunded); none before',
+        async (type, route, collection, amount) => {
+          const { booking, intentId } = await startAndPay(type);
+          const details = () =>
+            http().get(`/api/${route}/${booking.id}`).set('Cookie', traveler);
+          expect((await details()).body.refund).toBeNull();
+
+          await col(collection).updateOne(
+            { _id: new Types.ObjectId(booking.id) },
+            { $set: { holdExpiresAt: new Date(Date.now() - 2 * MINUTE) } },
+          );
+          stripe.succeed(intentId);
+          await deliver(stripe.event('payment_intent.succeeded', intentId));
+
+          const pending = await details();
+          expect(pending.status).toBe(200);
+          expect(pending.body.refund).toEqual({
+            id: expect.any(String),
+            amountMinor: amount,
+            currency: 'USD',
+            status: 'PENDING',
+            reason: 'LATE_PAYMENT_NO_INVENTORY',
+            failureReason: null,
+            createdAt: expect.any(String),
+            updatedAt: expect.any(String),
+          });
+
+          const [refund] = await refundsOf(booking.id);
+          stripe.settleRefund(refund.stripeRefundId as string, 'succeeded');
+          await deliver(
+            stripe.refundEvent(
+              'refund.updated',
+              refund.stripeRefundId as string,
+            ),
+          );
+          expect((await details()).body.refund).toMatchObject({
+            status: 'REFUNDED',
+          });
+          // ACC-11: still nobody else's to see.
+          expect(
+            (
+              await http()
+                .get(`/api/${route}/${booking.id}`)
+                .set('Cookie', other)
+            ).status,
+          ).toBe(404);
+        },
+      );
+
       it('PAY-04: the payment and its refund are in the single platform currency', async () => {
         const { booking } = await sentRefund();
         const [refund] = await refundsOf(booking.id);

@@ -130,7 +130,7 @@ export class FlightBookingsController {
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
     description:
-      'Returns the summary plus { id, status, holdExpiresAt, createdAt }.',
+      'Returns the summary plus { id, status, holdExpiresAt, createdAt, bookingReference, confirmedAt, paymentStatus, passengers[].ticketNumber, refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03) }.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
