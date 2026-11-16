@@ -177,6 +177,12 @@ export class RefundsService {
         `Cannot refund ${amountMinor} of payment ${payment._id.toString()}, which is ${payment.amountMinor}`,
       );
     }
+    // One refund per payment. Look first, in the caller's session: inside a transaction a
+    // duplicate-key error aborts the whole transaction (MongoDB), so it cannot be caught and
+    // recovered from there. A parallel writer in another transaction meets a write conflict
+    // instead, which the caller's withTransaction retries, and the retry finds this refund.
+    const recorded = await this.findRefundOf(payment._id, session);
+    if (recorded) return recorded;
     try {
       const [created] = await this.refundModel.create(
         [
@@ -198,21 +204,31 @@ export class RefundsService {
       );
       return created._id;
     } catch (error) {
-      if (!isDuplicateKey(error)) throw error;
+      // Outside a transaction a parallel insert can still win between the look-up and the
+      // insert; the unique paymentId index rejects this one, and the winner's refund is the
+      // payment's refund. Inside a transaction the error has aborted it: rethrow.
+      if (!isDuplicateKey(error) || session) throw error;
     }
-    // Already recorded for this payment (unique paymentId): the same refund, never a second one.
-    const existing = await this.refundModel
-      .findOne({ paymentId: payment._id })
-      .session(session ?? null)
-      .select({ _id: 1 })
-      .lean<{ _id: Types.ObjectId }>()
-      .exec();
+    const existing = await this.findRefundOf(payment._id);
     if (!existing) {
       throw new Error(
         `Refund of payment ${payment._id.toString()} collided but cannot be found`,
       );
     }
-    return existing._id;
+    return existing;
+  }
+
+  private async findRefundOf(
+    paymentId: Types.ObjectId,
+    session?: ClientSession,
+  ): Promise<Types.ObjectId | null> {
+    const existing = await this.refundModel
+      .findOne({ paymentId })
+      .session(session ?? null)
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }>()
+      .exec();
+    return existing?._id ?? null;
   }
 
   // ---------- Sending to Stripe ----------

@@ -9,6 +9,11 @@ import request from 'supertest';
 import { FlightCheckoutService } from '../src/modules/flight-bookings/flight-checkout.service';
 import { utcToLocalDateTime } from '../src/modules/flights/utils/flight-time.util';
 import { HotelCheckoutService } from '../src/modules/hotel-bookings/hotel-checkout.service';
+import {
+  BookingType,
+  RefundReason,
+} from '../src/modules/payments/payments.enums';
+import { RefundsService } from '../src/modules/payments/refunds.service';
 import { STRIPE_CLIENT } from '../src/modules/payments/stripe.provider';
 import { cookieHeader } from './utils/cookies';
 import { FakeStripe, TEST_WEBHOOK_SECRET } from './utils/fake-stripe';
@@ -1433,6 +1438,63 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
       expect(
         nights.every((night) => night.bookingId?.toString() !== booking.id),
       ).toBe(true);
+    });
+
+    // ==========================================
+    // PAY-03: refunds
+    // ==========================================
+
+    describe('refunds (PAY-03)', () => {
+      const refundsOf = (bookingId: string) =>
+        col('refunds')
+          .find({ bookingId: new Types.ObjectId(bookingId) })
+          .toArray();
+      const paidHotel = async () => {
+        const paid = await startAndPay('HOTEL');
+        stripe.succeed(paid.intentId);
+        await deliver(stripe.event('payment_intent.succeeded', paid.intentId));
+        return paid;
+      };
+
+      it("records one refund per payment inside the cancellation's transaction, also when asked twice or in parallel", async () => {
+        const { booking } = await paidHotel();
+        const refunds = testApp.app.get(RefundsService);
+        const request = {
+          bookingType: BookingType.HOTEL,
+          bookingId: booking.id,
+          amountMinor: 22500,
+          reason: RefundReason.USER_CANCELLATION,
+          appliedPolicy: {
+            policyVersion: 1,
+            hoursBefore: 200,
+            matchedTierMinHours: 72,
+            refundPercent: 75,
+            flatFeeMinor: 0,
+          },
+        };
+        const inTransaction = async () => {
+          const session = await connection.startSession();
+          try {
+            let id: Types.ObjectId | null = null;
+            await session.withTransaction(async () => {
+              id = await refunds.recordRefund(request, session);
+            });
+            return id;
+          } finally {
+            await session.endSession();
+          }
+        };
+
+        const first = await inTransaction();
+        const again = await inTransaction();
+        const parallel = await Promise.all([inTransaction(), inTransaction()]);
+
+        expect(first).not.toBeNull();
+        for (const id of [again, ...parallel]) {
+          expect(String(id)).toBe(String(first));
+        }
+        expect(await refundsOf(booking.id)).toHaveLength(1);
+      });
     });
   });
 

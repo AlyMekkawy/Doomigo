@@ -12,8 +12,15 @@ import { Refund } from './schemas/refund.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
 
 // A Mongoose query stand-in: every builder method chains, exec resolves the result.
-const query = (result: unknown) => {
-  const q = {
+interface QueryStub {
+  session: jest.Mock<QueryStub>;
+  select: jest.Mock<QueryStub>;
+  sort: jest.Mock<QueryStub>;
+  lean: jest.Mock<QueryStub>;
+  exec: jest.Mock<Promise<unknown>>;
+}
+const query = (result: unknown): QueryStub => {
+  const q: QueryStub = {
     session: jest.fn(() => q),
     select: jest.fn(() => q),
     sort: jest.fn(() => q),
@@ -82,6 +89,7 @@ describe('RefundsService (PAY-03)', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     refundModel.create.mockResolvedValue([{ _id: refundId }]);
+    refundModel.findOne.mockReturnValue(query(null));
     refundModel.updateOne.mockReturnValue(query({ modifiedCount: 1 }));
     paymentModel.findOne.mockReturnValue(query(payment));
     paymentModel.findById.mockReturnValue(
@@ -172,13 +180,40 @@ describe('RefundsService (PAY-03)', () => {
       );
     });
 
-    it('returns the existing refund when the payment was already refunded (one per payment)', async () => {
+    it("returns the existing refund, looked up in the caller's session, without inserting a second one (one per payment)", async () => {
       const existing = new Types.ObjectId();
+      const lookup = query({ _id: existing });
+      refundModel.findOne.mockReturnValue(lookup);
+      const service = await build();
+      const session = { id: 'session' } as never;
+
+      await expect(service.recordRefund(request, session)).resolves.toEqual(
+        existing,
+      );
+      expect(refundModel.findOne).toHaveBeenCalledWith({ paymentId });
+      expect(lookup.session).toHaveBeenCalledWith(session);
+      expect(refundModel.create).not.toHaveBeenCalled();
+    });
+
+    it('outside a transaction, a parallel insert that wins the race is the refund (duplicate key re-read)', async () => {
+      const existing = new Types.ObjectId();
+      refundModel.findOne
+        .mockReturnValueOnce(query(null))
+        .mockReturnValueOnce(query({ _id: existing }));
       refundModel.create.mockRejectedValue({ code: 11000 });
-      refundModel.findOne.mockReturnValue(query({ _id: existing }));
       const service = await build();
 
       await expect(service.recordRefund(request)).resolves.toEqual(existing);
+    });
+
+    it('inside a transaction, a duplicate key is rethrown: MongoDB has aborted the transaction', async () => {
+      refundModel.create.mockRejectedValue({ code: 11000 });
+      const service = await build();
+
+      await expect(
+        service.recordRefund(request, { id: 'session' } as never),
+      ).rejects.toEqual({ code: 11000 });
+      expect(refundModel.findOne).toHaveBeenCalledTimes(1);
     });
   });
 
