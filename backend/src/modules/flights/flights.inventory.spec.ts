@@ -118,4 +118,47 @@ describe('FlightsService seat inventory (FLT-22)', () => {
       ).rejects.toThrow('Cannot release 2 held seat(s)');
     });
   });
+
+  describe('cancelConfirmedSeats (FLT-06)', () => {
+    it('moves confirmed seats back to available in the session, only while that many are confirmed', async () => {
+      updateResult(1);
+
+      await service.cancelConfirmedSeats(flightId, cabinId, 2, session);
+
+      // Always back to seatsAvailable: capacity = available + held + confirmed keeps holding,
+      // and a Cancelled or departed flight can't be booked anyway.
+      expect(flightModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              confirmedCount: { $gte: 2 },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.confirmedCount': -2,
+            'cabins.$.seatsAvailable': 2,
+          },
+        },
+        { session },
+      );
+    });
+
+    it('throws when fewer seats are confirmed, so the cancellation is aborted', async () => {
+      updateResult(0);
+
+      await expect(
+        service.cancelConfirmedSeats(flightId, cabinId, 2, session),
+      ).rejects.toThrow('Cannot cancel 2 confirmed seat(s)');
+    });
+
+    it('does nothing for 0 seats', async () => {
+      await service.cancelConfirmedSeats(flightId, cabinId, 0, session);
+
+      expect(flightModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
 });

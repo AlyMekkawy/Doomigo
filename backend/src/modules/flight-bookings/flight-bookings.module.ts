@@ -5,6 +5,7 @@ import { FlightsModule } from '../flights/flights.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { FlightBookingsController } from './flight-bookings.controller';
+import { FlightCancellationController } from './flight-cancellation.controller';
 import { FlightBookingsService } from './flight-bookings.service';
 import { FlightCheckoutService } from './flight-checkout.service';
 import { FlightSeatsController } from './flight-seats.controller';
@@ -32,7 +33,12 @@ import {
       { name: FlightSeatAssignment.name, schema: FlightSeatAssignmentSchema },
     ]),
   ],
-  controllers: [FlightBookingsController, FlightSeatsController],
+  // FLT-06: POST /api/flights/:id/cancel, here because it cancels the flight's bookings.
+  controllers: [
+    FlightBookingsController,
+    FlightSeatsController,
+    FlightCancellationController,
+  ],
   providers: [FlightBookingsService, FlightCheckoutService, FlightSeatsService],
   exports: [FlightBookingsService],
 })

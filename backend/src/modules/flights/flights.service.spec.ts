@@ -1421,4 +1421,67 @@ describe('FlightsService', () => {
       );
     });
   });
+
+  describe('cancelFlight (FLT-06)', () => {
+    beforeEach(arrangeFlights);
+
+    const cancel = (reason: string | null = 'Weather') =>
+      service.cancelFlight(current._id.toString(), moderatorId, reason);
+    const cancelWrites = () =>
+      flightModel.findOneAndUpdate.mock.calls.filter(
+        ([, update]: [unknown, { $set?: { status?: string } }]) =>
+          update?.$set?.status === FlightStatus.CANCELLED,
+      );
+
+    it('is one conditional update on a Scheduled flight that has not departed, storing when and why', async () => {
+      written = flightOf({
+        _id: current._id,
+        status: FlightStatus.CANCELLED,
+      });
+
+      const flight = await cancel();
+
+      expect(cancelWrites()).toEqual([
+        [
+          {
+            _id: current._id,
+            status: FlightStatus.SCHEDULED,
+            departureUtc: { $gt: expect.any(Date) },
+          },
+          {
+            $set: {
+              status: FlightStatus.CANCELLED,
+              cancelledAt: expect.any(Date),
+              cancellationReason: 'Weather',
+            },
+          },
+          { returnDocument: 'after' },
+        ],
+      ]);
+      expect(flight.status).toBe(FlightStatus.CANCELLED);
+    });
+
+    it("refuses another airline's flight (403) without writing", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
+      await expect(cancel()).rejects.toThrow(ForbiddenException);
+      expect(cancelWrites()).toHaveLength(0);
+    });
+
+    it('explains a write that matched nothing from the flight as it is now (409)', async () => {
+      flightModel.findOneAndUpdate.mockImplementation(() => query(null));
+      current = flightOf({ status: FlightStatus.CANCELLED });
+
+      const error = await cancel().catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        code: 'INVALID_STATE_TRANSITION',
+        message:
+          'Only Scheduled flights can be cancelled; this flight is CANCELLED',
+      });
+    });
+  });
 });

@@ -447,7 +447,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
   If `modifiedCount === 0`, return 409 `INSUFFICIENT_INVENTORY`.
 - **Release hold n:** `heldCount -= n`, `seatsAvailable += n`.
 - **Confirm n:** `heldCount -= n`, `confirmedCount += n`.
-- **Cancel confirmed n:** `confirmedCount -= n`. Then `seatsAvailable += n` only if the flight is not `CANCELLED` and has not departed.
+- **Cancel confirmed n** (`FlightsService.cancelConfirmedSeats`, FLT-06; FLT-26 later): `confirmedCount -= n`, `seatsAvailable += n`, conditional on `confirmedCount >= n`. The seats always go back to `seatsAvailable`, so the invariant holds; a `CANCELLED` or departed flight can't be booked anyway (Reserve requires `SCHEDULED` and a future departure).
 - **Moderator capacity change (FLT-05):** conditional on `newCapacity >= heldCount + confirmedCount`. Set `capacity = new` and `seatsAvailable = new - held - confirmed`.
 
 **API (FLT-03, FLT-04, FLT-05, FLT-30)**
@@ -461,13 +461,18 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Response: `{ id, airlineId, flightNumber, originAirportId, destinationAirportId, departureLocal, arrivalLocal, originTimeZone, destinationTimeZone, departureUtcOffset, arrivalUtcOffset, departureLocalDate, departureUtc, arrivalUtc, status, cabins: [{ id, cabinClass, capacity, seatsAvailable, priceMinor, fares, currency, freeBagCount, maxWeightKgPerBag }], lastScheduleChangeAt, createdAt, updatedAt }` (no held/confirmed counters).
 - **GEN-06 (times in each airport's local time zone):** `departureLocal` is in `originTimeZone`, `arrivalLocal` in `destinationTimeZone` (IANA zones from the airport list, FLT-02, looked up at response time with `ReferenceDataService.findAirportTimeZones`; not stored on the flight). `departureUtcOffset` / `arrivalUtcOffset` are the zone's offset at that instant (`±HH:mm`), so `local + offset = UTC` and a local time the clocks repeat is unambiguous. An airport missing from the list → 500 `INTERNAL_ERROR` (never guessed). The `FLIGHT_BOOKING_NOTIFIER` payload carries `previous/newDepartureLocal`, `previous/newArrivalLocal`, `originTimeZone` and `destinationTimeZone` next to the UTC instants. The admin booking list (ACC-17) adds, on flight items, `travelStartLocal/TimeZone/UtcOffset` (first departure, its origin's zone) and `travelEndLocal/TimeZone/UtcOffset` (last arrival, its destination's zone), from the segment snapshots.
 
-**Schedule change / cancellation (FLT-05, FLT-06)**
-1. Find the affected bookings via `flight_bookings` `{ 'segments.flightId': id, status: { $in: ['PENDING_PAYMENT','CONFIRMED'] } }`.
-2. Notify each owner (`FLIGHT_SCHEDULE_CHANGED` / `FLIGHT_CANCELLED`) and write AuditLog.
-3. On flight cancellation:
-   - Confirmed bookings → `CANCELLED` (`cancelledBy: 'AIRLINE'`) with a **100% refund**. **[VERIFY-19]**
-   - Pending bookings → `CANCELLED`, and their holds are released.
-   - Every booking that becomes `CANCELLED` also has its seat assignments deleted in the same transaction (§5.8).
+**Schedule change (FLT-05):** find the affected bookings via `flight_bookings` `{ 'segments.flightId': id, status: { $in: ['PENDING_PAYMENT','CONFIRMED'] } }` and notify each owner (`FLIGHT_SCHEDULE_CHANGED`).
+
+**Cancellation (FLT-06, implemented):** `POST /api/flights/:id/cancel`, the flight's airline moderator only (same ownership rule as FLT-05; anyone else 403, guest 401, unknown or malformed id 404). Served by **flight-bookings** (`FlightCancellationController`, as hotel-bookings serves `/hotels/search`), because it cancels the flight's bookings, which that module owns.
+- Body `{ confirm: true, reason? }`: FLT-06 "after confirmation"; `confirm` must be `true`, `reason` is trimmed (blank = none), at most 500 characters; unknown fields → 400 `VALIDATION_FAILED`.
+- **The flight** (`FlightsService.cancelFlight`): one conditional update, `SCHEDULED` with a future departure → `CANCELLED` with `cancelledAt` and `cancellationReason`. Of two requests at once, one wins and the other gets 409. Already cancelled, or departed (FLT-30, recorded as `DEPARTED` on the way) → 409 `INVALID_STATE_TRANSITION`. From then on the flight is out of search and Reserve (both require `SCHEDULED`).
+- **Its bookings** (`FlightCheckoutService.settleBookingsOfCancelledFlights`): every booking `PENDING_PAYMENT` or `CONFIRMED` with a segment on it, each in **its own transaction** that re-reads it (a payment confirming at the same moment is serialized with it):
+  - `CONFIRMED → CANCELLED` (GEN-11) with `cancelledAt`, `cancelledBy: 'AIRLINE'`, `cancellationReason`, `refundDueMinor` = the total paid (**100%**: FLT-06 and PAY-03 "provider-initiated cancellations at 100%"; VERIFY-19 resolved). A round trip is cancelled as a whole: Cancel confirmed n on **every** segment (the other flight gets its seats back), its seat assignments deleted (§5.8), and the refund recorded in the same transaction (`RefundsService.recordRefund`, `PROVIDER_CANCELLATION`, `appliedPolicy: null`). After the commit it is sent to Stripe (`submitRefund`; on failure the refund sweep sends it).
+  - `PENDING_PAYMENT → EXPIRED` (GEN-11 has no `PENDING_PAYMENT → CANCELLED`): its holds are released (Release hold n + seat assignments), and after the commit its PaymentIntent is cancelled (`onBookingExpired`). A charge Stripe still reports later is refunded in full (§7.4 step 6).
+  - After the commit, the owner gets `FLIGHT_CANCELLED` (also emailed) naming the cancelled flight, the reason and, for a confirmed booking, the refunded amount; payload `{ bookingType: FLIGHT, bookingId, flightId }`. The refund sends its own `REFUND_ISSUED`. A re-sent payment success for a cancelled booking is `ALREADY_CONFIRMED` (`confirmedAt` set), so it is never refunded twice.
+  - One booking failing is logged and doesn't stop the others. **Recovery:** the every-minute flight sweep (`runScheduledSweep`) first settles any booking still Pending or Confirmed on a `CANCELLED` flight (`FlightsService.findCancelledFlights`), so an interrupted cancellation finishes within a minute; every step is conditional, so nothing runs twice.
+- Returns 200 `{ flight, cancelledBookings, expiredBookings }`: the flight response (status `CANCELLED`) and the bookings this request settled.
+- No AuditLog entry: GEN-07 logs admin actions, and this is a moderator's.
 
 **Search (FLT-11, FLT-12, FLT-15)**
 - **API (FLT-11, public):** `GET /api/flights/search?originAirportId=&destinationAirportId=&departureDate=YYYY-MM-DD&returnDate=&adults=&children=0&infants=0&cabinClass=&minPriceMinor=&maxPriceMinor=&sortBy=DEPARTURE_TIME&sortOrder=ASC&page=&limit=`. The passenger counts follow the booking rules (§5: adults ≥ 1, infants ≤ adults, total ≤ `MAX_PASSENGERS_PER_BOOKING`), so the user can book a result with the same counts. An impossible date, an airport not in the list (FLT-02) or identical airports (`destinationAirportId`) → 400 `VALIDATION_FAILED`. The endpoint returns `Paginated` flights, sorted as in FLT-15 below (default `departureUtc` ascending). Each item has the flight response shape above plus `airline: { id, name, code, logoUrl }`, and its `cabins` holds only the cabins with enough seats (the user picks one for the booking, §5). `items: []` (total 0) means "no flights found". It lists only `SCHEDULED` flights whose departure has not passed and whose airline is active (ACC-15). Airline policies are not checked.
@@ -501,7 +506,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 - `PENDING_PAYMENT → CONFIRMED`: **implemented**, FLT-23 (`FlightCheckoutService.confirm`) and HTL-17 (`HotelCheckoutService.confirm`), called by the PAY-01 webhook only after Stripe verified the payment (§5.6, §7.4).
 - `CONFIRMED → COMPLETED`: **placeholder**, completion job.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
-- `CONFIRMED → CANCELLED`: **placeholder**, FLT-26 user cancellation and FLT-06 airline cancellation.
+- `CONFIRMED → CANCELLED`: **implemented** for FLT-06 airline cancellation (§4, `FlightCheckoutService.settleBookingsOfCancelledFlights`); **placeholder** for FLT-26 user cancellation.
 
 Nothing else is allowed. Every transition is a conditional update on the current status, so parallel workers cannot apply the same transition twice. A Pending Payment booking cannot be cancelled; it can only expire.
 
@@ -667,7 +672,7 @@ Errors:
 
 **Release.** Every transition that releases a booking's seats deletes its assignments (`deleteMany({ bookingId })`) **in the same transaction**:
 - `PENDING_PAYMENT → EXPIRED`: implemented (§5.5).
-- `CONFIRMED → CANCELLED` (FLT-26, FLT-06): to implement with them (§5.7, §4.2); use `FlightSeatsService.releaseForBooking(bookingId, session)`.
+- `CONFIRMED → CANCELLED`: implemented for FLT-06 (§4: the assignments are deleted in the cancellation transaction); FLT-26 to implement the same way (§5.7, §4.2).
 - FLT-27 change-flight: the replaced segment's assignment.
 
 `PENDING_PAYMENT → CONFIRMED` keeps the seats; `COMPLETED` and departed flights keep them as history.
@@ -954,7 +959,7 @@ If the computed refund is 0, **no Refund document is created**. The booking reco
 5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
 6. `getForBooking(bookingType, bookingId)` returns the refund for the booking details: `GET /api/flight-bookings/:id` and `GET /api/hotel-bookings/:id` carry `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`.
 
-**Callers today:** the late-payment refund (§7.4 step 6). The cancellations (FLT-26, HTL-21, FLT-06) are not implemented yet; they call steps 1-2 when they are.
+**Callers today:** the late-payment refund (§7.4 step 6) and the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`). The user cancellations (FLT-26, HTL-21) are not implemented yet; they call steps 1-2 when they are.
 
 A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
 
@@ -1155,7 +1160,6 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | 16  | Notification types                                                               |
 | 17  | Dataset column mapping and airport time zones                                    |
 | 18  | Fares by passenger type                                                          |
-| 19  | Refund amount when an airline cancels a flight                                   |
 | 20  | Passenger age thresholds                                                         |
 | 21  | Passenger document fields                                                        |
 | 22  | Hotel search filters and amenities list                                          |
