@@ -9,7 +9,13 @@ import { ItinerariesService } from '../itineraries/itineraries.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { BlogPostStatus } from './blog.enums';
-import { BlogService, buildSlug, resolvePublishedAt } from './blog.service';
+import {
+  BlogService,
+  buildSlug,
+  charactersOf,
+  excerptOf,
+  resolvePublishedAt,
+} from './blog.service';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { BlogPost } from './schemas/blog-post.schema';
 import { Comment } from './schemas/comment.schema';
@@ -74,6 +80,7 @@ describe('BlogService', () => {
     findOneAndUpdate: jest.fn(),
     findOneAndDelete: jest.fn(),
     countDocuments: jest.fn(),
+    aggregate: jest.fn(),
   };
   const commentModel = {
     find: jest.fn(),
@@ -101,6 +108,7 @@ describe('BlogService', () => {
   const usersService = {
     findPublicAuthorsByIds: jest.fn(),
     findDeactivatedUserIds: jest.fn(),
+    findIdsByName: jest.fn(),
   };
   const itinerariesService = { findLinkSummary: jest.fn() };
 
@@ -288,30 +296,39 @@ describe('BlogService', () => {
     });
   });
 
-  describe('listPublished (BLG-02)', () => {
-    let pubChain: ReturnType<typeof chainOf>;
+  describe('listPublished (BLG-02, BLG-09)', () => {
+    // The list is one aggregation: $match, the interaction score, $sort, then a $facet with
+    // the page and the total (counted on the same $match, so both use one filter).
     const arrangePublished = (posts: unknown[], total = posts.length) => {
-      pubChain = chainOf(posts);
-      model.find.mockReturnValue(pubChain);
-      model.countDocuments.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(total),
+      model.aggregate.mockReturnValue({
+        exec: jest
+          .fn()
+          .mockResolvedValue([
+            { items: posts, total: total ? [{ count: total }] : [] },
+          ]),
       });
     };
+    type Stage = Record<string, unknown>;
+    const pipeline = () => model.aggregate.mock.calls[0][0] as Stage[];
+    const stage = (name: string) =>
+      pipeline().find((s) => name in s)?.[name] as Record<string, unknown>;
+    const pageStages = () =>
+      (stage('$facet') as { items: Stage[] }).items.slice(0, 2);
 
     it('filters published, non-hidden posts newest first with the shared page size', async () => {
       arrangePublished([]);
 
       const result = await service.listPublished(query());
 
-      expect(model.find).toHaveBeenCalledWith({
+      expect(stage('$match')).toEqual({
         status: 'PUBLISHED',
         'moderation.isHidden': false,
         authorUserId: { $nin: [] },
       });
-      expect(pubChain.sort).toHaveBeenCalledWith({ publishedAt: -1, _id: -1 });
-      expect(pubChain.skip).toHaveBeenCalledWith(0);
-      expect(pubChain.limit).toHaveBeenCalledWith(10);
+      expect(stage('$sort')).toEqual({ publishedAt: -1, _id: -1 });
+      expect(pageStages()).toEqual([{ $skip: 0 }, { $limit: 10 }]);
       expect(result).toEqual({ items: [], page: 1, limit: 10, total: 0 });
+      expect(usersService.findIdsByName).not.toHaveBeenCalled();
     });
 
     it('leaves deactivated authors out of the query and the total (ACC-12)', async () => {
@@ -320,11 +337,11 @@ describe('BlogService', () => {
 
       await service.listPublished(query());
 
-      const expected = expect.objectContaining({
+      expect(stage('$match')).toMatchObject({
         authorUserId: { $nin: [authorGone] },
       });
-      expect(model.find).toHaveBeenCalledWith(expected);
-      expect(model.countDocuments).toHaveBeenCalledWith(expected);
+      // The total is counted after the same $match.
+      expect(stage('$facet')).toMatchObject({ total: [{ $count: 'count' }] });
     });
 
     it('adds the tag filter and computes skip from page and limit', async () => {
@@ -332,17 +349,55 @@ describe('BlogService', () => {
 
       await service.listPublished(query({ page: 3, limit: 5, tag: 'cairo' }));
 
-      expect(model.find).toHaveBeenCalledWith(
-        expect.objectContaining({ tags: 'cairo' }),
-      );
-      expect(pubChain.skip).toHaveBeenCalledWith(10);
-      expect(pubChain.limit).toHaveBeenCalledWith(5);
+      expect(stage('$match')).toMatchObject({ tags: 'cairo' });
+      expect(pageStages()).toEqual([{ $skip: 10 }, { $limit: 5 }]);
     });
 
-    it('maps author names and exposes no body', async () => {
+    it('BLG-09: a keyword matches the title, a tag or the author name (never the body), literally', async () => {
+      arrangePublished([]);
+      usersService.findDeactivatedUserIds.mockResolvedValue([authorGone]);
+      usersService.findIdsByName.mockResolvedValue([authorA]);
+
+      await service.listPublished(query({ q: 'a.b (c)', tag: 'cairo' }));
+
+      const keyword = { $regex: 'a\\.b \\(c\\)', $options: 'i' };
+      expect(usersService.findIdsByName).toHaveBeenCalledWith('a.b (c)');
+      expect(stage('$match')).toEqual({
+        status: 'PUBLISHED',
+        'moderation.isHidden': false,
+        authorUserId: { $nin: [authorGone] },
+        tags: 'cairo',
+        $or: [
+          { title: keyword },
+          { tags: keyword },
+          { authorUserId: { $in: [authorA] } },
+        ],
+      });
+    });
+
+    it('BLG-09: search results are ordered by likes + comments, newest first on a tie', async () => {
+      arrangePublished([]);
+      usersService.findIdsByName.mockResolvedValue([]);
+
+      await service.listPublished(query({ q: 'cairo' }));
+
+      expect(stage('$addFields')).toEqual({
+        interactionScore: { $add: ['$likeCount', '$commentCount'] },
+      });
+      expect(stage('$sort')).toEqual({
+        interactionScore: -1,
+        publishedAt: -1,
+        _id: -1,
+      });
+    });
+
+    it('maps author names and exposes an excerpt, never the body', async () => {
       arrangePublished(
         [
-          stored(authorA, { images: [{ url: 'https://x/a.jpg' }] }),
+          stored(authorA, {
+            images: [{ url: 'https://x/a.jpg' }],
+            excerptSource: 'Hello\n\n  world',
+          }),
           stored(authorMissing),
         ],
         2,
@@ -358,8 +413,49 @@ describe('BlogService', () => {
       expect(items.map((i) => i.author.name)).toEqual(['Jane', 'Deleted user']);
       expect(items[0].thumbnail).toBe('https://x/a.jpg');
       expect(items[1].thumbnail).toBeNull();
+      expect(items.map((i) => i.excerpt)).toEqual(['Hello world', '']);
       expect(items[0]).not.toHaveProperty('body');
+      expect(items[0]).not.toHaveProperty('excerptSource');
       expect(items[0]).not.toHaveProperty('moderation');
+      // Only the start of the body leaves the database.
+      expect((stage('$facet') as { items: Stage[] }).items[2]).toMatchObject({
+        $project: {
+          excerptSource: { $substrCP: ['$body', 0, 800] },
+          bodyContinues: { $gt: [{ $strLenCP: '$body' }, 800] },
+        },
+      });
+    });
+  });
+
+  describe('excerptOf (BLG-09)', () => {
+    it('keeps a short body whole, with its whitespace collapsed', () => {
+      expect(excerptOf('  A short\n\tbody.  ')).toBe('A short body.');
+      expect(excerptOf('')).toBe('');
+    });
+
+    it('cuts a long body at a word, within 200 characters, with an ellipsis', () => {
+      const body = 'word '.repeat(100);
+      const excerpt = excerptOf(body);
+
+      expect(excerpt.endsWith('word…')).toBe(true);
+      expect(charactersOf(excerpt).length).toBeLessThanOrEqual(201);
+      expect(excerpt).not.toMatch(/\s…$/);
+    });
+
+    it('cuts one very long word at 200 characters, and never splits an emoji, even a multi-part one', () => {
+      expect(excerptOf('x'.repeat(300))).toBe(`${'x'.repeat(200)}…`);
+      const family = '👨‍👩‍👧'; // one character, five code points
+      const emoji = excerptOf(family.repeat(250));
+      expect(charactersOf(emoji)).toHaveLength(201);
+      expect(emoji).toBe(`${family.repeat(200)}…`);
+    });
+
+    it('a body that goes on past the part read always ends with "…", even when that part is short', () => {
+      // 800 code points of whitespace collapse to almost nothing; the body still goes on.
+      expect(excerptOf(`Start${' '.repeat(795)}`, true)).toBe('Start…');
+      // The read stopped inside a multi-part emoji: that partial character is dropped.
+      const partial = 'Hi 👨‍👩'; // a family cut after its second person
+      expect(excerptOf(partial, true)).toBe('Hi…');
     });
   });
 

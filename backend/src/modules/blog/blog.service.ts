@@ -28,7 +28,11 @@ import type {
   ModerationHideInput,
   ModerationTarget,
 } from '../../common/moderation/moderation-target';
-import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
+import { escapeRegex } from '../itineraries/public-itineraries.service';
+import {
+  BLOG_EXCERPT_LENGTH,
+  DEFAULT_PAGE_LIMIT,
+} from '../../config/business.constants';
 import { Visibility } from '../itineraries/itineraries.enums';
 import {
   ItinerariesService,
@@ -62,6 +66,8 @@ export interface PostListItem {
   thumbnail: string | null;
   likeCount: number;
   commentCount: number;
+  // BLG-09: the start of the body (excerptOf).
+  excerpt: string;
 }
 
 // BLG-06: the caller's like state and the post's like count after the request.
@@ -176,6 +182,49 @@ interface StoredPost {
   likeCount: number;
   commentCount: number;
 }
+
+// A post as the list aggregation returns it: the start of the body, for the excerpt, and
+// whether the body goes on past it.
+interface StoredListPost extends StoredPost {
+  excerptSource?: string;
+  bodyContinues?: boolean;
+}
+
+// BLG-02: newest first. BLG-09 search: interaction score (likes + comments) first, newest on a
+// tie. _id last, so pages never overlap.
+const NEWEST_FIRST = { publishedAt: -1, _id: -1 } as const;
+const BY_INTERACTION = {
+  interactionScore: -1,
+  publishedAt: -1,
+  _id: -1,
+} as const;
+
+// The start of the body read for an excerpt, in code points: more than BLOG_EXCERPT_LENGTH,
+// since collapsing whitespace shortens it. The aggregation also says whether the body goes on
+// past it, so a cut body always gets its "…".
+const EXCERPT_SOURCE_LENGTH = BLOG_EXCERPT_LENGTH * 4;
+
+// User-perceived characters (grapheme clusters): an emoji such as a flag or a family is one
+// character and is never split.
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export const charactersOf = (text: string): string[] =>
+  Array.from(graphemes.segment(text), ({ segment }) => segment);
+
+// BLG-09: the start of the body as plain running text: whitespace collapsed, at most
+// BLOG_EXCERPT_LENGTH characters, cut at a word when that keeps at least half, with "…" when
+// shortened. `continues`: the body goes on past `source` (only its start was read).
+export const excerptOf = (source: string, continues = false): string => {
+  // The read may have stopped inside a character: drop that last, possibly partial, one
+  // before anything else (it may also be whitespace, which is then simply gone).
+  const read = continues ? charactersOf(source).slice(0, -1).join('') : source;
+  const text = read.replace(/\s+/g, ' ').trim();
+  const chars = charactersOf(text);
+  if (!continues && chars.length <= BLOG_EXCERPT_LENGTH) return text;
+  const cut = chars.slice(0, BLOG_EXCERPT_LENGTH).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  const atWord = lastSpace >= cut.length / 2 ? cut.slice(0, lastSpace) : cut;
+  return `${atWord.trimEnd()}…`;
+};
 
 interface StoredPostDetail extends StoredPost {
   body: string;
@@ -424,7 +473,19 @@ export class BlogService {
       authorUserId: { $nin: deactivatedIds },
     };
     if (query.tag) filter.tags = query.tag;
-    return this.queryPostList(filter, page, limit);
+    if (!query.q) return this.queryPostList(filter, page, limit);
+
+    // BLG-09: the keyword in the title, a tag or the author's name (never the body), matched
+    // literally. Author names live on the users, so they are turned into ids first; the
+    // deactivated-author rule above still applies to them.
+    const keyword = { $regex: escapeRegex(query.q), $options: 'i' };
+    const authorIds = await this.usersService.findIdsByName(query.q);
+    filter.$or = [
+      { title: keyword },
+      { tags: keyword },
+      { authorUserId: { $in: authorIds } },
+    ];
+    return this.queryPostList(filter, page, limit, BY_INTERACTION);
   }
 
   // BLG-12: one author's published, not hidden posts, newest first. The caller has already
@@ -445,31 +506,56 @@ export class BlogService {
     );
   }
 
+  // One aggregation for the page and the total. aggregate does not cast, so filters use the
+  // stored types (ObjectIds, enum strings).
   private async queryPostList(
     filter: QueryFilter<BlogPost>,
     page: number,
     limit: number,
+    sort: Record<string, 1 | -1> = NEWEST_FIRST,
   ): Promise<Paginated<PostListItem>> {
-    const [posts, total] = await Promise.all([
-      this.postModel
-        .find(filter)
-        .sort({ publishedAt: -1, _id: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .select({
-          authorUserId: 1,
-          slug: 1,
-          title: 1,
-          publishedAt: 1,
-          tags: 1,
-          images: { $slice: 1 },
-          likeCount: 1,
-          commentCount: 1,
-        })
-        .lean<StoredPost[]>()
-        .exec(),
-      this.postModel.countDocuments(filter).exec(),
-    ]);
+    const [result] = await this.postModel
+      .aggregate<{ items: StoredListPost[]; total: { count: number }[] }>([
+        { $match: filter },
+        // BLG-09: the interaction score (likes + comments).
+        {
+          $addFields: {
+            interactionScore: { $add: ['$likeCount', '$commentCount'] },
+          },
+        },
+        { $sort: sort },
+        {
+          $facet: {
+            items: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              {
+                $project: {
+                  authorUserId: 1,
+                  slug: 1,
+                  title: 1,
+                  publishedAt: 1,
+                  tags: 1,
+                  images: { $slice: ['$images', 1] },
+                  likeCount: 1,
+                  commentCount: 1,
+                  // Enough of the body for the excerpt, without sending the whole body.
+                  excerptSource: {
+                    $substrCP: ['$body', 0, EXCERPT_SOURCE_LENGTH],
+                  },
+                  bodyContinues: {
+                    $gt: [{ $strLenCP: '$body' }, EXCERPT_SOURCE_LENGTH],
+                  },
+                },
+              },
+            ],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ])
+      .exec();
+    const posts = result?.items ?? [];
+    const total = result?.total[0]?.count ?? 0;
 
     const authors = await this.usersService.findPublicAuthorsByIds(
       posts.map((post) => post.authorUserId.toString()),
@@ -490,6 +576,7 @@ export class BlogService {
         thumbnail: post.images[0]?.url ?? null,
         likeCount: post.likeCount,
         commentCount: post.commentCount,
+        excerpt: excerptOf(post.excerptSource ?? '', post.bodyContinues),
       };
     });
 

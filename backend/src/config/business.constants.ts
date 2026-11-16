@@ -48,6 +48,10 @@ export const MAX_ITINERARY_COUNTRIES = 20;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
+// BLG-09: the body excerpt on post list items, in characters (whitespace collapsed).
+export const BLOG_EXCERPT_LENGTH = 200;
+// BLG-09: the longest search keyword (as ITN-21).
+export const MAX_POST_SEARCH_LENGTH = 100;
 export const MAX_COMMENT_BODY_LENGTH = 500;
 
 // Min 8 characters with at least one letter and one digit (ACC-01).
