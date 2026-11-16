@@ -69,6 +69,11 @@ type StripeRefund = {
   metadata?: Record<string, string> | null;
 };
 
+// The sweep re-checks a Pending refund with Stripe once it has not changed for a minute, at most
+// this many per run (oldest first; the rest wait for the next run).
+const RECONCILE_AFTER_MS = 60_000;
+const RECONCILE_BATCH = 100;
+
 const isDuplicateKey = (error: unknown): boolean =>
   (error as { code?: number } | null)?.code === 11000;
 
@@ -332,11 +337,68 @@ export class RefundsService {
     return due.length;
   }
 
+  // PAY-03: a refund's status as Stripe has it now, from a refund webhook or the sweep. The
+  // event body is never trusted: the refund is read again from Stripe. Refunds that are not ours,
+  // or not recorded as sent yet (submitRefund stores the id; the sweep catches up), are ignored.
+  // A transition is conditional (refund-lifecycle), so parallel deliveries apply it once and the
+  // failure is notified once.
+  async syncRefund(stripeRefundId: string): Promise<void> {
+    const refund = await this.refundModel
+      .findOne({ stripeRefundId })
+      .lean<StoredRefund>()
+      .exec();
+    if (!refund) {
+      this.logger.warn(`Stripe event for an unknown refund ${stripeRefundId}`);
+      return;
+    }
+    if (!this.stripe) return;
+    const live = await this.stripe.refunds.retrieve(stripeRefundId);
+    const status = toRefundStatus(live);
+    if (status === RefundStatus.PENDING) return;
+    const changed = await this.applyStatus(
+      refund,
+      status,
+      live.failure_reason ?? null,
+    );
+    if (changed && status === RefundStatus.FAILED) {
+      await this.notifyFailed(refund);
+    }
+  }
+
+  // Refunds sent to Stripe but still Pending a minute later: re-checked, so statuses settle even
+  // when no webhook arrives (a missed delivery, or local development without the Stripe CLI).
+  // Returns how many were checked.
+  async reconcilePending(now = new Date()): Promise<number> {
+    const due = await this.refundModel
+      .find({
+        status: RefundStatus.PENDING,
+        stripeRefundId: { $type: 'string' },
+        updatedAt: { $lt: new Date(now.getTime() - RECONCILE_AFTER_MS) },
+      })
+      .sort({ updatedAt: 1 })
+      .limit(RECONCILE_BATCH)
+      .select({ stripeRefundId: 1 })
+      .lean<{ _id: Types.ObjectId; stripeRefundId: string }[]>()
+      .exec();
+    for (const { _id, stripeRefundId } of due) {
+      try {
+        await this.syncRefund(stripeRefundId);
+      } catch (error) {
+        this.logger.error(
+          `Refund ${_id.toString()} could not be checked with Stripe; it is checked again on the next sweep`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return due.length;
+  }
+
   // HOLD_SWEEP_CRON (every minute). Only scheduled when ScheduleModule is registered, which
-  // AppModule skips in tests; tests call submitUnsubmitted directly.
+  // AppModule skips in tests; tests call submitUnsubmitted and reconcilePending directly.
   @Cron(HOLD_SWEEP_CRON)
   async runScheduledSweep(): Promise<void> {
     await this.submitUnsubmitted();
+    await this.reconcilePending();
   }
 
   // ---------- Reading ----------

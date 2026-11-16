@@ -16,6 +16,7 @@ interface QueryStub {
   session: jest.Mock<QueryStub>;
   select: jest.Mock<QueryStub>;
   sort: jest.Mock<QueryStub>;
+  limit: jest.Mock<QueryStub>;
   lean: jest.Mock<QueryStub>;
   exec: jest.Mock<Promise<unknown>>;
 }
@@ -24,6 +25,7 @@ const query = (result: unknown): QueryStub => {
     session: jest.fn(() => q),
     select: jest.fn(() => q),
     sort: jest.fn(() => q),
+    limit: jest.fn(() => q),
     lean: jest.fn(() => q),
     exec: jest.fn().mockResolvedValue(result),
   };
@@ -422,6 +424,150 @@ describe('RefundsService (PAY-03)', () => {
         stripeRefundId: null,
       });
       expect(stripe.refunds.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('syncRefund (refund webhooks and the sweep)', () => {
+    const sent = (fields: Record<string, unknown> = {}) =>
+      pendingRefund({ stripeRefundId: 're_1', ...fields });
+
+    beforeEach(() => {
+      refundModel.findOne.mockReturnValue(query(sent()));
+    });
+
+    it('re-reads the refund from Stripe and marks it Refunded once Stripe has paid it, without a second notification', async () => {
+      stripe.refunds.retrieve.mockResolvedValue({
+        id: 're_1',
+        status: 'succeeded',
+      });
+      const service = await build();
+
+      await service.syncRefund('re_1');
+
+      expect(refundModel.findOne).toHaveBeenCalledWith({
+        stripeRefundId: 're_1',
+      });
+      expect(stripe.refunds.retrieve).toHaveBeenCalledWith('re_1');
+      expect(refundModel.updateOne).toHaveBeenCalledWith(
+        { _id: refundId, status: { $in: [RefundStatus.PENDING] } },
+        {
+          $set: { status: RefundStatus.REFUNDED, failureReason: null },
+        },
+      );
+      expect(notifications.notify).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a pending refund', sent()],
+      ['a refund Stripe paid earlier', sent({ status: RefundStatus.REFUNDED })],
+    ])(
+      "marks %s Failed with Stripe's reason and tells the user",
+      async (_, stored) => {
+        refundModel.findOne.mockReturnValue(query(stored));
+        stripe.refunds.retrieve.mockResolvedValue({
+          id: 're_1',
+          status: 'failed',
+          failure_reason: 'expired_or_canceled_card',
+        });
+        const service = await build();
+
+        await service.syncRefund('re_1');
+
+        expect(refundModel.updateOne).toHaveBeenCalledWith(
+          {
+            _id: refundId,
+            status: {
+              $in: [RefundStatus.PENDING, RefundStatus.REFUNDED],
+            },
+          },
+          {
+            $set: {
+              status: RefundStatus.FAILED,
+              failureReason: 'expired_or_canceled_card',
+            },
+          },
+        );
+        expect(notifications.notify).toHaveBeenCalledTimes(1);
+        expect(notifications.notify).toHaveBeenCalledWith(
+          userId,
+          expect.objectContaining({ title: 'Refund failed' }),
+        );
+      },
+    );
+
+    it('a failure another delivery already applied is not notified again', async () => {
+      refundModel.updateOne.mockReturnValue(query({ modifiedCount: 0 }));
+      stripe.refunds.retrieve.mockResolvedValue({
+        id: 're_1',
+        status: 'failed',
+      });
+      const service = await build();
+
+      await service.syncRefund('re_1');
+
+      expect(notifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('changes nothing while Stripe still has it pending, or when it is already in that status', async () => {
+      stripe.refunds.retrieve.mockResolvedValueOnce({
+        id: 're_1',
+        status: 'pending',
+      });
+      stripe.refunds.retrieve.mockResolvedValueOnce({
+        id: 're_1',
+        status: 'requires_action',
+      });
+      const service = await build();
+
+      await service.syncRefund('re_1');
+      await service.syncRefund('re_1');
+      refundModel.findOne.mockReturnValue(
+        query(sent({ status: RefundStatus.REFUNDED })),
+      );
+      stripe.refunds.retrieve.mockResolvedValue({
+        id: 're_1',
+        status: 'succeeded',
+      });
+      await service.syncRefund('re_1');
+
+      expect(refundModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('ignores a refund that is not ours, without asking Stripe', async () => {
+      refundModel.findOne.mockReturnValue(query(null));
+      const service = await build();
+
+      await service.syncRefund('re_someone_else');
+
+      expect(stripe.refunds.retrieve).not.toHaveBeenCalled();
+      expect(refundModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reconcilePending (sweep)', () => {
+    it('re-checks sent refunds still Pending after a minute, oldest first, and goes on past a failure', async () => {
+      const now = new Date('2026-11-16T12:00:00.000Z');
+      const due = query([
+        { _id: new Types.ObjectId(), stripeRefundId: 're_a' },
+        { _id: new Types.ObjectId(), stripeRefundId: 're_b' },
+      ]);
+      refundModel.find.mockReturnValue(due);
+      refundModel.findOne.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.retrieve
+        .mockRejectedValueOnce(new Error('Stripe is unreachable'))
+        .mockResolvedValueOnce({ id: 're_b', status: 'succeeded' });
+      const service = await build();
+
+      await expect(service.reconcilePending(now)).resolves.toBe(2);
+
+      expect(refundModel.find).toHaveBeenCalledWith({
+        status: RefundStatus.PENDING,
+        stripeRefundId: { $type: 'string' },
+        updatedAt: { $lt: new Date('2026-11-16T11:59:00.000Z') },
+      });
+      expect(due.sort).toHaveBeenCalledWith({ updatedAt: 1 });
+      expect(stripe.refunds.retrieve.mock.calls).toEqual([['re_a'], ['re_b']]);
+      expect(refundModel.updateOne).toHaveBeenCalledTimes(1);
     });
   });
 

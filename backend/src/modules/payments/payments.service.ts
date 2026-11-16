@@ -130,6 +130,15 @@ const invalidSignature = () =>
       'The Stripe-Signature header is missing or does not match the body',
   });
 
+// PAY-03: the Stripe events whose object is a refund. Each one is answered by reading the
+// refund again (RefundsService.syncRefund).
+const REFUND_EVENTS: ReadonlySet<string> = new Set([
+  'refund.created',
+  'refund.updated',
+  'refund.failed',
+  'charge.refund.updated',
+]);
+
 const isDuplicateKey = (error: unknown): boolean =>
   (error as { code?: number } | null)?.code === 11000;
 
@@ -371,6 +380,13 @@ export class PaymentsService {
         typeof object.id === 'string'
       ) {
         await this.syncIntent(stripe, object.id);
+      } else if (
+        REFUND_EVENTS.has(event.type) &&
+        object.object === 'refund' &&
+        typeof object.id === 'string'
+      ) {
+        // PAY-03: a refund settled (Refunded) or failed, even after succeeding.
+        await this.refundsService.syncRefund(object.id);
       }
       await this.stripeEventModel
         .updateOne(

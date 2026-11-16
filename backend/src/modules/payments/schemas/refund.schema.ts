@@ -106,3 +106,5 @@ RefundSchema.index(
 // refund instead of refunding twice.
 RefundSchema.index({ paymentId: 1 }, { unique: true });
 RefundSchema.index({ userId: 1, createdAt: -1 });
+// The sweep: unsent refunds, and sent ones still Pending (RefundsService.reconcilePending).
+RefundSchema.index({ status: 1, updatedAt: 1 });

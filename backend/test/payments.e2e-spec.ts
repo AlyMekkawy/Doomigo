@@ -6,6 +6,7 @@ import { Connection, Types } from 'mongoose';
 import { PDFParse } from 'pdf-parse';
 import request from 'supertest';
 
+import { getBookingCurrency } from '../src/config/business.constants';
 import { FlightCheckoutService } from '../src/modules/flight-bookings/flight-checkout.service';
 import { utcToLocalDateTime } from '../src/modules/flights/utils/flight-time.util';
 import { HotelCheckoutService } from '../src/modules/hotel-bookings/hotel-checkout.service';
@@ -1611,6 +1612,109 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
             (n) => n.payload?.bookingId === booking.id,
           ),
         ).toHaveLength(1);
+      });
+
+      // A late payment whose refund reached Stripe (still pending there).
+      const sentRefund = async () => {
+        const { booking, intentId } = await latePayment();
+        await deliver(stripe.event('payment_intent.succeeded', intentId));
+        const [refund] = await refundsOf(booking.id);
+        expect(refund).toMatchObject({ status: 'PENDING' });
+        await col('notifications').deleteMany({});
+        return { booking, stripeRefundId: refund.stripeRefundId as string };
+      };
+      const failedNotices = async (bookingId: string) =>
+        (await notificationsOf('REFUND_ISSUED')).filter(
+          (n) =>
+            n.title === 'Refund failed' && n.payload?.bookingId === bookingId,
+        );
+
+      it('Stripe settles the refund: the refund webhook makes it Refunded; a later failure makes it Failed, told once', async () => {
+        const { booking, stripeRefundId } = await sentRefund();
+
+        stripe.settleRefund(stripeRefundId, 'succeeded');
+        const settled = await deliver(
+          stripe.refundEvent('refund.updated', stripeRefundId),
+        );
+
+        expect(settled.status).toBe(200);
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'REFUNDED',
+          failureReason: null,
+        });
+        expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(0);
+
+        // The card issuer returns the money: Stripe fails the refund after it succeeded.
+        stripe.settleRefund(
+          stripeRefundId,
+          'failed',
+          'expired_or_canceled_card',
+        );
+        await Promise.all([
+          deliver(stripe.refundEvent('refund.failed', stripeRefundId)),
+          deliver(stripe.refundEvent('charge.refund.updated', stripeRefundId)),
+        ]);
+
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'FAILED',
+          failureReason: 'expired_or_canceled_card',
+        });
+        expect(await failedNotices(booking.id)).toHaveLength(1);
+      });
+
+      it('never trusts the event body: the refund is read again from Stripe', async () => {
+        const { booking, stripeRefundId } = await sentRefund();
+
+        // Signed, but claiming a success Stripe does not have.
+        await deliver(
+          stripe.refundEvent('refund.updated', stripeRefundId, undefined, {
+            ...stripe.refundsById.get(stripeRefundId),
+            status: 'succeeded',
+          }),
+        );
+
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'PENDING',
+        });
+      });
+
+      it('without webhooks, the sweep settles refunds Pending for over a minute', async () => {
+        const { booking, stripeRefundId } = await sentRefund();
+        const refunds = testApp.app.get(RefundsService);
+        stripe.settleRefund(stripeRefundId, 'failed');
+
+        // Not yet a minute old: left alone.
+        await refunds.reconcilePending();
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'PENDING',
+        });
+
+        await refunds.reconcilePending(new Date(Date.now() + 2 * MINUTE));
+
+        expect((await refundsOf(booking.id))[0]).toMatchObject({
+          status: 'FAILED',
+          failureReason: 'lost_or_stolen_card',
+        });
+        expect(await failedNotices(booking.id)).toHaveLength(1);
+      });
+
+      it('PAY-04: the payment and its refund are in the single platform currency', async () => {
+        const { booking } = await sentRefund();
+        const [refund] = await refundsOf(booking.id);
+        const payment = await col('payments').findOne({
+          _id: refund.paymentId,
+        });
+
+        const platform = getBookingCurrency();
+        expect(payment).toMatchObject({
+          currency: platform,
+          status: 'SUCCEEDED',
+        });
+        expect(refund.currency).toBe(platform);
+        expect(
+          stripe.intents.get(payment!.stripePaymentIntentId as string)!
+            .currency,
+        ).toBe(platform.toLowerCase());
       });
     });
   });

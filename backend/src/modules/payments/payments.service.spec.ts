@@ -48,7 +48,7 @@ describe('PaymentsService (PAY-01)', () => {
     updateOne: jest.fn(),
   };
   const notifications = { notify: jest.fn() };
-  const refunds = { refundLatePayment: jest.fn() };
+  const refunds = { refundLatePayment: jest.fn(), syncRefund: jest.fn() };
   const stripe = {
     paymentIntents: {
       create: jest.fn(),
@@ -595,6 +595,64 @@ describe('PaymentsService (PAY-01)', () => {
         expect.objectContaining({ type: 'PAYMENT_FAILED' }),
       );
       expect(handlerMocks.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'refund.created',
+      'refund.updated',
+      'refund.failed',
+      'charge.refund.updated',
+    ])('passes a %s event to the refunds (PAY-03)', async (type) => {
+      stripe.webhooks.constructEvent.mockReturnValue({
+        id: 'evt_1',
+        type,
+        data: { object: { id: 're_1', object: 'refund' } },
+      });
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
+        received: true,
+      });
+      expect(refunds.syncRefund).toHaveBeenCalledWith('re_1');
+      expect(stripe.paymentIntents.retrieve).not.toHaveBeenCalled();
+    });
+
+    it('ignores other events, and refund events whose object is not a refund', async () => {
+      stripe.webhooks.constructEvent
+        .mockReturnValueOnce({
+          id: 'evt_1',
+          type: 'charge.refunded',
+          data: { object: { id: 'ch_1', object: 'charge' } },
+        })
+        .mockReturnValueOnce({
+          id: 'evt_2',
+          type: 'refund.updated',
+          data: { object: { id: 'ch_1', object: 'charge' } },
+        });
+      const service = await build();
+
+      await service.handleWebhook(raw, 'sig');
+      await service.handleWebhook(raw, 'sig');
+
+      expect(refunds.syncRefund).not.toHaveBeenCalled();
+    });
+
+    it('a refund event that fails is FAILED, so Stripe delivers it again', async () => {
+      stripe.webhooks.constructEvent.mockReturnValue({
+        id: 'evt_1',
+        type: 'refund.updated',
+        data: { object: { id: 're_1', object: 'refund' } },
+      });
+      refunds.syncRefund.mockRejectedValue(new Error('Stripe is unreachable'));
+      const service = await build();
+
+      await expect(service.handleWebhook(raw, 'sig')).rejects.toThrow();
+      expect(eventModel.updateOne).toHaveBeenLastCalledWith(
+        { eventId: 'evt_1' },
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: 'FAILED' }),
+        }),
+      );
     });
 
     it('ignores PaymentIntents that are not ours', async () => {
