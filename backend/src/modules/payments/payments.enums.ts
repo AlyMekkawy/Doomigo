@@ -9,9 +9,10 @@ export enum PaymentEventSource {
   SWEEP = 'SWEEP',
 }
 
+// PAY-03: "show its status (Pending, Refunded, Failed)", named as requirements.md names them.
 export enum RefundStatus {
   PENDING = 'PENDING',
-  SUCCEEDED = 'SUCCEEDED',
+  REFUNDED = 'REFUNDED',
   FAILED = 'FAILED',
 }
 
@@ -27,3 +28,9 @@ export enum StripeEventStatus {
   PROCESSED = 'PROCESSED',
   FAILED = 'FAILED',
 }
+
+// How a booking of each type is called in user-facing messages.
+export const BOOKING_LABEL: Record<BookingType, string> = {
+  [BookingType.FLIGHT]: 'flight booking',
+  [BookingType.HOTEL]: 'hotel reservation',
+};

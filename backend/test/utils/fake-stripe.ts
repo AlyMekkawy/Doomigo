@@ -17,8 +17,26 @@ interface FakeIntent {
   latest_charge: { id: string; created: number } | null;
 }
 
+// PAY-03: a refund as the Stripe Refunds API returns it.
+interface FakeRefund {
+  id: string;
+  object: 'refund';
+  amount: number;
+  payment_intent: string;
+  status: string;
+  failure_reason: string | null;
+  metadata: Record<string, string>;
+}
+
 export class FakeStripe {
   readonly intents = new Map<string, FakeIntent>();
+  readonly refundsById = new Map<string, FakeRefund>();
+  // PAY-03: set to make the next refunds.create fail: 'unreachable' as a network error (the
+  // refund stays pending), 'rejected' as a Stripe invalid-request error (the refund fails).
+  failNextRefund: 'unreachable' | 'rejected' | null = null;
+  private refundCounter = 0;
+  // Idempotency keys already used for a refund, as Stripe remembers them.
+  private readonly refundKeys = new Map<string, string>();
   readonly webhooks: Stripe['webhooks'] = new Stripe(
     'sk_test_fake_for_offline_webhooks',
   ).webhooks;
@@ -79,6 +97,104 @@ export class FakeStripe {
       return Promise.resolve({ ...intent });
     }),
   };
+
+  readonly refunds = {
+    create: jest.fn(
+      (
+        params: {
+          payment_intent: string;
+          amount: number;
+          metadata?: Record<string, string>;
+        },
+        options?: { idempotencyKey?: string },
+      ) => {
+        if (this.failNextRefund) {
+          const kind = this.failNextRefund;
+          this.failNextRefund = null;
+          return Promise.reject(
+            Object.assign(
+              new Error(
+                kind === 'rejected'
+                  ? 'Charge has already been refunded.'
+                  : 'Stripe is unreachable',
+              ),
+              {
+                type:
+                  kind === 'rejected'
+                    ? 'StripeInvalidRequestError'
+                    : 'StripeConnectionError',
+              },
+            ),
+          );
+        }
+        const key = options?.idempotencyKey;
+        const replay = key ? this.refundKeys.get(key) : undefined;
+        if (replay)
+          return Promise.resolve({ ...this.refundsById.get(replay)! });
+        const intent = this.intents.get(params.payment_intent);
+        if (intent?.status !== 'succeeded') {
+          return Promise.reject(
+            Object.assign(
+              new Error(`PaymentIntent ${params.payment_intent} has no charge`),
+              { type: 'StripeInvalidRequestError' },
+            ),
+          );
+        }
+        this.refundCounter += 1;
+        const refund: FakeRefund = {
+          id: `re_fake_${this.refundCounter}`,
+          object: 'refund',
+          amount: params.amount,
+          payment_intent: params.payment_intent,
+          status: 'pending',
+          failure_reason: null,
+          metadata: params.metadata ?? {},
+        };
+        this.refundsById.set(refund.id, refund);
+        if (key) this.refundKeys.set(key, refund.id);
+        return Promise.resolve({ ...refund });
+      },
+    ),
+    retrieve: jest.fn((id: string) => {
+      const refund = this.refundsById.get(id);
+      return refund
+        ? Promise.resolve({ ...refund })
+        : Promise.reject(new Error(`No such refund: ${id}`));
+    }),
+  };
+
+  // PAY-03: what Stripe does later with a refund (the money arrives, or the issuer returns it).
+  settleRefund(
+    id: string,
+    status: 'succeeded' | 'failed',
+    failureReason?: string,
+  ): FakeRefund {
+    const refund = this.refundsById.get(id)!;
+    refund.status = status;
+    refund.failure_reason =
+      status === 'failed' ? (failureReason ?? 'lost_or_stolen_card') : null;
+    return refund;
+  }
+
+  // A signed webhook delivery for a refund.
+  refundEvent(
+    type: string,
+    refundId: string,
+    eventId = `evt_${refundId}_${type}_${Date.now()}`,
+    object: Record<string, unknown> = { ...this.refundsById.get(refundId) },
+  ): { payload: string; signature: string } {
+    const payload = JSON.stringify({
+      id: eventId,
+      object: 'event',
+      type,
+      data: { object },
+    });
+    const signature = this.webhooks.generateTestHeaderString({
+      payload,
+      secret: TEST_WEBHOOK_SECRET,
+    });
+    return { payload, signature };
+  }
 
   // What Stripe Elements does in the browser: the card is charged (or declined).
   succeed(id: string, at = new Date()): FakeIntent {

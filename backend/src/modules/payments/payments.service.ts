@@ -29,6 +29,7 @@ import {
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
+  BOOKING_LABEL,
   BookingType,
   PaymentEventSource,
   StripeEventStatus,
@@ -130,11 +131,6 @@ const invalidSignature = () =>
 
 const isDuplicateKey = (error: unknown): boolean =>
   (error as { code?: number } | null)?.code === 11000;
-
-const BOOKING_LABEL: Record<BookingType, string> = {
-  [BookingType.FLIGHT]: 'flight booking',
-  [BookingType.HOTEL]: 'hotel reservation',
-};
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

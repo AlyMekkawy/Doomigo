@@ -922,24 +922,38 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 Indexes: `{ eventId: 1 }` unique
 
 ### 7.5 `refunds` — `Refund`
-State machine: `PENDING → SUCCEEDED | FAILED`.
+PAY-03: "issue a refund through the Stripe Refunds API, record it, and show its status (Pending, Refunded, Failed) on the booking details. The user receives an in-app notification." The statuses use the requirement's names.
+
+State machine (`payments/refund-lifecycle.ts`): `PENDING → REFUNDED | FAILED`; `REFUNDED → FAILED` (Stripe can still fail a refund after reporting it succeeded). `FAILED` is final. Every write is conditional on the allowed `from` statuses. Stripe → ours: `pending` / `requires_action` → `PENDING`, `succeeded` → `REFUNDED`, `failed` / `canceled` → `FAILED`.
 
 | Field | Type | Req | Notes |
 |---|---|---|---|
-| `paymentId` | ObjectId(Payment) | ✓ | must be a `SUCCEEDED` payment |
+| `paymentId` | ObjectId(Payment) | ✓ | a payment Stripe verified as succeeded; **unique**: one refund per payment |
 | `userId` | ObjectId(User) | ✓ | |
 | `bookingType` / `bookingId` | as in Payment | ✓ | |
-| `amountMinor` | int > 0 | ✓ | the sum of non-failed refunds for a payment must be ≤ `payment.amountMinor` |
-| `currency` | string | ✓ | |
-| `status` | enum `RefundStatus` | ✓ | default `PENDING` |
-| `stripeRefundId` | string \| null | | |
+| `amountMinor` | int > 0 | ✓ | ≤ `payment.amountMinor` |
+| `currency` | string | ✓ | the payment's |
+| `status` | enum `RefundStatus`: `PENDING \| REFUNDED \| FAILED` | ✓ | default `PENDING` |
+| `stripeRefundId` | string \| null | | null until Stripe accepted it |
 | `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY` | ✓ | |
 | `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment |
-| `failureReason` | string \| null | | |
+| `failureReason` | string \| null | | set when `FAILED` |
+
+**One refund per payment.** A booking is cancelled at most once and as a whole (GEN-11; HTL-21: "partial cancellation is not supported"), so a payment is refunded at most once. The unique `paymentId` index makes a repeated webhook or a retried cancellation find the existing refund instead of refunding twice.
 
 If the computed refund is 0, **no Refund document is created**. The booking records `refundDueMinor: 0`.
 
-Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }`, `{ userId: 1, createdAt: -1 }`
+**`RefundsService`** (payments module, exported; how FLT-26, HTL-21 and FLT-06 refund):
+1. Inside the cancellation transaction: `CONFIRMED → CANCELLED`, release the inventory, store `refundDueMinor`, and `recordRefund({ bookingType, bookingId, amountMinor, reason, appliedPolicy }, session)`. It finds the booking's `SUCCEEDED` payment and inserts the refund as `PENDING` with no `stripeRefundId`; an amount of 0 inserts nothing (returns null). The amount is computed by the booking module, never sent by a client.
+2. After the commit: `submitRefund(refundId)`. A Stripe call never runs inside a transaction. It calls `stripe.refunds.create({ payment_intent, amount, metadata: { refundId, bookingType, bookingId } })` with the idempotency key `refund-<refundId>`, stores `stripeRefundId` (conditional on it still being null) and Stripe's status, and sends the `REFUND_ISSUED` notification (also emailed, GEN-01-b).
+   - Stripe rejects it (`StripeInvalidRequestError`, `StripeCardError`, e.g. already refunded) → `FAILED` with `failureReason`, and a "Refund failed" notification (same type).
+   - Stripe cannot be reached (any other error) or is not configured → stays `PENDING`.
+3. The sweep (`HOLD_SWEEP_CRON`, not scheduled in tests) sends every `PENDING` refund that has no `stripeRefundId`, e.g. when the process stopped between the commit and the Stripe call. The idempotency key makes that safe.
+4. `getForBooking(bookingType, bookingId)` returns the refund for the booking details.
+
+A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
+
+Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 
 ---
 

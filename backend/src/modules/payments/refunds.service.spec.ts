@@ -1,0 +1,422 @@
+import { getModelToken } from '@nestjs/mongoose';
+import { Test } from '@nestjs/testing';
+import { Types } from 'mongoose';
+
+import { PaymentStatus } from '../../common/enums/shared.enums';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import { BookingType, RefundReason, RefundStatus } from './payments.enums';
+import { RefundsService } from './refunds.service';
+import { Payment } from './schemas/payment.schema';
+import { Refund } from './schemas/refund.schema';
+import { STRIPE_CLIENT } from './stripe.provider';
+
+// A Mongoose query stand-in: every builder method chains, exec resolves the result.
+const query = (result: unknown) => {
+  const q = {
+    session: jest.fn(() => q),
+    select: jest.fn(() => q),
+    sort: jest.fn(() => q),
+    lean: jest.fn(() => q),
+    exec: jest.fn().mockResolvedValue(result),
+  };
+  return q;
+};
+
+describe('RefundsService (PAY-03)', () => {
+  const bookingId = new Types.ObjectId();
+  const userId = new Types.ObjectId();
+  const paymentId = new Types.ObjectId();
+  const refundId = new Types.ObjectId();
+
+  const payment = {
+    _id: paymentId,
+    userId,
+    bookingType: BookingType.HOTEL,
+    bookingId,
+    amountMinor: 20000,
+    currency: 'USD',
+    stripePaymentIntentId: 'pi_paid',
+  };
+  const pendingRefund = (fields: Record<string, unknown> = {}) => ({
+    _id: refundId,
+    paymentId,
+    userId,
+    bookingType: BookingType.HOTEL,
+    bookingId,
+    amountMinor: 15000,
+    currency: 'USD',
+    status: RefundStatus.PENDING,
+    stripeRefundId: null,
+    reason: RefundReason.USER_CANCELLATION,
+    failureReason: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...fields,
+  });
+
+  const refundModel = {
+    create: jest.fn(),
+    findOne: jest.fn(),
+    findById: jest.fn(),
+    find: jest.fn(),
+    updateOne: jest.fn(),
+  };
+  const paymentModel = { findOne: jest.fn(), findById: jest.fn() };
+  const notifications = { notify: jest.fn() };
+  const stripe = { refunds: { create: jest.fn(), retrieve: jest.fn() } };
+
+  const build = async (client: unknown = stripe) => {
+    const module = await Test.createTestingModule({
+      providers: [
+        RefundsService,
+        { provide: getModelToken(Refund.name), useValue: refundModel },
+        { provide: getModelToken(Payment.name), useValue: paymentModel },
+        { provide: NotificationsService, useValue: notifications },
+        { provide: STRIPE_CLIENT, useValue: client },
+      ],
+    }).compile();
+    return module.get(RefundsService);
+  };
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    refundModel.create.mockResolvedValue([{ _id: refundId }]);
+    refundModel.updateOne.mockReturnValue(query({ modifiedCount: 1 }));
+    paymentModel.findOne.mockReturnValue(query(payment));
+    paymentModel.findById.mockReturnValue(
+      query({ stripePaymentIntentId: 'pi_paid' }),
+    );
+  });
+
+  describe('recordRefund', () => {
+    const request = {
+      bookingType: BookingType.HOTEL,
+      bookingId,
+      amountMinor: 15000,
+      reason: RefundReason.USER_CANCELLATION,
+      appliedPolicy: {
+        policyVersion: 1,
+        hoursBefore: 100,
+        matchedTierMinHours: 72,
+        refundPercent: 75,
+        flatFeeMinor: 0,
+      },
+    };
+
+    it("records a pending refund of the booking's successful payment, in the caller's session, without calling Stripe", async () => {
+      const service = await build();
+      const session = { id: 'session' } as never;
+
+      await expect(service.recordRefund(request, session)).resolves.toEqual(
+        refundId,
+      );
+
+      expect(paymentModel.findOne).toHaveBeenCalledWith({
+        bookingType: BookingType.HOTEL,
+        bookingId,
+        status: PaymentStatus.SUCCEEDED,
+      });
+      const [docs, options] = refundModel.create.mock.calls[0] as [
+        Record<string, unknown>[],
+        { session: unknown },
+      ];
+      expect(docs[0]).toMatchObject({
+        paymentId,
+        userId,
+        amountMinor: 15000,
+        currency: 'USD',
+        status: RefundStatus.PENDING,
+        stripeRefundId: null,
+        reason: RefundReason.USER_CANCELLATION,
+      });
+      expect(options.session).toBe(session);
+      expect(stripe.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('records nothing for a refund of 0 (SCHEMA.md §7.5)', async () => {
+      const service = await build();
+
+      await expect(
+        service.recordRefund({ ...request, amountMinor: 0 }),
+      ).resolves.toBeNull();
+      expect(refundModel.create).not.toHaveBeenCalled();
+    });
+
+    it('never refunds more than was paid', async () => {
+      const service = await build();
+
+      await expect(
+        service.recordRefund({ ...request, amountMinor: 20001 }),
+      ).rejects.toThrow(/Cannot refund/);
+      expect(refundModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a fractional or negative amount', async () => {
+      const service = await build();
+
+      await expect(
+        service.recordRefund({ ...request, amountMinor: 12.5 }),
+      ).rejects.toThrow();
+      await expect(
+        service.recordRefund({ ...request, amountMinor: -1 }),
+      ).rejects.toThrow();
+    });
+
+    it('refuses a booking without a successful payment', async () => {
+      paymentModel.findOne.mockReturnValue(query(null));
+      const service = await build();
+
+      await expect(service.recordRefund(request)).rejects.toThrow(
+        /no successful payment/,
+      );
+    });
+
+    it('returns the existing refund when the payment was already refunded (one per payment)', async () => {
+      const existing = new Types.ObjectId();
+      refundModel.create.mockRejectedValue({ code: 11000 });
+      refundModel.findOne.mockReturnValue(query({ _id: existing }));
+      const service = await build();
+
+      await expect(service.recordRefund(request)).resolves.toEqual(existing);
+    });
+  });
+
+  describe('submitRefund', () => {
+    it('sends the refund to Stripe with its own id as the idempotency key, stores the Stripe id and notifies', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+      const service = await build();
+
+      await service.submitRefund(refundId);
+
+      expect(stripe.refunds.create).toHaveBeenCalledWith(
+        {
+          payment_intent: 'pi_paid',
+          amount: 15000,
+          metadata: {
+            refundId: refundId.toString(),
+            bookingType: BookingType.HOTEL,
+            bookingId: bookingId.toString(),
+          },
+        },
+        { idempotencyKey: `refund-${refundId.toString()}` },
+      );
+      expect(refundModel.updateOne).toHaveBeenCalledWith(
+        { _id: refundId, stripeRefundId: null },
+        { $set: { stripeRefundId: 're_1' } },
+      );
+      // Still pending at Stripe: the status is not touched yet.
+      expect(refundModel.updateOne).toHaveBeenCalledTimes(1);
+      expect(notifications.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({
+          type: NotificationType.REFUND_ISSUED,
+          title: 'Refund issued',
+          payload: {
+            bookingType: BookingType.HOTEL,
+            bookingId: bookingId.toString(),
+          },
+        }),
+      );
+    });
+
+    it('records REFUNDED at once when Stripe settles it immediately', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'succeeded',
+      });
+      const service = await build();
+
+      await service.submitRefund(refundId);
+
+      expect(refundModel.updateOne).toHaveBeenLastCalledWith(
+        {
+          _id: refundId,
+          status: { $in: [RefundStatus.PENDING] },
+        },
+        { $set: { status: RefundStatus.REFUNDED, failureReason: null } },
+      );
+    });
+
+    it('marks the refund FAILED and tells the user when Stripe rejects it', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockRejectedValue(
+        Object.assign(new Error('Charge has already been refunded.'), {
+          type: 'StripeInvalidRequestError',
+        }),
+      );
+      const service = await build();
+
+      await service.submitRefund(refundId);
+
+      expect(refundModel.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: refundId }),
+        {
+          $set: {
+            status: RefundStatus.FAILED,
+            failureReason: 'Charge has already been refunded.',
+          },
+        },
+      );
+      expect(notifications.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({ title: 'Refund failed' }),
+      );
+    });
+
+    it('leaves the refund PENDING for the sweep when Stripe cannot be reached', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockRejectedValue(
+        Object.assign(new Error('ECONNRESET'), {
+          type: 'StripeConnectionError',
+        }),
+      );
+      const service = await build();
+
+      await expect(service.submitRefund(refundId)).resolves.toBeUndefined();
+
+      expect(refundModel.updateOne).not.toHaveBeenCalled();
+      expect(notifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('never sends a refund twice: one already sent is left alone', async () => {
+      refundModel.findById.mockReturnValue(
+        query(pendingRefund({ stripeRefundId: 're_1' })),
+      );
+      const service = await build();
+
+      await service.submitRefund(refundId);
+
+      expect(stripe.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('does not notify twice when a parallel submit already stored the Stripe id', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+      refundModel.updateOne.mockReturnValue(query({ modifiedCount: 0 }));
+      const service = await build();
+
+      await service.submitRefund(refundId);
+
+      expect(notifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps the refund pending when Stripe is not configured', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      const service = await build(null);
+
+      await service.submitRefund(refundId);
+
+      expect(refundModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('a notification failure never undoes the refund', async () => {
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+      notifications.notify.mockRejectedValue(new Error('db down'));
+      const service = await build();
+
+      await expect(service.submitRefund(refundId)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('refundLatePayment (PAY-01 late success)', () => {
+    it('refunds the whole payment, without a policy, and sends it at once', async () => {
+      refundModel.findById.mockReturnValue(
+        query(
+          pendingRefund({
+            amountMinor: 20000,
+            reason: RefundReason.LATE_PAYMENT_NO_INVENTORY,
+          }),
+        ),
+      );
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+      const service = await build();
+
+      await service.refundLatePayment(payment);
+
+      const [docs] = refundModel.create.mock.calls[0] as [
+        Record<string, unknown>[],
+      ];
+      expect(docs[0]).toMatchObject({
+        amountMinor: 20000,
+        reason: RefundReason.LATE_PAYMENT_NO_INVENTORY,
+        appliedPolicy: null,
+      });
+      expect(stripe.refunds.create).toHaveBeenCalledWith(
+        expect.objectContaining({ payment_intent: 'pi_paid', amount: 20000 }),
+        { idempotencyKey: `refund-${refundId.toString()}` },
+      );
+      expect(notifications.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({
+          message: expect.stringContaining('refunded in full') as unknown,
+        }),
+      );
+    });
+  });
+
+  describe('submitUnsubmitted (sweep)', () => {
+    it('sends only refunds that are pending and never reached Stripe', async () => {
+      refundModel.find.mockReturnValue(query([{ _id: refundId }]));
+      refundModel.findById.mockReturnValue(query(pendingRefund()));
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+      const service = await build();
+
+      await expect(service.submitUnsubmitted()).resolves.toBe(1);
+
+      expect(refundModel.find).toHaveBeenCalledWith({
+        status: RefundStatus.PENDING,
+        stripeRefundId: null,
+      });
+      expect(stripe.refunds.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('getForBooking', () => {
+    it("shows the booking's refund for its details", async () => {
+      refundModel.findOne.mockReturnValue(query(pendingRefund()));
+      const service = await build();
+
+      await expect(
+        service.getForBooking(BookingType.HOTEL, bookingId),
+      ).resolves.toMatchObject({
+        id: refundId.toString(),
+        amountMinor: 15000,
+        currency: 'USD',
+        status: RefundStatus.PENDING,
+        reason: RefundReason.USER_CANCELLATION,
+        failureReason: null,
+      });
+    });
+
+    it('returns null for a booking without a refund, or a malformed id', async () => {
+      refundModel.findOne.mockReturnValue(query(null));
+      const service = await build();
+
+      await expect(
+        service.getForBooking(BookingType.HOTEL, bookingId),
+      ).resolves.toBeNull();
+      await expect(
+        service.getForBooking(BookingType.HOTEL, 'nope'),
+      ).resolves.toBeNull();
+    });
+  });
+});

@@ -7,8 +7,12 @@ import Stripe from 'stripe';
 // signature check.
 export const STRIPE_CLIENT = Symbol('STRIPE_CLIENT');
 
-// The parts of the SDK payments uses.
-export type StripeClient = Pick<Stripe, 'paymentIntents' | 'webhooks'>;
+// The parts of the SDK payments uses: PaymentIntents (PAY-01), Refunds (PAY-03) and the offline
+// webhook signature check.
+export type StripeClient = Pick<
+  Stripe,
+  'paymentIntents' | 'refunds' | 'webhooks'
+>;
 
 export const stripeClientProvider = {
   provide: STRIPE_CLIENT,

@@ -33,7 +33,8 @@ export class AppliedPolicy {
 
 export const AppliedPolicySchema = SchemaFactory.createForClass(AppliedPolicy);
 
-// SERVICE-RULE: paymentId must be a SUCCEEDED payment, and non-failed refunds for it must total <= payment.amountMinor.
+// SERVICE-RULE: paymentId must be a payment Stripe verified as succeeded, and amountMinor must be <= payment.amountMinor.
+// SERVICE-RULE: one refund per payment (unique paymentId): a booking is cancelled at most once, as a whole (GEN-11, HTL-21).
 // SERVICE-RULE: if the computed refund is 0, create no Refund and record refundDueMinor: 0 on the booking.
 // SERVICE-RULE: refunds are never deleted.
 @Schema({ timestamps: true, collection: 'refunds', toJSON: baseToJSON })
@@ -101,5 +102,7 @@ RefundSchema.index(
     partialFilterExpression: { stripeRefundId: { $type: 'string' } },
   },
 );
-RefundSchema.index({ paymentId: 1 });
+// PAY-03: one refund per payment. A repeated webhook or a retried cancellation finds the existing
+// refund instead of refunding twice.
+RefundSchema.index({ paymentId: 1 }, { unique: true });
 RefundSchema.index({ userId: 1, createdAt: -1 });
