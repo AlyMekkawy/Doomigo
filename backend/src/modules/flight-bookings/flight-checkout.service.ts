@@ -33,7 +33,10 @@ import {
   FLIGHT_HOLD_MINUTES,
   HOLD_SWEEP_CRON,
 } from '../../config/business.constants';
-import type { FlightForBooking } from '../flights/flights.service';
+import type {
+  FlightForBooking,
+  FlightResponse,
+} from '../flights/flights.service';
 import { FlightsService } from '../flights/flights.service';
 import { FlightStatus } from '../flights/flights.enums';
 import {
@@ -50,7 +53,7 @@ import type {
   PayableBooking,
   PaymentBookingHandler,
 } from '../payments/payment-booking-handler';
-import { BookingType } from '../payments/payments.enums';
+import { BookingType, RefundReason } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
 import type { RefundView } from '../payments/refunds.service';
@@ -67,6 +70,7 @@ import {
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
 import { buildETicketContent, renderETicketPdf } from './e-ticket-pdf';
 import {
+  FlightCancelledBy,
   PassengerType,
   TripDirection,
   TripType,
@@ -114,6 +118,14 @@ export interface BookingSummary {
   }[];
   passengerCounts: PassengerCountsValue;
   price: PriceValue;
+}
+
+// FLT-06: the cancelled flight, and how many of its bookings were cancelled (Confirmed, refunded
+// in full) or expired (Pending Payment, holds released) by this request.
+export interface FlightCancellationResult {
+  flight: FlightResponse;
+  cancelledBookings: number;
+  expiredBookings: number;
 }
 
 // FLT-22: the Pending Payment booking. FLT-23: once Confirmed, also what the confirmation page
@@ -1022,7 +1034,248 @@ export class FlightCheckoutService
   // AppModule skips in tests; tests call sweepExpiredBookings directly.
   @Cron(HOLD_SWEEP_CRON)
   async runScheduledSweep(): Promise<void> {
+    // First, so a cancelled flight's pending bookings get the cancellation message, not the
+    // hold-timeout one.
+    await this.settleBookingsOfCancelledFlights();
     await this.sweepExpiredBookings();
+  }
+
+  // ---------- FLT-06: the airline cancels a flight ----------
+
+  // FLT-06: "The flight becomes Cancelled and is hidden from search; all its Confirmed bookings
+  // become Cancelled with a 100% refund (PAY-03); pending seat holds are released; passengers
+  // receive an in-app notification." The flight is cancelled first (FlightsService, one
+  // conditional update: from then on nothing can be booked on it), then each booking on it is
+  // settled in its own transaction. If the process stops in between, the sweep finishes it.
+  async cancelFlight(
+    flightId: string,
+    moderatorUserId: string,
+    reason: string | null,
+  ): Promise<FlightCancellationResult> {
+    const flight = await this.flightsService.cancelFlight(
+      flightId,
+      moderatorUserId,
+      reason,
+    );
+    const settled = await this.settleBookingsOfCancelledFlights([
+      { id: flight.id, cancellationReason: reason },
+    ]);
+    return { flight, ...settled };
+  }
+
+  // FLT-06: settles every booking still Pending Payment or Confirmed on one of the given
+  // Cancelled flights (all of them when omitted: the sweep). Each booking in its own
+  // transaction, so one failure does not stop the others; a failed one stays as it is and is
+  // retried on the next sweep.
+  async settleBookingsOfCancelledFlights(
+    flights?: { id: string; cancellationReason: string | null }[],
+  ): Promise<{ cancelledBookings: number; expiredBookings: number }> {
+    const cancelled =
+      flights ?? (await this.flightsService.findCancelledFlights());
+    const result = { cancelledBookings: 0, expiredBookings: 0 };
+    if (cancelled.length === 0) return result;
+    const reasons = new Map(
+      cancelled.map((flight) => [flight.id, flight.cancellationReason]),
+    );
+
+    const due = await this.bookingModel
+      .find({
+        'segments.flightId': {
+          $in: cancelled.map((flight) => new Types.ObjectId(flight.id)),
+        },
+        status: {
+          $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+        },
+      })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    for (const { _id } of due) {
+      try {
+        const outcome = await this.settleForCancelledFlight(_id, reasons);
+        if (outcome === BookingStatus.CANCELLED) result.cancelledBookings += 1;
+        if (outcome === BookingStatus.EXPIRED) result.expiredBookings += 1;
+      } catch (error) {
+        this.logger.error(
+          `Flight booking ${_id.toString()} is on a cancelled flight but could not be settled; it is retried on the next sweep`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return result;
+  }
+
+  // One booking on a cancelled flight (`reasons`: cancelled flight id -> reason), in one
+  // transaction that re-reads it, so a payment confirming at the same moment is serialized
+  // with it (the loser is retried and sees the winner's result):
+  //   CONFIRMED -> CANCELLED (GEN-11, cancelledBy AIRLINE), 100% refund recorded in the same
+  //     transaction (PAY-03), its seats returned on every segment (the other flight of a round
+  //     trip too) and its seat choices released (FLT-28);
+  //   PENDING_PAYMENT -> EXPIRED (GEN-11 has no Pending -> Cancelled), its holds released.
+  // After the commit: the refund is sent to Stripe, the passenger is notified, and an unpaid
+  // booking's PaymentIntent is cancelled. Returns the new status, or null if nothing changed.
+  private async settleForCancelledFlight(
+    bookingId: Types.ObjectId,
+    reasons: Map<string, string | null>,
+  ): Promise<BookingStatus.CANCELLED | BookingStatus.EXPIRED | null> {
+    if (
+      !canTransition(BookingStatus.CONFIRMED, BookingStatus.CANCELLED) ||
+      !canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)
+    ) {
+      throw new Error('GEN-11 no longer allows the FLT-06 transitions');
+    }
+    const settled = await withTransaction(this.connection, async (session) => {
+      const booking = await this.bookingModel
+        .findOne({
+          _id: bookingId,
+          status: {
+            $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+          },
+        })
+        .session(session)
+        .lean<StoredBooking>()
+        .exec();
+      if (!booking) return null;
+      // The segment on the cancelled flight (the listing guarantees there is one).
+      const segment =
+        booking.segments.find((s) => reasons.has(s.flightId.toString())) ??
+        booking.segments[0];
+      const reason = reasons.get(segment.flightId.toString()) ?? null;
+
+      if (booking.status === BookingStatus.PENDING_PAYMENT) {
+        await this.bookingModel
+          .updateOne(
+            { _id: booking._id, status: BookingStatus.PENDING_PAYMENT },
+            { $set: { status: BookingStatus.EXPIRED } },
+            { session },
+          )
+          .exec();
+        await this.releaseSeats(booking, session);
+        return {
+          booking,
+          segment,
+          reason,
+          status: BookingStatus.EXPIRED as const,
+        };
+      }
+
+      const refundDueMinor = booking.priceSnapshot.totalMinor;
+      await this.bookingModel
+        .updateOne(
+          { _id: booking._id, status: BookingStatus.CONFIRMED },
+          {
+            $set: {
+              status: BookingStatus.CANCELLED,
+              cancelledAt: new Date(),
+              cancelledBy: FlightCancelledBy.AIRLINE,
+              cancellationReason: reason,
+              refundDueMinor,
+            },
+          },
+          { session },
+        )
+        .exec();
+      const seats = seatsNeeded(booking.passengerCounts);
+      for (const segment of booking.segments) {
+        await this.flightsService.cancelConfirmedSeats(
+          segment.flightId.toString(),
+          segment.cabinId.toString(),
+          seats,
+          session,
+        );
+      }
+      // FLT-28: the seats chosen on this booking are released with it.
+      await this.seatAssignmentModel.deleteMany(
+        { bookingId: booking._id },
+        { session },
+      );
+      // PAY-03: "provider-initiated cancellations at 100%".
+      const refundId = await this.refundsService.recordRefund(
+        {
+          bookingType: BookingType.FLIGHT,
+          bookingId: booking._id,
+          amountMinor: refundDueMinor,
+          reason: RefundReason.PROVIDER_CANCELLATION,
+          appliedPolicy: null,
+        },
+        session,
+      );
+      return {
+        booking,
+        segment,
+        reason,
+        refundId,
+        status: BookingStatus.CANCELLED as const,
+      };
+    });
+    if (!settled) return null;
+
+    const { booking, segment, reason } = settled;
+    if (settled.status === BookingStatus.CANCELLED && settled.refundId) {
+      try {
+        await this.refundsService.submitRefund(settled.refundId);
+      } catch (error) {
+        // Recorded in the cancellation's transaction: the refund sweep sends it.
+        this.logger.error(
+          `Flight booking ${booking._id.toString()} was cancelled, but its refund could not be sent yet`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    await this.notifyFlightCancelled(booking, segment, reason, settled.status);
+    if (settled.status === BookingStatus.EXPIRED) {
+      try {
+        await this.paymentsService.onBookingExpired(
+          BookingType.FLIGHT,
+          booking._id.toString(),
+        );
+      } catch (error) {
+        this.logger.error(
+          `Flight booking ${booking._id.toString()} was released, but the payment hook failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return settled.status;
+  }
+
+  // FLT-06 / GEN-01: "passengers receive an in-app notification" (also emailed). Best effort:
+  // a notification that cannot be stored is logged and never undoes the cancellation.
+  private async notifyFlightCancelled(
+    booking: StoredBooking,
+    segment: StoredBooking['segments'][number],
+    reason: string | null,
+    status: BookingStatus.CANCELLED | BookingStatus.EXPIRED,
+  ): Promise<void> {
+    const { flightNumber, originAirportId, destinationAirportId } =
+      segment.flightSnapshot;
+    const flight = `Flight ${flightNumber} from ${originAirportId} to ${destinationAirportId} was cancelled by the airline.`;
+    const why = reason ? ` Reason: ${reason}.` : '';
+    const { totalMinor, currency } = booking.priceSnapshot;
+    const reference = booking.bookingReference
+      ? ` ${booking.bookingReference}`
+      : '';
+    const message =
+      status === BookingStatus.CANCELLED
+        ? `${flight}${why} Your booking${reference} is cancelled, and the full amount of ${(totalMinor / 100).toFixed(2)} ${currency} is being refunded to your card.`
+        : `${flight}${why} Your unpaid booking was released. If a payment for it was in progress, it will be refunded in full.`;
+    try {
+      await this.notificationsService.notify(booking.userId, {
+        type: NotificationType.FLIGHT_CANCELLED,
+        title: 'Flight cancelled',
+        message,
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: booking._id.toString(),
+          flightId: segment.flightId.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${booking._id.toString()} was settled after its flight was cancelled, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // ---------- Validation and pricing ----------
