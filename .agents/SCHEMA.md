@@ -793,7 +793,14 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 
 A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (nothing held). (Atlas runs a replica set, so transactions are available.)
 
-**`GET /api/hotel-bookings/:id`** (HTL-18): the owner's reservation (anyone else → 404, ACC-11). A Pending Payment reservation whose hold has ended is expired first.
+**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation (anyone else → 404, ACC-11). A Pending Payment reservation whose hold has ended is expired first.
+
+**`GET /api/hotel-bookings`** (HTL-20), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed). Query `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, plus `page` / `limit` (GEN-05); returns `Paginated<{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }>` of the signed-in user's reservations only (`HotelCheckoutService.listForUser`). Only booked reservations are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. "Today" is the date in the reservation's hotel zone (`policySnapshot.timeZone`, UTC if none), computed in the query (`$dateToString` with that zone), so grouping is exact per hotel and still paginates in MongoDB.
+- `UPCOMING`: `CONFIRMED` and `checkOutDate >= today` (a stay in progress included); `checkInDate` ascending.
+- `PAST`: `COMPLETED`, or `CONFIRMED` with `checkOutDate < today` (until the completion job exists a finished stay is still Confirmed); `checkOutDate` descending.
+- `CANCELLED`: `CANCELLED`; `cancelledAt` descending.
+
+Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each query to the user's reservations.
 
 **Transitions**
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).

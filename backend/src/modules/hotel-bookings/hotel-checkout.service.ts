@@ -9,7 +9,13 @@ import {
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
-import { Connection, Model, Types, isValidObjectId } from 'mongoose';
+import {
+  Connection,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
 import {
   MAX_REFERENCE_ATTEMPTS,
@@ -42,7 +48,9 @@ import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
 import type { RefundView } from '../payments/refunds.service';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
+import { HotelBookingGroup } from './hotel-bookings.enums';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 
 const MS_PER_MINUTE = 60_000;
@@ -78,6 +86,29 @@ export interface HotelReservationView {
   price: { currency: string; totalMinor: number };
   // PAY-03: the reservation's refund and its status (Pending, Refunded, Failed), or null.
   refund: RefundView | null;
+}
+
+// HTL-20: one row of the user's reservation list: reference, hotel, rooms, dates, guests, total
+// and status. The full details are GET /api/hotel-bookings/:id.
+export interface HotelReservationSummary {
+  id: string;
+  status: BookingStatus;
+  bookingReference: string | null;
+  hotel: { id: string; name: string | null };
+  rooms: {
+    roomId: string;
+    roomNumber: string;
+    roomType: string;
+    adults: number;
+    childAges: number[];
+  }[];
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+  guestCount: number;
+  price: { currency: string; totalMinor: number };
+  createdAt: Date;
+  cancelledAt: Date | null;
 }
 
 // ---------- Errors ----------
@@ -245,6 +276,7 @@ interface StoredReservation {
     timeZone: string;
   } | null;
   policyAcceptedAt?: Date | null;
+  cancelledAt?: Date | null;
   createdAt: Date;
 }
 
@@ -285,6 +317,117 @@ const toView = (
     totalMinor: reservation.priceSnapshot.totalMinor,
   },
 });
+
+type StoredSummary = Pick<
+  StoredReservation,
+  | '_id'
+  | 'hotelId'
+  | 'rooms'
+  | 'checkInDate'
+  | 'checkOutDate'
+  | 'nightCount'
+  | 'guestCount'
+  | 'status'
+  | 'priceSnapshot'
+  | 'bookingReference'
+  | 'cancelledAt'
+  | 'createdAt'
+>;
+
+const SUMMARY_FIELDS = {
+  hotelId: 1,
+  'rooms.roomId': 1,
+  'rooms.roomNumber': 1,
+  'rooms.roomType': 1,
+  'rooms.adults': 1,
+  'rooms.childAges': 1,
+  checkInDate: 1,
+  checkOutDate: 1,
+  nightCount: 1,
+  guestCount: 1,
+  status: 1,
+  priceSnapshot: 1,
+  bookingReference: 1,
+  cancelledAt: 1,
+  createdAt: 1,
+} as const;
+
+const toSummary = (
+  reservation: StoredSummary,
+  hotelName: string | null,
+): HotelReservationSummary => ({
+  id: reservation._id.toString(),
+  status: reservation.status,
+  bookingReference: reservation.bookingReference ?? null,
+  hotel: { id: reservation.hotelId.toString(), name: hotelName },
+  rooms: reservation.rooms.map((room) => ({
+    roomId: room.roomId.toString(),
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    adults: room.adults,
+    childAges: [...room.childAges],
+  })),
+  checkInDate: reservation.checkInDate,
+  checkOutDate: reservation.checkOutDate,
+  nightCount: reservation.nightCount,
+  guestCount: reservation.guestCount,
+  price: {
+    currency: reservation.priceSnapshot.currency,
+    totalMinor: reservation.priceSnapshot.totalMinor,
+  },
+  createdAt: reservation.createdAt,
+  cancelledAt: reservation.cancelledAt ?? null,
+});
+
+// HTL-20: today's date (YYYY-MM-DD) in the reservation's hotel time zone, computed by MongoDB so
+// the grouping is exact per hotel and still paginates in the database. The zone is the one
+// snapshotted at the hold; UTC if there is none.
+const todayInHotelZone = (now: Date) => ({
+  $dateToString: {
+    date: now,
+    format: '%Y-%m-%d',
+    timezone: { $ifNull: ['$policySnapshot.timeZone', 'UTC'] },
+  },
+});
+
+// HTL-20: which of the user's reservations are in a group, and their order. Only reservations
+// that were booked are listed: Pending Payment (an unpaid hold) and Expired never are.
+// Upcoming: Confirmed and not checked out yet (a stay in progress included), soonest first.
+// Past: Completed, or Confirmed with check-out before today (until the completion job exists, a
+// finished stay is still Confirmed), most recent first. Cancelled: most recently cancelled first.
+const groupQuery = (
+  group: HotelBookingGroup,
+  now: Date,
+): { filter: QueryFilter<HotelBooking>; sort: Record<string, 1 | -1> } => {
+  switch (group) {
+    case HotelBookingGroup.UPCOMING:
+      return {
+        filter: {
+          status: BookingStatus.CONFIRMED,
+          $expr: { $gte: ['$checkOutDate', todayInHotelZone(now)] },
+        },
+        sort: { checkInDate: 1, _id: 1 },
+      };
+    case HotelBookingGroup.PAST:
+      return {
+        filter: {
+          $or: [
+            { status: BookingStatus.COMPLETED },
+            {
+              status: BookingStatus.CONFIRMED,
+              $expr: { $lt: ['$checkOutDate', todayInHotelZone(now)] },
+            },
+          ],
+        },
+        sort: { checkOutDate: -1, _id: -1 },
+      };
+    case HotelBookingGroup.CANCELLED:
+      return {
+        filter: { status: BookingStatus.CANCELLED },
+        sort: { cancelledAt: -1, _id: -1 },
+      };
+  }
+};
 
 // HTL-16: "book one or more available rooms in the same hotel for the same dates in one
 // reservation, assigning adults and children (ages 0-17) to each room, with at least one adult
@@ -773,6 +916,48 @@ export class HotelCheckoutService
         reservation._id,
       ),
     );
+  }
+
+  // HTL-20: one group of the user's reservations (see groupQuery), one page at a time (GEN-05).
+  // Read only: Pending Payment and Expired are never listed, so no hold needs expiring first.
+  async listForUser(
+    userId: string,
+    {
+      group,
+      page,
+      limit,
+    }: { group: HotelBookingGroup; page: number; limit: number },
+    now = new Date(),
+  ): Promise<Paginated<HotelReservationSummary>> {
+    const { filter, sort } = groupQuery(group, now);
+    const query: QueryFilter<HotelBooking> = {
+      userId: new Types.ObjectId(userId),
+      ...filter,
+    };
+
+    const [rows, total] = await Promise.all([
+      this.reservationModel
+        .find(query)
+        .sort(sort)
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select(SUMMARY_FIELDS)
+        .lean<StoredSummary[]>()
+        .exec(),
+      this.reservationModel.countDocuments(query).exec(),
+    ]);
+
+    const names = await this.hotelsService.findNamesByIds([
+      ...new Set(rows.map((row) => row.hotelId.toString())),
+    ]);
+    return {
+      items: rows.map((row) =>
+        toSummary(row, names.get(row.hotelId.toString()) ?? null),
+      ),
+      page,
+      limit,
+      total,
+    };
   }
 
   // HTL-18: "If payment does not succeed within the hold, the reservation becomes Expired and

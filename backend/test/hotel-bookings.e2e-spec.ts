@@ -1,4 +1,5 @@
 // HTL-16 + HTL-18: POST /api/hotel-bookings and GET /api/hotel-bookings/:id.
+// HTL-20: GET /api/hotel-bookings (your reservations by group).
 // HTL-16: "book one or more available rooms in the same hotel for the same dates in one
 // reservation, assigning adults and children (ages 0-17) to each room, with at least one adult per
 // reservation. No room's guests may exceed its maximum occupancy. The total price is the sum over
@@ -51,6 +52,7 @@ describe('Hotel reservations (e2e, HTL-16, HTL-18)', () => {
   let travelerId: Types.ObjectId;
   let traveler: string;
   let other: string;
+  let otherId: Types.ObjectId;
   let unverified: string;
   let moderator: string;
   let hotelId: Types.ObjectId;
@@ -167,7 +169,7 @@ describe('Hotel reservations (e2e, HTL-16, HTL-18)', () => {
       email: 'traveler@example.com',
       password: PASSWORD,
     });
-    await insertUser(connection, {
+    otherId = await insertUser(connection, {
       email: 'other@example.com',
       password: PASSWORD,
     });
@@ -801,6 +803,290 @@ describe('Hotel reservations (e2e, HTL-16, HTL-18)', () => {
       expect(notVerified.body.code).toBe('EMAIL_NOT_VERIFIED');
       expect(mod.status).toBe(403);
       expect(await heldNights()).toBe(0);
+    });
+  });
+
+  // HTL-20: "view their hotel reservations grouped as Upcoming, Past and Cancelled, showing
+  // reference, hotel, rooms, dates, guests, total and status, and to open full details."
+  // Reservations are written directly with the status under test: Completed and Cancelled cannot
+  // be reached over HTTP yet (the completion job and HTL-21 are not built).
+  describe('listing your reservations by group (HTL-20)', () => {
+    let referenceSeq = 0;
+
+    const insertBooking = async (
+      fields: Record<string, unknown> = {},
+      timeZone = ZONE,
+    ) => {
+      const _id = new Types.ObjectId();
+      const createdAt = new Date();
+      referenceSeq += 1;
+      await col('hotel_bookings').insertOne({
+        _id,
+        userId: travelerId,
+        hotelId,
+        rooms: [
+          {
+            roomId: new Types.ObjectId(),
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            maxOccupancy: 3,
+            adults: 2,
+            childAges: [7],
+            pricePerNightMinor: 10000,
+            nights: [
+              { localDate: CHECK_IN, priceMinor: 10000 },
+              { localDate: SECOND_NIGHT, priceMinor: 10000 },
+            ],
+            subtotalMinor: 20000,
+          },
+        ],
+        checkInDate: CHECK_IN,
+        checkOutDate: CHECK_OUT,
+        nightCount: 2,
+        guestCount: 3,
+        status: 'CONFIRMED',
+        holdExpiresAt: new Date(createdAt.getTime() + HOLD_MS),
+        priceSnapshot: { currency: 'USD', totalMinor: 20000 },
+        policySnapshot: {
+          cancellationPolicy: null,
+          checkInTime: '14:00',
+          checkOutTime: '12:00',
+          timeZone,
+        },
+        policyAcceptedAt: createdAt,
+        bookingReference: `HTL-REF-${referenceSeq}`,
+        confirmedAt: createdAt,
+        completedAt: null,
+        paymentStatus: 'SUCCEEDED',
+        latestPaymentId: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        cancellationReason: null,
+        refundDueMinor: null,
+        createdAt,
+        updatedAt: createdAt,
+        ...fields,
+      });
+      return _id.toString();
+    };
+
+    const list = (
+      query: Record<string, string | number> = {},
+      cookie = traveler,
+    ) => http().get('/api/hotel-bookings').query(query).set('Cookie', cookie);
+    const ids = (res: request.Response) =>
+      (res.body.items as { id: string }[]).map((item) => item.id);
+
+    it('shows each row with its reference, hotel, rooms, dates, guests, total and status', async () => {
+      const id = await insertBooking();
+
+      const res = await list({ group: 'UPCOMING' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        items: [
+          {
+            id,
+            status: 'CONFIRMED',
+            bookingReference: expect.stringMatching(/^HTL-REF-/),
+            hotel: { id: hotelId.toString(), name: 'Nile Palace' },
+            rooms: [
+              {
+                roomId: expect.any(String),
+                roomNumber: '101',
+                roomType: 'DOUBLE',
+                adults: 2,
+                childAges: [7],
+              },
+            ],
+            checkInDate: CHECK_IN,
+            checkOutDate: CHECK_OUT,
+            nightCount: 2,
+            guestCount: 3,
+            price: { currency: 'USD', totalMinor: 20000 },
+            createdAt: expect.any(String),
+            cancelledAt: null,
+          },
+        ],
+        page: 1,
+        limit: 10,
+        total: 1,
+      });
+    });
+
+    it('lists Confirmed stays not checked out yet as Upcoming (the default), soonest first', async () => {
+      const later = await insertBooking({
+        checkInDate: day(20),
+        checkOutDate: day(22),
+      });
+      const soon = await insertBooking({
+        checkInDate: day(1),
+        checkOutDate: day(3),
+      });
+      const inProgress = await insertBooking({
+        checkInDate: day(-1),
+        checkOutDate: day(0),
+      });
+      await insertBooking({ checkInDate: day(-5), checkOutDate: day(-1) }); // past
+      await insertBooking({ status: 'CANCELLED', cancelledAt: new Date() });
+      await insertBooking({
+        status: 'PENDING_PAYMENT',
+        bookingReference: null,
+      });
+      await insertBooking({ status: 'EXPIRED', bookingReference: null });
+
+      const byDefault = await list();
+      const explicit = await list({ group: 'UPCOMING' });
+
+      expect(byDefault.status).toBe(200);
+      expect(ids(byDefault)).toEqual([inProgress, soon, later]);
+      expect(byDefault.body.total).toBe(3);
+      expect(explicit.body).toEqual(byDefault.body);
+    });
+
+    it('lists Completed stays and Confirmed stays already checked out as Past, latest first', async () => {
+      const lastWeek = await insertBooking({
+        checkInDate: day(-9),
+        checkOutDate: day(-7),
+      });
+      const completed = await insertBooking({
+        status: 'COMPLETED',
+        checkInDate: day(-4),
+        checkOutDate: day(-2),
+        completedAt: new Date(),
+      });
+      await insertBooking(); // upcoming
+      await insertBooking({ status: 'CANCELLED', checkOutDate: day(-1) });
+      await insertBooking({
+        status: 'EXPIRED',
+        bookingReference: null,
+        checkOutDate: day(-1),
+      });
+
+      const res = await list({ group: 'PAST' });
+
+      expect(res.status).toBe(200);
+      expect(ids(res)).toEqual([completed, lastWeek]);
+      expect(res.body.total).toBe(2);
+    });
+
+    it('lists only Cancelled reservations as Cancelled, most recently cancelled first', async () => {
+      const earlier = await insertBooking({
+        status: 'CANCELLED',
+        cancelledAt: new Date(Date.now() - 60_000),
+        cancelledBy: 'USER',
+      });
+      const recent = await insertBooking({
+        status: 'CANCELLED',
+        cancelledAt: new Date(),
+        cancelledBy: 'HOTEL',
+      });
+      await insertBooking();
+      await insertBooking({ status: 'EXPIRED', bookingReference: null });
+
+      const res = await list({ group: 'CANCELLED' });
+
+      expect(res.status).toBe(200);
+      expect(ids(res)).toEqual([recent, earlier]);
+      expect(res.body.items[0].status).toBe('CANCELLED');
+      expect(res.body.items[0].cancelledAt).toEqual(expect.any(String));
+    });
+
+    it("compares the check-out with today in each reservation's hotel time zone", async () => {
+      // Kiritimati (UTC+14) is always at least one calendar day ahead of Pago Pago (UTC-11).
+      const ahead = 'Pacific/Kiritimati';
+      const behind = 'Pacific/Pago_Pago';
+      // Checked out yesterday in Kiritimati, which is today or later in Pago Pago.
+      const endedAhead = await insertBooking(
+        {
+          checkOutDate: shift(localToday(ahead), -1),
+          checkInDate: shift(localToday(ahead), -3),
+        },
+        ahead,
+      );
+      // Checks out today in Pago Pago, which is already yesterday or earlier in Kiritimati.
+      const endsTodayBehind = await insertBooking(
+        {
+          checkOutDate: localToday(behind),
+          checkInDate: shift(localToday(behind), -2),
+        },
+        behind,
+      );
+
+      const upcoming = await list({ group: 'UPCOMING' });
+      const past = await list({ group: 'PAST' });
+
+      expect(ids(upcoming)).toEqual([endsTodayBehind]);
+      expect(ids(past)).toEqual([endedAhead]);
+    });
+
+    it('pages through a group (GEN-05)', async () => {
+      const all: string[] = [];
+      for (let offset = 1; offset <= 5; offset += 1) {
+        all.push(
+          await insertBooking({
+            checkInDate: day(offset),
+            checkOutDate: day(offset + 1),
+          }),
+        );
+      }
+
+      const second = await list({ page: 2, limit: 2 });
+      const last = await list({ page: 3, limit: 2 });
+
+      expect(second.body).toMatchObject({ page: 2, limit: 2, total: 5 });
+      expect(ids(second)).toEqual(all.slice(2, 4));
+      expect(ids(last)).toEqual(all.slice(4));
+    });
+
+    it("never lists another user's reservations (ACC-11)", async () => {
+      const mine = await insertBooking();
+      await insertBooking({ userId: otherId });
+
+      const res = await list();
+      const theirs = await list({}, other);
+
+      expect(ids(res)).toEqual([mine]);
+      expect(theirs.body.total).toBe(1);
+      expect(ids(theirs)).not.toContain(mine);
+    });
+
+    it('opens a listed reservation in full (GET /:id)', async () => {
+      const id = await insertBooking();
+
+      const [row] = (await list()).body.items as { id: string }[];
+      const read = await getReservation(row.id);
+
+      expect(read.status).toBe(200);
+      expect(read.body).toMatchObject({
+        id,
+        status: 'CONFIRMED',
+        paymentStatus: 'SUCCEEDED',
+        refund: null,
+      });
+      expect(read.body.rooms[0].nights).toHaveLength(2);
+    });
+
+    it('rejects an unknown group, a bad page or an unknown field', async () => {
+      const group = await list({ group: 'SOON' });
+      const page = await list({ page: 0 });
+      const limit = await list({ limit: 101 });
+      const field = await list({ status: 'CONFIRMED' });
+
+      for (const res of [group, page, limit, field]) {
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('VALIDATION_FAILED');
+      }
+    });
+
+    it('requires a session and the traveler role', async () => {
+      const guest = await http().get('/api/hotel-bookings');
+      const mod = await list({}, moderator);
+      const notVerified = await list({}, unverified);
+
+      expect(guest.status).toBe(401);
+      expect(mod.status).toBe(403);
+      expect(notVerified.status).toBe(200);
     });
   });
 });

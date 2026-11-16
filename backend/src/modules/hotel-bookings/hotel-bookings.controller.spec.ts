@@ -7,11 +7,16 @@ import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { HotelBookingsController } from './hotel-bookings.controller';
+import { HotelBookingGroup } from './hotel-bookings.enums';
 import { HotelCheckoutService } from './hotel-checkout.service';
 
 describe('HotelBookingsController', () => {
   let controller: HotelBookingsController;
-  const checkout = { book: jest.fn(), getForUser: jest.fn() };
+  const checkout = {
+    book: jest.fn(),
+    getForUser: jest.fn(),
+    listForUser: jest.fn(),
+  };
   const handler = (name: keyof HotelBookingsController) =>
     Object.getOwnPropertyDescriptor(HotelBookingsController.prototype, name)!
       .value as object;
@@ -33,7 +38,7 @@ describe('HotelBookingsController', () => {
     controller = module.get<HotelBookingsController>(HotelBookingsController);
   });
 
-  it.each(['book', 'findOne'] as const)(
+  it.each(['book', 'findOne', 'list'] as const)(
     '%s needs a session and the traveler role',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
@@ -52,6 +57,16 @@ describe('HotelBookingsController', () => {
       EmailVerifiedGuard,
     ]);
   });
+
+  it.each(['findOne', 'list'] as const)(
+    '%s (viewing reservations) does not need a verified email',
+    (name) => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual([
+        JwtAuthGuard,
+        RolesGuard,
+      ]);
+    },
+  );
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
@@ -78,5 +93,16 @@ describe('HotelBookingsController', () => {
     await controller.findOne('r1', { id: 'user-1' } as never);
 
     expect(checkout.getForUser).toHaveBeenCalledWith('user-1', 'r1');
+  });
+
+  it("lists one group of the signed-in user's reservations (HTL-20)", async () => {
+    const page = { items: [], page: 2, limit: 5, total: 0 };
+    checkout.listForUser.mockResolvedValue(page);
+    const query = { group: HotelBookingGroup.PAST, page: 2, limit: 5 };
+
+    await expect(
+      controller.list(query, { id: 'user-1' } as never),
+    ).resolves.toBe(page);
+    expect(checkout.listForUser).toHaveBeenCalledWith('user-1', query);
   });
 });

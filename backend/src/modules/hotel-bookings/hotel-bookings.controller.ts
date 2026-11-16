@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -35,14 +36,21 @@ import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
+import { ListHotelBookingsQueryDto } from './dto/list-hotel-bookings-query.dto';
 import { HotelCheckoutService } from './hotel-checkout.service';
-import type { HotelReservationView } from './hotel-checkout.service';
+import type {
+  HotelReservationSummary,
+  HotelReservationView,
+} from './hotel-checkout.service';
 
 const VIEW = `{ id, status, holdExpiresAt, createdAt, hotel: { id, name }, checkInDate, checkOutDate, nightCount, guestCount, rooms: [{ roomId, roomNumber, roomType, maxOccupancy, adults, childAges, pricePerNightMinor, nights: [{ localDate, priceMinor }], subtotalMinor }], price: { currency, totalMinor } }`;
 
-// HTL-16 (book rooms in one reservation) and HTL-18 (hold them for payment). Booking is for
-// travelers; moderators and admins are rejected by RolesGuard.
+const SUMMARY = `{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }`;
+
+// HTL-16 (book rooms in one reservation), HTL-18 (hold them for payment) and HTL-20 (view your
+// reservations). Booking is for travelers; moderators and admins are rejected by RolesGuard.
 @ApiTags('hotel-bookings')
 @Controller('hotel-bookings')
 export class HotelBookingsController {
@@ -83,12 +91,41 @@ export class HotelBookingsController {
     return this.checkout.book(current.id, dto);
   }
 
+  @Get()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Your hotel reservations, by group: Upcoming, Past, Cancelled (HTL-20)',
+    description:
+      "One group per request, paginated (GEN-05). Only booked reservations are listed; Pending Payment and Expired never are (open one with GET /api/hotel-bookings/:id). Dates are compared with today in the hotel's time zone. UPCOMING: Confirmed and check-out today or later (a stay in progress included), soonest check-in first. PAST: Completed, or Confirmed with check-out before today, latest check-out first. CANCELLED: most recently cancelled first. Open a reservation's full details with GET /api/hotel-bookings/:id.",
+  })
+  @ApiOkResponse({
+    description: `Returns { items: [${SUMMARY}], page, limit, total }.`,
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: an unknown group, a page or limit out of range, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have hotel reservations.',
+  })
+  list(
+    @Query() query: ListHotelBookingsQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<Paginated<HotelReservationSummary>> {
+    return this.checkout.listForUser(current.id, query);
+  }
+
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
-    summary: 'One of your hotel reservations (HTL-18)',
+    summary:
+      'One of your hotel reservations, in full (HTL-18; HTL-20 "open full details")',
     description:
       'A Pending Payment reservation whose hold has ended is expired first, so it is never shown as payable.',
   })
