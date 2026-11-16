@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { HotelsModule } from '../hotels/hotels.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { UsersModule } from '../users/users.module';
 import { HotelAvailabilityController } from './hotel-availability.controller';
@@ -21,6 +22,8 @@ import { Review, ReviewSchema } from './schemas/review.schema';
   imports: [
     AuthModule,
     HotelsModule,
+    // HTL-17: the BOOKING_CONFIRMED notification.
+    NotificationsModule,
     PaymentsModule,
     UsersModule,
     MongooseModule.forFeature([

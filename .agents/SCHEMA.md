@@ -379,7 +379,7 @@ Indexes: `{ cityId: 1, name: 1 }`
 | `description` | string | | | |
 | `logo` | Image \| null | | null | |
 | `baggagePolicy` | BaggagePolicy \| null | | null | FLT-08 extra-bag price and maximum; set by `PUT /api/airlines/:id/baggage-policy` |
-| `cancellationPolicy` | CancellationPolicy \| null | | null | set by `PUT /airlines/:id/cancellation-policy` (FLT-09, not implemented yet) |
+| `cancellationPolicy` | CancellationPolicy \| null | | null | FLT-09 tiers; set by `PUT /api/airlines/:id/cancellation-policy` |
 | `isActive` | boolean | ✓ | true | |
 
 - A policy PUT replaces the subdoc and increments `version` in one update, so parallel PUTs never lose a version.
@@ -389,6 +389,11 @@ Indexes: `{ cityId: 1, name: 1 }`
 **API (FLT-08)**
 - `PUT /api/airlines/:id/baggage-policy` (the airline moderator assigned to this airline; other roles and other airlines' moderators 403; guest 401): body `{ extraBagPriceMinor: int > 0 (≤ MAX_AMOUNT_MINOR), maxExtraBagsPerPassenger: int ≥ 0 (≤ MAX_FREE_BAGS) }`, both required; unknown fields (e.g. a weight) → 400. Unknown, malformed or inactive airline → 404. Returns `{ version, updatedAt, extraBagPriceMinor, maxExtraBagsPerPassenger }`.
 - `GET /api/airlines/:id/baggage-policy` (public): the same shape, or an empty body (200) when the airline has none. Unknown, malformed or inactive airline → 404.
+
+**API (FLT-09)**
+- `PUT /api/airlines/:id/cancellation-policy` (the airline's own moderator; others 403; guest 401): body `{ cancellationTiers: [{ daysBeforeDeparture: int ≥ 0, unique, refundPercent: int 0-100 }] }` (at most 20 tiers; unknown fields → 400). Replaces the whole policy. Stored like hotel tiers (HTL-10): `minHoursBefore = days × 24` sorted descending, `flatFeeMinor: 0`, `refundable = tiers.length > 0`, `version` +1 and `updatedAt` in the same update. An empty list means no refunds. Unknown, malformed or inactive airline → 404. Returns `{ version, updatedAt, cancellationTiers: [{ daysBeforeDeparture, refundPercent }] }`, highest threshold first.
+- `GET /api/airlines/:id/cancellation-policy` (public): the same shape, or an empty body (200) when none is set.
+- An airline without a `cancellationPolicy` is **non-refundable** (FLT-09: "if no tier applies, the refund is 0%") and still bookable. New bookings snapshot the policy (`policySnapshots`), and `bookingRefund` (FLT-12(a), FLT-26) reads that snapshot.
 
 Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 
@@ -493,7 +498,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 
 ### 5.2 Lifecycle (GEN-11)
 `flight-bookings/booking-lifecycle.ts` holds the only list of allowed transitions:
-- `PENDING_PAYMENT → CONFIRMED`: **placeholder**, FLT-23 / PAY-01.
+- `PENDING_PAYMENT → CONFIRMED`: **implemented**, FLT-23 (`FlightCheckoutService.confirm`) and HTL-17 (`HotelCheckoutService.confirm`), called by the PAY-01 webhook only after Stripe verified the payment (§5.6, §7.4).
 - `CONFIRMED → COMPLETED`: **placeholder**, completion job.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
 - `CONFIRMED → CANCELLED`: **placeholder**, FLT-26 user cancellation and FLT-06 airline cancellation.
@@ -546,12 +551,29 @@ Errors:
 
 ### 5.5 Expiry (FLT-22: "the booking becomes Expired and the seats are released")
 - `expireBooking(id)` runs one transaction: a conditional update `{ _id, status: PENDING_PAYMENT, holdExpiresAt: { $lte: now } } → EXPIRED`. Only if that matched, it releases the seats of every segment (§4.2 "Release hold n") and deletes the booking's seat assignments (§5.8). So a booking is released **at most once**, however many sweeps or reads race.
-- After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired`, the PAY-01 placeholder for "when the hold expires the PaymentIntent is cancelled". A failure in either is logged and never undoes the expiry.
+- After the commit: the `BOOKING_EXPIRED` notification, and `PaymentsService.onBookingExpired` (PAY-01: "when the hold expires the PaymentIntent is cancelled"; §5.6). A failure in either is logged and never undoes the expiry.
 - The sweep runs every minute (cron `HOLD_SWEEP_CRON`, `@nestjs/schedule`; not scheduled in tests). It handles each due booking in its own transaction. Reading a booking also expires it.
 - **For FLT-23 / PAY-01:** every payment or confirmation write must include `pendingAndUnexpired(now)` (`{ status: PENDING_PAYMENT, holdExpiresAt: { $gt: now } }`). Then the 10 minutes is exact even between sweep runs.
 
-### 5.6 PAY-01 (placeholder only)
-`PaymentsService.startPayment` returns 501 `NOT_IMPLEMENTED`. `onBookingExpired` does nothing. There are no payment routes and no Stripe code; §7.3-§7.5 describe the intended design.
+### 5.6 PAY-01 (payments, in progress)
+Payments are implemented in `payments/` (§7.3). The booking modules import `PaymentsModule`, so payments never imports them back (ARCHITECTURE §5): each of `FlightCheckoutService` and `HotelCheckoutService` registers itself as a `PaymentBookingHandler` (`payments/payment-booking-handler.ts`) in `onModuleInit`:
+- `getPayable(bookingId, userId, now)`: the caller's own booking, `PENDING_PAYMENT` and inside its hold → `{ amountMinor, currency, holdExpiresAt, latestPaymentId }` (from `priceSnapshot`). Otherwise 404 `NOT_FOUND`, 409 `HOLD_EXPIRED` (also for an `EXPIRED` booking), 409 `INVALID_STATE_TRANSITION`, or (PAY-02: "Payment is blocked until accepted") 409 `POLICIES_NOT_ACCEPTED` while `policyAcceptedAt` is null.
+- `getPolicies(bookingId, userId)` / `acceptPolicies(bookingId, userId, now)`: PAY-02 (§7.2a).
+- `claimPayment(bookingId, expectedLatestPaymentId, newPaymentId, now)`: compare-and-set on `latestPaymentId` under `pendingAndUnexpired(now)` (§5.5), so of two parallel starts exactly one wins.
+- `syncPaymentStatus(bookingId, paymentId, status)`: mirrors the latest payment's status on `booking.paymentStatus`.
+- `getStatus(bookingId)`: `{ status, bookingReference }`.
+
+`PaymentsService.onBookingExpired` (called after the expiry commits): every `PENDING`/`FAILED` payment of the booking has its PaymentIntent cancelled and becomes `EXPIRED` (source `SWEEP`); one Stripe can no longer cancel keeps the status Stripe reports.
+
+**Confirmation (FLT-23)**, `confirm(bookingId, paymentId, succeededAt)`, called by the webhook only after Stripe verified the payment; `succeededAt` is when Stripe recorded it (the charge's creation time), never the webhook's arrival. One transaction:
+1. Read the booking. Already confirmed by this payment (it is the latest and `confirmedAt` is set, or the booking is `CONFIRMED`/`COMPLETED`) → `ALREADY_CONFIRMED` (webhooks repeat). This includes a booking cancelled since: its refund is the cancellation's, per the tiers, so a re-sent success never refunds it in full. Not `PENDING_PAYMENT`, another payment is the latest, or `succeededAt > holdExpiresAt` → `NOT_CONFIRMABLE`: nothing changes. A success after the hold ended, or after the sweep already expired the booking (its seats released, perhaps sold again), is never confirmed: no overselling, and GEN-11 has no `EXPIRED → CONFIRMED`. The payment is then refunded in full (§7.4 step 6, PAY-03).
+2. Conditional update `{ _id, status: PENDING_PAYMENT, latestPaymentId }` → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, `bookingReference` (6 × `[A-Z0-9]` from `crypto.randomInt`, `common/booking/booking-reference.ts`) and `passengers.<i>.ticketNumber = <reference>-<i+1>`. A duplicate-key error on either index → a new reference, up to 5 times.
+3. Every segment: §4.2 **Confirm n** (`FlightsService.confirmSeats`: `heldCount -= n`, `confirmedCount += n`, conditional on `heldCount >= n`, otherwise the transaction aborts). FLT-28 seat assignments are kept.
+4. After the commit: the `BOOKING_CONFIRMED` notification with the reference and the flights (a failure is logged, never undoes the confirmation).
+
+`GET /api/flight-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and each passenger's `ticketNumber` (the confirmation page).
+
+**E-ticket (FLT-23: "offer a downloadable e-ticket (PDF)")**, `GET /api/flight-bookings/:id/e-ticket`, traveler, owner only (anyone else's, unknown or malformed → 404, ACC-11), only once `CONFIRMED` (otherwise 409 `INVALID_STATE_TRANSITION`). Generated on each request with pdfkit from the booking's snapshots and never stored (`flight-bookings/e-ticket-pdf.ts`: a pure content builder plus a renderer). It shows the reference, every flight with its local departure and arrival times and zones (GEN-06), each passenger with ticket number, document, FLT-28 seat (or "on lap" for an infant) and extra bags, and the total paid. It reuses the ITN-28 embedded fonts and Arabic/bidi helpers, so Arabic names print correctly. `application/pdf`, `Content-Disposition: attachment; filename="e-ticket-<reference>.pdf"`, `Cache-Control: no-store`.
 
 ### 5.7 `flight_bookings` — `FlightBooking`
 | Field | Type | Req | Default | Notes |
@@ -564,7 +586,7 @@ Errors:
 | `passengerCounts` | `{ adults ≥ 1, children, infants ≤ adults }` | ✓ | | derived from the passengers |
 | `priceSnapshot` | `PriceSnapshot` | ✓ | | §5.3 pricing |
 | `policySnapshots` | `[{ airlineId, airlineName, baggagePolicy?, cancellationPolicy? }]` | | `[]` | one per distinct airline, written at booking |
-| `policyAcceptedAt` | Date \| null | | null | PAY-02 (not implemented) |
+| `policyAcceptedAt` | Date \| null | | null | PAY-02: when the traveler accepted the snapshotted policies (§7.2a); required before payment |
 | `status` | enum `BookingStatus`: `PENDING_PAYMENT \| CONFIRMED \| COMPLETED \| EXPIRED \| CANCELLED` | ✓ | `PENDING_PAYMENT` | GEN-11 |
 | `bookingReference` | string \| null | | null | 6 chars `[A-Z0-9]`; assigned only at confirmation (FLT-23) |
 | `confirmedAt` | Date \| null | | null | |
@@ -673,7 +695,7 @@ Errors:
 | `reviewCount` | int | ✓ | 0 | |
 | `isActive` | boolean | ✓ | true | |
 
-A hotel with no `cancellationPolicy` is not bookable. (Not enforced yet: no requirement states it, and the HTL-18 hold does not check it; PAY-02 shows the policy before payment.)
+A hotel with no `cancellationPolicy` stays bookable (no requirement blocks it): it is **non-refundable**, and PAY-02 shows exactly that before payment.
 
 **Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount }`, sorted by `name`, then `_id`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`). HTL-12 filters and sorting are not implemented yet.
 
@@ -755,7 +777,7 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 | `status` | enum `BookingStatus` | ✓ | `PENDING_PAYMENT` | |
 | `holdExpiresAt` | Date | ✓ | | `now + HOTEL_HOLD_MINUTES` |
 | `priceSnapshot` | `{ currency, totalMinor }` | ✓ | | sum of the room subtotals |
-| `policySnapshot` | `{ cancellationPolicy, houseRules, checkInTime, checkOutTime, timeZone }` \| null | | null | written at acceptance |
+| `policySnapshot` | `{ cancellationPolicy \| null, houseRules, checkInTime, checkOutTime, timeZone }` \| null | | null | PAY-02: written **at the hold** (HTL-18 `book()`), from the hotel as it is then; a null `cancellationPolicy` means non-refundable. GET policies shows it and accepting stamps `policyAcceptedAt`, so a later moderator change never alters what the guest accepted |
 | `policyAcceptedAt` | Date \| null | | null | |
 | `bookingReference` | string \| null | | null | assigned at confirmation |
 | `confirmedAt` / `completedAt` | Date \| null | | null | |
@@ -775,7 +797,7 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 
 **Transitions**
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
-- **Confirm:** rows `HELD → BOOKED` and clear `heldUntil`; booking → `CONFIRMED`; assign the reference.
+- **Confirm (HTL-17, `HotelCheckoutService.confirm`):** the same rules as flights (§5.6 "Confirmation"): only after Stripe verified the payment, only if Stripe recorded it within the hold, the reservation is still `PENDING_PAYMENT` and this is its latest payment (otherwise `NOT_CONFIRMABLE`, refunded in full, §7.4 step 6). One transaction: conditional update → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, a new `bookingReference`; then `HotelsService.bookHeldNights`: the reservation's rows `HELD → BOOKED` with `heldUntil = null`, which must be all rooms × nights or the transaction aborts. After the commit, `BOOKING_CONFIRMED` with the hotel, dates, rooms, guests and total. `GET /api/hotel-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and `refund` (§7.5).
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
 - **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
 
@@ -803,10 +825,40 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
+### 7.2a PAY-02: provider policies before payment
+PAY-02: "Before payment, the system shall show the provider's policies (airline: cancellation and baggage policies; hotel: cancellation policy and check-in/check-out times) and require an acceptance checkbox. Payment is blocked until accepted, and acceptance is stored with a timestamp."
+
+Routes in `payments/booking-policies.controller.ts`; each booking module answers through its registered `PaymentBookingHandler` (§5.6). `:type` is `FLIGHT` or `HOTEL` in any case; anything else → 404. Traveler only; the caller's own booking only (anyone else's, unknown or malformed → 404, ACC-11).
+
+**`GET /api/bookings/:type/:id/policies`** (`JwtAuthGuard`, `RolesGuard`). The booking is expired first if its hold has ended. The policies are those **in force when the seats or rooms were held** (flights: `policySnapshots`, FLT-22; hotels: `policySnapshot`, §7.1), never the provider's current ones. No cancellation policy, or no tiers → `{ refundable: false, tiers: [] }` (non-refundable: "if no tier applies, the refund is 0%").
+- FLIGHT: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, airlines: [{ airlineId, airlineName, cancellation: { refundable, tiers: [{ daysBeforeDeparture, refundPercent }] }, baggage: { extraBagPriceMinor (null = no policy), maxExtraBagsPerPassenger (0 = no extra bags) } }], freeBaggage: [{ direction, flightNumber, cabinClass, freeBagCount, maxWeightKgPerBag }] }`. `freeBaggage` is each flight's cabin allowance (FLT-04; its weight is also each extra bag's limit, FLT-08), read from the flight because bookings do not snapshot it.
+- HOTEL: `{ bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, hotel: { id, name, checkInTime, checkOutTime, timeZone, houseRules, cancellation: { refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } } }`. A reservation made before snapshots existed shows the hotel's current policies.
+
+**`POST /api/bookings/:type/:id/accept-policies`** (also `EmailVerifiedGuard`: part of booking, ACC-02). Body `{ accepted: true }`, the checkbox; anything else (false, missing, other fields) → 400.
+- The booking is expired first if its hold has ended. Then one conditional update `{ _id, userId, status: PENDING_PAYMENT, holdExpiresAt > now, policyAcceptedAt: null }` → `policyAcceptedAt = now` ("acceptance is stored with a timestamp").
+- Accepting again returns the stored acceptance unchanged (parallel accepts keep one timestamp). Never accepted and the hold ended → 409 `HOLD_EXPIRED`; not Pending Payment → 409 `INVALID_STATE_TRANSITION`.
+- Returns the policies view with `accepted: true` and `policyAcceptedAt`.
+- It **never changes the booking's status**: a booking is confirmed only after Stripe verified its payment (PAY-01 webhook, §7.4). `POST /api/payments` and its retry return 409 `POLICIES_NOT_ACCEPTED` until this is done.
+
 ### 7.3 `payments` — `Payment`
 Starting a payment requires a verified email (ACC-02: `EmailVerifiedGuard`, 403 `EMAIL_NOT_VERIFIED`).
 
-State machine: `PENDING → PROCESSING → SUCCEEDED | FAILED | CANCELED`; `PENDING → EXPIRED`.
+State machine (`payments/payment-lifecycle.ts`; every write is conditional on the allowed `from` statuses):
+- `PENDING → PROCESSING | SUCCEEDED | FAILED | CANCELED | EXPIRED`
+- `PROCESSING → SUCCEEDED | FAILED | CANCELED`
+- `FAILED → PROCESSING | SUCCEEDED | CANCELED | EXPIRED` (a card decline skips PROCESSING, and Stripe Elements may confirm the same PaymentIntent again after a decline)
+- `SUCCEEDED`, `CANCELED` and `EXPIRED` are final.
+
+Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires_action` → `PENDING`; `requires_payment_method` with `last_payment_error` → `FAILED`; `processing` → `PROCESSING`; `succeeded` → `SUCCEEDED`; `canceled` → `CANCELED`.
+
+**Stripe (test mode only).** `STRIPE_SECRET_KEY` (must start `sk_test_`), `STRIPE_WEBHOOK_SECRET` (`whsec_`), `STRIPE_PUBLISHABLE_KEY` (`pk_test_`, returned to the frontend). Without the secret key the client (`STRIPE_CLIENT`, `payments/stripe.provider.ts`) is null and every payment route answers 503 `PAYMENTS_UNAVAILABLE`.
+
+**`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL, bookingId }`; nothing else (an amount → 400).
+1. `getPayable` (above). If the booking's latest payment is `PENDING` or `PROCESSING` → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+2. Insert the Payment (`PENDING`, `attemptNumber` = attempts so far + 1, `idempotencyKey = randomUUID()`), **then** `claimPayment`. Inserting first means a parallel start that reads the new `latestPaymentId` always finds an open payment. The loser's payment becomes `CANCELED` → 409 `PAYMENT_IN_PROGRESS`.
+3. `paymentIntents.create({ amount, currency (lowercase), automatic_payment_methods, metadata: { paymentId, bookingType, bookingId } }, { idempotencyKey })`. If Stripe fails: the payment → `FAILED` and 502 `PAYMENT_PROVIDER_ERROR`.
+4. Store `stripePaymentIntentId`; `booking.paymentStatus = PENDING`.
+5. 201 `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, holdExpiresAt, clientSecret, publishableKey }`.
 
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
@@ -828,11 +880,17 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 **`POST /api/payments` preconditions**
 - The caller owns the booking.
 - The booking is `PENDING_PAYMENT`.
-- `policyAcceptedAt != null`.
+- `policyAcceptedAt != null` (PAY-02; otherwise 409 `POLICIES_NOT_ACCEPTED`, also for a retry).
 - The hold (flight) or `holdExpiresAt` (hotel) has not expired.
 - No other payment for the booking is `PENDING` or `PROCESSING`.
 
-`POST /payments/:id/retry` creates a **new** Payment with the next `attemptNumber`.
+**`POST /api/payments/:id/retry` (PAY-01: "the user may retry until the hold expires")**, same guards. Creates a **new** Payment with the next `attemptNumber`.
+- The payment must be the caller's (otherwise 404) and the booking's latest (`latestPaymentId`; otherwise 409 `INVALID_STATE_TRANSITION`), and the booking must still be payable (`getPayable`: 409 `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`).
+- `FAILED` or `CANCELED`: retried. `PENDING` (an abandoned checkout): retried after cancelling its PaymentIntent. `PROCESSING` → 409 `PAYMENT_IN_PROGRESS`. `SUCCEEDED` or `EXPIRED` → 409 `INVALID_STATE_TRANSITION`.
+- The old PaymentIntent is cancelled first so it can never succeed later. If Stripe reports it processing or succeeded, that status is recorded and 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+- Then the same creation path as `POST /api/payments` (insert, compare-and-set from the old payment's id, PaymentIntent). Of parallel retries exactly one gets 201.
+
+**`GET /api/payments/:id` (PAY-01)**, `JwtAuthGuard`; the caller's own payment only (anyone else's, unknown or malformed → 404, ACC-11). Returns `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }` from stored state (never calls Stripe). The checkout polls it after Stripe Elements confirms the card, until the webhook has recorded the outcome.
 
 **Indexes**
 - `{ idempotencyKey: 1 }` unique
@@ -851,36 +909,56 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 | `processedAt` | Date \| null | | |
 | `createdAt` | Date | ✓ | |
 
-**Webhook (`POST /api/payments/webhook`)**
-1. Verify the Stripe signature against the **raw body**.
-2. Insert the `StripeEvent`. On a duplicate-key error, return 200 and stop.
-3. **Re-retrieve the PaymentIntent from Stripe.** Do not trust the event payload alone.
-4. Update the Payment with a conditional status transition and sync `booking.paymentStatus`.
-5. On `SUCCEEDED`, run booking confirmation (§5.3 step 6 / §7.1). The booking module decides; payments never set booking status directly.
-6. **Late success:** the hold or room hold has already expired. Try to reacquire the inventory in one transaction. If that fails, create a full Refund (`reason: LATE_PAYMENT_NO_INVENTORY`), set the booking to `EXPIRED`, notify the user, and write AuditLog `LATE_PAYMENT_AUTO_REFUND`.
-7. On `FAILED` or `CANCELED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry. Send the `PAYMENT_FAILED` notification.
+**Webhook (`POST /api/payments/webhook`)**, public (no session; Stripe authenticates by signature). The app is created with `rawBody: true` (`main.ts` and the e2e `createTestApp`). Without the Stripe client or `STRIPE_WEBHOOK_SECRET` → 503 `PAYMENTS_UNAVAILABLE`.
+1. Verify the Stripe signature against the **raw body**. Missing or wrong → 400 `INVALID_STRIPE_SIGNATURE`, nothing recorded.
+2. Insert the `StripeEvent` (`RECEIVED`). On a duplicate-key error: if the stored event is `PROCESSED`, return 200 `{ received: true, duplicate: true }` and stop; if it is `FAILED` or still `RECEIVED`, process it again (everything below is idempotent).
+3. **Re-retrieve the PaymentIntent from Stripe** (with `expand: ['latest_charge']`). Do not trust the event payload. A PaymentIntent with no Payment is ignored. Refund events (`refund.created`, `refund.updated`, `refund.failed`, `charge.refund.updated`, whose object is a refund) go to `RefundsService.syncRefund` instead (§7.5); every other event is recorded and ignored.
+4. Update the Payment with a conditional status transition (§7.3; the decline message becomes `failureReason`, `SUCCEEDED` sets `verifiedAt`) and sync `booking.paymentStatus`. A succeeded PaymentIntent whose amount or currency differs from the Payment is never confirmed (error).
+5. On `SUCCEEDED`, the booking module's `confirm` (FLT-23 §5.6, HTL-17 §7.1), also on a repeated success (it is idempotent). Payments never set booking status.
+6. **Late success** (`NOT_CONFIRMABLE`: Stripe recorded it after the hold ended, or the booking already expired and its inventory was released): never confirmed and inventory is never taken back. The payment stays `SUCCEEDED` and `RefundsService.refundLatePayment` refunds it in full (`reason: LATE_PAYMENT_NO_INVENTORY`, `appliedPolicy: null`), sends it to Stripe and notifies the user (`REFUND_ISSUED`). A second success for a booking that already has one (the unique index rejects it as `SUCCEEDED`) is refunded the same way by `refundDuplicatePayment` (`reason: DUPLICATE_PAYMENT`, its own notification text: the booking was already paid). A refund that cannot be recorded throws, so the event is `FAILED` and Stripe delivers it again; one refund per payment and the idempotency key make that safe. No AuditLog entry: GEN-07 logs admin actions only.
+7. On `FAILED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry; the `PAYMENT_FAILED` notification is sent once per transition.
+8. The event becomes `PROCESSED`. Any error → `FAILED` (with the message) and 500, so Stripe delivers it again.
 
 Indexes: `{ eventId: 1 }` unique
 
 ### 7.5 `refunds` — `Refund`
-State machine: `PENDING → SUCCEEDED | FAILED`.
+PAY-03: "issue a refund through the Stripe Refunds API, record it, and show its status (Pending, Refunded, Failed) on the booking details. The user receives an in-app notification." The statuses use the requirement's names.
+
+State machine (`payments/refund-lifecycle.ts`): `PENDING → REFUNDED | FAILED`; `REFUNDED → FAILED` (Stripe can still fail a refund after reporting it succeeded). `FAILED` is final. Every write is conditional on the allowed `from` statuses. Stripe → ours: `pending` / `requires_action` → `PENDING`, `succeeded` → `REFUNDED`, `failed` / `canceled` → `FAILED`.
 
 | Field | Type | Req | Notes |
 |---|---|---|---|
-| `paymentId` | ObjectId(Payment) | ✓ | must be a `SUCCEEDED` payment |
+| `paymentId` | ObjectId(Payment) | ✓ | a payment Stripe verified as succeeded; **unique**: one refund per payment |
 | `userId` | ObjectId(User) | ✓ | |
 | `bookingType` / `bookingId` | as in Payment | ✓ | |
-| `amountMinor` | int > 0 | ✓ | the sum of non-failed refunds for a payment must be ≤ `payment.amountMinor` |
-| `currency` | string | ✓ | |
-| `status` | enum `RefundStatus` | ✓ | default `PENDING` |
-| `stripeRefundId` | string \| null | | |
-| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY` | ✓ | |
+| `amountMinor` | int > 0 | ✓ | ≤ `payment.amountMinor` |
+| `currency` | string | ✓ | the payment's |
+| `status` | enum `RefundStatus`: `PENDING \| REFUNDED \| FAILED` | ✓ | default `PENDING` |
+| `stripeRefundId` | string \| null | | null until Stripe accepted it |
+| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY \| DUPLICATE_PAYMENT` | ✓ | |
 | `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment |
-| `failureReason` | string \| null | | |
+| `failureReason` | string \| null | | set when `FAILED` |
+| `checkedAt` | Date \| null | | when the sweep last asked Stripe about it (reconciliation); written without touching `updatedAt` |
+
+**One refund per payment.** A booking is cancelled at most once and as a whole (GEN-11; HTL-21: "partial cancellation is not supported"), so a payment is refunded at most once. The unique `paymentId` index makes a repeated webhook or a retried cancellation find the existing refund instead of refunding twice.
 
 If the computed refund is 0, **no Refund document is created**. The booking records `refundDueMinor: 0`.
 
-Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }`, `{ userId: 1, createdAt: -1 }`
+**`RefundsService`** (payments module, exported; how FLT-26, HTL-21 and FLT-06 refund):
+1. Inside the cancellation transaction: `CONFIRMED → CANCELLED`, release the inventory, store `refundDueMinor`, and `recordRefund({ bookingType, bookingId, amountMinor, reason, appliedPolicy }, session)`. It finds the booking's `SUCCEEDED` payment and inserts the refund as `PENDING` with no `stripeRefundId`; an amount of 0 inserts nothing (returns null). It first looks for the payment's refund **in the session** and returns it: inside a transaction a duplicate-key error aborts the whole transaction, so it cannot be caught there (it is rethrown; a parallel transaction meets a write conflict, which `withTransaction` retries, and the retry finds the refund). Only outside a session is a duplicate key caught and the existing refund read. The amount is computed by the booking module, never sent by a client.
+2. After the commit: `submitRefund(refundId)`. A Stripe call never runs inside a transaction. It calls `stripe.refunds.create({ payment_intent, amount, metadata: { refundId, bookingType, bookingId } })` with the idempotency key `refund-<refundId>`, stores `stripeRefundId` (conditional on it still being null) and Stripe's status, and sends the `REFUND_ISSUED` notification (also emailed, GEN-01-b).
+   - Stripe rejects it (`StripeInvalidRequestError`, `StripeCardError`, e.g. already refunded) → `FAILED` with `failureReason`, and a "Refund failed" notification (same type).
+   - Stripe cannot be reached (any other error) or is not configured → stays `PENDING`.
+3. The sweep (`HOLD_SWEEP_CRON`, not scheduled in tests) sends every `PENDING` refund that has no `stripeRefundId`, e.g. when the process stopped between the commit and the Stripe call. The idempotency key makes that safe.
+4. **Status updates** (`syncRefund(stripeRefundId)`): on a refund webhook (§7.4 step 3), the refund is read again from Stripe (the event body is never trusted), mapped as above and applied conditionally. A change to `FAILED`, also after `REFUNDED`, sends the "Refund failed" notification once. Unknown refunds, and ours not yet stored as sent, are ignored (the sweep catches up).
+5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
+6. `getForBooking(bookingType, bookingId)` returns the refund for the booking details: `GET /api/flight-bookings/:id` and `GET /api/hotel-bookings/:id` carry `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`.
+
+**Callers today:** the late-payment refund (§7.4 step 6). The cancellations (FLT-26, HTL-21, FLT-06) are not implemented yet; they call steps 1-2 when they are.
+
+A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
+
+Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }` unique, `{ userId: 1, createdAt: -1 }`, `{ bookingType: 1, bookingId: 1, createdAt: -1 }` (booking details), `{ status: 1, checkedAt: 1 }` (the sweep)
 
 ---
 
@@ -1045,7 +1123,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

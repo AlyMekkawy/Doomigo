@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
@@ -16,8 +17,18 @@ import {
   isValidObjectId,
 } from 'mongoose';
 
+import {
+  MAX_REFERENCE_ATTEMPTS,
+  generateBookingReference,
+  isDuplicateReferenceError,
+  ticketNumber,
+} from '../../common/booking/booking-reference';
 import { withTransaction } from '../../common/database/with-transaction';
-import { BookingStatus, CabinClass } from '../../common/enums/shared.enums';
+import {
+  BookingStatus,
+  CabinClass,
+  PaymentStatus,
+} from '../../common/enums/shared.enums';
 import {
   FLIGHT_HOLD_MINUTES,
   HOLD_SWEEP_CRON,
@@ -31,8 +42,18 @@ import {
 } from '../flights/utils/flight-time.util';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
+import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
+import type {
+  ConfirmOutcome,
+  FlightPoliciesView,
+  PayableBooking,
+  PaymentBookingHandler,
+} from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
+import { RefundsService } from '../payments/refunds.service';
+import type { RefundView } from '../payments/refunds.service';
 import { canTransition } from './booking-lifecycle';
 import {
   PassengerCountsValue,
@@ -44,6 +65,7 @@ import {
   seatsNeeded,
 } from './booking-rules';
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
+import { buildETicketContent, renderETicketPdf } from './e-ticket-pdf';
 import {
   PassengerType,
   TripDirection,
@@ -94,12 +116,21 @@ export interface BookingSummary {
   price: PriceValue;
 }
 
-// FLT-22: the Pending Payment booking (and, later, its other states).
-export interface BookingView extends BookingSummary {
+// FLT-22: the Pending Payment booking. FLT-23: once Confirmed, also what the confirmation page
+// shows: the reference, when it was confirmed, and each passenger's ticket number.
+export interface BookingView extends Omit<BookingSummary, 'passengers'> {
   id: string;
   status: BookingStatus;
   holdExpiresAt: Date | null;
+  bookingReference: string | null;
+  confirmedAt: Date | null;
+  paymentStatus: PaymentStatus | null;
+  passengers: (BookingSummary['passengers'][number] & {
+    ticketNumber: string | null;
+  })[];
   createdAt: Date;
+  // PAY-03: the booking's refund and its status (Pending, Refunded, Failed), or null.
+  refund: RefundView | null;
 }
 
 // ---------- Errors ----------
@@ -149,6 +180,30 @@ const notEnoughSeats = () =>
     statusCode: HttpStatus.CONFLICT,
     code: 'INSUFFICIENT_INVENTORY',
     message: 'Not enough seats are available on this flight',
+  });
+
+// PAY-01: the 10-minute hold has ended, so the booking can no longer be paid.
+const holdExpired = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'HOLD_EXPIRED',
+    message: 'The hold on this booking has ended; please book again',
+  });
+
+// PAY-02: "Payment is blocked until accepted".
+const policiesNotAccepted = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'POLICIES_NOT_ACCEPTED',
+    message: "Accept the airline's policies before paying",
+  });
+
+// PAY-01: only a Pending Payment booking can be paid.
+const notPendingPayment = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message: `The booking is ${status.toLowerCase().replace('_', ' ')}, not pending payment`,
   });
 
 // A booking whose transaction kept conflicting with parallel writes (e.g. many bookings on the
@@ -220,23 +275,59 @@ interface StoredBooking {
       arrivalUtc: Date;
     };
   }[];
-  passengers: BookingSummary['passengers'];
+  passengers: (BookingSummary['passengers'][number] & {
+    _id?: Types.ObjectId;
+    ticketNumber?: string | null;
+  })[];
   passengerCounts: PassengerCountsValue;
   priceSnapshot: PriceValue;
   status: BookingStatus;
   holdExpiresAt: Date | null;
+  bookingReference?: string | null;
+  confirmedAt?: Date | null;
+  paymentStatus?: PaymentStatus | null;
+  latestPaymentId?: Types.ObjectId | null;
+  policySnapshots?: {
+    airlineId: Types.ObjectId;
+    airlineName: string;
+    baggagePolicy?: BaggagePolicy | null;
+    cancellationPolicy?: CancellationPolicy | null;
+  }[];
+  policyAcceptedAt?: Date | null;
   createdAt: Date;
 }
+
+// PAY-02 / FLT-09: a snapshotted cancellation policy as tiers in days before departure. No policy,
+// or one without tiers, is non-refundable ("if no tier applies, the refund is 0%").
+export const toCancellationView = (
+  policy: CancellationPolicy | null | undefined,
+): FlightPoliciesView['airlines'][number]['cancellation'] => {
+  const tiers = (policy?.tiers ?? []).map((tier) => ({
+    daysBeforeDeparture: tier.minHoursBefore / 24,
+    refundPercent: tier.refundPercent,
+  }));
+  return {
+    refundable: (policy?.refundable ?? false) && tiers.length > 0,
+    tiers,
+  };
+};
 
 const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
   utc,
   ...toLocalFlightTime(utc, timeZone),
 });
 
-const toBookingView = (booking: StoredBooking): BookingView => ({
+const toBookingView = (
+  booking: StoredBooking,
+  refund: RefundView | null = null,
+): BookingView => ({
+  refund,
   id: booking._id.toString(),
   status: booking.status,
   holdExpiresAt: booking.holdExpiresAt ?? null,
+  bookingReference: booking.bookingReference ?? null,
+  confirmedAt: booking.confirmedAt ?? null,
+  paymentStatus: booking.paymentStatus ?? null,
   createdAt: booking.createdAt,
   tripType: booking.tripType,
   segments: booking.segments.map((segment) => ({
@@ -272,6 +363,7 @@ const toBookingView = (booking: StoredBooking): BookingView => ({
       count: bags.count,
       weightKgPerBag: bags.weightKgPerBag,
     })),
+    ticketNumber: passenger.ticketNumber ?? null,
   })),
   passengerCounts: {
     adults: booking.passengerCounts.adults,
@@ -312,7 +404,9 @@ interface PreparedBooking {
 // If payment does not succeed within the hold, the booking becomes Expired and the seats are
 // released. Concurrent requests shall never result in more seats booked than available."
 @Injectable()
-export class FlightCheckoutService {
+export class FlightCheckoutService
+  implements OnModuleInit, PaymentBookingHandler
+{
   private readonly logger = new Logger(FlightCheckoutService.name);
 
   constructor(
@@ -324,7 +418,435 @@ export class FlightCheckoutService {
     private readonly paymentsService: PaymentsService,
     @InjectModel(FlightSeatAssignment.name)
     private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
+    private readonly refundsService: RefundsService,
   ) {}
+
+  // PAY-01: payments reaches flight bookings through this handler; this module imports
+  // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
+  onModuleInit(): void {
+    this.paymentsService.registerBookingHandler(BookingType.FLIGHT, this);
+  }
+
+  // ---------- PAY-01 (PaymentBookingHandler) ----------
+
+  // The caller's own booking, payable now: PENDING_PAYMENT, inside its hold, and (PAY-02:
+  // "Payment is blocked until accepted") its airline policies accepted. The amount is the
+  // booking's price snapshot.
+  async getPayable(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<PayableBooking> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const booking = await this.bookingModel
+      .findOne({ _id: bookingId, userId: new Types.ObjectId(userId) })
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    if (booking.status === BookingStatus.EXPIRED) throw holdExpired();
+    if (booking.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(booking.status);
+    }
+    if (!booking.holdExpiresAt || booking.holdExpiresAt <= now) {
+      throw holdExpired();
+    }
+    if (!booking.policyAcceptedAt) throw policiesNotAccepted();
+    return {
+      amountMinor: booking.priceSnapshot.totalMinor,
+      currency: booking.priceSnapshot.currency,
+      holdExpiresAt: booking.holdExpiresAt,
+      latestPaymentId: booking.latestPaymentId ?? null,
+    };
+  }
+
+  // Compare-and-set on latestPaymentId, only while the booking is payable (SCHEMA.md §5.5).
+  async claimPayment(
+    bookingId: string,
+    expectedLatestPaymentId: Types.ObjectId | null,
+    newPaymentId: Types.ObjectId,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.bookingModel
+      .updateOne(
+        {
+          _id: bookingId,
+          ...pendingAndUnexpired(now),
+          latestPaymentId: expectedLatestPaymentId,
+        },
+        {
+          $set: {
+            latestPaymentId: newPaymentId,
+            paymentStatus: PaymentStatus.PENDING,
+          },
+        },
+      )
+      .exec();
+    return result.modifiedCount === 1;
+  }
+
+  // Mirrors the latest payment's status on the booking.
+  async syncPaymentStatus(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    status: PaymentStatus,
+  ): Promise<void> {
+    await this.bookingModel
+      .updateOne(
+        { _id: bookingId, latestPaymentId: paymentId },
+        { $set: { paymentStatus: status } },
+      )
+      .exec();
+  }
+
+  // PAY-02: "show the provider's policies (airline: cancellation and baggage policies)". The
+  // caller's own booking (ACC-11); its hold is expired first if it has ended, so the status shown
+  // is current. The policies are the ones snapshotted when the seats were held, so a later change
+  // by the airline never alters what this booking is shown or accepts.
+  async getPolicies(
+    bookingId: string,
+    userId: string,
+  ): Promise<FlightPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.bookingModel.exists(owned).exec())) {
+      throw bookingNotFound();
+    }
+    await this.expireBooking(bookingId);
+    const booking = await this.bookingModel
+      .findOne(owned)
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+
+    const flights = await this.flightsService.findFlightsForBooking(
+      booking.segments.map((segment) => segment.flightId.toString()),
+    );
+    return {
+      bookingType: 'FLIGHT',
+      bookingId: booking._id.toString(),
+      status: booking.status,
+      holdExpiresAt: booking.holdExpiresAt ?? null,
+      accepted: booking.policyAcceptedAt != null,
+      policyAcceptedAt: booking.policyAcceptedAt ?? null,
+      airlines: (booking.policySnapshots ?? []).map((snapshot) => ({
+        airlineId: snapshot.airlineId.toString(),
+        airlineName: snapshot.airlineName,
+        cancellation: toCancellationView(snapshot.cancellationPolicy),
+        baggage: {
+          extraBagPriceMinor:
+            snapshot.baggagePolicy?.extraBag.priceMinor ?? null,
+          maxExtraBagsPerPassenger:
+            snapshot.baggagePolicy?.extraBag.maxExtraBagsPerPassenger ?? 0,
+        },
+      })),
+      freeBaggage: booking.segments.map((segment) => {
+        const cabin = flights
+          .get(segment.flightId.toString())
+          ?.cabins.find((each) => each.id === segment.cabinId.toString());
+        return {
+          direction: segment.direction,
+          flightNumber: segment.flightSnapshot.flightNumber,
+          cabinClass: segment.cabinClass,
+          freeBagCount: cabin?.freeBagCount ?? null,
+          maxWeightKgPerBag: cabin?.maxWeightKgPerBag ?? null,
+        };
+      }),
+    };
+  }
+
+  // PAY-02: the acceptance checkbox, stored with its timestamp. One conditional update: only the
+  // caller's own booking, only while it is Pending Payment inside its hold, only if not accepted
+  // yet; accepting again keeps the first timestamp. The status never changes here: a booking is
+  // confirmed only after Stripe verified its payment (FLT-23).
+  async acceptPolicies(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<FlightPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw bookingNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.bookingModel.exists(owned).exec())) {
+      throw bookingNotFound();
+    }
+    await this.expireBooking(bookingId, now);
+    await this.bookingModel
+      .updateOne(
+        { ...owned, ...pendingAndUnexpired(now), policyAcceptedAt: null },
+        { $set: { policyAcceptedAt: now } },
+      )
+      .exec();
+
+    const after = await this.bookingModel
+      .findOne(owned)
+      .select({ status: 1, policyAcceptedAt: 1 })
+      .lean<{ status: BookingStatus; policyAcceptedAt?: Date | null }>()
+      .exec();
+    if (!after) throw bookingNotFound();
+    if (!after.policyAcceptedAt) {
+      if (after.status === BookingStatus.PENDING_PAYMENT) throw holdExpired();
+      if (after.status === BookingStatus.EXPIRED) throw holdExpired();
+      throw notPendingPayment(after.status);
+    }
+    return this.getPolicies(bookingId, userId);
+  }
+
+  async getStatus(bookingId: string): Promise<{
+    status: BookingStatus;
+    bookingReference: string | null;
+  } | null> {
+    if (!isValidObjectId(bookingId)) return null;
+    const booking = await this.bookingModel
+      .findById(bookingId)
+      .select({ status: 1, bookingReference: 1 })
+      .lean<{ status: BookingStatus; bookingReference?: string | null }>()
+      .exec();
+    return booking
+      ? {
+          status: booking.status,
+          bookingReference: booking.bookingReference ?? null,
+        }
+      : null;
+  }
+
+  // ---------- FLT-23: confirmation ----------
+
+  // FLT-23: "After successful payment, the system shall set the flight booking to Confirmed,
+  // convert the held seats into booked seats, generate a unique booking reference, show a
+  // confirmation page, send an in-app notification with the booking details, and offer a
+  // downloadable e-ticket (PDF)." Called by payments only after Stripe verified the payment.
+  // One transaction: PENDING_PAYMENT -> CONFIRMED (GEN-11) with a new reference and one ticket
+  // number per passenger, conditional on the booking still being Pending Payment with this
+  // payment as its latest; then every segment's held seats become confirmed. Only a payment that
+  // succeeded within the hold is confirmed. FLT-28 seat assignments are kept.
+  async confirm(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    succeededAt: Date,
+  ): Promise<ConfirmOutcome> {
+    if (
+      !canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED)
+    ) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> CONFIRMED');
+    }
+    if (!isValidObjectId(bookingId)) return 'NOT_CONFIRMABLE';
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await withTransaction(
+          this.connection,
+          async (session) => {
+            const booking = await this.bookingModel
+              .findById(bookingId)
+              .session(session)
+              .lean<StoredBooking>()
+              .exec();
+            if (!booking) return { outcome: 'NOT_CONFIRMABLE' as const };
+            const isLatest =
+              booking.latestPaymentId?.equals(paymentId) ?? false;
+            // This payment already confirmed it: also once it is cancelled (PAY-03), so a
+            // re-sent success is never mistaken for a late one and refunded in full past
+            // the cancellation tiers.
+            if (
+              isLatest &&
+              (booking.confirmedAt != null ||
+                booking.status === BookingStatus.CONFIRMED ||
+                booking.status === BookingStatus.COMPLETED)
+            ) {
+              return { outcome: 'ALREADY_CONFIRMED' as const };
+            }
+            if (
+              !isLatest ||
+              booking.status !== BookingStatus.PENDING_PAYMENT ||
+              !booking.holdExpiresAt ||
+              succeededAt.getTime() > booking.holdExpiresAt.getTime()
+            ) {
+              return { outcome: 'NOT_CONFIRMABLE' as const };
+            }
+
+            const reference = generateBookingReference();
+            const tickets = Object.fromEntries(
+              booking.passengers.map((_, index) => [
+                `passengers.${index}.ticketNumber`,
+                ticketNumber(reference, index),
+              ]),
+            );
+            const confirmed = await this.bookingModel
+              .findOneAndUpdate(
+                {
+                  _id: booking._id,
+                  status: BookingStatus.PENDING_PAYMENT,
+                  latestPaymentId: paymentId,
+                },
+                {
+                  $set: {
+                    status: BookingStatus.CONFIRMED,
+                    bookingReference: reference,
+                    confirmedAt: new Date(),
+                    paymentStatus: PaymentStatus.SUCCEEDED,
+                    ...tickets,
+                  },
+                },
+                { session, returnDocument: 'after' },
+              )
+              .lean<StoredBooking>()
+              .exec();
+            if (!confirmed) return { outcome: 'NOT_CONFIRMABLE' as const };
+
+            const seats = seatsNeeded(confirmed.passengerCounts);
+            for (const segment of confirmed.segments) {
+              await this.flightsService.confirmSeats(
+                segment.flightId.toString(),
+                segment.cabinId.toString(),
+                seats,
+                session,
+              );
+            }
+            return { outcome: 'CONFIRMED' as const, booking: confirmed };
+          },
+        );
+        if (result.outcome === 'CONFIRMED') {
+          await this.notifyConfirmed(result.booking);
+        }
+        return result.outcome;
+      } catch (error) {
+        if (
+          isDuplicateReferenceError(error) &&
+          attempt < MAX_REFERENCE_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  // FLT-23: "offer a downloadable e-ticket (PDF)". The owner's booking only (ACC-11: anyone
+  // else's, unknown or malformed → 404), and only once it is CONFIRMED (otherwise 409). Built
+  // from the booking's snapshots, the ticket numbers and the FLT-28 seats; never stored.
+  async getETicket(
+    userId: string,
+    id: string,
+  ): Promise<{ fileName: string; pdf: Buffer }> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    const booking = await this.bookingModel
+      .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    if (
+      booking.status !== BookingStatus.CONFIRMED ||
+      !booking.bookingReference ||
+      !booking.confirmedAt
+    ) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'INVALID_STATE_TRANSITION',
+        message: 'The e-ticket is available once the booking is confirmed',
+      });
+    }
+
+    const assignments = await this.seatAssignmentModel
+      .find({ bookingId: booking._id })
+      .select({ passengerId: 1, flightId: 1, seat: 1 })
+      .lean<
+        {
+          passengerId: Types.ObjectId;
+          flightId: Types.ObjectId;
+          seat: string;
+        }[]
+      >()
+      .exec();
+    const directionOf = new Map(
+      booking.segments.map((segment) => [
+        segment.flightId.toString(),
+        segment.direction,
+      ]),
+    );
+    const reference = booking.bookingReference;
+    const content = buildETicketContent({
+      bookingReference: reference,
+      confirmedAt: booking.confirmedAt,
+      segments: booking.segments.map((segment) => {
+        const snapshot = segment.flightSnapshot;
+        return {
+          direction: segment.direction,
+          cabinClass: segment.cabinClass,
+          airlineName: snapshot.airlineName,
+          airlineCode: snapshot.airlineCode,
+          flightNumber: snapshot.flightNumber,
+          originAirportId: snapshot.originAirportId,
+          destinationAirportId: snapshot.destinationAirportId,
+          departure: toLocalFlightTime(
+            snapshot.departureUtc,
+            snapshot.originTimeZone,
+          ),
+          arrival: toLocalFlightTime(
+            snapshot.arrivalUtc,
+            snapshot.destinationTimeZone,
+          ),
+        };
+      }),
+      passengers: booking.passengers.map((passenger, index) => ({
+        fullName: passenger.fullName,
+        passengerType: passenger.passengerType,
+        documentNumber: passenger.documentNumber,
+        ticketNumber: passenger.ticketNumber ?? ticketNumber(reference, index),
+        extraBags: passenger.extraBags,
+        seats: Object.fromEntries(
+          assignments
+            .filter(
+              (each) => passenger._id && each.passengerId.equals(passenger._id),
+            )
+            .map((each) => [
+              directionOf.get(each.flightId.toString()),
+              each.seat,
+            ]),
+        ),
+      })),
+      totalMinor: booking.priceSnapshot.totalMinor,
+      currency: booking.priceSnapshot.currency,
+    });
+    return {
+      fileName: `e-ticket-${reference}.pdf`,
+      pdf: await renderETicketPdf(content),
+    };
+  }
+
+  // FLT-23: "send an in-app notification with the booking details". After the commit; a failure
+  // is logged and never undoes the confirmation.
+  private async notifyConfirmed(booking: StoredBooking): Promise<void> {
+    try {
+      const flights = booking.segments
+        .map((segment) => {
+          const snapshot = segment.flightSnapshot;
+          const departure = toLocalFlightTime(
+            snapshot.departureUtc,
+            snapshot.originTimeZone,
+          );
+          return `${snapshot.airlineCode} ${snapshot.flightNumber} ${snapshot.originAirportId}-${snapshot.destinationAirportId} on ${departure.local.replace('T', ' ')} (${departure.timeZone})`;
+        })
+        .join('; ');
+      const passengers = booking.passengers.length;
+      await this.notificationsService.notify(booking.userId, {
+        type: NotificationType.BOOKING_CONFIRMED,
+        title: `Flight booking confirmed: ${booking.bookingReference}`,
+        message:
+          `Your flight booking is confirmed. Booking reference ${booking.bookingReference}. ` +
+          `${flights}. ${passengers} passenger${passengers === 1 ? '' : 's'}. ` +
+          `Total paid: ${(booking.priceSnapshot.totalMinor / 100).toFixed(2)} ${booking.priceSnapshot.currency}. ` +
+          'Your e-ticket is ready to download.',
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: booking._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${booking._id.toString()} was confirmed, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
 
   // FLT-21: "a booking summary (flight, passengers, baggage, total) before payment". Validates
   // and prices the request against the flights as they are now; reserves and writes nothing.
@@ -413,7 +935,10 @@ export class FlightCheckoutService {
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();
-    return toBookingView(booking);
+    return toBookingView(
+      booking,
+      await this.refundsService.getForBooking(BookingType.FLIGHT, booking._id),
+    );
   }
 
   // FLT-22: "If payment does not succeed within the hold, the booking becomes Expired and the

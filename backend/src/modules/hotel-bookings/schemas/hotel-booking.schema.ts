@@ -83,10 +83,12 @@ export class HotelPriceSnapshot {
 export const HotelPriceSnapshotSchema =
   SchemaFactory.createForClass(HotelPriceSnapshot);
 
+// PAY-02: the hotel's policies as they were when the rooms were held (HTL-18); shown before
+// payment and accepted as they are. A hotel without a cancellation policy is non-refundable (null).
 @Schema({ _id: false })
 export class HotelPolicySnapshot {
-  @Prop({ type: CancellationPolicySchema, required: true })
-  cancellationPolicy: CancellationPolicy;
+  @Prop({ type: CancellationPolicySchema, default: null })
+  cancellationPolicy: CancellationPolicy | null;
 
   @Prop({ type: String })
   houseRules?: string;

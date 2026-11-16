@@ -89,6 +89,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
   };
   const notificationsService = { notify: jest.fn() };
   const paymentsService = { onBookingExpired: jest.fn() };
+  const refundsService = { getForBooking: jest.fn() };
   const seatAssignmentModel = { deleteMany: jest.fn() };
   let service: FlightCheckoutService;
 
@@ -128,6 +129,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       notificationsService as never,
       paymentsService as never,
       seatAssignmentModel as never,
+      refundsService as never,
     );
   });
 

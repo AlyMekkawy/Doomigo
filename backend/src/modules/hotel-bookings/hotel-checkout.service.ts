@@ -5,13 +5,20 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { Connection, Model, Types, isValidObjectId } from 'mongoose';
 
+import {
+  MAX_REFERENCE_ATTEMPTS,
+  generateBookingReference,
+  isDuplicateReferenceError,
+} from '../../common/booking/booking-reference';
+import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { withTransaction } from '../../common/database/with-transaction';
-import { BookingStatus } from '../../common/enums/shared.enums';
+import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import {
   HOLD_SWEEP_CRON,
   HOTEL_HOLD_MINUTES,
@@ -22,9 +29,19 @@ import {
   stayNights,
   todayInZone,
 } from '../hotels/hotels.service';
-import type { RoomForBooking } from '../hotels/hotels.service';
+import type { HotelForBooking, RoomForBooking } from '../hotels/hotels.service';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import type {
+  ConfirmOutcome,
+  HotelPoliciesView,
+  PayableBooking,
+  PaymentBookingHandler,
+} from '../payments/payment-booking-handler';
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
+import { RefundsService } from '../payments/refunds.service';
+import type { RefundView } from '../payments/refunds.service';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 
@@ -32,10 +49,14 @@ const MS_PER_MINUTE = 60_000;
 
 // ---------- Views ----------
 
-// HTL-16 / HTL-18: the reservation as its owner sees it.
+// HTL-16 / HTL-18: the reservation as its owner sees it. HTL-17: once Confirmed, also what the
+// confirmation page shows (the reference and when it was confirmed).
 export interface HotelReservationView {
   id: string;
   status: BookingStatus;
+  bookingReference: string | null;
+  confirmedAt: Date | null;
+  paymentStatus: PaymentStatus | null;
   holdExpiresAt: Date;
   createdAt: Date;
   hotel: { id: string; name: string | null };
@@ -55,6 +76,8 @@ export interface HotelReservationView {
     subtotalMinor: number;
   }[];
   price: { currency: string; totalMinor: number };
+  // PAY-03: the reservation's refund and its status (Pending, Refunded, Failed), or null.
+  refund: RefundView | null;
 }
 
 // ---------- Errors ----------
@@ -99,6 +122,30 @@ const roomsUnavailable = () =>
     code: 'ROOMS_UNAVAILABLE',
     message:
       'One or more of the rooms are not available for these dates; nothing was held',
+  });
+
+// PAY-01: the 10-minute hold has ended, so the reservation can no longer be paid.
+const holdExpired = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'HOLD_EXPIRED',
+    message: 'The hold on these rooms has ended; please book again',
+  });
+
+// PAY-02: "Payment is blocked until accepted".
+const policiesNotAccepted = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'POLICIES_NOT_ACCEPTED',
+    message: "Accept the hotel's policies before paying",
+  });
+
+// PAY-01: only a Pending Payment reservation can be paid.
+const notPendingPayment = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message: `The reservation is ${status.toLowerCase().replace('_', ' ')}, not pending payment`,
   });
 
 // A reservation whose transaction kept conflicting with parallel writes until withTransaction's
@@ -186,15 +233,32 @@ interface StoredReservation {
   status: BookingStatus;
   holdExpiresAt: Date;
   priceSnapshot: { currency: string; totalMinor: number };
+  bookingReference?: string | null;
+  confirmedAt?: Date | null;
+  paymentStatus?: PaymentStatus | null;
+  latestPaymentId?: Types.ObjectId | null;
+  policySnapshot?: {
+    cancellationPolicy: CancellationPolicy | null;
+    houseRules?: string | null;
+    checkInTime: string;
+    checkOutTime: string;
+    timeZone: string;
+  } | null;
+  policyAcceptedAt?: Date | null;
   createdAt: Date;
 }
 
 const toView = (
   reservation: StoredReservation,
   hotelName: string | null,
+  refund: RefundView | null = null,
 ): HotelReservationView => ({
+  refund,
   id: reservation._id.toString(),
   status: reservation.status,
+  bookingReference: reservation.bookingReference ?? null,
+  confirmedAt: reservation.confirmedAt ?? null,
+  paymentStatus: reservation.paymentStatus ?? null,
   holdExpiresAt: reservation.holdExpiresAt,
   createdAt: reservation.createdAt,
   hotel: { id: reservation.hotelId.toString(), name: hotelName },
@@ -231,7 +295,9 @@ const toView = (
 // payment does not succeed within the hold, the reservation becomes Expired and the rooms are
 // released. Dates must satisfy check-out after check-in and check-in not in the past."
 @Injectable()
-export class HotelCheckoutService {
+export class HotelCheckoutService
+  implements OnModuleInit, PaymentBookingHandler
+{
   private readonly logger = new Logger(HotelCheckoutService.name);
 
   constructor(
@@ -240,7 +306,344 @@ export class HotelCheckoutService {
     @InjectConnection() private readonly connection: Connection,
     private readonly hotelsService: HotelsService,
     private readonly paymentsService: PaymentsService,
+    private readonly notificationsService: NotificationsService,
+    private readonly refundsService: RefundsService,
   ) {}
+
+  // PAY-01: payments reaches hotel reservations through this handler; this module imports
+  // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
+  onModuleInit(): void {
+    this.paymentsService.registerBookingHandler(BookingType.HOTEL, this);
+  }
+
+  // ---------- PAY-01 (PaymentBookingHandler) ----------
+
+  // The caller's own reservation, payable now: PENDING_PAYMENT, inside its hold, and (PAY-02:
+  // "Payment is blocked until accepted") the hotel's policies accepted. The amount is the
+  // reservation's price snapshot.
+  async getPayable(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<PayableBooking> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+    const reservation = await this.reservationModel
+      .findOne({ _id: bookingId, userId: new Types.ObjectId(userId) })
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+    if (reservation.status === BookingStatus.EXPIRED) throw holdExpired();
+    if (reservation.status !== BookingStatus.PENDING_PAYMENT) {
+      throw notPendingPayment(reservation.status);
+    }
+    if (reservation.holdExpiresAt <= now) throw holdExpired();
+    if (!reservation.policyAcceptedAt) throw policiesNotAccepted();
+    return {
+      amountMinor: reservation.priceSnapshot.totalMinor,
+      currency: reservation.priceSnapshot.currency,
+      holdExpiresAt: reservation.holdExpiresAt,
+      latestPaymentId: reservation.latestPaymentId ?? null,
+    };
+  }
+
+  // Compare-and-set on latestPaymentId, only while the reservation is payable.
+  async claimPayment(
+    bookingId: string,
+    expectedLatestPaymentId: Types.ObjectId | null,
+    newPaymentId: Types.ObjectId,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.reservationModel
+      .updateOne(
+        {
+          _id: bookingId,
+          ...pendingAndUnexpired(now),
+          latestPaymentId: expectedLatestPaymentId,
+        },
+        {
+          $set: {
+            latestPaymentId: newPaymentId,
+            paymentStatus: PaymentStatus.PENDING,
+          },
+        },
+      )
+      .exec();
+    return result.modifiedCount === 1;
+  }
+
+  // Mirrors the latest payment's status on the reservation.
+  async syncPaymentStatus(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    status: PaymentStatus,
+  ): Promise<void> {
+    await this.reservationModel
+      .updateOne(
+        { _id: bookingId, latestPaymentId: paymentId },
+        { $set: { paymentStatus: status } },
+      )
+      .exec();
+  }
+
+  // PAY-02: "show the provider's policies (hotel: cancellation policy and check-in/check-out
+  // times)". The caller's own reservation (ACC-11); its hold is expired first if it has ended.
+  // The policies are the ones snapshotted when the rooms were held, so a later change by the
+  // moderator never alters what this reservation is shown or accepts. A reservation from before
+  // snapshots existed falls back to the hotel's current policies.
+  async getPolicies(
+    bookingId: string,
+    userId: string,
+  ): Promise<HotelPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.reservationModel.exists(owned).exec())) {
+      throw reservationNotFound();
+    }
+    await this.expireBooking(bookingId);
+    const reservation = await this.reservationModel
+      .findOne(owned)
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+
+    const hotelId = reservation.hotelId.toString();
+    let policies = reservation.policySnapshot ?? null;
+    let name: string | null;
+    if (policies) {
+      name =
+        (await this.hotelsService.findNamesByIds([hotelId])).get(hotelId) ??
+        null;
+    } else {
+      const current = await this.hotelsService.findHotelForBooking(hotelId);
+      if (!current) throw hotelNotFound();
+      name = current.name;
+      policies = {
+        cancellationPolicy: current.cancellationPolicy,
+        houseRules: current.houseRules,
+        checkInTime: current.checkInTime,
+        checkOutTime: current.checkOutTime,
+        timeZone: current.timeZone,
+      };
+    }
+
+    const tiers = (policies.cancellationPolicy?.tiers ?? []).map((tier) => ({
+      daysBeforeCheckIn: tier.minHoursBefore / 24,
+      refundPercent: tier.refundPercent,
+    }));
+    return {
+      bookingType: 'HOTEL',
+      bookingId: reservation._id.toString(),
+      status: reservation.status,
+      holdExpiresAt: reservation.holdExpiresAt,
+      accepted: reservation.policyAcceptedAt != null,
+      policyAcceptedAt: reservation.policyAcceptedAt ?? null,
+      hotel: {
+        id: hotelId,
+        name,
+        checkInTime: policies.checkInTime,
+        checkOutTime: policies.checkOutTime,
+        timeZone: policies.timeZone,
+        houseRules: policies.houseRules ?? null,
+        cancellation: {
+          refundable:
+            (policies.cancellationPolicy?.refundable ?? false) &&
+            tiers.length > 0,
+          tiers,
+        },
+      },
+    };
+  }
+
+  // PAY-02: the acceptance checkbox, stored with its timestamp. One conditional update: only the
+  // caller's own reservation, only while it is Pending Payment inside its hold, only if not
+  // accepted yet; accepting again keeps the first timestamp. The status never changes here: a
+  // reservation is confirmed only after Stripe verified its payment (HTL-17).
+  async acceptPolicies(
+    bookingId: string,
+    userId: string,
+    now: Date,
+  ): Promise<HotelPoliciesView> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+    const owned = { _id: bookingId, userId: new Types.ObjectId(userId) };
+    if (!(await this.reservationModel.exists(owned).exec())) {
+      throw reservationNotFound();
+    }
+    await this.expireBooking(bookingId, now);
+    await this.reservationModel
+      .updateOne(
+        { ...owned, ...pendingAndUnexpired(now), policyAcceptedAt: null },
+        { $set: { policyAcceptedAt: now } },
+      )
+      .exec();
+
+    const after = await this.reservationModel
+      .findOne(owned)
+      .select({ status: 1, policyAcceptedAt: 1 })
+      .lean<{ status: BookingStatus; policyAcceptedAt?: Date | null }>()
+      .exec();
+    if (!after) throw reservationNotFound();
+    if (!after.policyAcceptedAt) {
+      if (after.status === BookingStatus.PENDING_PAYMENT) throw holdExpired();
+      if (after.status === BookingStatus.EXPIRED) throw holdExpired();
+      throw notPendingPayment(after.status);
+    }
+    return this.getPolicies(bookingId, userId);
+  }
+
+  async getStatus(bookingId: string): Promise<{
+    status: BookingStatus;
+    bookingReference: string | null;
+  } | null> {
+    if (!isValidObjectId(bookingId)) return null;
+    const reservation = await this.reservationModel
+      .findById(bookingId)
+      .select({ status: 1, bookingReference: 1 })
+      .lean<{ status: BookingStatus; bookingReference?: string | null }>()
+      .exec();
+    return reservation
+      ? {
+          status: reservation.status,
+          bookingReference: reservation.bookingReference ?? null,
+        }
+      : null;
+  }
+
+  // ---------- HTL-17: confirmation ----------
+
+  // HTL-17: "After successful payment, the system shall set the reservation (all its rooms) to
+  // Confirmed, generate a unique booking reference, show a confirmation page and send an in-app
+  // notification with the reservation details." Called by payments only after Stripe verified
+  // the payment. One transaction: PENDING_PAYMENT -> CONFIRMED (GEN-11) with a new reference,
+  // conditional on the reservation still being Pending Payment with this payment as its latest;
+  // then every HELD night of every room becomes BOOKED, which must be all rooms x nights, else
+  // the whole confirmation aborts. Only a payment that succeeded within the hold is confirmed.
+  async confirm(
+    bookingId: string,
+    paymentId: Types.ObjectId,
+    succeededAt: Date,
+  ): Promise<ConfirmOutcome> {
+    if (
+      !canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED)
+    ) {
+      throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> CONFIRMED');
+    }
+    if (!isValidObjectId(bookingId)) return 'NOT_CONFIRMABLE';
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await withTransaction(
+          this.connection,
+          async (session) => {
+            const reservation = await this.reservationModel
+              .findById(bookingId)
+              .session(session)
+              .lean<StoredReservation>()
+              .exec();
+            if (!reservation) return { outcome: 'NOT_CONFIRMABLE' as const };
+            const isLatest =
+              reservation.latestPaymentId?.equals(paymentId) ?? false;
+            // This payment already confirmed it: also once it is cancelled (PAY-03), so a
+            // re-sent success is never mistaken for a late one and refunded in full past
+            // the cancellation tiers.
+            if (
+              isLatest &&
+              (reservation.confirmedAt != null ||
+                reservation.status === BookingStatus.CONFIRMED ||
+                reservation.status === BookingStatus.COMPLETED)
+            ) {
+              return { outcome: 'ALREADY_CONFIRMED' as const };
+            }
+            if (
+              !isLatest ||
+              reservation.status !== BookingStatus.PENDING_PAYMENT ||
+              succeededAt.getTime() > reservation.holdExpiresAt.getTime()
+            ) {
+              return { outcome: 'NOT_CONFIRMABLE' as const };
+            }
+
+            const confirmed = await this.reservationModel
+              .findOneAndUpdate(
+                {
+                  _id: reservation._id,
+                  status: BookingStatus.PENDING_PAYMENT,
+                  latestPaymentId: paymentId,
+                },
+                {
+                  $set: {
+                    status: BookingStatus.CONFIRMED,
+                    bookingReference: generateBookingReference(),
+                    confirmedAt: new Date(),
+                    paymentStatus: PaymentStatus.SUCCEEDED,
+                  },
+                },
+                { session, returnDocument: 'after' },
+              )
+              .lean<StoredReservation>()
+              .exec();
+            if (!confirmed) return { outcome: 'NOT_CONFIRMABLE' as const };
+
+            const booked = await this.hotelsService.bookHeldNights(
+              confirmed._id,
+              session,
+            );
+            if (booked !== confirmed.rooms.length * confirmed.nightCount) {
+              throw new Error(
+                `Hotel reservation ${bookingId} holds ${booked} of its ${confirmed.rooms.length * confirmed.nightCount} nights; it cannot be confirmed`,
+              );
+            }
+            return { outcome: 'CONFIRMED' as const, reservation: confirmed };
+          },
+        );
+        if (result.outcome === 'CONFIRMED') {
+          await this.notifyConfirmed(result.reservation);
+        }
+        return result.outcome;
+      } catch (error) {
+        if (
+          isDuplicateReferenceError(error) &&
+          attempt < MAX_REFERENCE_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  // HTL-17: "send an in-app notification with the reservation details". After the commit; a
+  // failure is logged and never undoes the confirmation.
+  private async notifyConfirmed(reservation: StoredReservation): Promise<void> {
+    try {
+      const names = await this.hotelsService.findNamesByIds([
+        reservation.hotelId.toString(),
+      ]);
+      const hotelName =
+        names.get(reservation.hotelId.toString()) ?? 'the hotel';
+      const rooms = reservation.rooms
+        .map((room) => `${room.roomNumber} (${room.roomType})`)
+        .join(', ');
+      const nights = reservation.nightCount;
+      const guests = reservation.guestCount;
+      await this.notificationsService.notify(reservation.userId, {
+        type: NotificationType.BOOKING_CONFIRMED,
+        title: `Hotel reservation confirmed: ${reservation.bookingReference}`,
+        message:
+          `Your reservation at ${hotelName} is confirmed. Booking reference ${reservation.bookingReference}. ` +
+          `Check-in ${reservation.checkInDate}, check-out ${reservation.checkOutDate} (${nights} night${nights === 1 ? '' : 's'}). ` +
+          `Room${reservation.rooms.length === 1 ? '' : 's'}: ${rooms}; ${guests} guest${guests === 1 ? '' : 's'}. ` +
+          `Total paid: ${(reservation.priceSnapshot.totalMinor / 100).toFixed(2)} ${reservation.priceSnapshot.currency}.`,
+        payload: {
+          bookingType: BookingType.HOTEL,
+          bookingId: reservation._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Hotel reservation ${reservation._id.toString()} was confirmed, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
 
   // HTL-16 + HTL-18. Holds that have already ended but are not swept yet are expired first, so
   // only unexpired holds block the request. Then one transaction: claim the hotel as active (a
@@ -329,6 +732,7 @@ export class HotelCheckoutService {
               nights,
               rooms,
               holdExpiresAt,
+              hotel,
             ),
           ],
           { session },
@@ -364,6 +768,10 @@ export class HotelCheckoutService {
     return toView(
       reservation,
       names.get(reservation.hotelId.toString()) ?? null,
+      await this.refundsService.getForBooking(
+        BookingType.HOTEL,
+        reservation._id,
+      ),
     );
   }
 
@@ -470,6 +878,7 @@ export class HotelCheckoutService {
       room: RoomForBooking;
     }[],
     holdExpiresAt: Date,
+    hotel: HotelForBooking,
   ) {
     const currencies = new Set(rooms.map(({ room }) => room.currency));
     if (currencies.size !== 1) {
@@ -499,6 +908,15 @@ export class HotelCheckoutService {
       ),
       status: BookingStatus.PENDING_PAYMENT,
       holdExpiresAt,
+      // PAY-02: the policies the guest is shown and accepts before paying, as they are now;
+      // a later change by the moderator never alters them (HTL-10, HTL-21).
+      policySnapshot: {
+        cancellationPolicy: hotel.cancellationPolicy,
+        ...(hotel.houseRules !== null && { houseRules: hotel.houseRules }),
+        checkInTime: hotel.checkInTime,
+        checkOutTime: hotel.checkOutTime,
+        timeZone: hotel.timeZone,
+      },
       priceSnapshot: {
         currency: [...currencies][0],
         totalMinor: bookedRooms.reduce(

@@ -230,6 +230,18 @@ export interface HotelSummary {
   reviewCount: number;
 }
 
+// HTL-16 / HTL-18 / PAY-02: an active hotel as a new reservation reads it, with the policies the
+// reservation snapshots.
+export interface HotelForBooking {
+  id: Types.ObjectId;
+  name: string;
+  timeZone: string;
+  checkInTime: string;
+  checkOutTime: string;
+  houseRules: string | null;
+  cancellationPolicy: CancellationPolicy | null;
+}
+
 // HTL-16 / HTL-18: a room as the reservation reads it inside its transaction.
 export interface RoomForBooking {
   id: Types.ObjectId;
@@ -1461,17 +1473,42 @@ export class HotelsService {
 
   // An active hotel's id, name and time zone; null for an unknown, malformed or inactive one
   // (ACC-15: a deactivated provider cannot be booked).
-  async findHotelForBooking(
-    id: string,
-  ): Promise<{ id: Types.ObjectId; name: string; timeZone: string } | null> {
+  // PAY-02: with its policies (HTL-09 times, HTL-10 cancellation tiers, house rules), which the
+  // reservation snapshots at the hold.
+  async findHotelForBooking(id: string): Promise<HotelForBooking | null> {
     if (!isValidObjectId(id)) return null;
     const hotel = await this.hotelModel
       .findOne({ _id: id, isActive: true })
-      .select({ name: 1, timeZone: 1 })
-      .lean<{ _id: Types.ObjectId; name: string; timeZone: string }>()
+      .select({
+        name: 1,
+        timeZone: 1,
+        checkInTime: 1,
+        checkOutTime: 1,
+        houseRules: 1,
+        cancellationPolicy: 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        name: string;
+        timeZone: string;
+        checkInTime: string;
+        checkOutTime: string;
+        houseRules?: string | null;
+        cancellationPolicy?: CancellationPolicy | null;
+      }>()
       .exec();
     return hotel
-      ? { id: hotel._id, name: hotel.name, timeZone: hotel.timeZone }
+      ? {
+          id: hotel._id,
+          name: hotel.name,
+          timeZone: hotel.timeZone,
+          checkInTime: hotel.checkInTime,
+          checkOutTime: hotel.checkOutTime,
+          houseRules: hotel.houseRules ?? null,
+          cancellationPolicy: hotel.cancellationPolicy
+            ? toCancellationPolicyResponse(hotel.cancellationPolicy)
+            : null,
+        }
       : null;
   }
 
@@ -1551,6 +1588,23 @@ export class HotelsService {
             heldUntil: null,
           },
         },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // HTL-17: "set the reservation (all its rooms) to Confirmed": the reservation's HELD nights
+  // become BOOKED, inside the confirmation transaction. Returns how many changed; the caller
+  // aborts unless that is every night of every room.
+  async bookHeldNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.HELD },
+        { $set: { status: AvailabilityStatus.BOOKED, heldUntil: null } },
         { session },
       )
       .exec();
