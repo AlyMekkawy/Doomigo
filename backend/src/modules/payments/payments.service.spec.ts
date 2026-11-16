@@ -48,7 +48,11 @@ describe('PaymentsService (PAY-01)', () => {
     updateOne: jest.fn(),
   };
   const notifications = { notify: jest.fn() };
-  const refunds = { refundLatePayment: jest.fn(), syncRefund: jest.fn() };
+  const refunds = {
+    refundLatePayment: jest.fn(),
+    refundDuplicatePayment: jest.fn(),
+    syncRefund: jest.fn(),
+  };
   const stripe = {
     paymentIntents: {
       create: jest.fn(),
@@ -544,10 +548,11 @@ describe('PaymentsService (PAY-01)', () => {
       await expect(service.handleWebhook(raw, 'sig')).resolves.toEqual({
         received: true,
       });
-      expect(refunds.refundLatePayment).toHaveBeenCalledWith(
+      expect(refunds.refundDuplicatePayment).toHaveBeenCalledWith(
         expect.objectContaining({ _id: ourPayment._id }),
       );
       expect(handlerMocks.confirm).not.toHaveBeenCalled();
+      expect(refunds.refundLatePayment).not.toHaveBeenCalled();
     });
 
     it('a refund that cannot be recorded fails the event, so Stripe delivers it again', async () => {

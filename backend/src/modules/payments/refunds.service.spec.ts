@@ -544,12 +544,59 @@ describe('RefundsService (PAY-03)', () => {
     });
   });
 
+  describe('full refunds of a payment no booking takes', () => {
+    beforeEach(() => {
+      refundModel.findById.mockReturnValue(
+        query(
+          pendingRefund({
+            reason: RefundReason.DUPLICATE_PAYMENT,
+            amountMinor: 20000,
+          }),
+        ),
+      );
+      stripe.refunds.create.mockResolvedValue({
+        id: 're_1',
+        status: 'pending',
+      });
+    });
+
+    it('refunds a duplicate payment in full and says the booking was already paid', async () => {
+      const service = await build();
+
+      await service.refundDuplicatePayment(payment);
+
+      const [docs] = refundModel.create.mock.calls[0] as [
+        Record<string, unknown>[],
+      ];
+      expect(docs[0]).toMatchObject({
+        amountMinor: 20000,
+        reason: RefundReason.DUPLICATE_PAYMENT,
+        appliedPolicy: null,
+      });
+      expect(notifications.notify).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({
+          title: 'Refund issued',
+          message: expect.stringMatching(/already paid.*second payment/),
+        }),
+      );
+      expect(notifications.notify).not.toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({
+          message: expect.stringMatching(/after its hold ended/),
+        }),
+      );
+    });
+  });
+
   describe('reconcilePending (sweep)', () => {
-    it('re-checks sent refunds still Pending after a minute, oldest first, and goes on past a failure', async () => {
+    it('re-checks sent refunds still Pending after a minute, least recently checked first, stamps each check, and goes on past a failure', async () => {
       const now = new Date('2026-11-16T12:00:00.000Z');
+      const a = new Types.ObjectId();
+      const b = new Types.ObjectId();
       const due = query([
-        { _id: new Types.ObjectId(), stripeRefundId: 're_a' },
-        { _id: new Types.ObjectId(), stripeRefundId: 're_b' },
+        { _id: a, stripeRefundId: 're_a' },
+        { _id: b, stripeRefundId: 're_b' },
       ]);
       refundModel.find.mockReturnValue(due);
       refundModel.findOne.mockReturnValue(query(pendingRefund()));
@@ -565,9 +612,18 @@ describe('RefundsService (PAY-03)', () => {
         stripeRefundId: { $type: 'string' },
         updatedAt: { $lt: new Date('2026-11-16T11:59:00.000Z') },
       });
-      expect(due.sort).toHaveBeenCalledWith({ updatedAt: 1 });
+      expect(due.sort).toHaveBeenCalledWith({ checkedAt: 1, updatedAt: 1 });
       expect(stripe.refunds.retrieve.mock.calls).toEqual([['re_a'], ['re_b']]);
-      expect(refundModel.updateOne).toHaveBeenCalledTimes(1);
+      // re_b's status change, and a checkedAt stamp for both (the failed check too) that
+      // leaves updatedAt alone.
+      expect(refundModel.updateOne).toHaveBeenCalledTimes(3);
+      for (const _id of [a, b]) {
+        expect(refundModel.updateOne).toHaveBeenCalledWith(
+          { _id },
+          { $set: { checkedAt: now } },
+          { timestamps: false },
+        );
+      }
     });
   });
 

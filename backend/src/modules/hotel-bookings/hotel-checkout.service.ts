@@ -542,9 +542,13 @@ export class HotelCheckoutService
             if (!reservation) return { outcome: 'NOT_CONFIRMABLE' as const };
             const isLatest =
               reservation.latestPaymentId?.equals(paymentId) ?? false;
+            // This payment already confirmed it: also once it is cancelled (PAY-03), so a
+            // re-sent success is never mistaken for a late one and refunded in full past
+            // the cancellation tiers.
             if (
               isLatest &&
-              (reservation.status === BookingStatus.CONFIRMED ||
+              (reservation.confirmedAt != null ||
+                reservation.status === BookingStatus.CONFIRMED ||
                 reservation.status === BookingStatus.COMPLETED)
             ) {
               return { outcome: 'ALREADY_CONFIRMED' as const };

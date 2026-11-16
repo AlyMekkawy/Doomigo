@@ -1543,6 +1543,49 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         expect(await refundsOf(booking.id)).toHaveLength(1);
       });
 
+      it.each([
+        ['FLIGHT', 'flight_bookings'],
+        ['HOTEL', 'hotel_bookings'],
+      ] as const)(
+        'a re-sent success for a %s booking that was confirmed and then cancelled refunds nothing (the cancellation decides the refund)',
+        async (type, collection) => {
+          const { booking, paymentId, intentId } = await startAndPay(type);
+          stripe.succeed(intentId);
+          await deliver(stripe.event('payment_intent.succeeded', intentId));
+          // A cancellation inside the non-refundable tier (FLT-26 / HTL-21): 0 is owed, so no
+          // refund is recorded.
+          await col(collection).updateOne(
+            { _id: new Types.ObjectId(booking.id) },
+            {
+              $set: {
+                status: 'CANCELLED',
+                cancelledAt: new Date(),
+                refundDueMinor: 0,
+              },
+            },
+          );
+          const refundCalls = stripe.refunds.create.mock.calls.length;
+
+          const res = await deliver(
+            stripe.event(
+              'payment_intent.succeeded',
+              intentId,
+              `evt_resent_${paymentId}`,
+            ),
+          );
+
+          expect(res.status).toBe(200);
+          expect(await refundsOf(booking.id)).toHaveLength(0);
+          expect(stripe.refunds.create.mock.calls.length).toBe(refundCalls);
+          expect(await notificationsOf('REFUND_ISSUED')).toHaveLength(0);
+          expect(
+            await col(collection).findOne({
+              _id: new Types.ObjectId(booking.id),
+            }),
+          ).toMatchObject({ status: 'CANCELLED' });
+        },
+      );
+
       // A hotel payment Stripe charged after the hold ended, delivered by the webhook.
       const latePayment = async () => {
         const paid = await startAndPay('HOTEL');

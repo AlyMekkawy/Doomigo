@@ -643,9 +643,13 @@ export class FlightCheckoutService
             if (!booking) return { outcome: 'NOT_CONFIRMABLE' as const };
             const isLatest =
               booking.latestPaymentId?.equals(paymentId) ?? false;
+            // This payment already confirmed it: also once it is cancelled (PAY-03), so a
+            // re-sent success is never mistaken for a late one and refunded in full past
+            // the cancellation tiers.
             if (
               isLatest &&
-              (booking.status === BookingStatus.CONFIRMED ||
+              (booking.confirmedAt != null ||
+                booking.status === BookingStatus.CONFIRMED ||
                 booking.status === BookingStatus.COMPLETED)
             ) {
               return { outcome: 'ALREADY_CONFIRMED' as const };

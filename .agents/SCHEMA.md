@@ -566,7 +566,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 `PaymentsService.onBookingExpired` (called after the expiry commits): every `PENDING`/`FAILED` payment of the booking has its PaymentIntent cancelled and becomes `EXPIRED` (source `SWEEP`); one Stripe can no longer cancel keeps the status Stripe reports.
 
 **Confirmation (FLT-23)**, `confirm(bookingId, paymentId, succeededAt)`, called by the webhook only after Stripe verified the payment; `succeededAt` is when Stripe recorded it (the charge's creation time), never the webhook's arrival. One transaction:
-1. Read the booking. Already `CONFIRMED`/`COMPLETED` with this payment as its latest → `ALREADY_CONFIRMED` (webhooks repeat). Not `PENDING_PAYMENT`, another payment is the latest, or `succeededAt > holdExpiresAt` → `NOT_CONFIRMABLE`: nothing changes. A success after the hold ended, or after the sweep already expired the booking (its seats released, perhaps sold again), is never confirmed: no overselling, and GEN-11 has no `EXPIRED → CONFIRMED`. The payment is then refunded in full (§7.4 step 6, PAY-03).
+1. Read the booking. Already confirmed by this payment (it is the latest and `confirmedAt` is set, or the booking is `CONFIRMED`/`COMPLETED`) → `ALREADY_CONFIRMED` (webhooks repeat). This includes a booking cancelled since: its refund is the cancellation's, per the tiers, so a re-sent success never refunds it in full. Not `PENDING_PAYMENT`, another payment is the latest, or `succeededAt > holdExpiresAt` → `NOT_CONFIRMABLE`: nothing changes. A success after the hold ended, or after the sweep already expired the booking (its seats released, perhaps sold again), is never confirmed: no overselling, and GEN-11 has no `EXPIRED → CONFIRMED`. The payment is then refunded in full (§7.4 step 6, PAY-03).
 2. Conditional update `{ _id, status: PENDING_PAYMENT, latestPaymentId }` → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, `bookingReference` (6 × `[A-Z0-9]` from `crypto.randomInt`, `common/booking/booking-reference.ts`) and `passengers.<i>.ticketNumber = <reference>-<i+1>`. A duplicate-key error on either index → a new reference, up to 5 times.
 3. Every segment: §4.2 **Confirm n** (`FlightsService.confirmSeats`: `heldCount -= n`, `confirmedCount += n`, conditional on `heldCount >= n`, otherwise the transaction aborts). FLT-28 seat assignments are kept.
 4. After the commit: the `BOOKING_CONFIRMED` notification with the reference and the flights (a failure is logged, never undoes the confirmation).
@@ -915,7 +915,7 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 3. **Re-retrieve the PaymentIntent from Stripe** (with `expand: ['latest_charge']`). Do not trust the event payload. A PaymentIntent with no Payment is ignored. Refund events (`refund.created`, `refund.updated`, `refund.failed`, `charge.refund.updated`, whose object is a refund) go to `RefundsService.syncRefund` instead (§7.5); every other event is recorded and ignored.
 4. Update the Payment with a conditional status transition (§7.3; the decline message becomes `failureReason`, `SUCCEEDED` sets `verifiedAt`) and sync `booking.paymentStatus`. A succeeded PaymentIntent whose amount or currency differs from the Payment is never confirmed (error).
 5. On `SUCCEEDED`, the booking module's `confirm` (FLT-23 §5.6, HTL-17 §7.1), also on a repeated success (it is idempotent). Payments never set booking status.
-6. **Late success** (`NOT_CONFIRMABLE`: Stripe recorded it after the hold ended, or the booking already expired and its inventory was released): never confirmed and inventory is never taken back. The payment stays `SUCCEEDED` and `RefundsService.refundLatePayment` refunds it in full (`reason: LATE_PAYMENT_NO_INVENTORY`, `appliedPolicy: null`), sends it to Stripe and notifies the user (`REFUND_ISSUED`). The same happens to a second success for a booking that already has one (the unique index rejects it as `SUCCEEDED`). A refund that cannot be recorded throws, so the event is `FAILED` and Stripe delivers it again; one refund per payment and the idempotency key make that safe. No AuditLog entry: GEN-07 logs admin actions only.
+6. **Late success** (`NOT_CONFIRMABLE`: Stripe recorded it after the hold ended, or the booking already expired and its inventory was released): never confirmed and inventory is never taken back. The payment stays `SUCCEEDED` and `RefundsService.refundLatePayment` refunds it in full (`reason: LATE_PAYMENT_NO_INVENTORY`, `appliedPolicy: null`), sends it to Stripe and notifies the user (`REFUND_ISSUED`). A second success for a booking that already has one (the unique index rejects it as `SUCCEEDED`) is refunded the same way by `refundDuplicatePayment` (`reason: DUPLICATE_PAYMENT`, its own notification text: the booking was already paid). A refund that cannot be recorded throws, so the event is `FAILED` and Stripe delivers it again; one refund per payment and the idempotency key make that safe. No AuditLog entry: GEN-07 logs admin actions only.
 7. On `FAILED`: the booking stays `PENDING_PAYMENT` until its hold expires, so the user can retry; the `PAYMENT_FAILED` notification is sent once per transition.
 8. The event becomes `PROCESSED`. Any error → `FAILED` (with the message) and 500, so Stripe delivers it again.
 
@@ -935,9 +935,10 @@ State machine (`payments/refund-lifecycle.ts`): `PENDING → REFUNDED | FAILED`;
 | `currency` | string | ✓ | the payment's |
 | `status` | enum `RefundStatus`: `PENDING \| REFUNDED \| FAILED` | ✓ | default `PENDING` |
 | `stripeRefundId` | string \| null | | null until Stripe accepted it |
-| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY` | ✓ | |
+| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY \| DUPLICATE_PAYMENT` | ✓ | |
 | `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment |
 | `failureReason` | string \| null | | set when `FAILED` |
+| `checkedAt` | Date \| null | | when the sweep last asked Stripe about it (reconciliation); written without touching `updatedAt` |
 
 **One refund per payment.** A booking is cancelled at most once and as a whole (GEN-11; HTL-21: "partial cancellation is not supported"), so a payment is refunded at most once. The unique `paymentId` index makes a repeated webhook or a retried cancellation find the existing refund instead of refunding twice.
 
@@ -950,14 +951,14 @@ If the computed refund is 0, **no Refund document is created**. The booking reco
    - Stripe cannot be reached (any other error) or is not configured → stays `PENDING`.
 3. The sweep (`HOLD_SWEEP_CRON`, not scheduled in tests) sends every `PENDING` refund that has no `stripeRefundId`, e.g. when the process stopped between the commit and the Stripe call. The idempotency key makes that safe.
 4. **Status updates** (`syncRefund(stripeRefundId)`): on a refund webhook (§7.4 step 3), the refund is read again from Stripe (the event body is never trusted), mapped as above and applied conditionally. A change to `FAILED`, also after `REFUNDED`, sends the "Refund failed" notification once. Unknown refunds, and ours not yet stored as sent, are ignored (the sweep catches up).
-5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, oldest first, at most 100 a run, so statuses settle without webhooks (a missed delivery, local development).
+5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
 6. `getForBooking(bookingType, bookingId)` returns the refund for the booking details: `GET /api/flight-bookings/:id` and `GET /api/hotel-bookings/:id` carry `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`.
 
 **Callers today:** the late-payment refund (§7.4 step 6). The cancellations (FLT-26, HTL-21, FLT-06) are not implemented yet; they call steps 1-2 when they are.
 
 A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
 
-Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }` unique, `{ userId: 1, createdAt: -1 }`, `{ status: 1, updatedAt: 1 }` (the sweep)
+Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }` unique, `{ userId: 1, createdAt: -1 }`, `{ bookingType: 1, bookingId: 1, createdAt: -1 }` (booking details), `{ status: 1, checkedAt: 1 }` (the sweep)
 
 ---
 

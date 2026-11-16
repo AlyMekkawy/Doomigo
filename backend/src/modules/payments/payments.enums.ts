@@ -21,6 +21,8 @@ export enum RefundReason {
   PROVIDER_CANCELLATION = 'PROVIDER_CANCELLATION',
   ADMIN = 'ADMIN',
   LATE_PAYMENT_NO_INVENTORY = 'LATE_PAYMENT_NO_INVENTORY',
+  // A second successful payment for a booking another payment already paid.
+  DUPLICATE_PAYMENT = 'DUPLICATE_PAYMENT',
 }
 
 export enum StripeEventStatus {

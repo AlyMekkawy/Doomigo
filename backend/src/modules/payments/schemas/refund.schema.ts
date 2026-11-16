@@ -11,6 +11,7 @@ import { BookingType, RefundReason, RefundStatus } from '../payments.enums';
 const REASONS_WITHOUT_POLICY = [
   RefundReason.PROVIDER_CANCELLATION,
   RefundReason.LATE_PAYMENT_NO_INVENTORY,
+  RefundReason.DUPLICATE_PAYMENT,
 ];
 
 @Schema({ _id: false })
@@ -77,6 +78,11 @@ export class Refund {
 
   @Prop({ type: String, default: null })
   failureReason: string | null;
+
+  // When the sweep last asked Stripe about this Pending refund (reconcilePending), so it moves on
+  // to the next ones while Stripe keeps some pending.
+  @Prop({ type: Date, default: null })
+  checkedAt: Date | null;
 }
 
 export type RefundDocument = HydratedDocument<Refund>;
@@ -90,7 +96,7 @@ RefundSchema.pre('validate', function () {
   ) {
     this.invalidate(
       'appliedPolicy',
-      'appliedPolicy may be null only for provider or late-payment refunds',
+      'appliedPolicy may be null only for provider, late-payment or duplicate-payment refunds',
     );
   }
 });
@@ -106,5 +112,8 @@ RefundSchema.index(
 // refund instead of refunding twice.
 RefundSchema.index({ paymentId: 1 }, { unique: true });
 RefundSchema.index({ userId: 1, createdAt: -1 });
-// The sweep: unsent refunds, and sent ones still Pending (RefundsService.reconcilePending).
-RefundSchema.index({ status: 1, updatedAt: 1 });
+// The booking details (RefundsService.getForBooking).
+RefundSchema.index({ bookingType: 1, bookingId: 1, createdAt: -1 });
+// The sweep: unsent refunds, and sent ones still Pending, least recently checked first
+// (RefundsService.reconcilePending).
+RefundSchema.index({ status: 1, checkedAt: 1 });

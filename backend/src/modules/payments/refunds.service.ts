@@ -156,15 +156,26 @@ export class RefundsService {
     );
   }
 
-  // PAY-01 / PAY-03: a payment Stripe verified as succeeded that no booking can take (it came
-  // after the hold, the booking already expired, or the booking was already paid by another
-  // attempt) is refunded in full and at once. Idempotent: a repeated webhook finds the refund
-  // already recorded and sent.
+  // PAY-01 / PAY-03: a payment Stripe verified as succeeded that its booking cannot take (it
+  // came after the hold, or the booking already expired) is refunded in full and at once.
+  // Idempotent: a repeated webhook finds the refund already recorded and sent.
   async refundLatePayment(payment: RefundablePayment): Promise<void> {
+    await this.refundInFull(payment, RefundReason.LATE_PAYMENT_NO_INVENTORY);
+  }
+
+  // The same for a second successful payment of a booking another payment already paid.
+  async refundDuplicatePayment(payment: RefundablePayment): Promise<void> {
+    await this.refundInFull(payment, RefundReason.DUPLICATE_PAYMENT);
+  }
+
+  private async refundInFull(
+    payment: RefundablePayment,
+    reason: RefundReason,
+  ): Promise<void> {
     const refundId = await this.insertRefund(
       payment,
       payment.amountMinor,
-      RefundReason.LATE_PAYMENT_NO_INVENTORY,
+      reason,
       null,
     );
     await this.submitRefund(refundId);
@@ -375,7 +386,9 @@ export class RefundsService {
         stripeRefundId: { $type: 'string' },
         updatedAt: { $lt: new Date(now.getTime() - RECONCILE_AFTER_MS) },
       })
-      .sort({ updatedAt: 1 })
+      // Never checked first (null sorts first), then the least recently checked: refunds Stripe
+      // keeps pending go to the back, so they never starve the others.
+      .sort({ checkedAt: 1, updatedAt: 1 })
       .limit(RECONCILE_BATCH)
       .select({ stripeRefundId: 1 })
       .lean<{ _id: Types.ObjectId; stripeRefundId: string }[]>()
@@ -385,10 +398,14 @@ export class RefundsService {
         await this.syncRefund(stripeRefundId);
       } catch (error) {
         this.logger.error(
-          `Refund ${_id.toString()} could not be checked with Stripe; it is checked again on the next sweep`,
+          `Refund ${_id.toString()} could not be checked with Stripe; it is checked again on a later sweep`,
           error instanceof Error ? error.stack : String(error),
         );
       }
+      // A bookkeeping stamp, not a change the user sees: updatedAt stays as it was.
+      await this.refundModel
+        .updateOne({ _id }, { $set: { checkedAt: now } }, { timestamps: false })
+        .exec();
     }
     return due.length;
   }
@@ -471,13 +488,15 @@ export class RefundsService {
   }
 
   private async notifyIssued(refund: StoredRefund): Promise<void> {
-    const late = refund.reason === RefundReason.LATE_PAYMENT_NO_INVENTORY;
-    await this.notify(refund, {
-      title: 'Refund issued',
-      message: late
-        ? `Your payment for your ${BOOKING_LABEL[refund.bookingType]} arrived after its hold ended, so it could not be confirmed. ${formatAmount(refund.amountMinor, refund.currency)} is being refunded in full to your card.`
-        : `A refund of ${formatAmount(refund.amountMinor, refund.currency)} for your ${BOOKING_LABEL[refund.bookingType]} has been issued to your card.`,
-    });
+    const amount = formatAmount(refund.amountMinor, refund.currency);
+    const booking = BOOKING_LABEL[refund.bookingType];
+    const message =
+      refund.reason === RefundReason.LATE_PAYMENT_NO_INVENTORY
+        ? `Your payment for your ${booking} arrived after its hold ended, so it could not be confirmed. ${amount} is being refunded in full to your card.`
+        : refund.reason === RefundReason.DUPLICATE_PAYMENT
+          ? `Your ${booking} was already paid, so your second payment of ${amount} is being refunded in full to your card.`
+          : `A refund of ${amount} for your ${booking} has been issued to your card.`;
+    await this.notify(refund, { title: 'Refund issued', message });
   }
 
   private async notifyFailed(refund: StoredRefund): Promise<void> {

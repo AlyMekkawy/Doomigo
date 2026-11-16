@@ -20,7 +20,8 @@ export interface PayableBooking {
 }
 
 // CONFIRMED: this call confirmed the booking. ALREADY_CONFIRMED: an earlier delivery of the same
-// success did. NOT_CONFIRMABLE: the success came after the hold ended, the booking already
+// success did (also when the booking has since been cancelled: its refund is the cancellation's,
+// per the provider's tiers, never a full one). NOT_CONFIRMABLE: the success came after the hold ended, the booking already
 // expired (its inventory released, possibly taken by someone else), or another payment is the
 // latest; PaymentsService then refunds the payment in full (PAY-03).
 export type ConfirmOutcome =

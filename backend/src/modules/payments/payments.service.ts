@@ -493,7 +493,7 @@ export class PaymentsService {
         this.logger.warn(
           `Payment ${payment._id.toString()} succeeded, but its ${BOOKING_LABEL[payment.bookingType]} already has a successful payment; refunding it`,
         );
-        await this.refundsService.refundLatePayment(payment);
+        await this.refundsService.refundDuplicatePayment(payment);
         return;
       }
       await handler.syncPaymentStatus(bookingId, payment._id, status);
