@@ -1185,13 +1185,29 @@ export class FlightCheckoutService
   // Payment booking whose hold has passed is expired first, so it is never shown as payable.
   async getForUser(userId: string, id: string): Promise<BookingView> {
     if (!isValidObjectId(id)) throw bookingNotFound();
-    const owned = { _id: id, userId: new Types.ObjectId(userId) };
-    if (!(await this.bookingModel.exists(owned).exec()))
+    return this.getView({ _id: id, userId: new Types.ObjectId(userId) });
+  }
+
+  // ACC-11 / ACC-17: an admin may open any booking, read only (the same view its owner sees).
+  // An unknown or malformed id is the same 404.
+  async getForAdmin(id: string): Promise<BookingView> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    return this.getView({ _id: id });
+  }
+
+  // The booking matching `filter` (its id, plus its owner unless an admin reads it). Matched
+  // before anything else, so nobody else can trigger the expiry below; a Pending Payment booking
+  // whose hold has passed is expired first (as the sweep would), so it is never shown as payable.
+  private async getView(filter: {
+    _id: string;
+    userId?: Types.ObjectId;
+  }): Promise<BookingView> {
+    if (!(await this.bookingModel.exists(filter).exec()))
       throw bookingNotFound();
 
-    await this.expireBooking(id);
+    await this.expireBooking(filter._id);
     const booking = await this.bookingModel
-      .findOne(owned)
+      .findOne(filter)
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();
@@ -1318,24 +1334,58 @@ export class FlightCheckoutService
   }
 
   // GEN-11: Confirmed -> Completed once the trip has taken place: every flight of the booking has
-  // landed (its arrival time has passed; for a round trip, the return). One conditional update on
-  // the from-status, so a booking cancelled meanwhile is never completed. Returns how many it
-  // completed.
+  // landed (for a round trip, the return). "Landed" is decided on each flight's **current**
+  // arrival: FLT-05 can move a booked flight, and the booking's snapshot keeps the old times. A
+  // booking completed on a stale (earlier) arrival could no longer be cancelled (FLT-26) nor be
+  // refunded if the airline then cancels the flight (FLT-06). A flight the airline cancelled
+  // never completes its bookings: FLT-06 cancels and refunds them. The snapshot arrivals are only
+  // the cheap, indexed pre-filter, so a flight moved earlier completes at its snapshot time at the
+  // latest (late, never early). The update stays conditional on the from-status, so a booking
+  // cancelled meanwhile is never completed. Returns how many it completed.
   async completeFinishedBookings(now = new Date()): Promise<number> {
     if (!canTransition(BookingStatus.CONFIRMED, BookingStatus.COMPLETED)) {
       throw new Error('GEN-11 no longer allows CONFIRMED -> COMPLETED');
     }
-    const result = await this.bookingModel
-      .updateMany(
-        {
-          status: BookingStatus.CONFIRMED,
-          'segments.flightSnapshot.arrivalUtc': { $lte: now },
-          segments: {
-            $not: {
-              $elemMatch: { 'flightSnapshot.arrivalUtc': { $gt: now } },
-            },
+    const candidates = await this.bookingModel
+      .find({
+        status: BookingStatus.CONFIRMED,
+        'segments.flightSnapshot.arrivalUtc': { $lte: now },
+        segments: {
+          $not: {
+            $elemMatch: { 'flightSnapshot.arrivalUtc': { $gt: now } },
           },
         },
+      })
+      .select({ 'segments.flightId': 1 })
+      .lean<
+        { _id: Types.ObjectId; segments: { flightId: Types.ObjectId }[] }[]
+      >()
+      .exec();
+    if (candidates.length === 0) return 0;
+
+    const flights = await this.flightsService.findFlightTimes(
+      candidates.flatMap((booking) =>
+        booking.segments.map((segment) => segment.flightId.toString()),
+      ),
+    );
+    const ready = candidates
+      .filter((booking) =>
+        booking.segments.every((segment) => {
+          const flight = flights.get(segment.flightId.toString());
+          // A missing flight falls back to its snapshot arrival, which the pre-filter passed.
+          return (
+            !flight ||
+            (flight.status !== FlightStatus.CANCELLED &&
+              flight.arrivalUtc.getTime() <= now.getTime())
+          );
+        }),
+      )
+      .map((booking) => booking._id);
+    if (ready.length === 0) return 0;
+
+    const result = await this.bookingModel
+      .updateMany(
+        { _id: { $in: ready }, status: BookingStatus.CONFIRMED },
         { $set: { status: BookingStatus.COMPLETED, completedAt: now } },
       )
       .exec();

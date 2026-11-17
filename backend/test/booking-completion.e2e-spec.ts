@@ -292,6 +292,121 @@ describe('Booking completion (e2e, GEN-11)', () => {
       expect(cancel.status).toBe(409);
       expect((await flightBooking(id))?.status).toBe('COMPLETED');
     });
+
+    // The flight as it is now (FLT-05 may have moved it since the booking snapshotted it).
+    // Its cabin holds the booking's one confirmed seat, as the inventory would.
+    let liveFlightSeq = 0;
+    const insertLiveFlight = (
+      leg: ReturnType<typeof segment>,
+      arrivalUtc: Date,
+      status = 'SCHEDULED',
+    ) => {
+      liveFlightSeq += 1;
+      const departureUtc = new Date(arrivalUtc.getTime() - 4 * HOUR);
+      return col('flights').insertOne({
+        _id: leg.flightId,
+        airlineId,
+        flightNumber: `NL${7000 + liveFlightSeq}`,
+        originAirportId: leg.flightSnapshot.originAirportId,
+        destinationAirportId: leg.flightSnapshot.destinationAirportId,
+        departureLocalDate: departureUtc.toISOString().slice(0, 10),
+        departureUtc,
+        arrivalUtc,
+        status,
+        cabins: [
+          {
+            _id: leg.cabinId,
+            cabinClass: 'ECONOMY',
+            capacity: 5,
+            seatsAvailable: 4,
+            heldCount: 0,
+            confirmedCount: 1,
+            priceMinor: 20000,
+            fares: { adultMinor: 20000, childMinor: 20000, infantMinor: 2000 },
+            currency: 'USD',
+            freeBagCount: 1,
+            maxWeightKgPerBag: 23,
+          },
+        ],
+      });
+    };
+
+    it("decides on the flight's current arrival: a flight moved later never completes its bookings early", async () => {
+      // Booked when it was due to land 2 days ago; the airline has since moved it 2 days ahead.
+      const leg = segment('OUTBOUND', new Date(Date.now() - 2 * DAY));
+      const id = await insertFlightBooking('CONFIRMED', [leg]);
+      const movedArrival = new Date(Date.now() + 2 * DAY);
+      await insertLiveFlight(leg, movedArrival);
+
+      await flights().completeFinishedBookings(new Date());
+      expect((await flightBooking(id))?.status).toBe('CONFIRMED');
+
+      // Once the moved flight has really landed, the booking completes.
+      await flights().completeFinishedBookings(
+        new Date(movedArrival.getTime() + HOUR),
+      );
+      expect(await flightBooking(id)).toMatchObject({
+        status: 'COMPLETED',
+        completedAt: expect.any(Date),
+      });
+    });
+
+    it('never completes a booking whose flight the airline cancelled: FLT-06 cancels and refunds it in full', async () => {
+      const leg = segment('OUTBOUND', new Date(Date.now() - 2 * DAY));
+      const id = await insertFlightBooking('CONFIRMED', [leg]);
+      await insertLiveFlight(
+        leg,
+        new Date(Date.now() - 2 * DAY + 4 * HOUR),
+        'CANCELLED',
+      );
+      // Its payment, so the FLT-06 settlement can record the refund (PAY-03).
+      await col('payments').insertOne({
+        userId: travelerId,
+        bookingType: 'FLIGHT',
+        bookingId: id,
+        attemptNumber: 1,
+        amountMinor: 20000,
+        currency: 'USD',
+        status: 'SUCCEEDED',
+        stripePaymentIntentId: `pi_${id.toString()}`,
+        idempotencyKey: `pay-${id.toString()}`,
+        failureReason: null,
+        verifiedAt: new Date(),
+        statusHistory: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      await flights().completeFinishedBookings(new Date());
+      expect((await flightBooking(id))?.status).toBe('CONFIRMED');
+
+      // FLT-06's sweep then settles it: cancelled by the airline with a 100% refund.
+      await flights().settleBookingsOfCancelledFlights();
+      expect(await flightBooking(id)).toMatchObject({
+        status: 'CANCELLED',
+        cancelledBy: 'AIRLINE',
+        refundDueMinor: 20000,
+      });
+      expect(await col('refunds').findOne({ bookingId: id })).toMatchObject({
+        amountMinor: 20000,
+        reason: 'PROVIDER_CANCELLATION',
+      });
+    });
+
+    it('a round trip waits for its moved return flight, even when its outbound has landed', async () => {
+      const outbound = segment('OUTBOUND', new Date(Date.now() - 5 * DAY));
+      const inbound = segment('RETURN', new Date(Date.now() - 2 * DAY));
+      const id = await insertFlightBooking('CONFIRMED', [outbound, inbound]);
+      await insertLiveFlight(
+        outbound,
+        new Date(Date.now() - 5 * DAY + 4 * HOUR),
+      );
+      await insertLiveFlight(inbound, new Date(Date.now() + DAY));
+
+      await flights().completeFinishedBookings(new Date());
+
+      expect((await flightBooking(id))?.status).toBe('CONFIRMED');
+    });
   });
 
   describe("hotel reservations: Completed once check-out time has passed in the hotel's zone", () => {

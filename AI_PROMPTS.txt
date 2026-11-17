@@ -671,6 +671,15 @@ How the output was used: GET /api/flight-bookings/:id/cancellation shows the ref
 Date: 2026-11-17
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-11 (depends on ACC-04; with ACC-17, HTL-22, FLT-29, GEN-10)
+
+Prompt: Implement ACC-11: "The system shall restrict access to bookings and private itineraries to their owner, except that admins may view all bookings (ACC-17) and moderators may view bookings for their own hotel or airline (FLT-29, HTL-22). Unauthorised requests shall be rejected (403/404)." Endpoint /api/users/me.
+
+How the output was used: An audit of every booking, payment, itinerary and user route found owner filtering already in place (a non-owner gets the same 404 as an unknown id; no IDOR on /api/users/me). Decisions taken with the student: admins never act on a private itinerary (GEN-10 hide/delete of one is the same 404 as unknown; a report on an itinerary that went private after being reported can only be dismissed, else 409), via a new ModerationTarget.isPrivate flag set by the itinerary adapter and PUBLIC-only hide/delete writes; admins may open any flight booking or hotel reservation read only (getForAdmin, same view as the owner); GET /api/payments/:id is traveler-only like every other booking route (admins and moderators 403). Generated: the service and controller changes, Swagger text, an "Access rules (ACC-11)" section and entry updates in SCHEMA.md, unit spec updates, and test/access-control.e2e-spec.ts (owner / other traveler / admin / moderators / guest matrix over the booking, payment and private-itinerary routes, admin moderation of private itineraries, /api/users/me). Also fixed a type error in test/hotel-reservations.e2e-spec.ts (HTL-22). Reviewed before keeping.
+================================================
+Date: 2026-11-17
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-11 (depends on FLT-22, HTL-18, PAY-01; with HTL-23, FLT-23)
 
 Prompt: Implement GEN-11: "Flight bookings and hotel reservations shall follow the lifecycle Pending Payment -> Confirmed -> Completed, with Pending Payment -> Expired (hold timeout) and Confirmed -> Cancelled (user or provider cancellation) as the only other transitions."

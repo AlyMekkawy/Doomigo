@@ -76,13 +76,17 @@ describe('PaymentsController (PAY-01)', () => {
     ]);
   });
 
-  it('reads a payment as the session user; it needs only a session (owner check in the service, ACC-11)', async () => {
+  it('reads a payment as the session user; travelers only, like every booking route (ACC-11)', async () => {
     payments.getForUser.mockResolvedValue({ id: 'p1' });
 
     await expect(controller.findOne('p1', user)).resolves.toEqual({ id: 'p1' });
     expect(payments.getForUser).toHaveBeenCalledWith('p1', 'u1');
     expect(Reflect.getMetadata(GUARDS_METADATA, handler('findOne'))).toEqual([
       JwtAuthGuard,
+      RolesGuard,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler('findOne'))).toEqual([
+      Role.TRAVELER,
     ]);
   });
 });

@@ -160,13 +160,14 @@ export class FlightBookingsController {
 
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.TRAVELER)
+  // ACC-11: the owner, or an admin (who may view all bookings, ACC-17), read only.
+  @Roles(Role.TRAVELER, Role.ADMIN)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
-      'One of your flight bookings, in full (FLT-22; FLT-25 "open full details")',
+      'One of your flight bookings, in full; an admin may open any booking (FLT-22; FLT-25 "open full details"; ACC-11, ACC-17)',
     description:
-      'A Pending Payment booking whose hold has ended is expired first, so it is never shown as payable.',
+      'A traveler sees only their own bookings; an admin may open any booking, read only (the same view). A Pending Payment booking whose hold has ended is expired first, so it is never shown as payable.',
   })
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
@@ -175,17 +176,20 @@ export class FlightBookingsController {
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: only travelers have flight bookings.',
+    description:
+      "FORBIDDEN: a moderator (they see their own airline's bookings through FLT-29 instead).",
   })
   @ApiNotFoundResponse({
     description:
-      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11).",
+      "NOT_FOUND: unknown, malformed, or (for a traveler) someone else's booking (ACC-11).",
   })
   findOne(
     @Param('id') id: string,
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<BookingView> {
-    return this.checkout.getForUser(current.id, id);
+    return current.role === Role.ADMIN
+      ? this.checkout.getForAdmin(id)
+      : this.checkout.getForUser(current.id, id);
   }
 
   @Get(':id/cancellation')

@@ -166,7 +166,9 @@ export class PaymentsController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  // ACC-11: like every other booking route, travelers only (admins and moderators get 403).
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary: "One of your payments, with its booking's status (PAY-01)",
@@ -179,6 +181,9 @@ export class PaymentsController {
       'Returns { id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have payments.',
+  })
   @ApiNotFoundResponse({
     description:
       "NOT_FOUND: an unknown, malformed or someone else's payment (ACC-11).",
