@@ -98,6 +98,8 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_CACHE_TTL_MINUTES` | 60 | |
 | `HOLD_SWEEP_CRON` | every minute | |
+| `COMPLETION_SWEEP_CRON` | every 15 minutes | GEN-11: Confirmed bookings whose trip or stay has ended become Completed |
+| `DEFAULT_CHECK_OUT_TIME` | `12:00` (UTC) | GEN-11: check-out time for a reservation with no policy snapshot |
 | `STATUS_HISTORY_MAX` | 20 | |
 | `EMAIL_VERIFICATION_TTL_HOURS` | 24 | ACC-02 [VERIFY-24] |
 | `EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS` | 60 | ACC-02 [VERIFY-24] |
@@ -504,7 +506,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 ### 5.2 Lifecycle (GEN-11)
 `flight-bookings/booking-lifecycle.ts` holds the only list of allowed transitions:
 - `PENDING_PAYMENT → CONFIRMED`: **implemented**, FLT-23 (`FlightCheckoutService.confirm`) and HTL-17 (`HotelCheckoutService.confirm`), called by the PAY-01 webhook only after Stripe verified the payment (§5.6, §7.4).
-- `CONFIRMED → COMPLETED`: **placeholder**, completion job.
+- `CONFIRMED → COMPLETED` (GEN-11): once the booking's **last flight has landed** (every segment's `flightSnapshot.arrivalUtc <= now`; for a round trip, the return). `FlightCheckoutService.completeFinishedBookings`, every 15 minutes (`COMPLETION_SWEEP_CRON`; not scheduled in tests): one conditional `updateMany` on `status: CONFIRMED` setting `COMPLETED` and `completedAt`, so a booking cancelled meanwhile is never completed. No notification.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
 - `CONFIRMED → CANCELLED`: **implemented** for FLT-06 airline cancellation (§4, `FlightCheckoutService.settleBookingsOfCancelledFlights`) and FLT-26 user cancellation (§5.7, `FlightCheckoutService.cancelByUser`).
 
@@ -548,7 +550,7 @@ Nothing else is allowed. Every transition is a conditional update on the current
 - **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking; anyone else's, unknown or malformed → 404 (ACC-11). It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06).
 - **`GET /api/flight-bookings?group=&page=&limit=`** (FLT-25), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed), declared before `:id`. `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, paginated (GEN-05), the signed-in user's bookings only (`FlightCheckoutService.listForUser`). As HTL-20, only booked bookings are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. A flight counts as flown once its departure has passed (FLT-30), compared as UTC instants:
   - `UPCOMING`: `CONFIRMED` with some flight still to depart (a round trip whose return is ahead included); first departure ascending.
-  - `PAST`: `COMPLETED`, or `CONFIRMED` with every flight departed (until the completion job exists, a flown booking is still Confirmed); last departure descending.
+  - `PAST`: `COMPLETED`, or `CONFIRMED` with every flight departed (a flown booking stays Confirmed until the completion sweep, after its last flight lands); last departure descending.
   - `CANCELLED`: `CANCELLED`; `cancelledAt` descending.
   - Sorting on `segments.flightSnapshot.departureUtc` uses the array's smallest value ascending and its largest descending, so a plain `find` orders by first and last departure; `_id` breaks ties; the `{ userId: 1, createdAt: -1 }` index narrows to the user.
   - Items: `{ id, status, bookingReference, tripType, segments: [{ direction, flight: { id, flightNumber, airline: { id, name, code }, originAirportId, destinationAirportId, departure, arrival }, cabin: { id, cabinClass } }], passengers: [{ fullName, passengerType }], passengerCounts, price: { currency, totalMinor }, createdAt, confirmedAt, cancelledAt }`, times as in the details (GEN-06). Documents and dates of birth stay on the details.
@@ -587,7 +589,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 
 `GET /api/flight-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and each passenger's `ticketNumber` (the confirmation page).
 
-**E-ticket (FLT-23: "offer a downloadable e-ticket (PDF)")**, `GET /api/flight-bookings/:id/e-ticket`, traveler, owner only (anyone else's, unknown or malformed → 404, ACC-11), only once `CONFIRMED` (otherwise 409 `INVALID_STATE_TRANSITION`). Generated on each request with pdfkit from the booking's snapshots and never stored (`flight-bookings/e-ticket-pdf.ts`: a pure content builder plus a renderer). It shows the reference, every flight with its local departure and arrival times and zones (GEN-06), each passenger with ticket number, document, FLT-28 seat (or "on lap" for an infant) and extra bags, and the total paid. It reuses the ITN-28 embedded fonts and Arabic/bidi helpers, so Arabic names print correctly. `application/pdf`, `Content-Disposition: attachment; filename="e-ticket-<reference>.pdf"`, `Cache-Control: no-store`.
+**E-ticket (FLT-23: "offer a downloadable e-ticket (PDF)")**, `GET /api/flight-bookings/:id/e-ticket`, traveler, owner only (anyone else's, unknown or malformed → 404, ACC-11), once `CONFIRMED`, and still after the trip once `COMPLETED` (GEN-11; otherwise 409 `INVALID_STATE_TRANSITION`). Generated on each request with pdfkit from the booking's snapshots and never stored (`flight-bookings/e-ticket-pdf.ts`: a pure content builder plus a renderer). It shows the reference, every flight with its local departure and arrival times and zones (GEN-06), each passenger with ticket number, document, FLT-28 seat (or "on lap" for an infant) and extra bags, and the total paid. It reuses the ITN-28 embedded fonts and Arabic/bidi helpers, so Arabic names print correctly. `application/pdf`, `Content-Disposition: attachment; filename="e-ticket-<reference>.pdf"`, `Cache-Control: no-store`.
 
 ### 5.7 `flight_bookings` — `FlightBooking`
 | Field | Type | Req | Default | Notes |
@@ -604,6 +606,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 | `status` | enum `BookingStatus`: `PENDING_PAYMENT \| CONFIRMED \| COMPLETED \| EXPIRED \| CANCELLED` | ✓ | `PENDING_PAYMENT` | GEN-11 |
 | `bookingReference` | string \| null | | null | 6 chars `[A-Z0-9]`; assigned only at confirmation (FLT-23) |
 | `confirmedAt` | Date \| null | | null | |
+| `completedAt` | Date \| null | | null | GEN-11: when it became `COMPLETED` (its last flight landed) |
 | `paymentStatus` | enum `PaymentStatus` \| null | | null | PAY-01 |
 | `latestPaymentId` | ObjectId(Payment) \| null | | null | PAY-01 |
 | `cancelledAt` | Date \| null | | null | FLT-26 / FLT-06 |
@@ -642,6 +645,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 - `{ userId: 1, createdAt: -1 }`
 - `{ 'segments.flightId': 1, status: 1 }` (FLT-29 bookings and passenger export, flight cancellation)
 - `{ status: 1, holdExpiresAt: 1 }` (the FLT-22 expiry sweep)
+- `{ status: 1, 'segments.flightSnapshot.arrivalUtc': 1 }` (the GEN-11 completion sweep)
 - `{ status: 1, createdAt: -1 }` (admin listing, ACC-17)
 
 ### 5.8 Seat selection (FLT-28, optional bonus)
@@ -815,7 +819,7 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 
 **`GET /api/hotel-bookings`** (HTL-20), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed). Query `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, plus `page` / `limit` (GEN-05); returns `Paginated<{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }>` of the signed-in user's reservations only (`HotelCheckoutService.listForUser`). Only booked reservations are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. "Today" is the date in the reservation's hotel zone (`policySnapshot.timeZone`, UTC if none), computed in the query (`$dateToString` with that zone), so grouping is exact per hotel and still paginates in MongoDB.
 - `UPCOMING`: `CONFIRMED` and `checkOutDate >= today` (a stay in progress included); `checkInDate` ascending.
-- `PAST`: `COMPLETED`, or `CONFIRMED` with `checkOutDate < today` (until the completion job exists a finished stay is still Confirmed); `checkOutDate` descending.
+- `PAST`: `COMPLETED`, or `CONFIRMED` with `checkOutDate < today` (a finished stay stays Confirmed until the completion sweep, after check-out time); `checkOutDate` descending.
 - `CANCELLED`: `CANCELLED`; `cancelledAt` descending.
 
 Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each query to the user's reservations.
@@ -826,7 +830,7 @@ Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each 
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
 - **Confirm (HTL-17, `HotelCheckoutService.confirm`):** the same rules as flights (§5.6 "Confirmation"): only after Stripe verified the payment, only if Stripe recorded it within the hold, the reservation is still `PENDING_PAYMENT` and this is its latest payment (otherwise `NOT_CONFIRMABLE`, refunded in full, §7.4 step 6). One transaction: conditional update → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, a new `bookingReference`; then `HotelsService.bookHeldNights`: the reservation's rows `HELD → BOOKED` with `heldUntil = null`, which must be all rooms × nights or the transaction aborts. After the commit, `BOOKING_CONFIRMED` with the hotel, dates, rooms, guests and total. `GET /api/hotel-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and `refund` (§7.5).
 - **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
-- **Complete:** a daily job sets `CONFIRMED → COMPLETED` when `checkOutDate` (at `checkOutTime`, in the hotel's zone) is in the past. It then sends the `REVIEW_ELIGIBLE` notification.
+- **Complete (GEN-11; HTL-23 "a Confirmed reservation becomes Completed once its check-out date has passed"):** `HotelCheckoutService.completeFinishedStays`, every 15 minutes (`COMPLETION_SWEEP_CRON`; not scheduled in tests). A reservation completes once `checkOutDate` at `policySnapshot.checkOutTime`, in `policySnapshot.timeZone`, has passed (no snapshot: `DEFAULT_CHECK_OUT_TIME` in UTC; a check-out time skipped by a clock change means one hour later). Candidates are `CONFIRMED` with `checkOutDate <=` tomorrow in UTC (the `{ status, checkOutDate }` index); each is one conditional update on `status: CONFIRMED` setting `COMPLETED` and `completedAt`, so a cancelled reservation is never completed and parallel sweeps complete it once. Each one completed then gets one in-app `REVIEW_ELIGIBLE` notification (not emailed; best effort): "How was your stay at <hotel>?", payload `{ bookingType: HOTEL, bookingId }`.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, partial `$type: 'string'`

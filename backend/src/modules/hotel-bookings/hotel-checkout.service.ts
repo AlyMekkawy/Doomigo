@@ -26,9 +26,12 @@ import type { CancellationPolicy } from '../../common/schemas/cancellation-polic
 import { withTransaction } from '../../common/database/with-transaction';
 import { BookingStatus, PaymentStatus } from '../../common/enums/shared.enums';
 import {
+  COMPLETION_SWEEP_CRON,
+  DEFAULT_CHECK_OUT_TIME,
   HOLD_SWEEP_CRON,
   HOTEL_HOLD_MINUTES,
 } from '../../config/business.constants';
+import { localDateTimeToUtc } from '../flights/utils/flight-time.util';
 import { canTransition } from '../flight-bookings/booking-lifecycle';
 import {
   HotelsService,
@@ -223,6 +226,49 @@ const pendingAndExpired = (now: Date) => ({
   holdExpiresAt: { $lte: now },
 });
 
+// ---------- Stay completion (GEN-11) ----------
+
+const shiftDate = (date: string, days: number): string => {
+  const shifted = new Date(`${date}T00:00:00.000Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+};
+
+// What the completion sweep reads of a Confirmed reservation.
+interface StoredStayEnd {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  hotelId: Types.ObjectId;
+  bookingReference?: string | null;
+  checkOutDate: string;
+  policySnapshot?: { checkOutTime?: string; timeZone?: string } | null;
+}
+
+// The instant the stay ends: the check-out date at the snapshotted check-out time, in the
+// snapshotted hotel zone. Without a snapshot: DEFAULT_CHECK_OUT_TIME in UTC. A check-out time
+// that never happens that day (skipped when clocks go forward) means one hour later.
+export const stayEndsAt = ({
+  checkOutDate,
+  policySnapshot,
+}: Pick<StoredStayEnd, 'checkOutDate' | 'policySnapshot'>): Date => {
+  const time = policySnapshot?.checkOutTime ?? DEFAULT_CHECK_OUT_TIME;
+  const zone = policySnapshot?.timeZone ?? 'UTC';
+  try {
+    return localDateTimeToUtc(`${checkOutDate}T${time}`, zone);
+  } catch {
+    const [hour, minute] = time.split(':').map(Number);
+    if (hour < 23) {
+      try {
+        const later = `${String(hour + 1).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        return localDateTimeToUtc(`${checkOutDate}T${later}`, zone);
+      } catch {
+        // Fall through to UTC.
+      }
+    }
+    return new Date(`${checkOutDate}T${time}:00.000Z`);
+  }
+};
+
 // ---------- Pricing ----------
 
 // HTL-16: "The total price is the sum over rooms of nights x that room's price at booking time."
@@ -393,8 +439,9 @@ const todayInHotelZone = (now: Date) => ({
 // HTL-20: which of the user's reservations are in a group, and their order. Only reservations
 // that were booked are listed: Pending Payment (an unpaid hold) and Expired never are.
 // Upcoming: Confirmed and not checked out yet (a stay in progress included), soonest first.
-// Past: Completed, or Confirmed with check-out before today (until the completion job exists, a
-// finished stay is still Confirmed), most recent first. Cancelled: most recently cancelled first.
+// Past: Completed, or Confirmed with check-out before today (a finished stay stays Confirmed
+// until the GEN-11 completion sweep, after check-out time), most recent first. Cancelled: most
+// recently cancelled first.
 const groupQuery = (
   group: HotelBookingGroup,
   now: Date,
@@ -1026,6 +1073,109 @@ export class HotelCheckoutService
   @Cron(HOLD_SWEEP_CRON)
   async runScheduledSweep(): Promise<void> {
     await this.sweepExpiredBookings();
+  }
+
+  // GEN-11 / SCHEMA §7.1: Confirmed -> Completed once the stay has ended: the check-out date at
+  // the hotel's check-out time, in the hotel's time zone (both snapshotted at the hold), has
+  // passed. Each reservation is one conditional update on the from-status, so a reservation
+  // cancelled meanwhile is never completed, and parallel sweeps complete it (and notify) once.
+  // Its owner then gets an in-app REVIEW_ELIGIBLE notification (HTL-23). Returns how many it
+  // completed.
+  async completeFinishedStays(now = new Date()): Promise<number> {
+    if (!canTransition(BookingStatus.CONFIRMED, BookingStatus.COMPLETED)) {
+      throw new Error('GEN-11 no longer allows CONFIRMED -> COMPLETED');
+    }
+    // Every zone's today is at most one day after today in UTC (UTC+14), so this bound keeps
+    // every stay that may have ended and uses the { status, checkOutDate } index.
+    const latestCheckOut = shiftDate(now.toISOString().slice(0, 10), 1);
+    const candidates = await this.reservationModel
+      .find({
+        status: BookingStatus.CONFIRMED,
+        checkOutDate: { $lte: latestCheckOut },
+      })
+      .select({
+        userId: 1,
+        hotelId: 1,
+        bookingReference: 1,
+        checkOutDate: 1,
+        'policySnapshot.checkOutTime': 1,
+        'policySnapshot.timeZone': 1,
+      })
+      .lean<StoredStayEnd[]>()
+      .exec();
+    const ended = candidates.filter(
+      (stay) => stayEndsAt(stay).getTime() <= now.getTime(),
+    );
+
+    const completed: StoredStayEnd[] = [];
+    for (const stay of ended) {
+      try {
+        const result = await this.reservationModel
+          .updateOne(
+            { _id: stay._id, status: BookingStatus.CONFIRMED },
+            { $set: { status: BookingStatus.COMPLETED, completedAt: now } },
+          )
+          .exec();
+        if (result.modifiedCount === 1) completed.push(stay);
+      } catch (error) {
+        this.logger.error(
+          `Hotel reservation ${stay._id.toString()} could not be completed; it stays Confirmed and is retried on the next sweep`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+
+    if (completed.length > 0) await this.notifyReviewEligible(completed);
+    return completed.length;
+  }
+
+  // COMPLETION_SWEEP_CRON (every 15 minutes). Only scheduled when ScheduleModule is registered,
+  // which AppModule skips in tests; tests call completeFinishedStays directly.
+  @Cron(COMPLETION_SWEEP_CRON)
+  async runCompletionSweep(): Promise<void> {
+    try {
+      await this.completeFinishedStays();
+    } catch (error) {
+      this.logger.error(
+        'Hotel reservations could not be completed; they stay Confirmed and are retried on the next sweep',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
+  // HTL-23: the stay can now be reviewed. In-app only (not emailed); best effort, so a failure
+  // never undoes the completion.
+  private async notifyReviewEligible(stays: StoredStayEnd[]): Promise<void> {
+    let names = new Map<string, string>();
+    try {
+      names = await this.hotelsService.findNamesByIds(
+        stays.map((stay) => stay.hotelId.toString()),
+      );
+    } catch (error) {
+      this.logger.error(
+        'Hotel names for the review notifications could not be read',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+    for (const stay of stays) {
+      try {
+        const hotelName = names.get(stay.hotelId.toString()) ?? 'the hotel';
+        await this.notificationsService.notify(stay.userId, {
+          type: NotificationType.REVIEW_ELIGIBLE,
+          title: `How was your stay at ${hotelName}?`,
+          message: `Your stay at ${hotelName} (booking reference ${stay.bookingReference ?? '-'}) has ended. You can now rate it and leave a review.`,
+          payload: {
+            bookingType: BookingType.HOTEL,
+            bookingId: stay._id.toString(),
+          },
+        });
+      } catch (error) {
+        this.logger.error(
+          `Hotel reservation ${stay._id.toString()} was completed, but its review notification failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
   }
 
   // HTL-18: holds on these nights that have ended but are not swept yet are expired now, so

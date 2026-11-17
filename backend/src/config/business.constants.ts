@@ -121,6 +121,11 @@ export const MAX_GUESTS_PER_SEARCH = 36;
 export const MAX_CHILD_AGE = 17;
 // FLT-22 / HTL-18: how often expired holds are released (every minute; SCHEMA.md §0.5).
 export const HOLD_SWEEP_CRON = '* * * * *';
+// GEN-11: how often Confirmed bookings whose trip or stay has ended become Completed (every 15
+// minutes; SCHEMA.md §0.5).
+export const COMPLETION_SWEEP_CRON = '*/15 * * * *';
+// GEN-11: the check-out time (in UTC) used for a reservation with no policy snapshot.
+export const DEFAULT_CHECK_OUT_TIME = '12:00';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;
 // FLT-28 (SCHEMA.md §5.8): the seat letters of every row, per cabin class. A cabin's seat map is

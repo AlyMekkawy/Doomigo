@@ -31,6 +31,7 @@ import {
   PaymentStatus,
 } from '../../common/enums/shared.enums';
 import {
+  COMPLETION_SWEEP_CRON,
   FLIGHT_HOLD_MINUTES,
   HOLD_SWEEP_CRON,
 } from '../../config/business.constants';
@@ -468,8 +469,9 @@ const toListItem = (booking: StoredBooking): FlightBookingListItem => ({
 // is past once its departure time has passed (FLT-30), compared as UTC instants:
 //   Upcoming: Confirmed with some flight still to depart (a round trip whose return is ahead is
 //     still upcoming), soonest first departure first;
-//   Past: Completed, or Confirmed with every flight departed (until the completion job exists, a
-//     flown booking is still Confirmed), latest last departure first;
+//   Past: Completed, or Confirmed with every flight departed (a flown booking stays Confirmed
+//     until the GEN-11 completion sweep, after its last flight lands), latest last departure
+//     first;
 //   Cancelled: most recently cancelled first.
 // A sort on the departure array uses its smallest value ascending and its largest descending,
 // so it is the first departure for Upcoming and the last one for Past.
@@ -988,15 +990,18 @@ export class FlightCheckoutService
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();
+    // GEN-11: a Completed (flown) booking keeps its e-ticket as a record of the trip.
     if (
-      booking.status !== BookingStatus.CONFIRMED ||
+      (booking.status !== BookingStatus.CONFIRMED &&
+        booking.status !== BookingStatus.COMPLETED) ||
       !booking.bookingReference ||
       !booking.confirmedAt
     ) {
       throw new ConflictException({
         statusCode: HttpStatus.CONFLICT,
         code: 'INVALID_STATE_TRANSITION',
-        message: 'The e-ticket is available once the booking is confirmed',
+        message:
+          'The e-ticket is available once the booking is confirmed, and stays available after the trip',
       });
     }
 
@@ -1310,6 +1315,45 @@ export class FlightCheckoutService
     // hold-timeout one.
     await this.settleBookingsOfCancelledFlights();
     await this.sweepExpiredBookings();
+  }
+
+  // GEN-11: Confirmed -> Completed once the trip has taken place: every flight of the booking has
+  // landed (its arrival time has passed; for a round trip, the return). One conditional update on
+  // the from-status, so a booking cancelled meanwhile is never completed. Returns how many it
+  // completed.
+  async completeFinishedBookings(now = new Date()): Promise<number> {
+    if (!canTransition(BookingStatus.CONFIRMED, BookingStatus.COMPLETED)) {
+      throw new Error('GEN-11 no longer allows CONFIRMED -> COMPLETED');
+    }
+    const result = await this.bookingModel
+      .updateMany(
+        {
+          status: BookingStatus.CONFIRMED,
+          'segments.flightSnapshot.arrivalUtc': { $lte: now },
+          segments: {
+            $not: {
+              $elemMatch: { 'flightSnapshot.arrivalUtc': { $gt: now } },
+            },
+          },
+        },
+        { $set: { status: BookingStatus.COMPLETED, completedAt: now } },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // COMPLETION_SWEEP_CRON (every 15 minutes). Only scheduled when ScheduleModule is registered,
+  // which AppModule skips in tests; tests call completeFinishedBookings directly.
+  @Cron(COMPLETION_SWEEP_CRON)
+  async runCompletionSweep(): Promise<void> {
+    try {
+      await this.completeFinishedBookings();
+    } catch (error) {
+      this.logger.error(
+        'Flight bookings could not be completed; they stay Confirmed and are retried on the next sweep',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // ---------- FLT-06: the airline cancels a flight ----------

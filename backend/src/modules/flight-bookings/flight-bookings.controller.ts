@@ -264,7 +264,8 @@ export class FlightBookingsController {
   @Header('Cache-Control', 'no-store')
   @ApiProduces('application/pdf')
   @ApiOperation({
-    summary: 'Download the e-ticket of a confirmed flight booking (FLT-23)',
+    summary:
+      'Download the e-ticket of a confirmed or completed flight booking (FLT-23, GEN-11)',
     description:
       'The PDF shows the booking reference, every flight with its local departure and arrival times (GEN-06), and each passenger with their ticket number, document, seat (FLT-28) and extra bags, and the total paid. Built from the booking as it was confirmed; never stored.',
   })
@@ -284,7 +285,7 @@ export class FlightBookingsController {
   })
   @ApiConflictResponse({
     description:
-      'INVALID_STATE_TRANSITION: the booking is not confirmed (no e-ticket yet).',
+      'INVALID_STATE_TRANSITION: the booking is not Confirmed or Completed (pending payment, expired or cancelled: no e-ticket).',
   })
   async eTicket(
     @Param('id') id: string,
