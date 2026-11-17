@@ -292,6 +292,10 @@ export class FlightBooking {
   @Prop({ type: Date, default: null })
   confirmedAt: Date | null;
 
+  // GEN-11: set when the booking becomes Completed (its last flight has landed).
+  @Prop({ type: Date, default: null })
+  completedAt: Date | null;
+
   @Prop({ type: String, enum: Object.values(PaymentStatus), default: null })
   paymentStatus: PaymentStatus | null;
 
@@ -424,3 +428,8 @@ FlightBookingSchema.index({ 'segments.flightId': 1, status: 1 });
 // FLT-22: the expiry sweep finds PENDING_PAYMENT bookings whose hold has passed.
 FlightBookingSchema.index({ status: 1, holdExpiresAt: 1 });
 FlightBookingSchema.index({ status: 1, createdAt: -1 });
+// GEN-11: the completion sweep finds CONFIRMED bookings whose flights have landed.
+FlightBookingSchema.index({
+  status: 1,
+  'segments.flightSnapshot.arrivalUtc': 1,
+});

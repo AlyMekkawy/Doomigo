@@ -19,9 +19,13 @@ import { BookingStatus } from '../../common/enums/shared.enums';
  *                                   (Pending Payment bookings of the flight become EXPIRED);
  *                                   FLT-26 user cancellation, refund per the outbound airline's
  *                                   tiers: FlightCheckoutService.cancelByUser
+ *   CONFIRMED -> COMPLETED          after the trip has taken place (COMPLETION_SWEEP_CRON, every
+ *                                   15 minutes): FlightCheckoutService.completeFinishedBookings
+ *                                   once the last flight has landed; HotelCheckoutService
+ *                                   .completeFinishedStays once check-out time has passed in the
+ *                                   hotel's zone (then REVIEW_ELIGIBLE, in-app)
  *
  * Placeholders, for whoever implements them:
- *   CONFIRMED -> COMPLETED          TODO(completion job): after the trip has taken place.
  *   CONFIRMED -> CANCELLED          TODO(HTL-21 hotel cancellation), with PAY-03 refunds per the
  *                                   tiers.
  */

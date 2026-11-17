@@ -42,7 +42,8 @@ export class ListAdminBookingsQueryDto extends PaginationQueryDto {
 
   @ApiPropertyOptional({
     enum: BookingStatus,
-    description: 'COMPLETED applies to hotel bookings only.',
+    description:
+      'COMPLETED: a flight booking whose last flight has landed, or a stay past its check-out (GEN-11).',
   })
   @IsOptional()
   @IsEnum(BookingStatus)

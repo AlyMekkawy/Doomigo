@@ -12,7 +12,8 @@ export enum CabinClass {
   FIRST = 'FIRST',
 }
 
-// COMPLETED applies to hotel bookings only; FlightBooking restricts its status.
+// GEN-11: both flight bookings and hotel reservations use every status (lifecycle in
+// flight-bookings/booking-lifecycle.ts).
 export enum BookingStatus {
   PENDING_PAYMENT = 'PENDING_PAYMENT',
   CONFIRMED = 'CONFIRMED',
