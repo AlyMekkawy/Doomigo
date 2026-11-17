@@ -9,8 +9,10 @@ import { NotificationType } from '../notifications/notifications.enums';
 import { BookingType } from '../payments/payments.enums';
 import {
   FlightCheckoutService,
+  flightGroupQuery,
   pendingAndUnexpired,
 } from './flight-checkout.service';
+import { FlightBookingGroup } from './flight-bookings.enums';
 
 const MINUTE = 60_000;
 const flightId = new Types.ObjectId().toString();
@@ -383,6 +385,51 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
     expect(pendingAndUnexpired(now)).toEqual({
       status: BookingStatus.PENDING_PAYMENT,
       holdExpiresAt: { $gt: now },
+    });
+  });
+
+  describe('flightGroupQuery (FLT-25)', () => {
+    const now = new Date('2026-11-17T10:00:00.000Z');
+    const departures = 'segments.flightSnapshot.departureUtc';
+
+    it('Upcoming: Confirmed with some flight still to depart, first departure first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.UPCOMING, now)).toEqual({
+        filter: {
+          status: BookingStatus.CONFIRMED,
+          [departures]: { $gt: now },
+        },
+        sort: { [departures]: 1, _id: 1 },
+      });
+    });
+
+    it('Past: Completed, or Confirmed with every flight departed, last departure first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.PAST, now)).toEqual({
+        filter: {
+          $or: [
+            { status: BookingStatus.COMPLETED },
+            {
+              status: BookingStatus.CONFIRMED,
+              [departures]: { $not: { $gt: now } },
+            },
+          ],
+        },
+        sort: { [departures]: -1, _id: -1 },
+      });
+    });
+
+    it('Cancelled: most recently cancelled first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.CANCELLED, now)).toEqual({
+        filter: { status: BookingStatus.CANCELLED },
+        sort: { cancelledAt: -1, _id: -1 },
+      });
+    });
+
+    it('never lists Pending Payment or Expired bookings', () => {
+      for (const group of Object.values(FlightBookingGroup)) {
+        const text = JSON.stringify(flightGroupQuery(group, now).filter);
+        expect(text).not.toContain(BookingStatus.PENDING_PAYMENT);
+        expect(text).not.toContain(BookingStatus.EXPIRED);
+      }
     });
   });
 });

@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
@@ -25,6 +26,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
 import {
   ACCESS_COOKIE_NAME,
@@ -38,8 +40,13 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
+import { ListFlightBookingsQueryDto } from './dto/list-flight-bookings-query.dto';
 import { FlightCheckoutService } from './flight-checkout.service';
-import type { BookingSummary, BookingView } from './flight-checkout.service';
+import type {
+  BookingSummary,
+  BookingView,
+  FlightBookingListItem,
+} from './flight-checkout.service';
 
 const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, a malformed id, a missing or invalid passenger field (fullName, dateOfBirth, documentNumber, passengerType), a passengerType that does not match the age on the departure date, no adult, more infants than adults, more than ${MAX_PASSENGERS_PER_BOOKING} passengers, extra bags over the airline's maximum (FLT-08) or over the cabin's weight per bag (FLT-04), an extra-bags direction the trip does not have, a round trip whose return does not go back the same way after the outbound arrives, or an unknown field.`;
 
@@ -118,19 +125,50 @@ export class FlightBookingsController {
     return this.checkout.book(current.id, dto);
   }
 
+  // FLT-25: declared before GET :id, so the list is not read as an id.
+  @Get()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary:
+      'Your flight bookings, by group: Upcoming, Past, Cancelled (FLT-25)',
+    description:
+      'One group per request, paginated (GEN-05). Only booked bookings are listed; Pending Payment and Expired never are (open one with GET /api/flight-bookings/:id). A flight counts as flown once its departure time has passed (FLT-30). UPCOMING (default): Confirmed with a flight still to depart (a round trip whose return is ahead included), soonest departure first. PAST: Completed, or Confirmed with every flight departed, latest first. CANCELLED: most recently cancelled first. Open a booking in full with GET /api/flight-bookings/:id.',
+  })
+  @ApiOkResponse({
+    description:
+      "Returns { items: [{ id, status, bookingReference, tripType, segments: [{ direction, flight: { id, flightNumber, airline: { id, name, code }, originAirportId, destinationAirportId, departure, arrival }, cabin: { id, cabinClass } }], passengers: [{ fullName, passengerType }], passengerCounts, price: { currency, totalMinor }, createdAt, confirmedAt, cancelledAt }], page, limit, total }. departure / arrival are { utc, local, timeZone, utcOffset } in each airport's local time (GEN-06).",
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: an unknown group, a page or limit out of range, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  list(
+    @Query() query: ListFlightBookingsQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<Paginated<FlightBookingListItem>> {
+    return this.checkout.listForUser(current.id, query);
+  }
+
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
-    summary: 'One of your flight bookings (FLT-22)',
+    summary:
+      'One of your flight bookings, in full (FLT-22; FLT-25 "open full details")',
     description:
       'A Pending Payment booking whose hold has ended is expired first, so it is never shown as payable.',
   })
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
     description:
-      'Returns the summary plus { id, status, holdExpiresAt, createdAt, bookingReference, confirmedAt, paymentStatus, passengers[].ticketNumber, refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03) }.',
+      'Returns the summary plus { id, status, holdExpiresAt, createdAt, bookingReference, confirmedAt, paymentStatus, passengers[].ticketNumber, cancelledAt, cancelledBy: USER | AIRLINE | ADMIN | SYSTEM, cancellationReason, refundDueMinor (all null unless Cancelled; FLT-06), refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03) }.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({

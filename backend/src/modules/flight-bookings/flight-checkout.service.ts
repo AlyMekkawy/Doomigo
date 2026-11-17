@@ -13,6 +13,7 @@ import {
   ClientSession,
   Connection,
   Model,
+  QueryFilter,
   Types,
   isValidObjectId,
 } from 'mongoose';
@@ -45,6 +46,7 @@ import {
 } from '../flights/utils/flight-time.util';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
 import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import type {
@@ -70,6 +72,7 @@ import {
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
 import { buildETicketContent, renderETicketPdf } from './e-ticket-pdf';
 import {
+  FlightBookingGroup,
   FlightCancelledBy,
   PassengerType,
   TripDirection,
@@ -140,9 +143,32 @@ export interface BookingView extends Omit<BookingSummary, 'passengers'> {
   passengers: (BookingSummary['passengers'][number] & {
     ticketNumber: string | null;
   })[];
+  // FLT-25 "open full details": why and when a cancelled booking was cancelled, and what is
+  // owed back (FLT-06: 100%); all null otherwise.
+  cancelledAt: Date | null;
+  cancelledBy: FlightCancelledBy | null;
+  cancellationReason: string | null;
+  refundDueMinor: number | null;
   createdAt: Date;
   // PAY-03: the booking's refund and its status (Pending, Refunded, Failed), or null.
   refund: RefundView | null;
+}
+
+// FLT-25: one row of the user's booking list: "reference, flight, date, passengers, cabin and
+// status" (the flights carry the dates, local to each airport, and the cabin). The full details,
+// passports and dates of birth included, are GET /api/flight-bookings/:id.
+export interface FlightBookingListItem {
+  id: string;
+  status: BookingStatus;
+  bookingReference: string | null;
+  tripType: TripType;
+  segments: BookingSummary['segments'];
+  passengers: { fullName: string; passengerType: PassengerType }[];
+  passengerCounts: PassengerCountsValue;
+  price: { currency: string; totalMinor: number };
+  createdAt: Date;
+  confirmedAt: Date | null;
+  cancelledAt: Date | null;
 }
 
 // ---------- Errors ----------
@@ -306,6 +332,10 @@ interface StoredBooking {
     cancellationPolicy?: CancellationPolicy | null;
   }[];
   policyAcceptedAt?: Date | null;
+  cancelledAt?: Date | null;
+  cancelledBy?: FlightCancelledBy | null;
+  cancellationReason?: string | null;
+  refundDueMinor?: number | null;
   createdAt: Date;
 }
 
@@ -329,20 +359,12 @@ const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
   ...toLocalFlightTime(utc, timeZone),
 });
 
-const toBookingView = (
-  booking: StoredBooking,
-  refund: RefundView | null = null,
-): BookingView => ({
-  refund,
-  id: booking._id.toString(),
-  status: booking.status,
-  holdExpiresAt: booking.holdExpiresAt ?? null,
-  bookingReference: booking.bookingReference ?? null,
-  confirmedAt: booking.confirmedAt ?? null,
-  paymentStatus: booking.paymentStatus ?? null,
-  createdAt: booking.createdAt,
-  tripType: booking.tripType,
-  segments: booking.segments.map((segment) => ({
+// The booked flights as the details and the list (FLT-25) show them: snapshot data, each time in
+// its airport's local time zone (GEN-06).
+const toSegmentViews = (
+  segments: StoredBooking['segments'],
+): BookingSummary['segments'] =>
+  segments.map((segment) => ({
     direction: segment.direction,
     flight: {
       id: segment.flightId.toString(),
@@ -364,7 +386,26 @@ const toBookingView = (
       ),
     },
     cabin: { id: segment.cabinId.toString(), cabinClass: segment.cabinClass },
-  })),
+  }));
+
+const toBookingView = (
+  booking: StoredBooking,
+  refund: RefundView | null = null,
+): BookingView => ({
+  refund,
+  id: booking._id.toString(),
+  status: booking.status,
+  holdExpiresAt: booking.holdExpiresAt ?? null,
+  bookingReference: booking.bookingReference ?? null,
+  confirmedAt: booking.confirmedAt ?? null,
+  paymentStatus: booking.paymentStatus ?? null,
+  cancelledAt: booking.cancelledAt ?? null,
+  cancelledBy: booking.cancelledBy ?? null,
+  cancellationReason: booking.cancellationReason ?? null,
+  refundDueMinor: booking.refundDueMinor ?? null,
+  createdAt: booking.createdAt,
+  tripType: booking.tripType,
+  segments: toSegmentViews(booking.segments),
   passengers: booking.passengers.map((passenger) => ({
     fullName: passenger.fullName,
     passengerType: passenger.passengerType,
@@ -395,6 +436,72 @@ const toBookingView = (
     totalMinor: booking.priceSnapshot.totalMinor,
   },
 });
+
+const toListItem = (booking: StoredBooking): FlightBookingListItem => ({
+  id: booking._id.toString(),
+  status: booking.status,
+  bookingReference: booking.bookingReference ?? null,
+  tripType: booking.tripType,
+  segments: toSegmentViews(booking.segments),
+  passengers: booking.passengers.map((passenger) => ({
+    fullName: passenger.fullName,
+    passengerType: passenger.passengerType,
+  })),
+  passengerCounts: {
+    adults: booking.passengerCounts.adults,
+    children: booking.passengerCounts.children,
+    infants: booking.passengerCounts.infants,
+  },
+  price: {
+    currency: booking.priceSnapshot.currency,
+    totalMinor: booking.priceSnapshot.totalMinor,
+  },
+  createdAt: booking.createdAt,
+  confirmedAt: booking.confirmedAt ?? null,
+  cancelledAt: booking.cancelledAt ?? null,
+});
+
+// FLT-25: which of the user's bookings are in a group, and their order. Only bookings that were
+// booked are listed: Pending Payment (an unpaid hold) and Expired never are (as HTL-20). A flight
+// is past once its departure time has passed (FLT-30), compared as UTC instants:
+//   Upcoming: Confirmed with some flight still to depart (a round trip whose return is ahead is
+//     still upcoming), soonest first departure first;
+//   Past: Completed, or Confirmed with every flight departed (until the completion job exists, a
+//     flown booking is still Confirmed), latest last departure first;
+//   Cancelled: most recently cancelled first.
+// A sort on the departure array uses its smallest value ascending and its largest descending,
+// so it is the first departure for Upcoming and the last one for Past.
+const DEPARTURES = 'segments.flightSnapshot.departureUtc';
+export const flightGroupQuery = (
+  group: FlightBookingGroup,
+  now: Date,
+): { filter: QueryFilter<FlightBooking>; sort: Record<string, 1 | -1> } => {
+  switch (group) {
+    case FlightBookingGroup.UPCOMING:
+      return {
+        filter: { status: BookingStatus.CONFIRMED, [DEPARTURES]: { $gt: now } },
+        sort: { [DEPARTURES]: 1, _id: 1 },
+      };
+    case FlightBookingGroup.PAST:
+      return {
+        filter: {
+          $or: [
+            { status: BookingStatus.COMPLETED },
+            {
+              status: BookingStatus.CONFIRMED,
+              [DEPARTURES]: { $not: { $gt: now } },
+            },
+          ],
+        },
+        sort: { [DEPARTURES]: -1, _id: -1 },
+      };
+    case FlightBookingGroup.CANCELLED:
+      return {
+        filter: { status: BookingStatus.CANCELLED },
+        sort: { cancelledAt: -1, _id: -1 },
+      };
+  }
+};
 
 // A validated request, priced against the flights as they are now.
 interface PreparedBooking {
@@ -951,6 +1058,35 @@ export class FlightCheckoutService
       booking,
       await this.refundsService.getForBooking(BookingType.FLIGHT, booking._id),
     );
+  }
+
+  // FLT-25: one group of the user's own bookings (see flightGroupQuery), one page at a time
+  // (GEN-05). Read only: Pending Payment and Expired are never listed, so no hold needs expiring.
+  async listForUser(
+    userId: string,
+    {
+      group,
+      page,
+      limit,
+    }: { group: FlightBookingGroup; page: number; limit: number },
+    now = new Date(),
+  ): Promise<Paginated<FlightBookingListItem>> {
+    const { filter, sort } = flightGroupQuery(group, now);
+    const query: QueryFilter<FlightBooking> = {
+      userId: new Types.ObjectId(userId),
+      ...filter,
+    };
+    const [rows, total] = await Promise.all([
+      this.bookingModel
+        .find(query)
+        .sort(sort)
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean<StoredBooking[]>()
+        .exec(),
+      this.bookingModel.countDocuments(query).exec(),
+    ]);
+    return { items: rows.map(toListItem), page, limit, total };
   }
 
   // FLT-22: "If payment does not succeed within the hold, the booking becomes Expired and the
