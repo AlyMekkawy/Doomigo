@@ -136,14 +136,17 @@ export class BlogController {
   @Get()
   @ApiOperation({
     summary:
-      'List published posts, newest first, optionally filtered by tag (BLG-02)',
+      'List published posts, newest first, optionally filtered by tag (BLG-02) or searched by keyword (BLG-09)',
+    description:
+      'With q (BLG-09), only posts whose title, a tag or the author name contains the keyword (literal, case-insensitive; the body is not searched), ordered by likes + comments, newest first on a tie. An empty page (total 0) means "no results". q and tag together must both match.',
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount }], page, limit, total }. Drafts, hidden posts and posts by deactivated authors are left out.',
+      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount, excerpt }], page, limit, total }. excerpt is the start of the body (whitespace collapsed, at most 200 characters, "…" when cut). Drafts, hidden posts and posts by deactivated authors are left out.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid page, limit (1-100) or tag.',
+    description:
+      'VALIDATION_FAILED: invalid page, limit (1-100), tag, or q (over 100 characters).',
   })
   list(@Query() query: ListPostsQueryDto): Promise<Paginated<PostListItem>> {
     return this.blogService.listPublished(query);

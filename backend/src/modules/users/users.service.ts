@@ -821,6 +821,20 @@ export class UsersService {
     return users.map((user) => user._id);
   }
 
+  // BLG-09: ids of accounts that are not deactivated whose name contains `keyword` (literal,
+  // case-insensitive), so posts can be searched by author name.
+  async findIdsByName(keyword: string): Promise<Types.ObjectId[]> {
+    const users = await this.userModel
+      .find({
+        name: { $regex: escapeRegex(keyword), $options: 'i' },
+        status: { $ne: AccountStatus.DEACTIVATED },
+      })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    return users.map((user) => user._id);
+  }
+
   // ACC-14: every account (any role or status), newest registration first.
   // `search` is a literal, case-insensitive substring of the name or email.
   async listAccounts(

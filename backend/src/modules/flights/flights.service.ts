@@ -309,6 +309,17 @@ const BOOKED_CABIN = {
 const hasBookings = (flight: { cabins: CabinInventory[] }): boolean =>
   flight.cabins.some((cabin) => cabin.heldCount + cabin.confirmedCount > 0);
 
+// FLT-06: only a Scheduled flight that has not departed can be cancelled.
+const flightNotCancellable = (status: FlightStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message:
+      status === FlightStatus.DEPARTED
+        ? 'This flight has departed and can no longer be cancelled'
+        : `Only Scheduled flights can be cancelled; this flight is ${status}`,
+  });
+
 // FLT-30: only a Scheduled flight that has not departed yet can be written to.
 const editableFilter = (id: Types.ObjectId) => ({
   _id: id,
@@ -1866,6 +1877,99 @@ export class FlightsService {
         `Cannot confirm ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
       );
     }
+  }
+
+  // ==========================================
+  // FLT-06: an airline cancels a flight
+  // ==========================================
+
+  // FLT-06: the airline's moderator cancels a Scheduled flight that has not departed. One
+  // conditional update (FLT-30's editable filter), so of two requests at once only one cancels
+  // it and the other gets 409. Once Cancelled, the flight is out of search and reserveSeats
+  // (both require Scheduled). Its bookings are handled by flight-bookings
+  // (FlightCancellationService), which owns them.
+  async cancelFlight(
+    flightId: string,
+    moderatorUserId: string,
+    reason: string | null,
+  ): Promise<FlightResponse> {
+    const flight = await this.findOwnedFlight(flightId, moderatorUserId);
+    const cancelled = await this.flightModel
+      .findOneAndUpdate(
+        editableFilter(flight._id),
+        {
+          $set: {
+            status: FlightStatus.CANCELLED,
+            cancelledAt: new Date(),
+            cancellationReason: reason,
+          },
+        },
+        { returnDocument: 'after' },
+      )
+      .exec();
+    if (!cancelled) {
+      // Explained from the flight as it is now (findFlightById records a Scheduled flight past
+      // its departure as Departed, FLT-30): departed, or no longer Scheduled.
+      const current = await this.findFlightById(flightId);
+      throw flightNotCancellable(current.status);
+    }
+    return this.respond(cancelled);
+  }
+
+  // FLT-06 (and FLT-26 later): SCHEMA.md §4.2 "Cancel confirmed n": confirmedCount -= n,
+  // seatsAvailable += n, inside the booking's cancellation transaction. The seats always go back
+  // to seatsAvailable, so capacity = available + held + confirmed keeps holding; on a Cancelled
+  // or departed flight they can't be booked anyway (reserveSeats requires Scheduled and a future
+  // departure). Conditional on confirmedCount >= n; otherwise it throws and the cancellation
+  // aborts.
+  async cancelConfirmedSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    if (seatCount === 0) return;
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              confirmedCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.confirmedCount': -seatCount,
+            'cabins.$.seatsAvailable': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot cancel ${seatCount} confirmed seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+
+  // FLT-06: the Cancelled flights (id and the moderator's reason), so the booking sweep can
+  // finish a cancellation that was interrupted (bookings still Pending Payment or Confirmed).
+  async findCancelledFlights(): Promise<
+    { id: string; cancellationReason: string | null }[]
+  > {
+    const flights = await this.flightModel
+      .find({ status: FlightStatus.CANCELLED })
+      .select({ _id: 1, cancellationReason: 1 })
+      .lean<{ _id: Types.ObjectId; cancellationReason?: string | null }[]>()
+      .exec();
+    return flights.map((flight) => ({
+      id: flight._id.toString(),
+      cancellationReason: flight.cancellationReason ?? null,
+    }));
   }
 
   // ACC-15: an admin deactivates (active = false) or reactivates the airline. One

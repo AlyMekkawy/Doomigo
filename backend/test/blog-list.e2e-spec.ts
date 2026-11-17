@@ -107,8 +107,9 @@ describe('GET /api/posts (e2e)', () => {
       thumbnail: 'https://cdn/a.jpg',
       likeCount: 3,
       commentCount: 4,
+      // BLG-09: the start of the body; the full body (no `body` field) stays on the post page.
+      excerpt: 'secret body text',
     });
-    expect(JSON.stringify(res.body)).not.toContain('secret body text');
     expect(JSON.stringify(res.body)).not.toContain('private-key');
     expect(JSON.stringify(res.body)).not.toContain('jane@example.com');
   });
