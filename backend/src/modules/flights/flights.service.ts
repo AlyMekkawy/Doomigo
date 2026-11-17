@@ -35,6 +35,7 @@ import {
   getBookingCurrency,
 } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import type { AirportReference } from '../reference-data/reference-data.service';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateAirlineDto } from './dto/create-airline.dto';
@@ -518,6 +519,41 @@ export interface FlightSearchResult extends FlightResponse {
   airline: FlightSearchAirline;
 }
 
+// FLT-17: an airport as the flight details page names it, from the airport list (FLT-02).
+export interface FlightDetailsAirport {
+  code: string;
+  name: string;
+  city: { id: string; name: string };
+  country: { code: string; name: string };
+}
+
+// FLT-17: "a flight details page showing airline, flight number, airports, local departure and
+// arrival times, duration, each cabin category with price, seats remaining and baggage allowance,
+// and the airline's cancellation policy". The flight response (local times and zones, GEN-06;
+// every cabin with priceMinor, seatsAvailable and its free baggage) plus:
+export interface FlightDetails extends FlightResponse {
+  airline: FlightSearchAirline;
+  originAirport: FlightDetailsAirport;
+  destinationAirport: FlightDetailsAirport;
+  // From the UTC instants, so it is right across time zones and DST changes.
+  durationMinutes: number;
+  // The airline's current policy (FLT-09), highest threshold first. No policy, or one without
+  // tiers, is non-refundable ("if no tier applies, the refund is 0%"), as PAY-02 shows it.
+  cancellationPolicy: {
+    refundable: boolean;
+    tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+  };
+}
+
+const MS_PER_MINUTE = 60_000;
+
+const toDetailsAirport = (airport: AirportReference): FlightDetailsAirport => ({
+  code: airport.iataCode,
+  name: airport.name,
+  city: { id: airport.city.id, name: airport.city.name },
+  country: { code: airport.country.code, name: airport.country.name },
+});
+
 // A flight as the search aggregation returns it, with its active airline joined in.
 export type SearchedFlight = FlightDocument & {
   airline: {
@@ -992,8 +1028,73 @@ export class FlightsService {
 
   // Public flight details. A Scheduled flight whose departure time has passed is Departed (FLT-30).
   // Times are shown in each airport's local time zone (GEN-06).
-  async getFlight(id: string): Promise<FlightResponse> {
-    return this.respond(await this.findFlightById(id));
+  // FLT-17: the public flight details page (guests included). Any flight status is shown, so a
+  // Cancelled or Departed flight still opens with its status (FLT-30: a Scheduled flight past its
+  // departure is recorded as Departed on the way). A flight whose airline is deactivated (ACC-15:
+  // its listings are hidden) is a 404, like a missing one.
+  async getFlight(id: string): Promise<FlightDetails> {
+    const flight = await this.findFlightById(id);
+    const [airline, airports] = await Promise.all([
+      this.airlineModel
+        .findOne({ _id: flight.airlineId, isActive: true })
+        .select({ name: 1, code: 1, logo: 1, cancellationPolicy: 1 })
+        .lean<{
+          _id: Types.ObjectId;
+          name: string;
+          code: string;
+          logo?: { url?: string } | null;
+          cancellationPolicy?: CancellationPolicy | null;
+        }>()
+        .exec(),
+      this.referenceDataService.findAirportsByCodes([
+        flight.originAirportId,
+        flight.destinationAirportId,
+      ]),
+    ]);
+    if (!airline) throw flightNotFound();
+    const origin = airports.get(flight.originAirportId);
+    const destination = airports.get(flight.destinationAirportId);
+    if (!origin || !destination) {
+      // Flights only use listed airports (FLT-02): a missing one is a data error, reported and
+      // never guessed (GEN-06), as airportZonesOf does.
+      this.logger.error(
+        `Flight ${flight._id.toString()} uses an airport missing from the airport list`,
+      );
+      throw new InternalServerErrorException({
+        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+        code: 'INTERNAL_ERROR',
+        message: "The flight's airports could not be found",
+      });
+    }
+
+    const tiers =
+      toCancellationPolicyResponse(airline.cancellationPolicy ?? null)
+        ?.cancellationTiers ?? [];
+    return {
+      ...toFlightResponse(flight, {
+        originTimeZone: origin.timeZone,
+        destinationTimeZone: destination.timeZone,
+      }),
+      airline: {
+        id: airline._id.toString(),
+        name: airline.name,
+        code: airline.code,
+        logoUrl: airline.logo?.url ?? null,
+      },
+      originAirport: toDetailsAirport(origin),
+      destinationAirport: toDetailsAirport(destination),
+      durationMinutes: Math.round(
+        (flight.arrivalUtc.getTime() - flight.departureUtc.getTime()) /
+          MS_PER_MINUTE,
+      ),
+      cancellationPolicy: {
+        refundable:
+          (airline.cancellationPolicy?.refundable ?? false) && tiers.length > 0,
+        tiers: [...tiers].sort(
+          (a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture,
+        ),
+      },
+    };
   }
 
   // ==========================================
