@@ -1883,6 +1883,15 @@ export class FlightsService {
   // FLT-06: an airline cancels a flight
   // ==========================================
 
+  // FLT-29: a flight of the moderator's own airline, any status, as GET /api/flights/:id returns
+  // it (its cabins carry the seats remaining). Another airline's flight -> 403; unknown -> 404.
+  async getOwnedFlight(
+    flightId: string,
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    return this.respond(await this.findOwnedFlight(flightId, moderatorUserId));
+  }
+
   // FLT-06: the airline's moderator cancels a Scheduled flight that has not departed. One
   // conditional update (FLT-30's editable filter), so of two requests at once only one cancels
   // it and the other gets 409. Once Cancelled, the flight is out of search and reserveSeats
