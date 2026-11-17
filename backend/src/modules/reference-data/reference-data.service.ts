@@ -258,6 +258,25 @@ export class ReferenceDataService {
     return new Map(airports.map((airport) => [airport._id, airport.timeZone]));
   }
 
+  // FLT-17: airports by IATA code, with their city and country names and time zone, in one
+  // query (plus one each for the place names); unknown codes are absent.
+  async findAirportsByCodes(
+    codes: string[],
+  ): Promise<Map<string, AirportReference>> {
+    const unique = [...new Set(codes.map(normalizeIataCode))].filter((code) =>
+      IATA_CODE.test(code),
+    );
+    if (unique.length === 0) return new Map();
+
+    const airports = await this.airportModel
+      .find({ _id: { $in: unique } })
+      .select(AIRPORT_FIELDS)
+      .lean<StoredAirport[]>()
+      .exec();
+    const references = await this.withPlaceNames(airports);
+    return new Map(references.map((airport) => [airport.iataCode, airport]));
+  }
+
   // Resolves the city and country names with one query each.
   private async withPlaceNames(
     airports: StoredAirport[],

@@ -150,6 +150,84 @@ export class FlightSearchResultDto extends FlightResponseDto {
   airline: FlightSearchAirlineDto;
 }
 
+class PlaceDto {
+  @ApiProperty({ example: 'cairo' })
+  id: string;
+
+  @ApiProperty({ example: 'Cairo' })
+  name: string;
+}
+
+class CountryDto {
+  @ApiProperty({ example: 'EG' })
+  code: string;
+
+  @ApiProperty({ example: 'Egypt' })
+  name: string;
+}
+
+// FLT-17: an airport as the details page names it, from the airport list (FLT-02).
+export class FlightDetailsAirportDto {
+  @ApiProperty({ example: 'CAI' })
+  code: string;
+
+  @ApiProperty({ example: 'Cairo International Airport' })
+  name: string;
+
+  @ApiProperty({ type: PlaceDto })
+  city: PlaceDto;
+
+  @ApiProperty({ type: CountryDto })
+  country: CountryDto;
+}
+
+class CancellationTierDto {
+  @ApiProperty({ example: 7 })
+  daysBeforeDeparture: number;
+
+  @ApiProperty({ example: 50 })
+  refundPercent: number;
+}
+
+// FLT-17 / FLT-09: the airline's current cancellation policy.
+export class FlightDetailsCancellationPolicyDto {
+  @ApiProperty({
+    example: true,
+    description:
+      'false when the airline has no policy or no tiers: the refund is 0%',
+  })
+  refundable: boolean;
+
+  @ApiProperty({
+    type: [CancellationTierDto],
+    description:
+      'Highest threshold first; the tier with the largest daysBeforeDeparture not after the cancellation applies',
+  })
+  tiers: CancellationTierDto[];
+}
+
+// FLT-17: the flight details page. The flight (local times and zones, GEN-06; every cabin
+// category with price, seats remaining as seatsAvailable, and free baggage) plus these fields.
+export class FlightDetailsResponseDto extends FlightResponseDto {
+  @ApiProperty({ type: FlightSearchAirlineDto })
+  airline: FlightSearchAirlineDto;
+
+  @ApiProperty({ type: FlightDetailsAirportDto })
+  originAirport: FlightDetailsAirportDto;
+
+  @ApiProperty({ type: FlightDetailsAirportDto })
+  destinationAirport: FlightDetailsAirportDto;
+
+  @ApiProperty({
+    example: 270,
+    description: 'Flight time in minutes, from the UTC departure and arrival',
+  })
+  durationMinutes: number;
+
+  @ApiProperty({ type: FlightDetailsCancellationPolicyDto })
+  cancellationPolicy: FlightDetailsCancellationPolicyDto;
+}
+
 // GEN-05: a page of search results. An empty `items` list (total 0) means "no flights found".
 export class FlightSearchPageDto {
   @ApiProperty({ type: [FlightSearchResultDto] })

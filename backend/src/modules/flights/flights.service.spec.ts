@@ -32,10 +32,11 @@ const PNG = Buffer.concat([
 ]);
 const at = new Date('2026-11-01T00:00:00.000Z');
 
-type Query = { select: jest.Mock; exec: jest.Mock };
+type Query = { select: jest.Mock; lean: jest.Mock; exec: jest.Mock };
 const query = (result: unknown): Query => {
-  const chain: Query = { select: jest.fn(), exec: jest.fn() };
+  const chain: Query = { select: jest.fn(), lean: jest.fn(), exec: jest.fn() };
   chain.select.mockReturnValue(chain);
+  chain.lean.mockReturnValue(chain);
   chain.exec.mockResolvedValue(result);
   return chain;
 };
@@ -103,6 +104,7 @@ describe('FlightsService', () => {
   const referenceDataService = {
     validateAirportsExist: jest.fn(),
     findAirportTimeZones: jest.fn(),
+    findAirportsByCodes: jest.fn(),
   };
 
   const notifyMock = jest.fn();
@@ -416,6 +418,34 @@ describe('FlightsService', () => {
               .map((code) => [code, AIRPORTS[code].timeZone]),
           ),
         ),
+    );
+    // FLT-17: the details page names the airports and shows the airline (active, ACC-15).
+    referenceDataService.findAirportsByCodes.mockImplementation(
+      (codes: string[]) =>
+        Promise.resolve(
+          new Map(
+            codes
+              .filter((code) => AIRPORTS[code])
+              .map((code) => [
+                code,
+                {
+                  ...AIRPORTS[code],
+                  name: `${code} Airport`,
+                  city: { id: code.toLowerCase(), name: `${code} City` },
+                  country: { code: 'XX', name: 'Country' },
+                },
+              ]),
+          ),
+        ),
+    );
+    airlineModel.findOne.mockReturnValue(
+      query({
+        _id: airlineId,
+        name: 'EgyptAir',
+        code: 'MS',
+        logo: null,
+        cancellationPolicy: null,
+      }),
     );
   };
 
@@ -1292,10 +1322,12 @@ describe('FlightsService', () => {
       const flight = await service.getFlight(current._id.toString());
 
       expect(flight).toMatchObject(CAIRO_LONDON_TIMES);
-      expect(referenceDataService.findAirportTimeZones).toHaveBeenCalledWith([
+      // One airport lookup gives the details page both the names and the zones.
+      expect(referenceDataService.findAirportsByCodes).toHaveBeenCalledWith([
         'CAI',
         'LHR',
       ]);
+      expect(referenceDataService.findAirportTimeZones).not.toHaveBeenCalled();
     });
 
     it('gives the offset in force at each instant: summer time where the clocks change', async () => {
@@ -1482,6 +1514,119 @@ describe('FlightsService', () => {
         message:
           'Only Scheduled flights can be cancelled; this flight is CANCELLED',
       });
+    });
+  });
+
+  describe('getFlight: the flight details page (FLT-17)', () => {
+    beforeEach(arrangeFlights);
+
+    const details = () => service.getFlight(current._id.toString());
+
+    it('shows the airline, both airports by name and the duration from the UTC instants', async () => {
+      // CAI 10:00 (UTC+2) to LHR 14:30 (UTC+0): 6 h 30 min, not the 4 h 30 min the clocks suggest.
+      const flight = await details();
+
+      expect(flight).toMatchObject({
+        flightNumber: 'MS777',
+        airline: {
+          id: airlineId.toString(),
+          name: 'EgyptAir',
+          code: 'MS',
+          logoUrl: null,
+        },
+        originAirport: {
+          code: 'CAI',
+          name: 'CAI Airport',
+          city: { id: 'cai', name: 'CAI City' },
+          country: { code: 'XX', name: 'Country' },
+        },
+        destinationAirport: { code: 'LHR', name: 'LHR Airport' },
+        durationMinutes: 390,
+      });
+      expect(airlineModel.findOne).toHaveBeenCalledWith({
+        _id: airlineId,
+        isActive: true,
+      });
+    });
+
+    it("shows the airline's current cancellation policy in days, highest threshold first", async () => {
+      airlineModel.findOne.mockReturnValue(
+        query({
+          _id: airlineId,
+          name: 'EgyptAir',
+          code: 'MS',
+          logo: { url: 'https://cdn/logo.png' },
+          cancellationPolicy: {
+            refundable: true,
+            version: 2,
+            updatedAt: new Date(),
+            tiers: [
+              { minHoursBefore: 24, refundPercent: 25, flatFeeMinor: 0 },
+              { minHoursBefore: 168, refundPercent: 75, flatFeeMinor: 0 },
+            ],
+          },
+        }),
+      );
+
+      const flight = await details();
+
+      expect(flight.airline.logoUrl).toBe('https://cdn/logo.png');
+      expect(flight.cancellationPolicy).toEqual({
+        refundable: true,
+        tiers: [
+          { daysBeforeDeparture: 7, refundPercent: 75 },
+          { daysBeforeDeparture: 1, refundPercent: 25 },
+        ],
+      });
+    });
+
+    it('shows an airline without a policy, or without tiers, as non-refundable (FLT-09)', async () => {
+      expect((await details()).cancellationPolicy).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+
+      airlineModel.findOne.mockReturnValue(
+        query({
+          _id: airlineId,
+          name: 'EgyptAir',
+          code: 'MS',
+          cancellationPolicy: {
+            refundable: false,
+            version: 1,
+            updatedAt: new Date(),
+            tiers: [],
+          },
+        }),
+      );
+      expect((await details()).cancellationPolicy).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+    });
+
+    it('lists every cabin category, a sold-out one included, with price, seats remaining and baggage', async () => {
+      current = flightOf({
+        cabins: [
+          cabinOf({ seatsAvailable: 0, heldCount: 10, confirmedCount: 140 }),
+        ],
+      });
+
+      const [cabin] = (await details()).cabins;
+
+      expect(cabin).toMatchObject({
+        cabinClass: CabinClass.ECONOMY,
+        priceMinor: 20000,
+        seatsAvailable: 0,
+        freeBagCount: 1,
+        maxWeightKgPerBag: 23,
+      });
+    });
+
+    it("is a 404 when the flight's airline is deactivated (ACC-15)", async () => {
+      airlineModel.findOne.mockReturnValue(query(null));
+
+      await expect(details()).rejects.toThrow(NotFoundException);
     });
   });
 });

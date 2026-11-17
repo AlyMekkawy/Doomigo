@@ -611,6 +611,111 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
       expect((await http().get('/api/flights/not-an-id')).status).toBe(404);
     });
 
+    // FLT-17: "a flight details page showing airline, flight number, airports, local departure
+    // and arrival times, duration, each cabin category with price, seats remaining and baggage
+    // allowance, and the airline's cancellation policy".
+    it('FLT-17: shows a guest the airline, airports, local times, duration, cabins and the cancellation policy', async () => {
+      const { flightId } = await newFlightWithCabin();
+      const policy = await http()
+        .put(`/api/airlines/${airlineId}/cancellation-policy`)
+        .set('Cookie', assignedModCookie)
+        .send({
+          cancellationTiers: [
+            { daysBeforeDeparture: 1, refundPercent: 25 },
+            { daysBeforeDeparture: 7, refundPercent: 75 },
+          ],
+        });
+      expect(policy.status).toBe(200);
+
+      try {
+        const res = await http().get(`/api/flights/${flightId}`);
+
+        expect(res.status).toBe(200);
+        const flight = res.body as Record<string, unknown> & {
+          departureUtc: string;
+          arrivalUtc: string;
+        };
+        expect(flight).toMatchObject({
+          id: flightId,
+          flightNumber: expect.any(String),
+          status: FlightStatus.SCHEDULED,
+          airline: {
+            id: airlineId,
+            name: 'EgyptAir',
+            code: 'MS',
+            logoUrl: null,
+          },
+          originAirport: {
+            code: 'CAI',
+            name: 'Cairo International Airport',
+            city: { id: 'cairo', name: expect.any(String) },
+            country: { code: 'EG', name: expect.any(String) },
+          },
+          destinationAirport: { code: 'LHR', name: 'Heathrow Airport' },
+          departureLocal: expect.stringMatching(
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
+          ),
+          originTimeZone: 'Africa/Cairo',
+          destinationTimeZone: 'Europe/London',
+          cancellationPolicy: {
+            refundable: true,
+            tiers: [
+              { daysBeforeDeparture: 7, refundPercent: 75 },
+              { daysBeforeDeparture: 1, refundPercent: 25 },
+            ],
+          },
+        });
+        // The duration comes from the UTC instants, never from the two local clocks.
+        expect(flight.durationMinutes).toBe(
+          (Date.parse(flight.arrivalUtc) - Date.parse(flight.departureUtc)) /
+            60_000,
+        );
+        expect(flight.cabins).toEqual([
+          expect.objectContaining({
+            cabinClass: CabinClass.ECONOMY,
+            priceMinor: 20000,
+            seatsAvailable: 100,
+            freeBagCount: 1,
+            maxWeightKgPerBag: 23,
+          }),
+        ]);
+      } finally {
+        await http()
+          .put(`/api/airlines/${airlineId}/cancellation-policy`)
+          .set('Cookie', assignedModCookie)
+          .send({ cancellationTiers: [] });
+      }
+    });
+
+    it('FLT-17: an airline with no refund tiers is shown as non-refundable', async () => {
+      const { flightId } = await newFlightWithCabin();
+
+      const res = await http().get(`/api/flights/${flightId}`);
+
+      expect(res.body.cancellationPolicy).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+    });
+
+    it("FLT-17: a deactivated airline's flight is not shown (404, ACC-15)", async () => {
+      const { flightId } = await newFlightWithCabin();
+      const airlines = connection.collection('airlines');
+      await airlines.updateOne(
+        { _id: new Types.ObjectId(airlineId) },
+        { $set: { isActive: false } },
+      );
+
+      try {
+        expect((await http().get(`/api/flights/${flightId}`)).status).toBe(404);
+      } finally {
+        await airlines.updateOne(
+          { _id: new Types.ObjectId(airlineId) },
+          { $set: { isActive: true } },
+        );
+      }
+    });
+
     it('records and shows DEPARTED once the departure time has passed (FLT-30)', async () => {
       const id = await insertFlight();
 
