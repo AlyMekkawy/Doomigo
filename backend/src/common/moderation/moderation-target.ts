@@ -11,6 +11,9 @@ export interface ModerationTarget {
   isHidden: boolean;
   // A regular user can open it now (post published, itinerary PUBLIC, not hidden), so it can be reported.
   isReportable: boolean;
+  // ACC-11: owner-only (a PRIVATE itinerary), so admins may not hide or delete it; it is treated
+  // as unknown. Unset for every other type.
+  isPrivate?: boolean;
 }
 
 // Returned by a moderation delete: cleanup (e.g. stored image files) to run once the

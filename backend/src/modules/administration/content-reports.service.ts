@@ -294,6 +294,19 @@ export class ContentReportsService {
             )
             .exec();
         } else {
+          // ACC-11: an itinerary reported while public that its owner has since made private is
+          // theirs alone again; the report can only be dismissed.
+          const target = await this.adapters[report.targetType].find(
+            report.targetId.toString(),
+          );
+          if (target?.isPrivate) {
+            throw new ConflictException({
+              statusCode: HttpStatus.CONFLICT,
+              code: 'INVALID_STATE_TRANSITION',
+              message:
+                'This itinerary is now private; the report can only be dismissed',
+            });
+          }
           const outcome = await this.removeContent(
             report.targetType,
             report.targetId.toString(),
@@ -301,7 +314,7 @@ export class ContentReportsService {
             admin,
             note,
             session,
-            undefined,
+            target ?? undefined,
             // Audited just below, with the admin's own resolution.
             report._id,
           );
@@ -361,7 +374,8 @@ export class ContentReportsService {
       this.connection,
       async (session) => {
         const target = await this.adapters[type].find(id);
-        if (!target) throw notFound('Content not found');
+        // ACC-11: a private itinerary is its owner's alone; to an admin it does not exist.
+        if (!target || target.isPrivate) throw notFound('Content not found');
         if (action === ResolutionAction.HIDDEN && target.isHidden) {
           throw new ConflictException({
             statusCode: HttpStatus.CONFLICT,

@@ -894,14 +894,29 @@ export class HotelCheckoutService
   // payable.
   async getForUser(userId: string, id: string): Promise<HotelReservationView> {
     if (!isValidObjectId(id)) throw reservationNotFound();
-    const owned = { _id: id, userId: new Types.ObjectId(userId) };
-    if (!(await this.reservationModel.exists(owned).exec())) {
+    return this.getView({ _id: id, userId: new Types.ObjectId(userId) });
+  }
+
+  // ACC-11 / ACC-17: an admin may open any reservation, read only (the same view its owner
+  // sees). An unknown or malformed id is the same 404.
+  async getForAdmin(id: string): Promise<HotelReservationView> {
+    if (!isValidObjectId(id)) throw reservationNotFound();
+    return this.getView({ _id: id });
+  }
+
+  // The reservation matching `filter` (its id, plus its owner unless an admin reads it).
+  // Matched before anything else, so nobody else can trigger the expiry below.
+  private async getView(filter: {
+    _id: string;
+    userId?: Types.ObjectId;
+  }): Promise<HotelReservationView> {
+    if (!(await this.reservationModel.exists(filter).exec())) {
       throw reservationNotFound();
     }
 
-    await this.expireBooking(id);
+    await this.expireBooking(filter._id);
     const reservation = await this.reservationModel
-      .findOne(owned)
+      .findOne(filter)
       .lean<StoredReservation>()
       .exec();
     if (!reservation) throw reservationNotFound();

@@ -185,6 +185,13 @@ Only the owning module's service writes to a collection. Other modules call that
 - Logout (`POST /api/auth/logout`, 204, idempotent): revoke the **current** session and clear both cookies. Other devices stay logged in; `tokenVersion` is **not** incremented. `tokenVersion` still logs out every device on password change, admin reset and suspension.
 - Ownership guard for moderators: the resource's provider id must equal `moderatorAssignment.providerId`.
 
+**Access rules (ACC-11)**: bookings and private itineraries belong to their owner. Enforced per service (there is no shared guard); `test/access-control.e2e-spec.ts` pins the matrix.
+- **Owner resources** (flight and hotel bookings, payments, booking policies, seats, e-tickets, cancellation quotes and cancellations, itineraries with their days, activities, transport costs and PDF, notifications): the query itself filters on the owner (`{ _id, userId }` / `{ _id, ownerUserId }`). Another user, an unknown id and a malformed id all get the same 404 body, decided before any side effect (e.g. hold expiry). A private itinerary is also 404 on `GET /api/itineraries/public/:id`.
+- **Wrong role → 403** (`RolesGuard`): every booking and payment route is for travelers, except the two admin exceptions below.
+- **Moderators** see bookings only through their provider's lists: HTL-22 `GET /api/hotels/:id/reservations` and FLT-29 `GET /api/flights/:id/bookings`. Another provider → 403 `FORBIDDEN`; their own deactivated provider → 404.
+- **Admins** may view all bookings: the ACC-17 list (`GET /api/admin/bookings`) and, read only, any booking's details (`GET /api/flight-bookings/:id`, `GET /api/hotel-bookings/:id`: the owner's view). Every other booking route (e-ticket, seats, cancellation, policies, payments) stays the traveler's: 403. Admins never read or act on a private itinerary: the owner routes give them the same 404 as anyone, and GEN-10 moderation applies to public itineraries only (§2.2).
+- **`/api/users/me`** always acts on the session user; there is no route that takes another user's id outside `/api/admin/...`.
+
 **Email verification (ACC-02)**
 - Registration stores the first link with the new account and emails `<APP_URL>/verify-email?token=<token>`: 32 random bytes, base64url, valid `EMAIL_VERIFICATION_TTL_HOURS`. A mail failure is logged and does not undo the registration; the user can resend.
 - Mail goes through `MailService` (`common/mail`, nodemailer over SMTP: env `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`; `SMTP_HOST` is required in production). Without `SMTP_HOST`: in development the mail goes to an Ethereal test inbox created on the first send, and each mail's preview link is written to the server log (GEN-01-b); if Ethereal cannot be reached, and always in tests, the mail is only written to the server log. E2E tests never send mail.
@@ -249,6 +256,8 @@ Every check-and-extend (guard `touch` by session id, silent refresh by token has
 | `reviewedAt` | Date \| null | | null | |
 
 Rules: users cannot report their own content, and report an item at most once (GEN-09), also after that report was resolved (409 `ALREADY_REPORTED`). Resolving a report writes an AuditLog entry (`REPORT_RESOLVED`), one per report resolved. When the target is hidden or deleted, all other `OPEN` reports on the same target are resolved with the same action. Content deleted by its author (a post, a comment, an itinerary), or along with a deleted post (its comments), resolves its `OPEN` reports as `DELETED` in the same transaction, audited with actor role `SYSTEM`.
+
+ACC-11: admins moderate only what other users can see. A **private itinerary** is its owner's alone: `PATCH /api/admin/content/ITINERARY/:id/hide` and `DELETE /api/admin/content/ITINERARY/:id` give the same 404 as an unknown id (nothing hidden, deleted or audited). A report filed while the itinerary was public, after its owner made it private, can only be `DISMISSED`; `HIDDEN` / `DELETED` → 409 `INVALID_STATE_TRANSITION`. The itinerary adapter flags it (`ModerationTarget.isPrivate`), and its hide/delete writes also require `visibility: PUBLIC`, so a visibility change racing the admin cannot slip through.
 
 **Indexes**
 - `{ status: 1, createdAt: -1 }`
@@ -545,7 +554,7 @@ Nothing else is allowed. Every transition is a conditional update on the current
   4. insert the booking: `PENDING_PAYMENT`, with the snapshots, and `holdExpiresAt = min(now + FLIGHT_HOLD_MINUTES, first departure)`.
 
   If any step fails the whole transaction aborts: no partial booking. A transaction that keeps conflicting until the retry deadline → 409 `CONFLICT` (retry). Returns the summary plus `{ id, status, holdExpiresAt, createdAt }`.
-- **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking; anyone else's, unknown or malformed → 404 (ACC-11). It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06).
+- **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking, or for an admin any booking, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06).
 - **`GET /api/flight-bookings?group=&page=&limit=`** (FLT-25), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed), declared before `:id`. `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, paginated (GEN-05), the signed-in user's bookings only (`FlightCheckoutService.listForUser`). As HTL-20, only booked bookings are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. A flight counts as flown once its departure has passed (FLT-30), compared as UTC instants:
   - `UPCOMING`: `CONFIRMED` with some flight still to depart (a round trip whose return is ahead included); first departure ascending.
   - `PAST`: `COMPLETED`, or `CONFIRMED` with every flight departed (until the completion job exists, a flown booking is still Confirmed); last departure descending.
@@ -811,7 +820,7 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 
 A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (nothing held). (Atlas runs a replica set, so transactions are available.)
 
-**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation (anyone else → 404, ACC-11). A Pending Payment reservation whose hold has ended is expired first.
+**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation, or for an admin any reservation, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. A Pending Payment reservation whose hold has ended is expired first.
 
 **`GET /api/hotel-bookings`** (HTL-20), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed). Query `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, plus `page` / `limit` (GEN-05); returns `Paginated<{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }>` of the signed-in user's reservations only (`HotelCheckoutService.listForUser`). Only booked reservations are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. "Today" is the date in the reservation's hotel zone (`policySnapshot.timeZone`, UTC if none), computed in the query (`$dateToString` with that zone), so grouping is exact per hotel and still paginates in MongoDB.
 - `UPCOMING`: `CONFIRMED` and `checkOutDate >= today` (a stay in progress included); `checkInDate` ascending.
@@ -917,7 +926,7 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 - The old PaymentIntent is cancelled first so it can never succeed later. If Stripe reports it processing or succeeded, that status is recorded and 409 `PAYMENT_IN_PROGRESS` (never charge twice).
 - Then the same creation path as `POST /api/payments` (insert, compare-and-set from the old payment's id, PaymentIntent). Of parallel retries exactly one gets 201.
 
-**`GET /api/payments/:id` (PAY-01)**, `JwtAuthGuard`; the caller's own payment only (anyone else's, unknown or malformed → 404, ACC-11). Returns `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }` from stored state (never calls Stripe). The checkout polls it after Stripe Elements confirms the card, until the webhook has recorded the outcome.
+**`GET /api/payments/:id` (PAY-01)**, traveler only (`JwtAuthGuard`, `RolesGuard`; an admin or moderator → 403, ACC-11); the caller's own payment only (anyone else's, unknown or malformed → 404, ACC-11). Returns `{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }` from stored state (never calls Stripe). The checkout polls it after Stripe Elements confirms the card, until the webhook has recorded the outcome.
 
 **Indexes**
 - `{ idempotencyKey: 1 }` unique

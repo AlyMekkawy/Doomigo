@@ -121,13 +121,14 @@ export class HotelBookingsController {
 
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.TRAVELER)
+  // ACC-11: the owner, or an admin (who may view all bookings, ACC-17), read only.
+  @Roles(Role.TRAVELER, Role.ADMIN)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
-      'One of your hotel reservations, in full (HTL-18; HTL-20 "open full details")',
+      'One of your hotel reservations, in full; an admin may open any reservation (HTL-18; HTL-20 "open full details"; ACC-11, ACC-17)',
     description:
-      'A Pending Payment reservation whose hold has ended is expired first, so it is never shown as payable.',
+      'A traveler sees only their own reservations; an admin may open any reservation, read only (the same view). A Pending Payment reservation whose hold has ended is expired first, so it is never shown as payable.',
   })
   @ApiParam({ name: 'id', description: 'Reservation id' })
   @ApiOkResponse({
@@ -135,16 +136,19 @@ export class HotelBookingsController {
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: only travelers have hotel reservations.',
+    description:
+      "FORBIDDEN: a moderator (they see their own hotel's reservations through HTL-22 instead).",
   })
   @ApiNotFoundResponse({
     description:
-      "NOT_FOUND: unknown, malformed, or someone else's reservation (ACC-11).",
+      "NOT_FOUND: unknown, malformed, or (for a traveler) someone else's reservation (ACC-11).",
   })
   findOne(
     @Param('id') id: string,
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<HotelReservationView> {
-    return this.checkout.getForUser(current.id, id);
+    return current.role === Role.ADMIN
+      ? this.checkout.getForAdmin(id)
+      : this.checkout.getForUser(current.id, id);
   }
 }
