@@ -6,6 +6,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { FlightBookingsController } from './flight-bookings.controller';
 import { FlightCancellationController } from './flight-cancellation.controller';
+import { FlightManifestController } from './flight-manifest.controller';
+import { FlightManifestService } from './flight-manifest.service';
 import { FlightBookingsService } from './flight-bookings.service';
 import { FlightCheckoutService } from './flight-checkout.service';
 import { FlightSeatsController } from './flight-seats.controller';
@@ -38,8 +40,15 @@ import {
     FlightBookingsController,
     FlightSeatsController,
     FlightCancellationController,
+    // FLT-29: GET /api/flights/:id/bookings and /passengers/export (airline moderator).
+    FlightManifestController,
   ],
-  providers: [FlightBookingsService, FlightCheckoutService, FlightSeatsService],
+  providers: [
+    FlightBookingsService,
+    FlightCheckoutService,
+    FlightSeatsService,
+    FlightManifestService,
+  ],
   exports: [FlightBookingsService],
 })
 export class FlightBookingsModule {}
