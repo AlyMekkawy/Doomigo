@@ -16,6 +16,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     summary: jest.fn(),
     book: jest.fn(),
     getForUser: jest.fn(),
+    getForAdmin: jest.fn(),
     getETicket: jest.fn(),
     listForUser: jest.fn(),
   };
@@ -65,6 +66,17 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     await controller.findOne('b1', user);
 
     expect(checkout.getForUser).toHaveBeenCalledWith('u1', 'b1');
+    expect(checkout.getForAdmin).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin open any booking, read only (ACC-11, ACC-17)', async () => {
+    checkout.getForAdmin.mockResolvedValue({ id: 'b1' });
+
+    await expect(
+      controller.findOne('b1', { ...user, role: Role.ADMIN }),
+    ).resolves.toEqual({ id: 'b1' });
+    expect(checkout.getForAdmin).toHaveBeenCalledWith('b1');
+    expect(checkout.getForUser).not.toHaveBeenCalled();
   });
 
   it("lists one group of the session user's bookings (FLT-25)", async () => {
@@ -94,7 +106,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
   });
 
   describe('guards', () => {
-    it.each(['summary', 'book', 'list', 'findOne', 'eTicket'] as const)(
+    it.each(['summary', 'book', 'list', 'eTicket'] as const)(
       '%s needs a session and the traveler role',
       (name) => {
         const guards = Reflect.getMetadata(GUARDS_METADATA, handler(name));
@@ -106,6 +118,16 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
         ]);
       },
     );
+
+    it('findOne needs a session and the traveler or admin role (ACC-11)', () => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler('findOne'))).toEqual(
+        expect.arrayContaining([JwtAuthGuard, RolesGuard]),
+      );
+      expect(Reflect.getMetadata(ROLES_KEY, handler('findOne'))).toEqual([
+        Role.TRAVELER,
+        Role.ADMIN,
+      ]);
+    });
 
     it('only booking (proceeding to payment) needs a verified email (ACC-02)', () => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler('book'))).toEqual([

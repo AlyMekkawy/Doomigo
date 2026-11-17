@@ -755,6 +755,8 @@ export class ItinerariesService {
       isHidden,
       // Only a PUBLIC itinerary can be seen by other users, so only that one can be reported.
       isReportable: !isHidden && itinerary.visibility === Visibility.PUBLIC,
+      // ACC-11: a private itinerary is its owner's alone; admins may not act on it.
+      isPrivate: itinerary.visibility === Visibility.PRIVATE,
     };
   }
 
@@ -765,7 +767,12 @@ export class ItinerariesService {
   ): Promise<boolean> {
     const result = await this.itineraryModel
       .updateOne(
-        { _id: id, 'moderation.isHidden': { $ne: true } },
+        // ACC-11: never a private itinerary, even if it turned private after it was looked up.
+        {
+          _id: id,
+          visibility: Visibility.PUBLIC,
+          'moderation.isHidden': { $ne: true },
+        },
         {
           $set: {
             'moderation.isHidden': true,
@@ -780,13 +787,14 @@ export class ItinerariesService {
     return result.modifiedCount > 0;
   }
 
-  // Same hard delete as remove(); the activity image files go after the commit.
+  // Same hard delete as remove(); the activity image files go after the commit. ACC-11: never a
+  // private itinerary, even if it turned private after it was looked up.
   async removeForModeration(
     id: string,
     session: ClientSession,
   ): Promise<ModerationDeleteResult | null> {
     const deleted = await this.itineraryModel
-      .findOneAndDelete({ _id: id }, { session })
+      .findOneAndDelete({ _id: id, visibility: Visibility.PUBLIC }, { session })
       .select({ 'days.activities.images.storageKey': 1 })
       .lean<{ days?: { activities?: StoredActivityImages[] }[] }>()
       .exec();

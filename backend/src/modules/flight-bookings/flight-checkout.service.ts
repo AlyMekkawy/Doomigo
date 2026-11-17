@@ -1180,13 +1180,29 @@ export class FlightCheckoutService
   // Payment booking whose hold has passed is expired first, so it is never shown as payable.
   async getForUser(userId: string, id: string): Promise<BookingView> {
     if (!isValidObjectId(id)) throw bookingNotFound();
-    const owned = { _id: id, userId: new Types.ObjectId(userId) };
-    if (!(await this.bookingModel.exists(owned).exec()))
+    return this.getView({ _id: id, userId: new Types.ObjectId(userId) });
+  }
+
+  // ACC-11 / ACC-17: an admin may open any booking, read only (the same view its owner sees).
+  // An unknown or malformed id is the same 404.
+  async getForAdmin(id: string): Promise<BookingView> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    return this.getView({ _id: id });
+  }
+
+  // The booking matching `filter` (its id, plus its owner unless an admin reads it). Matched
+  // before anything else, so nobody else can trigger the expiry below; a Pending Payment booking
+  // whose hold has passed is expired first (as the sweep would), so it is never shown as payable.
+  private async getView(filter: {
+    _id: string;
+    userId?: Types.ObjectId;
+  }): Promise<BookingView> {
+    if (!(await this.bookingModel.exists(filter).exec()))
       throw bookingNotFound();
 
-    await this.expireBooking(id);
+    await this.expireBooking(filter._id);
     const booking = await this.bookingModel
-      .findOne(owned)
+      .findOne(filter)
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();

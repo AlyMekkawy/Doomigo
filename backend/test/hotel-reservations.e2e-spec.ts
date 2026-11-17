@@ -322,7 +322,7 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
     });
 
     it('rejects a hidden or unknown status, a bad date, to before from and an unknown field', async () => {
-      for (const query of [
+      const queries: Record<string, string | number>[] = [
         { status: 'PENDING_PAYMENT' },
         { status: 'EXPIRED' },
         { status: 'SOON' },
@@ -330,7 +330,8 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
         { from: day(10), to: day(9) },
         { limit: 101 },
         { guest: 'x' },
-      ]) {
+      ];
+      for (const query of queries) {
         const res = await list(query);
         expect(res.status).toBe(400);
         expect(res.body.code).toBe('VALIDATION_FAILED');

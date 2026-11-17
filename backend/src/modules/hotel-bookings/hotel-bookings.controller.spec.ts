@@ -15,6 +15,7 @@ describe('HotelBookingsController', () => {
   const checkout = {
     book: jest.fn(),
     getForUser: jest.fn(),
+    getForAdmin: jest.fn(),
     listForUser: jest.fn(),
   };
   const handler = (name: keyof HotelBookingsController) =>
@@ -38,7 +39,7 @@ describe('HotelBookingsController', () => {
     controller = module.get<HotelBookingsController>(HotelBookingsController);
   });
 
-  it.each(['book', 'findOne', 'list'] as const)(
+  it.each(['book', 'list'] as const)(
     '%s needs a session and the traveler role',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
@@ -49,6 +50,16 @@ describe('HotelBookingsController', () => {
       ]);
     },
   );
+
+  it('findOne needs a session and the traveler or admin role (ACC-11)', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('findOne'))).toEqual(
+      expect.arrayContaining([JwtAuthGuard, RolesGuard]),
+    );
+    expect(Reflect.getMetadata(ROLES_KEY, handler('findOne'))).toEqual([
+      Role.TRAVELER,
+      Role.ADMIN,
+    ]);
+  });
 
   it('booking (proceeding to payment) needs a verified email (ACC-02)', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, handler('book'))).toEqual([
@@ -90,9 +101,23 @@ describe('HotelBookingsController', () => {
   it("reads only the signed-in user's reservation (ACC-11)", async () => {
     checkout.getForUser.mockResolvedValue({ id: 'r1' });
 
-    await controller.findOne('r1', { id: 'user-1' } as never);
+    await controller.findOne('r1', {
+      id: 'user-1',
+      role: Role.TRAVELER,
+    } as never);
 
     expect(checkout.getForUser).toHaveBeenCalledWith('user-1', 'r1');
+    expect(checkout.getForAdmin).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin open any reservation, read only (ACC-11, ACC-17)', async () => {
+    checkout.getForAdmin.mockResolvedValue({ id: 'r1' });
+
+    await expect(
+      controller.findOne('r1', { id: 'admin-1', role: Role.ADMIN } as never),
+    ).resolves.toEqual({ id: 'r1' });
+    expect(checkout.getForAdmin).toHaveBeenCalledWith('r1');
+    expect(checkout.getForUser).not.toHaveBeenCalled();
   });
 
   it("lists one group of the signed-in user's reservations (HTL-20)", async () => {
