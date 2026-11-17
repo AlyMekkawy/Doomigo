@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { FlightsService } from '../flights/flights.service';
 import { FlightBookingsService } from './flight-bookings.service';
 import { FlightBooking } from './schemas/flight-booking.schema';
 
@@ -38,6 +39,7 @@ const snapshot = (
 describe('FlightBookingsService', () => {
   let service: FlightBookingsService;
   const model = { find: jest.fn(), countDocuments: jest.fn() };
+  const flightsService = { findFlightTimes: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -45,6 +47,7 @@ describe('FlightBookingsService', () => {
       providers: [
         FlightBookingsService,
         { provide: getModelToken(FlightBooking.name), useValue: model },
+        { provide: FlightsService, useValue: flightsService },
       ],
     }).compile();
 

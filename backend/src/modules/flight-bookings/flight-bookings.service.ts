@@ -1,13 +1,77 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, QueryFilter, Types } from 'mongoose';
+import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
+import type { LinkableBooking } from '../../common/booking/linkable-booking';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import {
   LocalFlightTime,
   toLocalFlightTime,
+  utcToLocalDateTime,
 } from '../flights/utils/flight-time.util';
+import { FlightsService } from '../flights/flights.service';
+import { TripDirection } from './flight-bookings.enums';
 import { FlightBooking } from './schemas/flight-booking.schema';
+
+interface StoredLinkableFlightBooking {
+  _id: Types.ObjectId;
+  status: BookingStatus;
+  bookingReference: string | null;
+  segments: {
+    direction: TripDirection;
+    flightId: Types.ObjectId;
+    flightSnapshot: {
+      flightNumber: string;
+      originCode: string;
+      destinationCode: string;
+      originTimeZone: string;
+      departureUtc: Date;
+    };
+  }[];
+  priceSnapshot: { totalMinor: number; currency: string };
+  refundDueMinor?: number | null;
+}
+
+const outboundFirst = (row: StoredLinkableFlightBooking) =>
+  [...row.segments].sort((a, b) =>
+    a.direction === b.direction
+      ? 0
+      : a.direction === TripDirection.OUTBOUND
+        ? -1
+        : 1,
+  );
+
+/**
+ * ITN-27: a flight booking belongs on the day its outbound flight departs, in the origin
+ * airport's local time (GEN-06): a 23:30 departure from Cairo is that Cairo date, whatever UTC
+ * says. `liveDepartureUtc` is the flight's current departure (FLT-05 may have moved it since the
+ * booking snapshotted it); without it, the snapshot's.
+ */
+export const toLinkableFlightBooking = (
+  row: StoredLinkableFlightBooking,
+  liveDepartureUtc?: Date,
+): LinkableBooking => {
+  const ordered = outboundFirst(row);
+  const outbound = ordered[0].flightSnapshot;
+  return {
+    id: row._id.toString(),
+    status: row.status,
+    bookingReference: row.bookingReference ?? null,
+    date: utcToLocalDateTime(
+      liveDepartureUtc ?? outbound.departureUtc,
+      outbound.originTimeZone,
+    ).slice(0, 10),
+    label: ordered
+      .map(
+        ({ flightSnapshot: f }) =>
+          `${f.flightNumber} ${f.originCode}-${f.destinationCode}`,
+      )
+      .join(', '),
+    totalMinor: row.priceSnapshot.totalMinor,
+    refundDueMinor: row.refundDueMinor ?? null,
+    currency: row.priceSnapshot.currency,
+  };
+};
 
 export interface AdminFlightBookingFilter {
   status?: BookingStatus;
@@ -95,6 +159,7 @@ export class FlightBookingsService {
   constructor(
     @InjectModel(FlightBooking.name)
     private readonly flightBookingModel: Model<FlightBooking>,
+    private readonly flightsService: FlightsService,
   ) {}
 
   // ACC-17: read-only admin listing, newest booking first, with the matching total.
@@ -155,5 +220,44 @@ export class FlightBookingsService {
         },
       })
       .exec()) as Types.ObjectId[];
+  }
+
+  // ITN-27: the caller's own bookings among `ids`, for an itinerary to link and show. Read
+  // only; anyone else's booking is simply not returned (ACC-11), nor are unknown or malformed ids.
+  async findForItinerary(
+    userId: string,
+    ids: string[],
+  ): Promise<LinkableBooking[]> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0 || !isValidObjectId(userId)) return [];
+
+    const rows = await this.flightBookingModel
+      .find({ _id: { $in: validIds }, userId })
+      .select({
+        status: 1,
+        bookingReference: 1,
+        'segments.direction': 1,
+        'segments.flightId': 1,
+        'segments.flightSnapshot.flightNumber': 1,
+        'segments.flightSnapshot.originCode': 1,
+        'segments.flightSnapshot.destinationCode': 1,
+        'segments.flightSnapshot.originTimeZone': 1,
+        'segments.flightSnapshot.departureUtc': 1,
+        'priceSnapshot.totalMinor': 1,
+        'priceSnapshot.currency': 1,
+        refundDueMinor: 1,
+      })
+      .lean<StoredLinkableFlightBooking[]>()
+      .exec();
+    if (rows.length === 0) return [];
+
+    // The outbound flights as they are now, in one query (an airport's zone never changes).
+    const outboundIds = rows.map((row) =>
+      outboundFirst(row)[0].flightId.toString(),
+    );
+    const live = await this.flightsService.findFlightTimes(outboundIds);
+    return rows.map((row, index) =>
+      toLinkableFlightBooking(row, live.get(outboundIds[index])?.departureUtc),
+    );
   }
 }

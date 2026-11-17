@@ -18,3 +18,9 @@ export enum TransportMode {
   FERRY = 'FERRY',
   OTHER = 'OTHER',
 }
+
+// ITN-27: the kind of booking linked to an itinerary day.
+export enum LinkedBookingType {
+  FLIGHT = 'FLIGHT',
+  HOTEL = 'HOTEL',
+}

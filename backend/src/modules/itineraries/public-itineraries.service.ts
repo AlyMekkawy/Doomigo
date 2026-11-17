@@ -14,7 +14,10 @@ import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { Visibility } from './itineraries.enums';
 import { toDetail } from './itineraries.service';
-import type { ItineraryDetail } from './itineraries.service';
+import type {
+  ItineraryDetail,
+  OwnerItineraryDetail,
+} from './itineraries.service';
 import { Itinerary } from './schemas/itinerary.schema';
 
 // ITN-20: one row of the public search. Only what a stranger may see: no owner email,
@@ -242,7 +245,10 @@ export class PublicItinerariesService {
   // ITN-21: a registered user copies someone else's PUBLIC itinerary. The copy is
   // PRIVATE, owned by the caller, credits the source in clonedFrom, and shares nothing
   // with the source: every subdocument gets a new _id and every image file is copied.
-  async clone(callerId: string, id: string): Promise<ItineraryDetail> {
+  async clone(
+    callerId: string,
+    id: string,
+  ): Promise<OwnerItineraryDetail> {
     const { itinerary, author } = await this.findPublicOrThrow(id);
     // SCHEMA.md §8: only itineraries owned by someone else.
     if (itinerary.ownerUserId.toString() === callerId) throw cannotCloneOwn();
@@ -335,7 +341,11 @@ export class PublicItinerariesService {
           clonedAt: now,
         },
       });
-      return toDetail(created.toObject() as unknown as StoredDetail);
+      // The copy is the caller's own: owner shape, with no links (ITN-27 links are never copied).
+      return {
+        ...toDetail(created.toObject() as unknown as StoredDetail),
+        linkedBookings: [],
+      };
     } catch (error) {
       await Promise.allSettled(
         copiedKeys.map((key) => this.storageService.delete(key)),

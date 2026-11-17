@@ -2068,21 +2068,36 @@ export class FlightsService {
 
   // GEN-11: the current arrival time and status of these flights, so a booking completes on its
   // flights as they are now (FLT-05 may have moved them since the booking snapshotted them). One
-  // query, no airline or airport lookups; unknown ids are absent.
-  async findFlightTimes(
-    ids: string[],
-  ): Promise<Map<string, { arrivalUtc: Date; status: FlightStatus }>> {
+  // query, no airline or airport lookups; unknown ids are absent. ITN-27 reads the departure to
+  // place a linked booking on its itinerary day.
+  async findFlightTimes(ids: string[]): Promise<
+    Map<
+      string,
+      { departureUtc: Date; arrivalUtc: Date; status: FlightStatus }
+    >
+  > {
     const valid = [...new Set(ids)].filter((id) => isValidObjectId(id));
     if (valid.length === 0) return new Map();
     const flights = await this.flightModel
       .find({ _id: { $in: valid } })
-      .select({ arrivalUtc: 1, status: 1 })
-      .lean<{ _id: Types.ObjectId; arrivalUtc: Date; status: FlightStatus }[]>()
+      .select({ departureUtc: 1, arrivalUtc: 1, status: 1 })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          departureUtc: Date;
+          arrivalUtc: Date;
+          status: FlightStatus;
+        }[]
+      >()
       .exec();
     return new Map(
       flights.map((flight) => [
         flight._id.toString(),
-        { arrivalUtc: flight.arrivalUtc, status: flight.status },
+        {
+          departureUtc: flight.departureUtc,
+          arrivalUtc: flight.arrivalUtc,
+          status: flight.status,
+        },
       ]),
     );
   }
