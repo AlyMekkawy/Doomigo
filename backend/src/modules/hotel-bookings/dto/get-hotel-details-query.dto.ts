@@ -22,7 +22,8 @@ export const IsAfterCheckIn = () =>
       validate: (value: unknown, args) => {
         const checkIn = (args?.object as { checkInDate?: unknown } | undefined)
           ?.checkInDate;
-        if (typeof value !== 'string' || typeof checkIn !== 'string') return true;
+        if (typeof value !== 'string' || typeof checkIn !== 'string')
+          return true;
         if (!isCalendarDate(value) || !isCalendarDate(checkIn)) return true;
         return value > checkIn;
       },

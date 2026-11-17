@@ -12,7 +12,9 @@ describe('HotelDetailsController', () => {
     jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [HotelDetailsController],
-      providers: [{ provide: HotelBookingsService, useValue: hotelBookingsService }],
+      providers: [
+        { provide: HotelBookingsService, useValue: hotelBookingsService },
+      ],
     }).compile();
 
     controller = module.get(HotelDetailsController);
@@ -23,7 +25,12 @@ describe('HotelDetailsController', () => {
     const query = { page: 1, limit: 20 } as GetHotelDetailsQueryDto;
     hotelBookingsService.getHotelDetails.mockResolvedValue(details);
 
-    await expect(controller.getDetails('hotel-id', query)).resolves.toBe(details);
-    expect(hotelBookingsService.getHotelDetails).toHaveBeenCalledWith('hotel-id', query);
+    await expect(controller.getDetails('hotel-id', query)).resolves.toBe(
+      details,
+    );
+    expect(hotelBookingsService.getHotelDetails).toHaveBeenCalledWith(
+      'hotel-id',
+      query,
+    );
   });
 });

@@ -100,6 +100,39 @@ describe('HotelsService', () => {
     });
   });
 
+  describe('assertManagedHotel (HTL-22, ACC-11)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+
+    it("accepts the moderator's own active hotel", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }));
+
+      await expect(service.assertManagedHotel(hotelId, moderatorId)).resolves.toBeUndefined();
+      expect(usersService.findAssignedProviderId).toHaveBeenCalledWith(moderatorId, 'HOTEL');
+      expect(model.findOne).toHaveBeenCalledWith({ _id: hotelId, isActive: true });
+    });
+
+    it('rejects a moderator of another hotel with 403 without reading the hotel', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
+
+      await expect(service.assertManagedHotel(hotelId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 403, code: 'FORBIDDEN' },
+      });
+      expect(model.findOne).not.toHaveBeenCalled();
+    });
+
+    it("rejects the moderator's deactivated hotel with 404", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(queryChain(null));
+
+      await expect(service.assertManagedHotel(hotelId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 404, code: 'NOT_FOUND' },
+      });
+    });
+  });
+
   describe('create (HTL-01)', () => {
     const dto: CreateHotelDto = {
       name: 'Nile Palace',
