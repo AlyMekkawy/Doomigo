@@ -545,7 +545,13 @@ Nothing else is allowed. Every transition is a conditional update on the current
   4. insert the booking: `PENDING_PAYMENT`, with the snapshots, and `holdExpiresAt = min(now + FLIGHT_HOLD_MINUTES, first departure)`.
 
   If any step fails the whole transaction aborts: no partial booking. A transaction that keeps conflicting until the retry deadline → 409 `CONFLICT` (retry). Returns the summary plus `{ id, status, holdExpiresAt, createdAt }`.
-- **`GET /api/flight-bookings/:id`.** The owner's booking; anyone else's, unknown or malformed → 404 (ACC-11). It expires the booking first if its hold has ended.
+- **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking; anyone else's, unknown or malformed → 404 (ACC-11). It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06).
+- **`GET /api/flight-bookings?group=&page=&limit=`** (FLT-25), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed), declared before `:id`. `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, paginated (GEN-05), the signed-in user's bookings only (`FlightCheckoutService.listForUser`). As HTL-20, only booked bookings are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. A flight counts as flown once its departure has passed (FLT-30), compared as UTC instants:
+  - `UPCOMING`: `CONFIRMED` with some flight still to depart (a round trip whose return is ahead included); first departure ascending.
+  - `PAST`: `COMPLETED`, or `CONFIRMED` with every flight departed (until the completion job exists, a flown booking is still Confirmed); last departure descending.
+  - `CANCELLED`: `CANCELLED`; `cancelledAt` descending.
+  - Sorting on `segments.flightSnapshot.departureUtc` uses the array's smallest value ascending and its largest descending, so a plain `find` orders by first and last departure; `_id` breaks ties; the `{ userId: 1, createdAt: -1 }` index narrows to the user.
+  - Items: `{ id, status, bookingReference, tripType, segments: [{ direction, flight: { id, flightNumber, airline: { id, name, code }, originAirportId, destinationAirportId, departure, arrival }, cabin: { id, cabinClass } }], passengers: [{ fullName, passengerType }], passengerCounts, price: { currency, totalMinor }, createdAt, confirmedAt, cancelledAt }`, times as in the details (GEN-06). Documents and dates of birth stay on the details.
 
 Errors:
 - 400 `VALIDATION_FAILED` (details on the field).

@@ -21,6 +21,13 @@ export enum FlightCancelledBy {
   SYSTEM = 'SYSTEM',
 }
 
+// FLT-25: the groups a user's flight bookings are listed in (as HTL-20's for reservations).
+export enum FlightBookingGroup {
+  UPCOMING = 'UPCOMING',
+  PAST = 'PAST',
+  CANCELLED = 'CANCELLED',
+}
+
 export enum PriceLineKind {
   FARE = 'FARE',
   EXTRA_BAG = 'EXTRA_BAG',

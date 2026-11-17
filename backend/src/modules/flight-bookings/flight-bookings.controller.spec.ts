@@ -7,6 +7,7 @@ import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { FlightBookingsController } from './flight-bookings.controller';
+import { FlightBookingGroup } from './flight-bookings.enums';
 import { FlightCheckoutService } from './flight-checkout.service';
 
 describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
@@ -16,6 +17,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     book: jest.fn(),
     getForUser: jest.fn(),
     getETicket: jest.fn(),
+    listForUser: jest.fn(),
   };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof FlightBookingsController) =>
@@ -65,6 +67,15 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     expect(checkout.getForUser).toHaveBeenCalledWith('u1', 'b1');
   });
 
+  it("lists one group of the session user's bookings (FLT-25)", async () => {
+    const page = { items: [], page: 2, limit: 5, total: 0 };
+    checkout.listForUser.mockResolvedValue(page);
+    const query = { group: FlightBookingGroup.PAST, page: 2, limit: 5 };
+
+    await expect(controller.list(query, user)).resolves.toBe(page);
+    expect(checkout.listForUser).toHaveBeenCalledWith('u1', query);
+  });
+
   it("sends the session user's e-ticket as a PDF attachment (FLT-23)", async () => {
     const pdf = Buffer.from('%PDF-1.3 test');
     checkout.getETicket.mockResolvedValue({
@@ -83,7 +94,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
   });
 
   describe('guards', () => {
-    it.each(['summary', 'book', 'findOne', 'eTicket'] as const)(
+    it.each(['summary', 'book', 'list', 'findOne', 'eTicket'] as const)(
       '%s needs a session and the traveler role',
       (name) => {
         const guards = Reflect.getMetadata(GUARDS_METADATA, handler(name));
@@ -102,9 +113,18 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
         RolesGuard,
         EmailVerifiedGuard,
       ]);
-      expect(
-        Reflect.getMetadata(GUARDS_METADATA, handler('summary')),
-      ).not.toContain(EmailVerifiedGuard);
+      for (const name of ['summary', 'list', 'findOne'] as const) {
+        expect(
+          Reflect.getMetadata(GUARDS_METADATA, handler(name)),
+        ).not.toContain(EmailVerifiedGuard);
+      }
+    });
+
+    it('declares the list before GET :id, so it is not read as an id (FLT-25)', () => {
+      const names = Object.getOwnPropertyNames(
+        FlightBookingsController.prototype,
+      );
+      expect(names.indexOf('list')).toBeLessThan(names.indexOf('findOne'));
     });
   });
 });
