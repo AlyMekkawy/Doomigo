@@ -11,8 +11,9 @@ import {
   FlightCheckoutService,
   flightGroupQuery,
   pendingAndUnexpired,
+  quoteCancellation,
 } from './flight-checkout.service';
-import { FlightBookingGroup } from './flight-bookings.enums';
+import { FlightBookingGroup, TripDirection } from './flight-bookings.enums';
 
 const MINUTE = 60_000;
 const flightId = new Types.ObjectId().toString();
@@ -430,6 +431,164 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
         expect(text).not.toContain(BookingStatus.PENDING_PAYMENT);
         expect(text).not.toContain(BookingStatus.EXPIRED);
       }
+    });
+  });
+
+  describe('quoteCancellation (FLT-26)', () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const inHours = (hours: number) =>
+      new Date(now.getTime() + hours * 3_600_000);
+    const airlineId = new Types.ObjectId();
+    const outboundId = new Types.ObjectId();
+    const returnId = new Types.ObjectId();
+    const booking = (fields: Record<string, unknown> = {}) =>
+      ({
+        _id: new Types.ObjectId(),
+        status: BookingStatus.CONFIRMED,
+        segments: [
+          {
+            direction: TripDirection.OUTBOUND,
+            flightId: outboundId,
+            cabinId: new Types.ObjectId(),
+            flightSnapshot: {
+              airlineId,
+              airlineName: 'Nile Air',
+              departureUtc: inHours(100),
+            },
+          },
+          {
+            direction: TripDirection.RETURN,
+            flightId: returnId,
+            cabinId: new Types.ObjectId(),
+            flightSnapshot: {
+              airlineId,
+              airlineName: 'Nile Air',
+              departureUtc: inHours(300),
+            },
+          },
+        ],
+        policySnapshots: [
+          {
+            airlineId,
+            airlineName: 'Nile Air',
+            cancellationPolicy: {
+              refundable: true,
+              version: 3,
+              tiers: [
+                { minHoursBefore: 72, refundPercent: 100, flatFeeMinor: 0 },
+                { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+              ],
+            },
+          },
+        ],
+        priceSnapshot: { currency: 'USD', totalMinor: 20000 },
+        ...fields,
+      }) as never;
+    const live = (
+      outbound: { departureUtc: Date; status?: FlightStatus },
+      returnStatus = FlightStatus.SCHEDULED,
+    ) =>
+      new Map([
+        [
+          outboundId.toString(),
+          {
+            status: FlightStatus.SCHEDULED,
+            ...outbound,
+          } as unknown as FlightForBooking,
+        ],
+        [
+          returnId.toString(),
+          {
+            status: returnStatus,
+            departureUtc: inHours(300),
+          } as unknown as FlightForBooking,
+        ],
+      ]);
+
+    it("quotes the outbound airline's tier on the whole amount paid", () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(100) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: true,
+        reason: null,
+        paidMinor: 20000,
+        refundMinor: 20000,
+        refundPercent: 100,
+        hoursBeforeDeparture: 100,
+        policy: {
+          airlineName: 'Nile Air',
+          refundable: true,
+          tiers: [
+            { daysBeforeDeparture: 3, refundPercent: 100 },
+            { daysBeforeDeparture: 1, refundPercent: 50 },
+          ],
+        },
+      });
+    });
+
+    it("uses the flight's current departure, not the booking's snapshot (FLT-05 moved it)", () => {
+      // The snapshot says 100 h away (100% tier); the flight now leaves in 30 h (50% tier).
+      const { quote, refund } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(30) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({ refundMinor: 10000, refundPercent: 50 });
+      expect(refund).toMatchObject({
+        matchedTierMinHours: 24,
+        policyVersion: 3,
+      });
+    });
+
+    it('blocks a departed outbound, even if the snapshot says it is ahead', () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(-1) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'DEPARTED',
+        refundMinor: 0,
+      });
+    });
+
+    it('blocks a booking with a flight the airline cancelled (FLT-06 refunds it in full)', () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(100) }, FlightStatus.CANCELLED),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'FLIGHT_CANCELLED',
+      });
+    });
+
+    it.each([
+      BookingStatus.PENDING_PAYMENT,
+      BookingStatus.CANCELLED,
+      BookingStatus.EXPIRED,
+      BookingStatus.COMPLETED,
+    ])('blocks a %s booking (GEN-11)', (status) => {
+      const { quote } = quoteCancellation(
+        booking({ status }),
+        live({ departureUtc: inHours(100) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'NOT_CONFIRMED',
+        refundMinor: 0,
+      });
     });
   });
 });

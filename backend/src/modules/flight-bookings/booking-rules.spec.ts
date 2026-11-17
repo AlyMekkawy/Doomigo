@@ -210,6 +210,9 @@ describe('booking rules (FLT-12, FLT-19)', () => {
         refundPercent: 50,
         matchedTierMinHours: 24,
         policyAirlineId: OUTBOUND_AIRLINE,
+        hoursBefore: 30,
+        flatFeeMinor: 2500,
+        policyVersion: null,
       });
     });
 
@@ -257,6 +260,30 @@ describe('booking rules (FLT-12, FLT-19)', () => {
         refundPercent: 0,
         matchedTierMinHours: null,
         policyAirlineId: OUTBOUND_AIRLINE,
+        hoursBefore: 23,
+        flatFeeMinor: 0,
+        policyVersion: null,
+      });
+    });
+
+    it('reports the policy version and the hours left for the refund record (FLT-26, PAY-03)', () => {
+      const input = roundTrip(100, {
+        policySnapshots: [
+          {
+            airlineId: OUTBOUND_AIRLINE,
+            cancellationPolicy: { ...strictPolicy, version: 4 },
+          },
+        ],
+      });
+      expect(bookingRefund(input)).toMatchObject({
+        hoursBefore: 100,
+        policyVersion: 4,
+        flatFeeMinor: 0,
+      });
+      // A departed outbound: negative hours, no refund.
+      expect(bookingRefund(roundTrip(-2))).toMatchObject({
+        hoursBefore: -2,
+        refundMinor: 0,
       });
     });
 

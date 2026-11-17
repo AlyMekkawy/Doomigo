@@ -447,7 +447,7 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
   If `modifiedCount === 0`, return 409 `INSUFFICIENT_INVENTORY`.
 - **Release hold n:** `heldCount -= n`, `seatsAvailable += n`.
 - **Confirm n:** `heldCount -= n`, `confirmedCount += n`.
-- **Cancel confirmed n** (`FlightsService.cancelConfirmedSeats`, FLT-06; FLT-26 later): `confirmedCount -= n`, `seatsAvailable += n`, conditional on `confirmedCount >= n`. The seats always go back to `seatsAvailable`, so the invariant holds; a `CANCELLED` or departed flight can't be booked anyway (Reserve requires `SCHEDULED` and a future departure).
+- **Cancel confirmed n** (`FlightsService.cancelConfirmedSeats`, FLT-06 and FLT-26): `confirmedCount -= n`, `seatsAvailable += n`, conditional on `confirmedCount >= n`. The seats always go back to `seatsAvailable`, so the invariant holds; a `CANCELLED` or departed flight can't be booked anyway (Reserve requires `SCHEDULED` and a future departure).
 - **Moderator capacity change (FLT-05):** conditional on `newCapacity >= heldCount + confirmedCount`. Set `capacity = new` and `seatsAvailable = new - held - confirmed`.
 
 **API (FLT-03, FLT-04, FLT-05, FLT-30)**
@@ -506,7 +506,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 - `PENDING_PAYMENT → CONFIRMED`: **implemented**, FLT-23 (`FlightCheckoutService.confirm`) and HTL-17 (`HotelCheckoutService.confirm`), called by the PAY-01 webhook only after Stripe verified the payment (§5.6, §7.4).
 - `CONFIRMED → COMPLETED`: **placeholder**, completion job.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
-- `CONFIRMED → CANCELLED`: **implemented** for FLT-06 airline cancellation (§4, `FlightCheckoutService.settleBookingsOfCancelledFlights`); **placeholder** for FLT-26 user cancellation.
+- `CONFIRMED → CANCELLED`: **implemented** for FLT-06 airline cancellation (§4, `FlightCheckoutService.settleBookingsOfCancelledFlights`) and FLT-26 user cancellation (§5.7, `FlightCheckoutService.cancelByUser`).
 
 Nothing else is allowed. Every transition is a conditional update on the current status, so parallel workers cannot apply the same transition twice. A Pending Payment booking cannot be cancelled; it can only expire.
 
@@ -632,6 +632,10 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 
 **Cancellation (FLT-26, FLT-06):** only `CONFIRMED → CANCELLED` (GEN-11). FLT-12(a): a booking is cancelled **as a whole** (both segments of a round trip) using the **outbound segment's** tier. `bookingRefund` in `flight-bookings/booking-rules.ts` takes the OUTBOUND segment's airline snapshot from `policySnapshots`, measures the hours to the outbound departure and applies the §0.4 rule to the whole amount paid. The return airline's policy is never used; a departed outbound refunds 0. The refund is computed this way from the snapshotted `cancellationPolicy`; then the confirmed inventory is cancelled, the Refund is created (§7.5), and the user is notified.
 
+**User cancellation (FLT-26, implemented)**, traveler, own booking only (anyone else's, unknown or malformed → 404, ACC-11):
+- **`GET /api/flight-bookings/:id/cancellation`** ("after viewing the refund amount"), read only: `{ bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent }] } }`. `bookingRefund` on the booking's snapshot, with the outbound departure taken from the **live flight** (a FLT-05 schedule change counts; the snapshot only if the flight can't be read). Blocked (refund 0): not `CONFIRMED` (GEN-11: Pending Payment only expires), a flight of it cancelled by the airline (FLT-06 refunds it in full), the outbound departed ("cancellation after departure is blocked").
+- **`POST /api/flight-bookings/:id/cancel`** `{ confirm: true, expectedRefundMinor }` ("and confirming"; 400 otherwise, unknown fields included). One transaction re-reads the booking and its live flights and recomputes the quote; blocked → 409 `INVALID_STATE_TRANSITION` / `FLIGHT_DEPARTED` / `FLIGHT_CANCELLED_BY_AIRLINE`; an amount other than `expectedRefundMinor` (a tier boundary passed) → 409 `REFUND_CHANGED` with the new quote in `details`, nothing changed. Otherwise: conditional `CONFIRMED → CANCELLED` with `cancelledAt`, `cancelledBy: USER`, `refundDueMinor`; Cancel confirmed n on **every** segment; seat assignments deleted (§5.8); `recordRefund(USER_CANCELLATION, appliedPolicy: { policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor })` in the same transaction (a refund of 0 records none). After the commit: `submitRefund` (failure logged; the refund sweep resends it) and `BOOKING_CANCELLED` (emailed; sent even with no refund), the refund sending its own `REFUND_ISSUED`. Returns the booking details. Two cancels at once, or one racing the FLT-06 settlement or a confirmation, are serialized by the transaction: one wins, the other gets 409; a re-sent payment success stays `ALREADY_CONFIRMED`, so nothing is refunded twice.
+
 **Indexes**
 - `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
 - `{ 'passengers.ticketNumber': 1 }` unique, `partialFilterExpression: { 'passengers.ticketNumber': { $type: 'string' } }`
@@ -681,7 +685,7 @@ Errors:
 
 **Release.** Every transition that releases a booking's seats deletes its assignments (`deleteMany({ bookingId })`) **in the same transaction**:
 - `PENDING_PAYMENT → EXPIRED`: implemented (§5.5).
-- `CONFIRMED → CANCELLED`: implemented for FLT-06 (§4: the assignments are deleted in the cancellation transaction); FLT-26 to implement the same way (§5.7, §4.2).
+- `CONFIRMED → CANCELLED`: implemented for FLT-06 (§4) and FLT-26 (§5.7): the assignments are deleted in the cancellation transaction.
 - FLT-27 change-flight: the replaced segment's assignment.
 
 `PENDING_PAYMENT → CONFIRMED` keeps the seats; `COMPLETED` and departed flights keep them as history.
@@ -977,7 +981,7 @@ If the computed refund is 0, **no Refund document is created**. The booking reco
 5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
 6. `getForBooking(bookingType, bookingId)` returns the refund for the booking details: `GET /api/flight-bookings/:id` and `GET /api/hotel-bookings/:id` carry `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`.
 
-**Callers today:** the late-payment refund (§7.4 step 6) and the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`). The user cancellations (FLT-26, HTL-21) are not implemented yet; they call steps 1-2 when they are.
+**Callers today:** the late-payment refund (§7.4 step 6), the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`) and the FLT-26 user cancellation (§5.7, the outbound tier, `USER_CANCELLATION` with `appliedPolicy`). HTL-21 is not implemented yet; it calls steps 1-2 when it is.
 
 A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
 
@@ -1128,7 +1132,7 @@ Indexes: `{ userId: 1, targetType: 1, targetId: 1 }` unique, `{ userId: 1, creat
 |---|---|
 | Flight booking create (seat reservation) / expire (seat release), FLT-22 | `airlines` (claim), `flights` (1–2), `flight_bookings`; expire also `flight_seat_assignments` |
 | Seat selection, FLT-28 | `flight_bookings` (claim), `flight_seat_assignments` |
-| Flight booking confirm / cancel (FLT-23, FLT-26; not implemented) | `flight_bookings`, `flights`, `refunds` |
+| Flight booking confirm / cancel (FLT-23, FLT-26, FLT-06) | `flight_bookings`, `flights`, `refunds` |
 | Hotel booking create / expire / confirm / cancel | `room_availabilities` (many), `hotel_bookings`, `refunds` |
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |

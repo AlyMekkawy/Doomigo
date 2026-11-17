@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBody,
   ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
@@ -39,12 +40,14 @@ import { EmailVerifiedGuard } from '../auth/guards/email-verified.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { CancelFlightBookingDto } from './dto/cancel-flight-booking.dto';
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
 import { ListFlightBookingsQueryDto } from './dto/list-flight-bookings-query.dto';
 import { FlightCheckoutService } from './flight-checkout.service';
 import type {
   BookingSummary,
   BookingView,
+  CancellationQuote,
   FlightBookingListItem,
 } from './flight-checkout.service';
 
@@ -183,6 +186,75 @@ export class FlightBookingsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<BookingView> {
     return this.checkout.getForUser(current.id, id);
+  }
+
+  @Get(':id/cancellation')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'What cancelling your booking would refund (FLT-26)',
+    description:
+      "Read only. The refund cancelling now would give: the outbound airline's cancellation tiers as they were when the seats were held (FLT-09, FLT-12(a)), applied to the whole amount paid by the hours left before the outbound departure (the flight's current time). cancellable is false, with a reason, when the booking is not Confirmed (NOT_CONFIRMED), a flight of it was cancelled by the airline (FLIGHT_CANCELLED: refunded in full automatically) or the outbound has departed (DEPARTED). Send the refundMinor shown to POST /api/flight-bookings/:id/cancel.",
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent }] } }.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11).",
+  })
+  cancellationQuote(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<CancellationQuote> {
+    return this.checkout.getCancellationQuote(current.id, id);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiBody({ type: CancelFlightBookingDto })
+  @ApiOperation({
+    summary: 'Cancel your Confirmed flight booking (FLT-26)',
+    description:
+      'Needs { confirm: true, expectedRefundMinor } with the amount shown by GET /api/flight-bookings/:id/cancellation. The booking becomes CANCELLED (cancelledBy USER) as a whole, its seats return to inventory on every flight, its seat choices are released, and the refund is created and sent through Stripe (PAY-03; none when it is 0). A BOOKING_CANCELLED notification is sent (also emailed), even with no refund; the refund sends its own REFUND_ISSUED. Returns the booking details.',
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'Returns the booking details, as GET /api/flight-bookings/:id: status CANCELLED, cancelledBy USER, refundDueMinor, refund.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: confirm is not true, expectedRefundMinor missing or not a whole number >= 0, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11).",
+  })
+  @ApiConflictResponse({
+    description:
+      'REFUND_CHANGED: the refund differs from expectedRefundMinor (new quote in details), nothing cancelled. FLIGHT_DEPARTED: the outbound has departed. FLIGHT_CANCELLED_BY_AIRLINE: refunded in full automatically. INVALID_STATE_TRANSITION: not Confirmed.',
+  })
+  cancel(
+    @Param('id') id: string,
+    @Body() dto: CancelFlightBookingDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BookingView> {
+    return this.checkout.cancelByUser(current.id, id, dto.expectedRefundMinor);
   }
 
   @Get(':id/e-ticket')

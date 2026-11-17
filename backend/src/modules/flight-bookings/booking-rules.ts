@@ -124,6 +124,8 @@ const MS_PER_HOUR = 3_600_000;
 // The parts of a cancellation policy the refund rule reads (CancellationPolicy schema).
 export interface CancellationPolicyValue {
   refundable: boolean;
+  // FLT-09: incremented on every change; recorded with a refund (PAY-03 appliedPolicy).
+  version?: number;
   tiers: {
     minHoursBefore: number;
     refundPercent: number;
@@ -153,6 +155,11 @@ export interface RefundValue {
   matchedTierMinHours: number | null;
   // The airline whose tiers were used: always the outbound segment's.
   policyAirlineId: string;
+  // FLT-26 / PAY-03 appliedPolicy: the hours left before the outbound departure (negative once
+  // departed), the matched tier's flat fee (0 when none), and the policy's version (null: none).
+  hoursBefore: number;
+  flatFeeMinor: number;
+  policyVersion: number | null;
 }
 
 // FLT-12(a): a booking (one-way or round trip) is "cancelled as a whole using the outbound
@@ -170,19 +177,21 @@ export const bookingRefund = (input: RefundInput): RefundValue => {
     throw new Error('A flight booking always has an OUTBOUND segment');
   }
   const policyAirlineId = outbound.flightSnapshot.airlineId.toString();
-  const none: RefundValue = {
-    refundMinor: 0,
-    refundPercent: 0,
-    matchedTierMinHours: null,
-    policyAirlineId,
-  };
-
   const policy = input.policySnapshots.find(
     (snapshot) => snapshot.airlineId.toString() === policyAirlineId,
   )?.cancellationPolicy;
   const hoursBefore =
     (outbound.flightSnapshot.departureUtc.getTime() - input.now.getTime()) /
     MS_PER_HOUR;
+  const none: RefundValue = {
+    refundMinor: 0,
+    refundPercent: 0,
+    matchedTierMinHours: null,
+    policyAirlineId,
+    hoursBefore,
+    flatFeeMinor: 0,
+    policyVersion: policy?.version ?? null,
+  };
   if (!policy || !policy.refundable || hoursBefore < 0) return none;
 
   const tier = policy.tiers
@@ -205,5 +214,8 @@ export const bookingRefund = (input: RefundInput): RefundValue => {
     refundPercent: tier.refundPercent,
     matchedTierMinHours: tier.minHoursBefore,
     policyAirlineId,
+    hoursBefore,
+    flatFeeMinor: tier.flatFeeMinor,
+    policyVersion: policy.version ?? null,
   };
 };
