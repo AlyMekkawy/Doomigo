@@ -16,12 +16,14 @@ import { BookingStatus } from '../../common/enums/shared.enums';
  *                                   HotelCheckoutService.confirm
  *   CONFIRMED -> CANCELLED          FLT-06 airline cancellation, 100% refund (PAY-03):
  *                                   FlightCheckoutService.settleBookingsOfCancelledFlights
- *                                   (Pending Payment bookings of the flight become EXPIRED)
+ *                                   (Pending Payment bookings of the flight become EXPIRED);
+ *                                   FLT-26 user cancellation, refund per the outbound airline's
+ *                                   tiers: FlightCheckoutService.cancelByUser
  *
  * Placeholders, for whoever implements them:
  *   CONFIRMED -> COMPLETED          TODO(completion job): after the trip has taken place.
- *   CONFIRMED -> CANCELLED          TODO(FLT-26 user cancellation, HTL-21 hotel cancellation),
- *                                   with PAY-03 refunds per the tiers.
+ *   CONFIRMED -> CANCELLED          TODO(HTL-21 hotel cancellation), with PAY-03 refunds per the
+ *                                   tiers.
  */
 export const BOOKING_TRANSITIONS: Readonly<
   Record<BookingStatus, readonly BookingStatus[]>

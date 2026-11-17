@@ -63,7 +63,9 @@ import { canTransition } from './booking-lifecycle';
 import {
   PassengerCountsValue,
   PriceValue,
+  RefundValue,
   ageOn,
+  bookingRefund,
   countPassengers,
   passengerTypeForAge,
   priceBooking,
@@ -502,6 +504,140 @@ export const flightGroupQuery = (
       };
   }
 };
+
+// ---------- FLT-26: cancellation quote ----------
+
+// Why a booking can't be cancelled by its traveler.
+export type CancellationBlock =
+  'NOT_CONFIRMED' | 'DEPARTED' | 'FLIGHT_CANCELLED';
+
+// FLT-26: "after viewing the refund amount computed from the airline's tiers (FLT-09)". What
+// cancelling now would refund, with the policy it comes from (the outbound airline's, as
+// snapshotted when the seats were held, FLT-12(a)), or why it can't be cancelled.
+export interface CancellationQuote {
+  bookingId: string;
+  cancellable: boolean;
+  reason: CancellationBlock | null;
+  paidMinor: number;
+  currency: string;
+  refundMinor: number;
+  refundPercent: number;
+  flatFeeMinor: number;
+  hoursBeforeDeparture: number;
+  policy: {
+    airlineId: string;
+    airlineName: string;
+    refundable: boolean;
+    tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+  };
+}
+
+// The quote, for the GET preview and inside the cancel transaction. The outbound departure is
+// the live flight's (a FLT-05 schedule change counts); the booking's own snapshot only if the
+// flight can't be read. Blocks: not Confirmed (GEN-11), an airline-cancelled flight (FLT-06
+// refunds that one in full), a departed outbound ("cancellation after departure is blocked").
+export const quoteCancellation = (
+  booking: StoredBooking,
+  flights: Map<string, FlightForBooking>,
+  now: Date,
+): { quote: CancellationQuote; refund: RefundValue } => {
+  const outbound =
+    booking.segments.find((s) => s.direction === TripDirection.OUTBOUND) ??
+    booking.segments[0];
+  const departureUtc =
+    flights.get(outbound.flightId.toString())?.departureUtc ??
+    outbound.flightSnapshot.departureUtc;
+  const refund = bookingRefund({
+    segments: booking.segments.map((segment) =>
+      segment === outbound
+        ? {
+            direction: segment.direction,
+            flightSnapshot: { ...segment.flightSnapshot, departureUtc },
+          }
+        : segment,
+    ),
+    policySnapshots: booking.policySnapshots ?? [],
+    paidMinor: booking.priceSnapshot.totalMinor,
+    now,
+  });
+
+  const reason: CancellationBlock | null =
+    booking.status !== BookingStatus.CONFIRMED
+      ? 'NOT_CONFIRMED'
+      : booking.segments.some(
+            (segment) =>
+              flights.get(segment.flightId.toString())?.status ===
+              FlightStatus.CANCELLED,
+          )
+        ? 'FLIGHT_CANCELLED'
+        : departureUtc.getTime() <= now.getTime()
+          ? 'DEPARTED'
+          : null;
+
+  const snapshot = (booking.policySnapshots ?? []).find(
+    (each) => each.airlineId.toString() === refund.policyAirlineId,
+  );
+  const policy = toCancellationView(snapshot?.cancellationPolicy);
+  return {
+    refund,
+    quote: {
+      bookingId: booking._id.toString(),
+      cancellable: reason === null,
+      reason,
+      paidMinor: booking.priceSnapshot.totalMinor,
+      currency: booking.priceSnapshot.currency,
+      refundMinor: reason ? 0 : refund.refundMinor,
+      refundPercent: reason ? 0 : refund.refundPercent,
+      flatFeeMinor: reason ? 0 : refund.flatFeeMinor,
+      hoursBeforeDeparture: Math.max(0, refund.hoursBefore),
+      policy: {
+        airlineId: refund.policyAirlineId,
+        airlineName:
+          snapshot?.airlineName ?? outbound.flightSnapshot.airlineName,
+        refundable: policy.refundable,
+        tiers: [...policy.tiers].sort(
+          (a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture,
+        ),
+      },
+    },
+  };
+};
+
+// FLT-26: the booking can't be cancelled by its traveler (see CancellationBlock).
+const cancellationBlocked = (
+  reason: CancellationBlock,
+  status: BookingStatus,
+) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    ...(reason === 'DEPARTED'
+      ? {
+          code: 'FLIGHT_DEPARTED',
+          message:
+            'The flight has departed: the booking can no longer be cancelled',
+        }
+      : reason === 'FLIGHT_CANCELLED'
+        ? {
+            code: 'FLIGHT_CANCELLED_BY_AIRLINE',
+            message:
+              'The airline cancelled a flight of this booking: it is cancelled and refunded in full automatically',
+          }
+        : {
+            code: 'INVALID_STATE_TRANSITION',
+            message: `Only a Confirmed booking can be cancelled; this one is ${status}`,
+          }),
+  });
+
+// FLT-26: the refund now differs from the amount the user saw and confirmed (a tier boundary
+// passed in between). Nothing was changed; the new quote is in details.
+const refundChanged = (quote: CancellationQuote) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'REFUND_CHANGED',
+    message:
+      'The refund has changed since you viewed it; review the new amount and confirm again',
+    details: { quote },
+  });
 
 // A validated request, priced against the flights as they are now.
 interface PreparedBooking {
@@ -1409,6 +1545,174 @@ export class FlightCheckoutService
     } catch (error) {
       this.logger.error(
         `Flight booking ${booking._id.toString()} was settled after its flight was cancelled, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
+  // ---------- FLT-26: the traveler cancels their booking ----------
+
+  // FLT-26: "after viewing the refund amount computed from the airline's tiers". The owner's
+  // booking (anyone else's -> 404, ACC-11) with what cancelling now would refund, or why it can't
+  // be cancelled. Read only.
+  async getCancellationQuote(
+    userId: string,
+    id: string,
+    now = new Date(),
+  ): Promise<CancellationQuote> {
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    const booking = await this.bookingModel
+      .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) throw bookingNotFound();
+    const flights = await this.flightsService.findFlightsForBooking(
+      booking.segments.map((segment) => segment.flightId.toString()),
+    );
+    return quoteCancellation(booking, flights, now).quote;
+  }
+
+  // FLT-26: "The booking becomes Cancelled, its seats return to inventory and a refund is created
+  // (PAY-03). Cancellation after departure is blocked." One transaction that re-reads the booking
+  // and its live flights, so a parallel cancel, the FLT-06 settlement or a confirmation racing it
+  // is serialized with it (the loser is retried and sees the winner's result):
+  //   - the quote is recomputed; it must still be cancellable and equal what the user saw
+  //     (expectedRefundMinor), or nothing changes (409 REFUND_CHANGED with the new quote);
+  //   - CONFIRMED -> CANCELLED (GEN-11, cancelledBy USER, refundDueMinor), seats returned on every
+  //     segment (a round trip is cancelled as a whole, FLT-12(a)), seat choices released (FLT-28),
+  //     and the refund recorded (PAY-03; a refund of 0 records none).
+  // After the commit the refund is sent to Stripe and the user is notified (GEN-01).
+  async cancelByUser(
+    userId: string,
+    id: string,
+    expectedRefundMinor: number,
+    now = new Date(),
+  ): Promise<BookingView> {
+    if (!canTransition(BookingStatus.CONFIRMED, BookingStatus.CANCELLED)) {
+      throw new Error('GEN-11 no longer allows CONFIRMED -> CANCELLED');
+    }
+    if (!isValidObjectId(id)) throw bookingNotFound();
+    const cancelled = await withTransaction(
+      this.connection,
+      async (session) => {
+        const booking = await this.bookingModel
+          .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+          .session(session)
+          .lean<StoredBooking>()
+          .exec();
+        if (!booking) throw bookingNotFound();
+        const flights = await this.flightsService.findFlightsForBooking(
+          booking.segments.map((segment) => segment.flightId.toString()),
+          session,
+        );
+        const { quote, refund } = quoteCancellation(booking, flights, now);
+        if (quote.reason)
+          throw cancellationBlocked(quote.reason, booking.status);
+        if (quote.refundMinor !== expectedRefundMinor) {
+          throw refundChanged(quote);
+        }
+
+        const updated = await this.bookingModel
+          .updateOne(
+            { _id: booking._id, status: BookingStatus.CONFIRMED },
+            {
+              $set: {
+                status: BookingStatus.CANCELLED,
+                cancelledAt: now,
+                cancelledBy: FlightCancelledBy.USER,
+                cancellationReason: null,
+                refundDueMinor: quote.refundMinor,
+              },
+            },
+            { session },
+          )
+          .exec();
+        if (updated.modifiedCount !== 1) {
+          throw cancellationBlocked('NOT_CONFIRMED', booking.status);
+        }
+        const seats = seatsNeeded(booking.passengerCounts);
+        for (const segment of booking.segments) {
+          await this.flightsService.cancelConfirmedSeats(
+            segment.flightId.toString(),
+            segment.cabinId.toString(),
+            seats,
+            session,
+          );
+        }
+        // FLT-28: the seats chosen on this booking are released with it.
+        await this.seatAssignmentModel.deleteMany(
+          { bookingId: booking._id },
+          { session },
+        );
+        // PAY-03: the tier refund on the whole amount paid. A refund of 0 records nothing.
+        const refundId =
+          quote.refundMinor > 0 && refund.matchedTierMinHours !== null
+            ? await this.refundsService.recordRefund(
+                {
+                  bookingType: BookingType.FLIGHT,
+                  bookingId: booking._id,
+                  amountMinor: quote.refundMinor,
+                  reason: RefundReason.USER_CANCELLATION,
+                  appliedPolicy: {
+                    policyVersion: refund.policyVersion ?? 0,
+                    hoursBefore: refund.hoursBefore,
+                    matchedTierMinHours: refund.matchedTierMinHours,
+                    refundPercent: refund.refundPercent,
+                    flatFeeMinor: refund.flatFeeMinor,
+                  },
+                },
+                session,
+              )
+            : null;
+        return { booking, refundMinor: quote.refundMinor, refundId };
+      },
+    );
+
+    if (cancelled.refundId) {
+      try {
+        await this.refundsService.submitRefund(cancelled.refundId);
+      } catch (error) {
+        // Recorded in the cancellation's transaction: the refund sweep sends it.
+        this.logger.error(
+          `Flight booking ${id} was cancelled, but its refund could not be sent yet`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    await this.notifyCancelledByUser(cancelled.booking, cancelled.refundMinor);
+    return this.getForUser(userId, id);
+  }
+
+  // GEN-01: "cancellation" (also emailed, GEN-01b), sent even when nothing is refunded; a
+  // refund sends its own REFUND_ISSUED. Best effort: never undoes the cancellation.
+  private async notifyCancelledByUser(
+    booking: StoredBooking,
+    refundMinor: number,
+  ): Promise<void> {
+    const flights = booking.segments
+      .map(
+        (segment) =>
+          `${segment.flightSnapshot.flightNumber} ${segment.flightSnapshot.originAirportId}-${segment.flightSnapshot.destinationAirportId}`,
+      )
+      .join(' and ');
+    const { currency } = booking.priceSnapshot;
+    const refund =
+      refundMinor > 0
+        ? `A refund of ${(refundMinor / 100).toFixed(2)} ${currency} is on its way to your card.`
+        : "Under the airline's cancellation policy, no refund is due.";
+    try {
+      await this.notificationsService.notify(booking.userId, {
+        type: NotificationType.BOOKING_CANCELLED,
+        title: 'Booking cancelled',
+        message: `Your flight booking ${booking.bookingReference ?? ''} (${flights}) is cancelled. ${refund}`,
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: booking._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flight booking ${booking._id.toString()} was cancelled, but its notification failed`,
         error instanceof Error ? error.stack : String(error),
       );
     }
