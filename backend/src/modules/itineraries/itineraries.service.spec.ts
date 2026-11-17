@@ -4,6 +4,8 @@ import { Types } from 'mongoose';
 
 import { ImageUploadService } from '../../common/media/image-upload.service';
 import { StorageService } from '../../common/media/storage.service';
+import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
+import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { Visibility } from './itineraries.enums';
@@ -54,6 +56,8 @@ describe('ItinerariesService', () => {
   const imageUploadService = { processUpload: jest.fn() };
   const storageService = { delete: jest.fn() };
   const hotelsService = { searchHotels: jest.fn() };
+  const flightBookingsService = { findForItinerary: jest.fn() };
+  const hotelBookingsService = { findForItinerary: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -67,6 +71,8 @@ describe('ItinerariesService', () => {
         { provide: ImageUploadService, useValue: imageUploadService },
         { provide: StorageService, useValue: storageService },
         { provide: HotelsService, useValue: hotelsService },
+        { provide: FlightBookingsService, useValue: flightBookingsService },
+        { provide: HotelBookingsService, useValue: hotelBookingsService },
       ],
     }).compile();
 

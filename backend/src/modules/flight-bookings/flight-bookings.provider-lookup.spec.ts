@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { FlightsService } from '../flights/flights.service';
 import { FlightBookingsService } from './flight-bookings.service';
 import { FlightBooking } from './schemas/flight-booking.schema';
 
@@ -21,6 +22,7 @@ describe('FlightBookingsService.findUserIdsWithUpcomingFlights (ACC-15)', () => 
           provide: getModelToken(FlightBooking.name),
           useValue: flightBookingModel,
         },
+        { provide: FlightsService, useValue: {} },
       ],
     }).compile();
 

@@ -41,6 +41,8 @@ export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
 export const MAX_TRANSPORT_COST_DESCRIPTION_LENGTH = 500;
 // ITN-16: transport costs per itinerary, so the document stays bounded.
 export const MAX_TRANSPORT_COSTS = 100;
+// ITN-27: bookings linked to one itinerary.
+export const MAX_LINKED_BOOKINGS = 30;
 // ITN-05: free-text notes per day; bounded so 60 days stay far below MongoDB's 16 MB limit.
 export const MAX_ITINERARY_DAY_NOTES_LENGTH = 2000;
 // ITN-01: an itinerary may span several countries, not an unbounded list.

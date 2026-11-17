@@ -25,10 +25,12 @@ import {
   MAX_ITINERARY_DAYS,
   MAX_ITINERARY_DESCRIPTION_LENGTH,
   MAX_ITINERARY_TITLE_LENGTH,
+  MAX_LINKED_BOOKINGS,
   getBookingCurrency,
 } from '../../../config/business.constants';
 import {
   BudgetCategory,
+  LinkedBookingType,
   TransportMode,
   Visibility,
 } from '../itineraries.enums';
@@ -161,6 +163,30 @@ TransportCostSchema.pre('validate', function () {
   }
 });
 
+// ITN-27: a booking of the owner's linked to the itinerary. No day is stored: the day is the
+// one whose date matches the booking's (flight outbound departure, hotel check-in), computed on
+// every read, so reordering days or changing the start date can't leave it on a wrong day.
+// Owner only: never on the public view, never copied by a clone (ACC-11).
+@Schema()
+export class LinkedBooking {
+  _id: Types.ObjectId;
+
+  @Prop({
+    type: String,
+    enum: Object.values(LinkedBookingType),
+    required: true,
+  })
+  bookingType: LinkedBookingType;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, required: true })
+  bookingId: Types.ObjectId;
+
+  @Prop({ type: Date, required: true })
+  linkedAt: Date;
+}
+
+export const LinkedBookingSchema = SchemaFactory.createForClass(LinkedBooking);
+
 @Schema({ _id: false })
 export class ClonedFrom {
   @Prop({
@@ -243,6 +269,15 @@ export class Itinerary {
 
   @Prop({ type: [TransportCostSchema], required: true, default: [] })
   transportCosts: TransportCost[];
+
+  // SERVICE-RULE: linked through a conditional $push (the cap and "once per booking" are in the
+  // filter, since $push skips these validators).
+  @Prop({
+    type: [LinkedBookingSchema],
+    default: [],
+    validate: maxArraySize(MAX_LINKED_BOOKINGS),
+  })
+  linkedBookings: LinkedBooking[];
 
   @Prop({ type: ClonedFromSchema, default: null })
   clonedFrom: ClonedFrom | null;

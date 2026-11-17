@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
+import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
+import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { ActivitiesController } from './activities.controller';
@@ -19,6 +21,9 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     ReferenceDataModule,
     HotelsModule,
     MediaModule,
+    // ITN-27: the owner's bookings linked to an itinerary (neither imports this module).
+    FlightBookingsModule,
+    HotelBookingsModule,
     MongooseModule.forFeature([
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),

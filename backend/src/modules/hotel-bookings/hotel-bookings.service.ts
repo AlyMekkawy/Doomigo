@@ -1,7 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Model, QueryFilter, Types } from 'mongoose';
+import {
+  ClientSession,
+  Model,
+  QueryFilter,
+  Types,
+  isValidObjectId,
+} from 'mongoose';
 
+import type { LinkableBooking } from '../../common/booking/linkable-booking';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import type {
@@ -525,5 +532,55 @@ export class HotelBookingsService {
         checkOutDate: { $gte: today },
       })
       .exec()) as Types.ObjectId[];
+  }
+
+  // ITN-27: the caller's own reservations among `ids`, for an itinerary to link and show. Read
+  // only; anyone else's is simply not returned (ACC-11), nor are unknown or malformed ids. A
+  // reservation belongs on its check-in date.
+  async findForItinerary(
+    userId: string,
+    ids: string[],
+  ): Promise<LinkableBooking[]> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0 || !isValidObjectId(userId)) return [];
+
+    const rows = await this.hotelBookingModel
+      .find({ _id: { $in: validIds }, userId })
+      .select({
+        hotelId: 1,
+        status: 1,
+        bookingReference: 1,
+        checkInDate: 1,
+        'priceSnapshot.totalMinor': 1,
+        'priceSnapshot.currency': 1,
+        refundDueMinor: 1,
+      })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          hotelId: Types.ObjectId;
+          status: BookingStatus;
+          bookingReference: string | null;
+          checkInDate: string;
+          priceSnapshot: { totalMinor: number; currency: string };
+          refundDueMinor?: number | null;
+        }[]
+      >()
+      .exec();
+    if (rows.length === 0) return [];
+
+    const names = await this.hotelsService.findNamesByIds(
+      rows.map((row) => row.hotelId.toString()),
+    );
+    return rows.map((row) => ({
+      id: row._id.toString(),
+      status: row.status,
+      bookingReference: row.bookingReference ?? null,
+      date: row.checkInDate,
+      label: names.get(row.hotelId.toString()) ?? 'Hotel',
+      totalMinor: row.priceSnapshot.totalMinor,
+      refundDueMinor: row.refundDueMinor ?? null,
+      currency: row.priceSnapshot.currency,
+    }));
   }
 }

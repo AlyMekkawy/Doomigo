@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiNoContentResponse,
@@ -37,6 +38,7 @@ import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
@@ -46,6 +48,7 @@ import type {
   ItineraryDetail,
   ItineraryGroupHotels,
   ItineraryResponse,
+  OwnerItineraryDetail,
   ItinerarySummary,
 } from './itineraries.service';
 
@@ -251,6 +254,48 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addTransportCost(current.id, id, dto);
+  }
+
+  @Post(':id/bookings')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Link a flight booking or hotel reservation to the itinerary (ITN-27)' })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary with linkedBookings: [{ id (the link), bookingType, bookingId, bookingReference, status, label, date, dayId, category (TRANSPORT | ACCOMMODATION), totalMinor, refundDueMinor, countedMinor, currency, linkedAt }]. The booking goes on the day whose date is its own (a flight: its outbound departure date at the origin airport; a hotel: its check-in date), and countedMinor is added to that day\'s city-group budgetSubtotals. Links are shown to the owner only, never on the public view or in a clone.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.bookingType (not FLIGHT or HOTEL), details.bookingId (not an id, or the booking\'s date is not a day of the itinerary), or details.linkedBookings (already 30 links).',
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned when the booking is unknown or belongs to another user.`,
+  })
+  @ApiConflictResponse({
+    description:
+      'BOOKING_NOT_LINKABLE: the booking is not Confirmed or Completed. ALREADY_LINKED: it is already linked to this itinerary.',
+  })
+  linkBooking(
+    @Param('id') id: string,
+    @Body() dto: LinkItineraryBookingDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<OwnerItineraryDetail> {
+    return this.itinerariesService.linkBooking(current.id, id, dto);
+  }
+
+  @Delete(':id/bookings/:linkId')
+  @ApiOperation({ summary: 'Unlink a booking from the itinerary (ITN-27)' })
+  @ApiOkResponse({
+    description: 'Returns the full itinerary. The booking itself is not changed.',
+  })
+  @ApiNotFoundResponse({
+    description: `${NOT_FOUND} Also returned for an unknown or malformed link id.`,
+  })
+  unlinkBooking(
+    @Param('id') id: string,
+    @Param('linkId') linkId: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<OwnerItineraryDetail> {
+    return this.itinerariesService.unlinkBooking(current.id, id, linkId);
   }
 
   @Post(':id/days/:dayId/activities')
