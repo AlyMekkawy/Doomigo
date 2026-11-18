@@ -10,6 +10,7 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import {
+  ClientSession,
   Connection,
   Model,
   QueryFilter,
@@ -50,6 +51,7 @@ import type {
 import { BookingType } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
+import { UsersService } from '../users/users.service';
 import type { RefundView } from '../payments/refunds.service';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
@@ -506,12 +508,25 @@ export class HotelCheckoutService
     private readonly refundsService: RefundsService,
     // HTL-23: the reservation's review on its details.
     private readonly hotelBookingsService: HotelBookingsService,
+    // ACC-12: registers the account-deactivation handler.
+    private readonly usersService: UsersService,
   ) {}
 
   // PAY-01: payments reaches hotel reservations through this handler; this module imports
   // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
   onModuleInit(): void {
     this.paymentsService.registerBookingHandler(BookingType.HOTEL, this);
+    // ACC-12: users reaches hotel reservations through this handler (this module imports
+    // users, never the other way round).
+    this.usersService.registerDeactivationHandler('hotelReservations', {
+      countUpcomingConfirmed: (userId, now, session) =>
+        this.countUpcomingConfirmed(userId, now, session),
+      expirePending: (userId, _now, session) =>
+        this.expirePendingForUser(userId, session),
+      afterExpired: async (ids) => {
+        for (const id of ids) await this.afterExpiry(id);
+      },
+    });
   }
 
   // ---------- PAY-01 (PaymentBookingHandler) ----------
@@ -1041,33 +1056,85 @@ export class HotelCheckoutService
     if (!canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)) {
       throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> EXPIRED');
     }
-    const expired = await withTransaction(this.connection, async (session) => {
-      const reservation = await this.reservationModel
-        .findOneAndUpdate(
-          { _id: id, ...pendingAndExpired(now) },
-          { $set: { status: BookingStatus.EXPIRED } },
-          { session },
-        )
-        .lean<StoredReservation>()
-        .exec();
-      if (!reservation) return null;
-      await this.hotelsService.releaseHeldNights(reservation._id, session);
-      return reservation;
-    });
+    const expired = await withTransaction(this.connection, (session) =>
+      this.expireInSession({ _id: id, ...pendingAndExpired(now) }, session),
+    );
     if (!expired) return false;
+    await this.afterExpiry(expired._id.toString());
+    return true;
+  }
 
+  // PENDING_PAYMENT -> EXPIRED for the reservation matching `filter`, conditional on it still
+  // being Pending Payment, and only then its held nights released: released at most once.
+  private async expireInSession(
+    filter: QueryFilter<HotelBooking>,
+    session: ClientSession,
+  ): Promise<StoredReservation | null> {
+    const reservation = await this.reservationModel
+      .findOneAndUpdate(
+        { ...filter, status: BookingStatus.PENDING_PAYMENT },
+        { $set: { status: BookingStatus.EXPIRED } },
+        { session },
+      )
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) return null;
+    await this.hotelsService.releaseHeldNights(reservation._id, session);
+    return reservation;
+  }
+
+  // After an expiry commits: PAY-01 cancels the PaymentIntent. Best effort.
+  private async afterExpiry(id: string): Promise<void> {
     try {
-      await this.paymentsService.onBookingExpired(
-        BookingType.HOTEL,
-        expired._id.toString(),
-      );
+      await this.paymentsService.onBookingExpired(BookingType.HOTEL, id);
     } catch (error) {
       this.logger.error(
-        `Hotel reservation ${expired._id.toString()} expired, but the payment hook failed`,
+        `Hotel reservation ${id} expired, but the payment hook failed`,
         error instanceof Error ? error.stack : String(error),
       );
     }
-    return true;
+  }
+
+  // ---------- ACC-12: the guest deactivates their account ----------
+
+  // "Deactivation is blocked while the user has upcoming Confirmed bookings": the HTL-20
+  // Upcoming group (Confirmed, check-out today or later in the hotel's zone; a stay in
+  // progress counts).
+  countUpcomingConfirmed(
+    userId: Types.ObjectId,
+    now: Date,
+    session: ClientSession,
+  ): Promise<number> {
+    return this.reservationModel
+      .countDocuments({
+        userId,
+        ...groupQuery(HotelBookingGroup.UPCOMING, now).filter,
+      })
+      .session(session)
+      .exec();
+  }
+
+  // A payment still in progress is cancelled with the account: every Pending Payment
+  // reservation of the user expires (inside its hold or not) and its rooms are released, in the
+  // deactivation's transaction. A payment that still succeeds finds it Expired and is refunded
+  // in full (NOT_CONFIRMABLE). Returns the ids it expired.
+  async expirePendingForUser(
+    userId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<string[]> {
+    const pending = await this.reservationModel
+      .find({ userId, status: BookingStatus.PENDING_PAYMENT })
+      .select({ _id: 1 })
+      .session(session)
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const expired: string[] = [];
+    for (const { _id } of pending) {
+      if (await this.expireInSession({ _id }, session)) {
+        expired.push(_id.toString());
+      }
+    }
+    return expired;
   }
 
   // HTL-18: expires every Pending Payment reservation whose hold has passed, each in its own
