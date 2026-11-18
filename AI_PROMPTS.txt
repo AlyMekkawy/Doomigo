@@ -698,6 +698,11 @@ How the output was used: Planned first. The Completed transition already existed
 Date: 2026-11-18
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-24 (depends on HTL-23; with ACC-12, ACC-15, GEN-10)
+
+Prompt: Implement HTL-24: "The system shall allow a guest or registered user to view a hotel's average rating, number of ratings and reviews (newest first, paginated)." Endpoint (GET) /api/hotels/:id/reviews.
+
+How the output was used: Planned first. HTL-23 already kept hotel.avgRating / reviewCount in sync (visible reviews only) and GET /api/hotels/:id already embedded the visible reviews newest first with paging and "Deleted user" for deactivated reviewers; only the dedicated route was missing, so it reuses that listing. Generated: HotelBookingsService.listHotelReviews (404 for an unknown, malformed or deactivated hotel via HotelsService.findActiveSummariesByIds, then the existing listVisibleReviews), the public GET /api/hotels/:id/reviews route on HotelDetailsController with Swagger (a shared HOTEL_REVIEW_DOC also used by the hotel page), a SCHEMA.md 7.2 paragraph, unit specs (service, controller incl. no guards) and test/hotel-reviews-list.e2e-spec.ts (12 tests: stats and fields, rating-only text null, public and signed-in alike, newest-first paging with total and same-time ties, hidden and other hotels left out, Deleted user, unrated hotel 0/0, 404s, 400s). Mutation checks (oldest first, hidden reviews shown) were caught; every restore byte-identical by checksum. Not committed (the student commits). Reviewed before keeping.
 Related Requirement: HTL-21 (depends on HTL-17, HTL-10, PAY-03; with GEN-11, GEN-01, HTL-20)
 
 Prompt: Implement HTL-21: "The system shall allow a registered user to cancel their own Confirmed reservation as a whole before the check-in date, after viewing the refund computed from the hotel's tiers (HTL-10) on the full total. The reservation becomes Cancelled, all its rooms are released for those dates and a refund is created (PAY-03). Partial cancellation is not supported." Endpoint (POST) /api/hotel-bookings/:id/cancel.

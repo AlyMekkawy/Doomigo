@@ -884,6 +884,11 @@ View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, tex
 
 **`DELETE /api/reviews/:id`** (HTL-23 "or delete it"). Hard delete, hidden or not; the same 404 / 403 rules. One transaction: delete (already deleted → 404), resolve its OPEN reports as `DELETED` through the `onContentRemoved` handler registered by administration (§9, as for comments), recompute. → 204. The reservation can then be reviewed again.
 
+**`GET /api/hotels/:id/reviews?page=&limit=`** (HTL-24 "view a hotel's average rating, number of ratings and reviews (newest first, paginated)"), public (guests and registered users), served by `hotel-bookings` (`HotelDetailsController`, `HotelBookingsService.listHotelReviews`), which owns reviews. An unknown, malformed or deactivated hotel → 404 `NOT_FOUND`, as `GET /api/hotels/:id` (ACC-15); invalid `page` / `limit` or an unknown parameter → 400. Returns `{ hotelId, avgRating, reviewCount, items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total }`:
+- `avgRating` / `reviewCount` are the hotel's stored stats (recomputed with every review write, above; `HotelsService.findActiveSummariesByIds`).
+- `items` are the visible reviews (`moderation.isHidden: false`; a hidden one is in neither the list nor the stats, so `total = reviewCount`), sorted `createdAt` then `_id`, descending (the `{ hotelId, 'moderation.isHidden', createdAt }` index). A rating-only review has `text: null`. The author is shown by name only, "Deleted user" when deactivated (ACC-12); never the email.
+- The same reviews (the same private `listVisibleReviews`) are also embedded in `GET /api/hotels/:id` as `reviews`.
+
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
 ### 7.2a PAY-02: provider policies before payment
