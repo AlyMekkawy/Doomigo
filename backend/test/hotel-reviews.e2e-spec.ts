@@ -209,6 +209,7 @@ describe('Hotel reviews (e2e, HTL-23)', () => {
         isHidden: false,
         createdAt: expect.any(String),
         editedAt: null,
+        replies: [],
       });
       expect(await hotelStats()).toEqual({ avgRating: 4, reviewCount: 1 });
       expect(

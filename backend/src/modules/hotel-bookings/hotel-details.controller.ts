@@ -23,7 +23,7 @@ export class HotelDetailsController {
   })
   @ApiOkResponse({
     description:
-      'Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total } newest first (authorName is "Deleted user" for a deactivated reviewer, ACC-12), and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }.',
+      'Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [{ id, rating, text, authorName, createdAt, editedAt, replies: [{ id, text, createdAt }] }], page, limit, total } newest first (replies: the hotel replies, oldest first, HTL-26) (authorName is "Deleted user" for a deactivated reviewer, ACC-12), and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }.',
   })
   @ApiBadRequestResponse({
     description:

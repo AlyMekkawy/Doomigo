@@ -7,11 +7,14 @@ import {
   HttpStatus,
   Param,
   Patch,
+  Post,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiCookieAuth,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
   ApiNotFoundResponse,
@@ -25,6 +28,8 @@ import {
 import { Role } from '../../common/enums/shared.enums';
 import {
   ACCESS_COOKIE_NAME,
+  MAX_REPLIES_PER_REVIEW,
+  MAX_REVIEW_REPLY_LENGTH,
   MAX_REVIEW_TEXT_LENGTH,
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -32,15 +37,20 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { CreateReviewReplyDto } from './dto/create-review-reply.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
 import {
   HotelBookingsService,
   REVIEW_VIEW_DOC,
 } from './hotel-bookings.service';
-import type { ReviewView } from './hotel-bookings.service';
+import type {
+  CreatedReviewReplyView,
+  ReviewView,
+} from './hotel-bookings.service';
 
 // HTL-23: "... and later edit or delete it". A review is submitted on its reservation
 // (POST /api/hotel-bookings/:id/review); these routes change or remove it by its own id.
+// HTL-26: the review's hotel moderator replies to it.
 @ApiTags('reviews')
 @Controller('reviews')
 export class ReviewsController {
@@ -111,5 +121,41 @@ export class ReviewsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<void> {
     await this.hotelBookings.deleteReview(current.id, id);
+  }
+
+  @Post(':id/reply')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Reply to a review of your hotel (HTL-26)',
+    description: `Only a moderator of the hotel the review is about, while the hotel is active. Each call adds one reply (trimmed, 1-${MAX_REVIEW_REPLY_LENGTH} characters) to the review's thread, at most ${MAX_REPLIES_PER_REVIEW} per review. Replies are shown under the review, oldest first, on GET /api/hotels/:id and to its author, as the hotel's (the moderator is not named). They do not change the rating. The reviewer gets an in-app REVIEW_REPLIED notification.`,
+  })
+  @ApiParam({ name: 'id', description: 'Review id' })
+  @ApiCreatedResponse({
+    description: `Returns { id, reviewId, hotelId, text, createdAt }.`,
+  })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: text missing, not a string, empty after trimming, over ${MAX_REVIEW_REPLY_LENGTH} characters, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      "FORBIDDEN: the review is about another hotel than the moderator's, or the caller is not a hotel moderator.",
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown or malformed id, a review hidden by an admin (GEN-10), or the moderator's hotel is deactivated (ACC-15).",
+  })
+  @ApiConflictResponse({
+    description: `REPLY_LIMIT_REACHED: the review already has ${MAX_REPLIES_PER_REVIEW} replies.`,
+  })
+  reply(
+    @Param('id') id: string,
+    @Body() dto: CreateReviewReplyDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<CreatedReviewReplyView> {
+    return this.hotelBookings.replyToReview(current.id, id, dto);
   }
 }

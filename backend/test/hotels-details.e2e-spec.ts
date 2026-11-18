@@ -328,6 +328,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
           authorName: 'Jane Reviewer',
           createdAt: '2026-02-01T00:00:00.000Z',
           editedAt: null,
+          replies: [],
         },
         {
           id: older.toString(),
@@ -336,6 +337,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
           authorName: 'Jane Reviewer',
           createdAt: '2026-01-01T00:00:00.000Z',
           editedAt: null,
+          replies: [],
         },
       ]);
       expect(JSON.stringify(res.body)).not.toContain('author@example.com');

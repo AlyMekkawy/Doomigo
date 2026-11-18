@@ -12,7 +12,11 @@ import { ReviewsController } from './reviews.controller';
 // HTL-23: "... and later edit or delete it".
 describe('ReviewsController (HTL-23)', () => {
   let controller: ReviewsController;
-  const hotelBookings = { updateReview: jest.fn(), deleteReview: jest.fn() };
+  const hotelBookings = {
+    updateReview: jest.fn(),
+    deleteReview: jest.fn(),
+    replyToReview: jest.fn(),
+  };
   const handler = (name: keyof ReviewsController) =>
     Object.getOwnPropertyDescriptor(ReviewsController.prototype, name)!
       .value as object;
@@ -77,5 +81,28 @@ describe('ReviewsController (HTL-23)', () => {
 
     await expect(controller.remove('v1', traveler)).resolves.toBeUndefined();
     expect(hotelBookings.deleteReview).toHaveBeenCalledWith('user-1', 'v1');
+  });
+
+  // HTL-26: "allow a hotel moderator to reply to a review".
+  it('reply needs a session and the hotel moderator role (HTL-26)', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('reply'))).toEqual([
+      JwtAuthGuard,
+      RolesGuard,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler('reply'))).toEqual([
+      Role.HOTEL_MODERATOR,
+    ]);
+  });
+
+  it('replies as the signed-in hotel moderator (HTL-26)', async () => {
+    hotelBookings.replyToReview.mockResolvedValue({ id: 'p1' });
+    const moderator = { id: 'mod-1', role: Role.HOTEL_MODERATOR } as never;
+
+    await expect(
+      controller.reply('v1', { text: 'Thank you' }, moderator),
+    ).resolves.toEqual({ id: 'p1' });
+    expect(hotelBookings.replyToReview).toHaveBeenCalledWith('mod-1', 'v1', {
+      text: 'Thank you',
+    });
   });
 });

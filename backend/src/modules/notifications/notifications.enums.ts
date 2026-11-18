@@ -15,6 +15,8 @@ export enum NotificationType {
   PASSWORD_RESET_BY_ADMIN = 'PASSWORD_RESET_BY_ADMIN',
   CONTENT_MODERATED = 'CONTENT_MODERATED',
   REVIEW_ELIGIBLE = 'REVIEW_ELIGIBLE',
+  // HTL-26: the hotel replied to the guest's review (in-app only).
+  REVIEW_REPLIED = 'REVIEW_REPLIED',
 }
 
 // GEN-01-b: the GEN-01 notifications are also sent by email. GEN-01 lists booking

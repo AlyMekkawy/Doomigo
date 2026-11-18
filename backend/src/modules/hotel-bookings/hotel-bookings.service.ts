@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -25,12 +26,18 @@ import type {
   ModerationHideInput,
   ModerationTarget,
 } from '../../common/moderation/moderation-target';
-import { MAX_REVIEW_RATING } from '../../config/business.constants';
+import {
+  MAX_REPLIES_PER_REVIEW,
+  MAX_REVIEW_RATING,
+} from '../../config/business.constants';
 import { AvailabilityStatus } from '../hotels/hotels.enums';
 import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
-import { AccountStatus } from '../users/users.enums';
+import { NotificationType } from '../notifications/notifications.enums';
+import { NotificationsService } from '../notifications/notifications.service';
+import { AccountStatus, ProviderType } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
+import { CreateReviewReplyDto } from './dto/create-review-reply.dto';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
 import { GetAvailabilityQueryDto } from './dto/get-availability-query.dto';
@@ -94,8 +101,45 @@ const hiddenReviewLocked = () =>
       'A review hidden by a moderator cannot be edited; you can delete it',
   });
 
+// ---------- HTL-26 errors ----------
+
+// HTL-26: a review's reply thread is capped (MAX_REPLIES_PER_REVIEW).
+const replyLimitReached = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'REPLY_LIMIT_REACHED',
+    message: `This review already has ${MAX_REPLIES_PER_REVIEW} replies`,
+  });
+
 const isDuplicateKey = (error: unknown): boolean =>
   (error as { code?: number } | null)?.code === MONGO_DUPLICATE_KEY;
+
+// HTL-26: one of the hotel's replies to a review, as everyone sees it. The moderator who wrote
+// it is never shown; the reply speaks for the hotel.
+export interface ReviewReplyView {
+  id: string;
+  text: string;
+  createdAt: Date;
+}
+
+// HTL-26: what POST /api/reviews/:id/reply returns.
+export interface CreatedReviewReplyView extends ReviewReplyView {
+  reviewId: string;
+  hotelId: string;
+}
+
+interface StoredReply {
+  _id: Types.ObjectId;
+  text: string;
+  createdAt: Date;
+}
+
+const toReplyViews = (replies: StoredReply[] | undefined): ReviewReplyView[] =>
+  (replies ?? []).map((reply) => ({
+    id: reply._id.toString(),
+    text: reply.text,
+    createdAt: reply.createdAt,
+  }));
 
 // HTL-23: a review as its author sees it (POST, PATCH, and the reservation's details).
 export interface ReviewView {
@@ -107,11 +151,13 @@ export interface ReviewView {
   isHidden: boolean;
   createdAt: Date;
   editedAt: Date | null;
+  // HTL-26: the hotel's replies, oldest first.
+  replies: ReviewReplyView[];
 }
 
-// Swagger text for ReviewView.
-export const REVIEW_VIEW_DOC =
-  '{ id, hotelBookingId, hotelId, rating, text (null when only a rating was given), isHidden, createdAt, editedAt }';
+// Swagger text for ReviewReplyView and ReviewView.
+export const REVIEW_REPLY_DOC = '{ id, text, createdAt }';
+export const REVIEW_VIEW_DOC = `{ id, hotelBookingId, hotelId, rating, text (null when only a rating was given), isHidden, createdAt, editedAt, replies: [${REVIEW_REPLY_DOC}] (the hotel's replies, oldest first, HTL-26) }`;
 
 interface StoredOwnReview {
   _id: Types.ObjectId;
@@ -123,6 +169,7 @@ interface StoredOwnReview {
   moderation?: { isHidden?: boolean };
   createdAt: Date;
   editedAt?: Date | null;
+  replies?: StoredReply[];
 }
 
 const toReviewView = (review: StoredOwnReview): ReviewView => ({
@@ -134,6 +181,7 @@ const toReviewView = (review: StoredOwnReview): ReviewView => ({
   isHidden: review.moderation?.isHidden ?? false,
   createdAt: review.createdAt,
   editedAt: review.editedAt ?? null,
+  replies: toReplyViews(review.replies),
 });
 
 export interface HotelReviewResponse {
@@ -145,6 +193,8 @@ export interface HotelReviewResponse {
   authorName: string;
   createdAt: Date;
   editedAt: Date | null;
+  // HTL-26: the hotel's replies, oldest first.
+  replies: ReviewReplyView[];
 }
 
 export interface HotelDetailsWithReviews extends HotelDetails {
@@ -158,6 +208,7 @@ interface StoredReview {
   text?: string | null;
   createdAt: Date;
   editedAt?: Date | null;
+  replies?: StoredReply[];
 }
 
 export interface AdminHotelBookingFilter {
@@ -259,6 +310,8 @@ export interface HotelAvailabilityView {
 
 @Injectable()
 export class HotelBookingsService {
+  private readonly logger = new Logger(HotelBookingsService.name);
+
   constructor(
     @InjectModel(HotelBooking.name)
     private readonly hotelBookingModel: Model<HotelBooking>,
@@ -266,6 +319,8 @@ export class HotelBookingsService {
     private readonly hotelsService: HotelsService,
     private readonly usersService: UsersService,
     @InjectConnection() private readonly connection: Connection,
+    // HTL-26: the reviewer hears about the hotel's reply.
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   // GEN-10 / SCHEMA §9: set by the administration module, which closes the OPEN reports on a
@@ -421,6 +476,117 @@ export class HotelBookingsService {
       throw review.moderation?.isHidden ? reviewNotFound() : reviewForbidden();
     }
     return review;
+  }
+
+  // ---------- HTL-26: the hotel replies to a review ----------
+
+  // HTL-26: "allow a hotel moderator to reply to a review". Only a moderator of the review's
+  // hotel, while that hotel is active (HotelsService.assertManagedHotel: another hotel -> 403,
+  // their deactivated hotel -> 404). An unknown, malformed or hidden review is a 404 (a hidden
+  // review is not public, GEN-10). Each POST adds one reply to the review's thread, oldest
+  // first; the append is one conditional update (still visible, below the cap), so parallel
+  // replies never exceed MAX_REPLIES_PER_REVIEW. Replies don't change the rating (HTL-23). The
+  // reviewer then gets an in-app REVIEW_REPLIED notification (best effort).
+  async replyToReview(
+    moderatorUserId: string,
+    reviewId: string,
+    dto: CreateReviewReplyDto,
+    now = new Date(),
+  ): Promise<CreatedReviewReplyView> {
+    if (!isValidObjectId(reviewId)) throw reviewNotFound();
+    const review = await this.reviewModel
+      .findById(reviewId)
+      .select({
+        hotelId: 1,
+        authorUserId: 1,
+        'moderation.isHidden': 1,
+        'replies._id': 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        hotelId: Types.ObjectId;
+        authorUserId: Types.ObjectId;
+        moderation?: { isHidden?: boolean };
+        replies?: { _id: Types.ObjectId }[];
+      }>()
+      .exec();
+    if (!review || review.moderation?.isHidden) throw reviewNotFound();
+    await this.hotelsService.assertManagedHotel(
+      review.hotelId.toString(),
+      moderatorUserId,
+    );
+    if ((review.replies?.length ?? 0) >= MAX_REPLIES_PER_REVIEW) {
+      throw replyLimitReached();
+    }
+
+    const reply = {
+      _id: new Types.ObjectId(),
+      moderatorUserId: new Types.ObjectId(moderatorUserId),
+      text: dto.text,
+      createdAt: now,
+    };
+    const appended = await this.reviewModel
+      .updateOne(
+        {
+          _id: review._id,
+          'moderation.isHidden': { $ne: true },
+          // Fewer than MAX_REPLIES_PER_REVIEW replies: the last allowed slot is still free.
+          [`replies.${MAX_REPLIES_PER_REVIEW - 1}`]: { $exists: false },
+        },
+        { $push: { replies: reply } },
+        { runValidators: true },
+      )
+      .exec();
+    if (appended.matchedCount !== 1) {
+      // Deleted or hidden meanwhile, or a parallel reply took the last slot.
+      const current = await this.reviewModel
+        .findById(review._id)
+        .select({ 'moderation.isHidden': 1 })
+        .lean<{ moderation?: { isHidden?: boolean } }>()
+        .exec();
+      throw !current || current.moderation?.isHidden
+        ? reviewNotFound()
+        : replyLimitReached();
+    }
+
+    await this.notifyReplied(review.authorUserId, review.hotelId, review._id);
+    return {
+      id: reply._id.toString(),
+      reviewId: review._id.toString(),
+      hotelId: review.hotelId.toString(),
+      text: reply.text,
+      createdAt: reply.createdAt,
+    };
+  }
+
+  // HTL-26: "<hotel> replied to your review", in-app only. Best effort: a failure is logged and
+  // never undoes the reply.
+  private async notifyReplied(
+    authorUserId: Types.ObjectId,
+    hotelId: Types.ObjectId,
+    reviewId: Types.ObjectId,
+  ): Promise<void> {
+    try {
+      const hotelName =
+        (await this.hotelsService.findNamesByIds([hotelId.toString()])).get(
+          hotelId.toString(),
+        ) ?? 'The hotel';
+      await this.notificationsService.notify(authorUserId, {
+        type: NotificationType.REVIEW_REPLIED,
+        title: `${hotelName} replied to your review`,
+        message: `${hotelName} replied to your review. Open the hotel page to read it.`,
+        // The hotel whose page shows the reply (the payload names providers this way).
+        payload: {
+          providerType: ProviderType.HOTEL,
+          providerId: hotelId.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Review ${reviewId.toString()} got a reply, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   // GEN-09 / GEN-10: moderation entry points for the administration module.
@@ -623,6 +789,9 @@ export class HotelBookingsService {
           text: 1,
           createdAt: 1,
           editedAt: 1,
+          'replies._id': 1,
+          'replies.text': 1,
+          'replies.createdAt': 1,
         })
         .lean<StoredReview[]>()
         .exec(),
@@ -648,6 +817,7 @@ export class HotelBookingsService {
         authorName: authorName(row.authorUserId.toString()),
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,
+        replies: toReplyViews(row.replies),
       })),
       page,
       limit,

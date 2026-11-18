@@ -31,6 +31,11 @@ export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
 export const MIN_REVIEW_RATING = 1;
 export const MAX_REVIEW_RATING = 5;
 export const MAX_REVIEW_TEXT_LENGTH = 1000;
+// HTL-26: a hotel moderator's reply to a review, bounded like the review itself. A review keeps
+// its replies inside its own document, so the thread is capped (an input bound, not a rule of
+// the requirement).
+export const MAX_REVIEW_REPLY_LENGTH = 1000;
+export const MAX_REPLIES_PER_REVIEW = 50;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 // ITN-10: activity text is bounded like the rest of the itinerary, so 60 days of 30

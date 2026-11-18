@@ -862,15 +862,23 @@ Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each 
 - Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. **[VERIFY-23]**: any submission window (none is enforced: the requirement names none).
 - One review per reservation, whatever its number of rooms (unique `hotelBookingId`).
 - Create, edit and delete recompute `hotel.avgRating` (rounded to 1 decimal; 0 with no review) and `hotel.reviewCount` **in the same transaction** as the write (`HotelBookingsService.recomputeHotelRating`). A hidden review is excluded from the aggregate. Parallel writes for one hotel all write the hotel document, so they conflict and `withTransaction` retries them: the stats always match the reviews.
-- Moderator reply (HTL-26) is a bonus and is **not implemented**.
+- Moderator replies (HTL-26, bonus, implemented): `replies: [{ _id, moderatorUserId, text, createdAt }]` on the review, oldest first, at most `MAX_REPLIES_PER_REVIEW` (50; an input bound, since the thread lives in the review document). See **`POST /api/reviews/:id/reply`** below.
 
-View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, text, isHidden, createdAt, editedAt }`. All three routes are traveler only (`JwtAuthGuard`, `RolesGuard`, `TRAVELER`; no verified email needed): no session → 401, a moderator or admin → 403.
+View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, text, isHidden, createdAt, editedAt, replies: [{ id, text, createdAt }] }`. All three routes are traveler only (`JwtAuthGuard`, `RolesGuard`, `TRAVELER`; no verified email needed): no session → 401, a moderator or admin → 403.
 
 **`POST /api/hotel-bookings/:id/review`** (HTL-23). Body `{ rating, text? }`: `rating` an integer 1..5; `text` a string, trimmed, at most 1000 characters, `""` / whitespace / null = no text; unknown fields → 400 (the hotel comes from the reservation). One transaction: the reservation `{ _id, userId }` (unknown, malformed or someone else's → 404 `NOT_FOUND`, ACC-11); not `COMPLETED` → 409 `RESERVATION_NOT_COMPLETED`; a review already exists → 409 `REVIEW_ALREADY_EXISTS`; insert; recompute. A duplicate key from a parallel submission (thrown out of the aborted transaction) is also `REVIEW_ALREADY_EXISTS`, so exactly one of many parallel submissions wins. → 201 with the view.
 
 **`PATCH /api/reviews/:id`** (HTL-23 "later edit"). Body: any non-empty subset of `{ rating, text }` with the same rules (none → 400; `text: null` or `""` removes the text, the rating stays). One transaction: read the review (unknown, malformed or someone else's **hidden** review → 404; someone else's → 403 `FORBIDDEN`, as for comments BLG-07); hidden by an admin → 403 (it can still be deleted); conditional update on `moderation.isHidden != true` setting the fields and `editedAt` (no match → 404); recompute. → 200 with the view.
 
 **`DELETE /api/reviews/:id`** (HTL-23 "or delete it"). Hard delete, hidden or not; the same 404 / 403 rules. One transaction: delete (already deleted → 404), resolve its OPEN reports as `DELETED` through the `onContentRemoved` handler registered by administration (§9, as for comments), recompute. → 204. The reservation can then be reviewed again.
+
+**`POST /api/reviews/:id/reply`** (HTL-26 "allow a hotel moderator to reply to a review"), hotel moderator only (`JwtAuthGuard`, `RolesGuard`, `HOTEL_MODERATOR`): no session → 401, a traveler or admin → 403. Body `{ text }`: trimmed, 1..`MAX_REVIEW_REPLY_LENGTH` (1000) characters; unknown fields → 400. Rules (`HotelBookingsService.replyToReview`):
+- An unknown, malformed or hidden review → 404 (a hidden review is not public, GEN-10). Then `HotelsService.assertManagedHotel(review.hotelId)` (ACC-11): a review of another hotel → 403 `FORBIDDEN`; the moderator's hotel deactivated → 404.
+- Each call **adds one reply** to the review's thread (a thread, not one editable reply). The append is one conditional `updateOne({ _id, 'moderation.isHidden': { $ne: true }, 'replies.<MAX-1>': { $exists: false } }, { $push })`, so parallel replies never pass the cap → 409 `REPLY_LIMIT_REACHED`; a review deleted or hidden meanwhile → 404.
+- Replies don't change `avgRating` / `reviewCount`. They are shown under the review, oldest first, as the hotel's (`{ id, text, createdAt }`; the moderator is never named) in `GET /api/hotels/:id` `reviews.items[].replies` and in the author's review view; they are kept when the author edits the review and removed with it.
+- After the write, the reviewer gets an in-app `REVIEW_REPLIED` notification (not emailed; best effort), "<hotel> replied to your review", payload `{ providerType: HOTEL, providerId: hotelId }`.
+- → 201 `{ id, reviewId, hotelId, text, createdAt }`.
+- An admin can't hide a single reply: hiding the review (GEN-10) hides its thread with it.
 
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
