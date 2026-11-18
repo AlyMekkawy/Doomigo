@@ -59,6 +59,7 @@ import type {
 import { BookingType, RefundReason } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
+import { UsersService } from '../users/users.service';
 import type { RefundView } from '../payments/refunds.service';
 import { canTransition } from './booking-lifecycle';
 import {
@@ -676,12 +677,23 @@ export class FlightCheckoutService
     @InjectModel(FlightSeatAssignment.name)
     private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
     private readonly refundsService: RefundsService,
+    // ACC-12: registers the account-deactivation handler.
+    private readonly usersService: UsersService,
   ) {}
 
   // PAY-01: payments reaches flight bookings through this handler; this module imports
   // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
   onModuleInit(): void {
     this.paymentsService.registerBookingHandler(BookingType.FLIGHT, this);
+    // ACC-12: users reaches flight bookings through this handler (this module imports users,
+    // never the other way round).
+    this.usersService.registerDeactivationHandler('flightBookings', {
+      countUpcomingConfirmed: (userId, now, session) =>
+        this.countUpcomingConfirmed(userId, now, session),
+      expirePending: (userId, _now, session) =>
+        this.expirePendingForUser(userId, session),
+      afterExpired: (ids) => this.afterDeactivationExpired(ids),
+    });
   }
 
   // ---------- PAY-01 (PaymentBookingHandler) ----------
@@ -1255,21 +1267,36 @@ export class FlightCheckoutService
     if (!canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)) {
       throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> EXPIRED');
     }
-    const expired = await withTransaction(this.connection, async (session) => {
-      const booking = await this.bookingModel
-        .findOneAndUpdate(
-          { _id: id, ...pendingAndExpired(now) },
-          { $set: { status: BookingStatus.EXPIRED } },
-          { session },
-        )
-        .lean<StoredBooking>()
-        .exec();
-      if (!booking) return null;
-      await this.releaseSeats(booking, session);
-      return booking;
-    });
+    const expired = await withTransaction(this.connection, (session) =>
+      this.expireInSession({ _id: id, ...pendingAndExpired(now) }, session),
+    );
     if (!expired) return false;
+    await this.afterExpiry(expired);
+    return true;
+  }
 
+  // PENDING_PAYMENT -> EXPIRED for the booking matching `filter`, conditional on it still being
+  // Pending Payment, and only then its seats released: a booking is released at most once.
+  private async expireInSession(
+    filter: QueryFilter<FlightBooking>,
+    session: ClientSession,
+  ): Promise<StoredBooking | null> {
+    const booking = await this.bookingModel
+      .findOneAndUpdate(
+        { ...filter, status: BookingStatus.PENDING_PAYMENT },
+        { $set: { status: BookingStatus.EXPIRED } },
+        { session },
+      )
+      .lean<StoredBooking>()
+      .exec();
+    if (!booking) return null;
+    await this.releaseSeats(booking, session);
+    return booking;
+  }
+
+  // After an expiry commits: the BOOKING_EXPIRED notification and the PAY-01 hook (cancels the
+  // PaymentIntent). Best effort; neither undoes the expiry.
+  private async afterExpiry(expired: StoredBooking): Promise<void> {
     try {
       await this.notificationsService.notify(expired.userId, {
         type: NotificationType.BOOKING_EXPIRED,
@@ -1298,7 +1325,57 @@ export class FlightCheckoutService
         error instanceof Error ? error.stack : String(error),
       );
     }
-    return true;
+  }
+
+  // ---------- ACC-12: the traveler deactivates their account ----------
+
+  // "Deactivation is blocked while the user has upcoming Confirmed bookings": the FLT-25
+  // Upcoming group (Confirmed, a flight still to depart).
+  countUpcomingConfirmed(
+    userId: Types.ObjectId,
+    now: Date,
+    session: ClientSession,
+  ): Promise<number> {
+    return this.bookingModel
+      .countDocuments({
+        userId,
+        ...flightGroupQuery(FlightBookingGroup.UPCOMING, now).filter,
+      })
+      .session(session)
+      .exec();
+  }
+
+  // A payment still in progress is cancelled with the account: every Pending Payment booking
+  // of the user expires (inside its hold or not) and its seats are released, in the
+  // deactivation's transaction. A payment that still succeeds finds it Expired and is refunded
+  // in full (NOT_CONFIRMABLE). Returns the ids it expired.
+  async expirePendingForUser(
+    userId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<string[]> {
+    const pending = await this.bookingModel
+      .find({ userId, status: BookingStatus.PENDING_PAYMENT })
+      .select({ _id: 1 })
+      .session(session)
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const expired: string[] = [];
+    for (const { _id } of pending) {
+      if (await this.expireInSession({ _id }, session)) {
+        expired.push(_id.toString());
+      }
+    }
+    return expired;
+  }
+
+  // After the deactivation commits: the usual post-expiry steps for each (the PaymentIntent is
+  // cancelled).
+  async afterDeactivationExpired(ids: string[]): Promise<void> {
+    const bookings = await this.bookingModel
+      .find({ _id: { $in: ids } })
+      .lean<StoredBooking[]>()
+      .exec();
+    for (const booking of bookings) await this.afterExpiry(booking);
   }
 
   // FLT-22: expires every Pending Payment booking whose hold has passed, each in its own
