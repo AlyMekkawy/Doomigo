@@ -3,12 +3,15 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
+import { FxModule } from '../fx/fx.module';
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { ActivitiesController } from './activities.controller';
 import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
+import { ItineraryBudgetController } from './itinerary-budget.controller';
+import { ItineraryBudgetService } from './itinerary-budget.service';
 import { PublicItinerariesController } from './public-itineraries.controller';
 import { PublicItinerariesService } from './public-itineraries.service';
 import { TransportCostsController } from './transport-costs.controller';
@@ -24,6 +27,8 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     // ITN-27: the owner's bookings linked to an itinerary (neither imports this module).
     FlightBookingsModule,
     HotelBookingsModule,
+    // ITN-18: exchange rates for the budget summary.
+    FxModule,
     MongooseModule.forFeature([
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),
@@ -35,8 +40,14 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     ItinerariesController,
     ActivitiesController,
     TransportCostsController,
+    // ITN-18: GET /api/itineraries/:id/budget-summary.
+    ItineraryBudgetController,
   ],
-  providers: [ItinerariesService, PublicItinerariesService],
+  providers: [
+    ItinerariesService,
+    PublicItinerariesService,
+    ItineraryBudgetService,
+  ],
   // BLG-13: the blog reads a linked itinerary's title, owner and visibility.
   // BLG-12: the author page lists an author's public itineraries.
   exports: [ItinerariesService, PublicItinerariesService],

@@ -404,6 +404,8 @@ describe('Itineraries ITN-01 (e2e)', () => {
         ],
         transportCosts: [],
         clonedFrom: null,
+        // ITN-27: the owner's view lists the bookings linked to the itinerary.
+        linkedBookings: [],
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
       });

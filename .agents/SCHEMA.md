@@ -96,7 +96,12 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
-| `FX_CACHE_TTL_MINUTES` | 60 | |
+| `FX_FETCH_CRON` | daily, 00:05 UTC | ITN-18: "fetched once per day" |
+| `FX_BASE_CURRENCY` | `USD` | ITN-18: every rate is stored relative to it; other pairs are cross rates |
+| `FX_REFRESH_AFTER_HOURS` | 24 | ITN-18: older cached rates are fetched again on the next request (a daily run was missed) |
+| `FX_RETRY_MINUTES` | 60 | ITN-18: after a failed fetch, no new attempt before this |
+| `FX_STALE_AFTER_HOURS` | 36 | ITN-18: older cached rates are still used but flagged `stale` |
+| `MAX_LINKED_BOOKINGS` | 30 | ITN-27: bookings linked to one itinerary |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `COMPLETION_SWEEP_CRON` | every 15 minutes | GEN-11: Confirmed bookings whose trip or stay has ended become Completed |
 | `DEFAULT_CHECK_OUT_TIME` | `12:00` (UTC) | GEN-11: check-out time for a reservation with no policy snapshot |
@@ -106,7 +111,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 
 ---
 
-## 1. Module → collection ownership (26 collections)
+## 1. Module → collection ownership (27 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
@@ -120,13 +125,14 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `hotels` | `hotels`, `rooms`, `room_availabilities` | |
 | `hotel-bookings` | `hotel_bookings`, `reviews` | |
 | `payments` | `payments`, `refunds`, `stripe_events` | |
-| `itineraries` | `itineraries` | `FxService` lives here (or in a small `fx` provider); no collection |
+| `itineraries` | `itineraries` | ITN-27 reads linked bookings through `FlightBookingsService` / `HotelBookingsService`; ITN-18 converts through `FxService` |
+| `fx` | `exchange_rates` | ITN-18: `FxService` (daily fetch, database cache, conversion); imports no feature module (§8.2) |
 | `blog` | `blog_posts`, `comments`, `likes` | |
 | `favourites` | `favourites` | BON-02 (bonus); approved new module; reads hotels and public itineraries through `HotelsService` and `PublicItinerariesService` |
 
 Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
 
-**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
+**Not collections, by decision:** Tag (inline strings), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
 
 ---
 
@@ -1051,6 +1057,7 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
+| `linkedBookings` | `LinkedBooking[]` | | `[]` | ITN-27; ≤ `MAX_LINKED_BOOKINGS` (30); owner only |
 
 **`ItineraryDay`** (keeps `_id` = `:dayId`): `cityId` (ObjectId(City), ✓; must be in one of `countryIds`) · `notes` · `activities: Activity[]` (≤ `MAX_ACTIVITIES_PER_DAY`; array order) · `budgetEntries: BudgetEntry[]`
 **Do not store** `order`, `dayNumber`, or `date`. They are computed when the itinerary is read:
@@ -1071,17 +1078,22 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Update with `arrayFilters`, e.g. `{ $set: { 'days.$[d].activities.$[a].title': … } }` with `arrayFilters: [{ 'd.activities._id': id }, { 'a._id': id }]`.
 - Always add `ownerUserId: currentUser` to the filter. A non-owner gets 404 (do not reveal that the item exists).
 
-**Budget summary (ITN-14, ITN-18)**
-- Every amount is converted to `displayCurrency` (or `?currency=`) via `FxService`.
-- The response contains per-day totals, per-category totals, the transport total, the grand total, the rates used, and `ratesFetchedAt`.
+**`LinkedBooking`** (ITN-27, keeps `_id` = `:linkId`): `bookingType` (enum `FLIGHT \| HOTEL`, ✓) · `bookingId` (ObjectId of the flight booking or hotel reservation, ✓) · `linkedAt` (✓). **No day is stored**: on every read the booking sits on the day whose date is its own (a flight: its outbound departure date at the origin airport, from the **live** flight when it still exists, as FLT-05 may have moved it; a hotel: its check-in date). After a reorder (ITN-08), a start-date change (ITN-01) or a day deletion (ITN-07) the link follows its date, or stays listed with `dayId: null` and is not counted until the dates match again.
 
-**FxService (FXRatesAPI, backend only)**
-- The API key comes from env (`FXRATES_API_KEY`) and is never sent to the frontend.
-- In-memory cache per base currency for `FX_CACHE_TTL_MINUTES`.
-- Errors:
-  - Unknown currency code → 400 `INVALID_CURRENCY`.
-  - No rate available, or the API fails with no cached value → 503 `FX_UNAVAILABLE`, and the body includes the unconverted totals grouped by currency.
-  - API failure with a stale cached value → serve the stale value with `stale: true`.
+**Linked bookings (ITN-27, bonus)** — owner only (anyone else's itinerary → 404, ACC-11):
+- `POST /api/itineraries/:id/bookings` `{ bookingType, bookingId }` → 201, the owner view. The booking must be the caller's (anyone else's, unknown → 404; malformed → 400) and `CONFIRMED` or `COMPLETED` (else 409 `BOOKING_NOT_LINKABLE`); its date must be a day of the itinerary (else 400 on `bookingId`). Once per itinerary (409 `ALREADY_LINKED`), at most 30 (400 on `linkedBookings`). One conditional `$push` (start date and that day unchanged, not yet linked, below the cap), so parallel links of the same booking add one.
+- `DELETE /api/itineraries/:id/bookings/:linkId` → 200, the owner view; the booking itself is untouched; unknown link → 404.
+- Every owner response that returns the itinerary carries `linkedBookings: [{ id, bookingType, bookingId, bookingReference, status, label, date, dayId, category: ACCOMMODATION | TRANSPORT, totalMinor, refundDueMinor, countedMinor, currency, linkedAt }]`, read live from the booking modules (a booking that no longer exists is left out). `countedMinor` = what was paid net of refunds: the total while Confirmed / Completed; once Cancelled, `max(0, total - refundDueMinor)`, 0 when the refund is unknown. It is added to its day's city-group `budgetSubtotals` in the platform currency.
+- Never on the public view (ITN-21), the BLG-13 link or a clone (a clone's response has `linkedBookings: []`); the PDF (ITN-28) does not list them.
+
+**Budget summary (ITN-14, ITN-18): `GET /api/itineraries/:id/budget-summary?currency=`**
+- Owner only, same not-found rules as `GET /api/itineraries/:id` (ACC-11). Built from that owner view, so linked bookings count with their live status.
+- Currency: `?currency=` (3 letters, case-insensitive; must be supported, GEN-12, else 400 `INVALID_CURRENCY`), otherwise the user's preferred currency (ACC-09, `preferences.displayCurrency`), otherwise the itinerary's `displayCurrency`.
+- Lines that count (ITN-14): budget entries under their category; activity costs under `ACTIVITY`; ITN-16 transport costs and linked flights under `TRANSPORT`; linked hotels under `ACCOMMODATION` (their `countedMinor`). A linked booking on no day is not counted; a transport cost on no day (older documents) counts in the total but in no day (`unassignedMinor`).
+- Each line is converted once (cross rate through `FX_BASE_CURRENCY`, each currency's decimals from `Intl`, rounded half up to the target's minor unit) and every total is a sum of converted lines, so the totals add up exactly.
+- Returns `{ itineraryId, currency, rateDate, ratesFetchedAt, stale, totalMinor, byCategory: [{ category: FOOD | ACCOMMODATION | LOCAL_TRANSPORT | ACTIVITY | TRANSPORT, amountMinor }], byDay: [{ dayId, dayNumber, date, cityId, totalMinor, byCategory }], byCityGroup: [{ cityId, fromDay, toDay, dayCount, totalMinor }], unassignedMinor, lines: [{ source: BUDGET_ENTRY | ACTIVITY | TRANSPORT_COST | BOOKING, id, dayId, category, amountMinor, currency, convertedMinor }], rates: [{ currency, rate }] }`.
+- PAY-04 "Booking prices are not converted": bookings, payments and refunds keep the platform currency everywhere; only a linked booking's share of this budget is converted (its line keeps the original amount and currency). `GET :id` keeps its per-currency subtotals and the PDF is not converted.
+- 503 `FX_UNAVAILABLE` when there are no rates at all (never fetched and the API is down) or a currency is missing from them; `details: { totalsByCurrency, missingCurrencies }` carries the unconverted totals.
 
 **Clone (ITN-21)**
 - Only for PUBLIC itineraries owned by someone else.
@@ -1105,13 +1117,26 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Arabic is shaped (joined letters) and laid out right to left with the Unicode bidi algorithm (bidi-js). Paragraphs that start with Arabic are right-aligned, and Latin words and numbers inside them stay left to right. Only control characters are removed; nothing is replaced with `?`.
 - Not covered: scripts outside these fonts (CJK, emoji, the Persian/Urdu-only letters چ ژ گ ک ی) show the font's empty glyph. Images are not included.
 
-**Bonus, not implemented:** attaching bookings (ITN-27).
-
 **Indexes**
 - `{ ownerUserId: 1, updatedAt: -1 }`
 - `{ visibility: 1, countryIds: 1, publishedAt: -1 }`
 - `{ title: 'text', description: 'text' }`
 - `{ 'days.activities._id': 1 }`, `{ 'days.budgetEntries._id': 1 }`, `{ 'transportCosts._id': 1 }`, `{ 'days._id': 1 }`
+
+### 8.2 `fx` — `ExchangeRate` (ITN-18)
+"Exchange rates fetched once per day from a configured public exchange-rate API and cached in the database ... If the API is unavailable, the last cached rates are used." (requirements.md; this replaces the earlier in-memory cache design.)
+
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `_id` | string | ✓ | the base currency (`FX_BASE_CURRENCY`, `USD`); one document |
+| `rates` | `{ [code]: number }` | ✓ | units of each currency per 1 base unit; the base itself is 1 |
+| `rateDate` | `YYYY-MM-DD` | ✓ | the provider's last update (UTC date), shown to users |
+| `providerUpdatedAt` | Date | ✓ | |
+| `fetchedAt` | Date | ✓ | when this server stored them |
+
+- **API:** open.er-api.com (ExchangeRate-API open access: free, no key, daily, covers every supported currency), `GET {FX_RATES_URL}/USD`; `FX_RATES_URL` (env, optional) defaults to `https://open.er-api.com/v6/latest`. 10 s timeout; an error result, a wrong base or missing rates count as a failure. Behind the `FX_RATES_CLIENT` token (tests use a fake).
+- **Once per day:** the `FX_FETCH_CRON` job (where ScheduleModule runs, not in tests). A request finding no rates, or rates older than `FX_REFRESH_AFTER_HOURS`, tries one fetch, not again within `FX_RETRY_MINUTES` of a failure; concurrent requests share one fetch.
+- A successful fetch replaces the document (upsert); a failed one never touches it, so the last cached rates stay in use (`stale: true` once older than `FX_STALE_AFTER_HOURS`).
 
 ---
 
@@ -1198,7 +1223,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400)`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400), BOOKING_NOT_LINKABLE (409, ITN-27), ALREADY_LINKED (409, ITN-27)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

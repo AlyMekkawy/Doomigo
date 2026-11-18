@@ -40,6 +40,12 @@ export const envValidationSchema = Joi.object({
     .pattern(/^pk_test_/, 'a Stripe test-mode publishable key (pk_test_...)')
     .optional()
     .allow(''),
+
+  // ITN-18: the exchange-rate API (open.er-api.com format). Empty: the default.
+  FX_RATES_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .optional()
+    .allow(''),
 }).custom((env: Record<string, unknown>, helpers) =>
   // ACC-02: production must really send verification emails.
   env.NODE_ENV === 'production' && !env.SMTP_HOST
