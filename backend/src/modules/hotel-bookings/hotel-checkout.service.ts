@@ -54,6 +54,8 @@ import type { RefundView } from '../payments/refunds.service';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
 import { HotelBookingGroup } from './hotel-bookings.enums';
+import { HotelBookingsService } from './hotel-bookings.service';
+import type { ReviewView } from './hotel-bookings.service';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 
 const MS_PER_MINUTE = 60_000;
@@ -89,6 +91,8 @@ export interface HotelReservationView {
   price: { currency: string; totalMinor: number };
   // PAY-03: the reservation's refund and its status (Pending, Refunded, Failed), or null.
   refund: RefundView | null;
+  // HTL-23: the guest's review of this stay (hidden or not), or null.
+  review: ReviewView | null;
 }
 
 // HTL-20: one row of the user's reservation list: reference, hotel, rooms, dates, guests, total
@@ -330,8 +334,10 @@ const toView = (
   reservation: StoredReservation,
   hotelName: string | null,
   refund: RefundView | null = null,
+  review: ReviewView | null = null,
 ): HotelReservationView => ({
   refund,
+  review,
   id: reservation._id.toString(),
   status: reservation.status,
   bookingReference: reservation.bookingReference ?? null,
@@ -498,6 +504,8 @@ export class HotelCheckoutService
     private readonly paymentsService: PaymentsService,
     private readonly notificationsService: NotificationsService,
     private readonly refundsService: RefundsService,
+    // HTL-23: the reservation's review on its details.
+    private readonly hotelBookingsService: HotelBookingsService,
   ) {}
 
   // PAY-01: payments reaches hotel reservations through this handler; this module imports
@@ -977,6 +985,7 @@ export class HotelCheckoutService
         BookingType.HOTEL,
         reservation._id,
       ),
+      await this.hotelBookingsService.findReviewForBooking(reservation._id),
     );
   }
 

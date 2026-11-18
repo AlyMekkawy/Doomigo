@@ -824,7 +824,7 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 
 A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (nothing held). (Atlas runs a replica set, so transactions are available.)
 
-**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation, or for an admin any reservation, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. A Pending Payment reservation whose hold has ended is expired first.
+**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation, or for an admin any reservation, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. A Pending Payment reservation whose hold has ended is expired first. Also returns `review`: the reservation's review (§7.2 view, hidden or not) or null (HTL-23), so the guest can edit or delete it by its id.
 
 **`GET /api/hotel-bookings`** (HTL-20), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed). Query `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, plus `page` / `limit` (GEN-05); returns `Paginated<{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }>` of the signed-in user's reservations only (`HotelCheckoutService.listForUser`). Only booked reservations are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. "Today" is the date in the reservation's hotel zone (`policySnapshot.timeZone`, UTC if none), computed in the query (`$dateToString` with that zone), so grouping is exact per hotel and still paginates in MongoDB.
 - `UPCOMING`: `CONFIRMED` and `checkOutDate >= today` (a stay in progress included); `checkInDate` ascending.
@@ -855,13 +855,22 @@ Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each 
 | `hotelId` | ObjectId(Hotel) | ✓ | |
 | `authorUserId` | ObjectId(User) | ✓ | must be the booking owner |
 | `rating` | int 1–5 | ✓ | |
-| `text` | string | ✓ | max 2000 |
+| `text` | string \| null | | default null; trimmed, max `MAX_REVIEW_TEXT_LENGTH` (1000, HTL-23); null = rating only ("an optional review") |
 | `moderation` | Moderation | ✓ | |
 | `editedAt` | Date \| null | | |
 
-- Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. **[VERIFY-23]**: any submission window.
-- Create, edit and delete recompute `hotel.avgRating` and `hotel.reviewCount`. A hidden review is excluded from the aggregate.
+- Eligibility (HTL-23): booking `status = COMPLETED` and owned by the author. **[VERIFY-23]**: any submission window (none is enforced: the requirement names none).
+- One review per reservation, whatever its number of rooms (unique `hotelBookingId`).
+- Create, edit and delete recompute `hotel.avgRating` (rounded to 1 decimal; 0 with no review) and `hotel.reviewCount` **in the same transaction** as the write (`HotelBookingsService.recomputeHotelRating`). A hidden review is excluded from the aggregate. Parallel writes for one hotel all write the hotel document, so they conflict and `withTransaction` retries them: the stats always match the reviews.
 - Moderator reply (HTL-26) is a bonus and is **not implemented**.
+
+View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, text, isHidden, createdAt, editedAt }`. All three routes are traveler only (`JwtAuthGuard`, `RolesGuard`, `TRAVELER`; no verified email needed): no session → 401, a moderator or admin → 403.
+
+**`POST /api/hotel-bookings/:id/review`** (HTL-23). Body `{ rating, text? }`: `rating` an integer 1..5; `text` a string, trimmed, at most 1000 characters, `""` / whitespace / null = no text; unknown fields → 400 (the hotel comes from the reservation). One transaction: the reservation `{ _id, userId }` (unknown, malformed or someone else's → 404 `NOT_FOUND`, ACC-11); not `COMPLETED` → 409 `RESERVATION_NOT_COMPLETED`; a review already exists → 409 `REVIEW_ALREADY_EXISTS`; insert; recompute. A duplicate key from a parallel submission (thrown out of the aborted transaction) is also `REVIEW_ALREADY_EXISTS`, so exactly one of many parallel submissions wins. → 201 with the view.
+
+**`PATCH /api/reviews/:id`** (HTL-23 "later edit"). Body: any non-empty subset of `{ rating, text }` with the same rules (none → 400; `text: null` or `""` removes the text, the rating stays). One transaction: read the review (unknown, malformed or someone else's **hidden** review → 404; someone else's → 403 `FORBIDDEN`, as for comments BLG-07); hidden by an admin → 403 (it can still be deleted); conditional update on `moderation.isHidden != true` setting the fields and `editedAt` (no match → 404); recompute. → 200 with the view.
+
+**`DELETE /api/reviews/:id`** (HTL-23 "or delete it"). Hard delete, hidden or not; the same 404 / 403 rules. One transaction: delete (already deleted → 404), resolve its OPEN reports as `DELETED` through the `onContentRemoved` handler registered by administration (§9, as for comments), recompute. → 204. The reservation can then be reviewed again.
 
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 

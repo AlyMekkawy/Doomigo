@@ -8,6 +8,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { HotelBookingsController } from './hotel-bookings.controller';
 import { HotelBookingGroup } from './hotel-bookings.enums';
+import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelCheckoutService } from './hotel-checkout.service';
 
 describe('HotelBookingsController', () => {
@@ -18,6 +19,7 @@ describe('HotelBookingsController', () => {
     getForAdmin: jest.fn(),
     listForUser: jest.fn(),
   };
+  const hotelBookings = { createReview: jest.fn() };
   const handler = (name: keyof HotelBookingsController) =>
     Object.getOwnPropertyDescriptor(HotelBookingsController.prototype, name)!
       .value as object;
@@ -26,7 +28,10 @@ describe('HotelBookingsController', () => {
     jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [HotelBookingsController],
-      providers: [{ provide: HotelCheckoutService, useValue: checkout }],
+      providers: [
+        { provide: HotelCheckoutService, useValue: checkout },
+        { provide: HotelBookingsService, useValue: hotelBookings },
+      ],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
@@ -39,7 +44,7 @@ describe('HotelBookingsController', () => {
     controller = module.get<HotelBookingsController>(HotelBookingsController);
   });
 
-  it.each(['book', 'list'] as const)(
+  it.each(['book', 'list', 'review'] as const)(
     '%s needs a session and the traveler role',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
@@ -69,8 +74,8 @@ describe('HotelBookingsController', () => {
     ]);
   });
 
-  it.each(['findOne', 'list'] as const)(
-    '%s (viewing reservations) does not need a verified email',
+  it.each(['findOne', 'list', 'review'] as const)(
+    '%s does not need a verified email',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual([
         JwtAuthGuard,
@@ -129,5 +134,19 @@ describe('HotelBookingsController', () => {
       controller.list(query, { id: 'user-1' } as never),
     ).resolves.toBe(page);
     expect(checkout.listForUser).toHaveBeenCalledWith('user-1', query);
+  });
+
+  it("reviews the signed-in user's own reservation (HTL-23)", async () => {
+    const dto = { rating: 4, text: 'Lovely' };
+    hotelBookings.createReview.mockResolvedValue({ id: 'v1' });
+
+    await expect(
+      controller.review('r1', dto, { id: 'user-1' } as never),
+    ).resolves.toEqual({ id: 'v1' });
+    expect(hotelBookings.createReview).toHaveBeenCalledWith(
+      'user-1',
+      'r1',
+      dto,
+    );
   });
 });
