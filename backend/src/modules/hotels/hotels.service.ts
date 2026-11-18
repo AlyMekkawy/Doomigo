@@ -1656,6 +1656,29 @@ export class HotelsService {
     return result.modifiedCount;
   }
 
+  // HTL-21: "all its rooms are released for those dates": the reservation's BOOKED nights become
+  // AVAILABLE again, inside the cancellation transaction. A cancellation always happens before
+  // check-in, so every night is still ahead. Returns how many changed.
+  async releaseBookedNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.BOOKED },
+        {
+          $set: {
+            status: AvailabilityStatus.AVAILABLE,
+            bookingId: null,
+            heldUntil: null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
   // HTL-17: "set the reservation (all its rooms) to Confirmed": the reservation's HELD nights
   // become BOOKED, inside the confirmation transaction. Returns how many changed; the caller
   // aborts unless that is every night of every room.
