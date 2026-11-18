@@ -543,15 +543,23 @@ export interface OwnerItineraryDetail extends ItineraryDetail {
 
 /**
  * ITN-27: how much a linked booking adds to the budget: what the traveler actually spent on it,
- * net of refunds (in minor units of booking.currency).
- *
- * TODO(human): Confirmed / Completed → the full total; Cancelled → what was kept
- * (totalMinor - refundDueMinor), never below 0; refundDueMinor null on a cancelled booking means
- * the refund is unknown. Any other status (only reachable if data changed under us) → 0.
+ * net of refunds (in minor units of booking.currency): Confirmed / Completed → the full total;
+ * Cancelled → what was kept (totalMinor - refundDueMinor), never below 0, and 0 when the refund
+ * is unknown (refundDueMinor null); any other status (only reachable if the data changed under
+ * us, since only Confirmed / Completed bookings can be linked) → 0.
  */
 export const countedAmount = (booking: LinkableBooking): number => {
-  void booking;
-  return 0;
+  switch (booking.status) {
+    case BookingStatus.CONFIRMED:
+    case BookingStatus.COMPLETED:
+      return booking.totalMinor;
+    case BookingStatus.CANCELLED:
+      return booking.refundDueMinor === null
+        ? 0
+        : Math.max(0, booking.totalMinor - booking.refundDueMinor);
+    default:
+      return 0;
+  }
 };
 
 // Adds amounts into per-currency totals, currencies listed alphabetically (as sumByCurrency).

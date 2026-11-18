@@ -892,6 +892,17 @@ export class UsersService {
     return users.map((user) => user._id);
   }
 
+  // ITN-18 / ACC-09: the user's preferred currency, or null when they never chose one.
+  async findDisplayCurrency(id: string): Promise<string | null> {
+    if (!isValidObjectId(id)) return null;
+    const user = await this.userModel
+      .findById(id)
+      .select({ 'preferences.displayCurrency': 1 })
+      .lean<{ preferences?: { displayCurrency?: string } }>()
+      .exec();
+    return user?.preferences?.displayCurrency ?? null;
+  }
+
   // BLG-09: ids of accounts that are not deactivated whose name contains `keyword` (literal,
   // case-insensitive), so posts can be searched by author name.
   async findIdsByName(keyword: string): Promise<Types.ObjectId[]> {

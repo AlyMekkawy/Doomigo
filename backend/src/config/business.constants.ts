@@ -129,6 +129,16 @@ export const HOLD_SWEEP_CRON = '* * * * *';
 // GEN-11: how often Confirmed bookings whose trip or stay has ended become Completed (every 15
 // minutes; SCHEMA.md §0.5).
 export const COMPLETION_SWEEP_CRON = '*/15 * * * *';
+// ITN-18: exchange rates are "fetched once per day" (00:05 UTC), all relative to one base.
+export const FX_FETCH_CRON = '5 0 * * *';
+export const FX_BASE_CURRENCY = 'USD';
+// ITN-18: rates older than this are fetched again on the next request (a daily run was missed,
+// e.g. the server was down), at most once per FX_RETRY_MINUTES while the API keeps failing.
+export const FX_REFRESH_AFTER_HOURS = 24;
+export const FX_RETRY_MINUTES = 60;
+// ITN-18: rates older than this are still used ("the last cached rates are used") but flagged
+// stale, so the page can say they are not today's.
+export const FX_STALE_AFTER_HOURS = 36;
 // GEN-11: the check-out time (in UTC) used for a reservation with no policy snapshot.
 export const DEFAULT_CHECK_OUT_TIME = '12:00';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
