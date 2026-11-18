@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBody,
   ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
@@ -38,6 +39,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
+import { CancelHotelBookingDto } from './dto/cancel-hotel-booking.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { ListHotelBookingsQueryDto } from './dto/list-hotel-bookings-query.dto';
@@ -48,6 +50,7 @@ import {
 import type { ReviewView } from './hotel-bookings.service';
 import { HotelCheckoutService } from './hotel-checkout.service';
 import type {
+  HotelCancellationQuote,
   HotelReservationSummary,
   HotelReservationView,
 } from './hotel-checkout.service';
@@ -142,7 +145,7 @@ export class HotelBookingsController {
   })
   @ApiParam({ name: 'id', description: 'Reservation id' })
   @ApiOkResponse({
-    description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus and refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03), and review: ${REVIEW_VIEW_DOC} | null (HTL-23; edit or delete it with PATCH / DELETE /api/reviews/:id).`,
+    description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus, cancelledAt, cancelledBy: USER | HOTEL | ADMIN | SYSTEM, cancellationReason, refundDueMinor (all null unless Cancelled; HTL-21), refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03), and review: ${REVIEW_VIEW_DOC} | null (HTL-23; edit or delete it with PATCH / DELETE /api/reviews/:id).`,
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
@@ -194,5 +197,74 @@ export class HotelBookingsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ReviewView> {
     return this.hotelBookings.createReview(current.id, id, dto);
+  }
+
+  @Get(':id/cancellation')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'What cancelling your reservation would refund (HTL-21)',
+    description:
+      "Read only. The refund cancelling now would give: the hotel's cancellation tiers (HTL-10) as they were when the rooms were held, applied to the full total paid by the hours left before check-in (the check-in date at the hotel's check-in time, in its time zone). cancellable is false, with a reason, when the reservation is not Confirmed (NOT_CONFIRMED) or the check-in date has come in the hotel's time zone (CHECK_IN_REACHED). Send the refundMinor shown to POST /api/hotel-bookings/:id/cancel.",
+  })
+  @ApiParam({ name: 'id', description: 'Reservation id' })
+  @ApiOkResponse({
+    description:
+      'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | CHECK_IN_REACHED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeCheckIn, policy: { hotelId, hotelName, refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } }.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have hotel reservations.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's reservation (ACC-11).",
+  })
+  cancellationQuote(
+    @Param('id') id: string,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<HotelCancellationQuote> {
+    return this.checkout.getCancellationQuote(current.id, id);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiBody({ type: CancelHotelBookingDto })
+  @ApiOperation({
+    summary: 'Cancel your Confirmed hotel reservation (HTL-21)',
+    description:
+      "Needs { confirm: true, expectedRefundMinor } with the amount shown by GET /api/hotel-bookings/:id/cancellation. Only before the check-in date (in the hotel's time zone). The reservation becomes CANCELLED (cancelledBy USER) as a whole (partial cancellation is not supported), every night of every room is released, and the refund is created and sent through Stripe (PAY-03; none when it is 0). A BOOKING_CANCELLED notification is sent (also emailed), even with no refund; the refund sends its own REFUND_ISSUED. Returns the reservation details.",
+  })
+  @ApiParam({ name: 'id', description: 'Reservation id' })
+  @ApiOkResponse({
+    description:
+      'Returns the reservation details, as GET /api/hotel-bookings/:id: status CANCELLED, cancelledAt, cancelledBy USER, refundDueMinor, refund.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: confirm is not true, expectedRefundMinor missing or not a whole number >= 0, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have hotel reservations.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's reservation (ACC-11).",
+  })
+  @ApiConflictResponse({
+    description:
+      'REFUND_CHANGED: the refund differs from expectedRefundMinor (new quote in details), nothing cancelled. CHECK_IN_REACHED: the check-in date has come. INVALID_STATE_TRANSITION: not Confirmed (pending payment, expired, completed or already cancelled).',
+  })
+  cancel(
+    @Param('id') id: string,
+    @Body() dto: CancelHotelBookingDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<HotelReservationView> {
+    return this.checkout.cancelByUser(current.id, id, dto.expectedRefundMinor);
   }
 }

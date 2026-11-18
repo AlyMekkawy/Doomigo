@@ -96,7 +96,12 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
-| `FX_CACHE_TTL_MINUTES` | 60 | |
+| `FX_FETCH_CRON` | daily, 00:05 UTC | ITN-18: "fetched once per day" |
+| `FX_BASE_CURRENCY` | `USD` | ITN-18: every rate is stored relative to it; other pairs are cross rates |
+| `FX_REFRESH_AFTER_HOURS` | 24 | ITN-18: older cached rates are fetched again on the next request (a daily run was missed) |
+| `FX_RETRY_MINUTES` | 60 | ITN-18: after a failed fetch, no new attempt before this |
+| `FX_STALE_AFTER_HOURS` | 36 | ITN-18: older cached rates are still used but flagged `stale` |
+| `MAX_LINKED_BOOKINGS` | 30 | ITN-27: bookings linked to one itinerary |
 | `HOLD_SWEEP_CRON` | every minute | |
 | `COMPLETION_SWEEP_CRON` | every 15 minutes | GEN-11: Confirmed bookings whose trip or stay has ended become Completed |
 | `DEFAULT_CHECK_OUT_TIME` | `12:00` (UTC) | GEN-11: check-out time for a reservation with no policy snapshot |
@@ -106,7 +111,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 
 ---
 
-## 1. Module → collection ownership (27 collections)
+## 1. Module → collection ownership (28 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
@@ -120,13 +125,14 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `hotels` | `hotels`, `rooms`, `room_availabilities` | |
 | `hotel-bookings` | `hotel_bookings`, `reviews` | |
 | `payments` | `payments`, `refunds`, `stripe_events` | |
-| `itineraries` | `itineraries` | `FxService` lives here (or in a small `fx` provider); no collection |
+| `itineraries` | `itineraries` | ITN-27 reads linked bookings through `FlightBookingsService` / `HotelBookingsService`; ITN-18 converts through `FxService` |
+| `fx` | `exchange_rates` | ITN-18: `FxService` (daily fetch, database cache, conversion); imports no feature module (§8.2) |
 | `blog` | `blog_posts`, `comments`, `likes` | |
 | `favourites` | `favourites` | BON-02 (bonus); approved new module; reads hotels and public itineraries through `HotelsService` and `PublicItinerariesService` |
 
 Only the owning module's service writes to a collection. Other modules call that service; they do **not** inject another module's model.
 
-**Not collections, by decision:** Tag (inline strings), ExchangeRate (in-memory cache), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
+**Not collections, by decision:** Tag (inline strings), Admin/Moderator (they are User roles), FlightCabinInventory (embedded in Flight), AirlinePolicy/HotelPolicy (embedded current-policy subdocs).
 
 ---
 
@@ -162,8 +168,15 @@ Only the owning module's service writes to a collection. Other modules call that
 - `AIRLINE_MODERATOR` ⇒ `providerType = AIRLINE`, and `providerId` must exist in `airlines`. Same for hotels.
 - One moderator manages exactly one provider. A provider **may** have several moderators (do not add a unique index).
 - `ADMIN` accounts are created only by the seed script (env `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`). Registration DTOs never accept `role`.
-- Revoking terms consent sets `termsConsent.revokedAt` and soft-deletes the account (`DEACTIVATED`, as below).
+- Revoking terms consent sets `termsConsent.revokedAt` and soft-deletes the account (`DEACTIVATED`, as below). **Not implemented yet** (no route revokes consent).
 - `DEACTIVATED` (ACC-12) is a soft delete. Set `deactivatedAt`, increment `tokenVersion`, and keep the email reserved. **[VERIFY-13]**: whether the email can be reused.
+
+**`DELETE /api/users/me`** (ACC-12 "deactivate their own account after confirmation"), `JwtAuthGuard`, `RolesGuard`: travelers and hotel / airline moderators; an admin → 403 (admins come from the seed, ACC-18); no session → 401. Body `{ password }`: the current password, checked exactly as ACC-08 (`AuthService.verifyCurrentPassword`, shared with change-password): wrong → 400 `VALIDATION_FAILED` on `password`, counted toward the ACC-05 lockout (locked → 423 `ACCOUNT_LOCKED`, every session ended). Then one transaction (`AuthService.deactivateOwnAccount`):
+1. "Deactivation is blocked while the user has upcoming Confirmed bookings": each booking module counts them through the `AccountDeactivationHandler` it registers with `UsersService` (`registerDeactivationHandler`; `users` / `auth` never import the booking modules, the same callback pattern as `PaymentsService.registerBookingHandler`). Upcoming = the lists' Upcoming groups: a `CONFIRMED` flight booking with a flight still to depart (FLT-25), a `CONFIRMED` hotel reservation with check-out today or later in its hotel's zone, a stay in progress included (HTL-20). Any → 409 `ACCOUNT_HAS_UPCOMING_BOOKINGS`, `details: { flightBookings, hotelReservations }`, nothing changed. Completed, Cancelled, Expired and finished-but-not-swept bookings never block.
+2. A payment still in progress is cancelled: every `PENDING_PAYMENT` booking of the user (inside its hold or not) → `EXPIRED`, its seats / rooms released (the same conditional expiry as the hold sweep). A confirmation racing this writes the same booking, so the two are serialized: if it commits first, step 1 (retried) sees a Confirmed booking → 409; otherwise the payment is `NOT_CONFIRMABLE` and refunded in full (§7.4 step 6).
+3. `UsersService.deactivateOwnAccount`: conditional on `{ status: ACTIVE, role ≠ ADMIN }`, sets `DEACTIVATED`, `deactivatedAt`, `passwordReset: null` and increments `tokenVersion` (every access token stops working at once). No match (another request changed the account first) → 401.
+
+After the commit: the expired bookings' PaymentIntents are cancelled (`PaymentsService.onBookingExpired`; best effort, a failure is logged), every session is revoked, and the response clears the auth cookies → 204. Login then answers as for an unknown account. Bookings, payments, refunds, reviews and comments are kept; posts and public itineraries are hidden and comments / reviews show "Deleted user" through the existing public reads (§11). There is no reactivation.
 
 **Auth contract**
 - Two httpOnly, `Secure` cookies:
@@ -791,7 +804,13 @@ Errors: 400 `VALIDATION_FAILED`; 404 `NOT_FOUND`; 409 `INVALID_STATE_TRANSITION`
 
 A hotel with no `cancellationPolicy` stays bookable (no requirement blocks it): it is **non-refundable**, and PAY-02 shows exactly that before payment.
 
-**Search (HTL-11, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount }`, sorted by `name`, then `_id`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`). HTL-12 filters and sorting are not implemented yet.
+**Search (HTL-11, HTL-12, public):** `GET /api/hotels/search?cityId= | countryCode=&checkInDate=&checkOutDate=&guests=&rooms=1&minPriceMinor=&maxPriceMinor=&minRating=&sortBy=NAME&sortOrder=ASC&page=&limit=`. Exactly one of `cityId` (a seeded city) or `countryCode` (a seeded country; every city of it); unknown → 400 `VALIDATION_FAILED` on that field. `guests` 1..`MAX_GUESTS_PER_SEARCH`, `rooms` 1..`MAX_ROOMS_PER_RESERVATION` and ≤ `guests`. Check-out must be after check-in; check-in cannot be in the past in the hotel's time zone (a date past in every zone is a 400; a hotel where it has already passed locally is left out). Lists active hotels with at least `rooms` rooms **free for every night** `[checkInDate, checkOutDate)` — a night is free when `AVAILABLE`, or `HELD` with `heldUntil <= now` (a hold that has ended but is not swept yet; HTL-18: only "an unexpired hold" blocks) — that are `ACTIVE` with `deletedAt = null`, and whose `rooms` largest `maxOccupancy` values sum to ≥ `guests`. One aggregation on `room_availabilities` (`{ hotelId, localDate, status }` index). Returns `Paginated` `{ id, name, address, cityId, countryCode, starRating, amenities, image (first photo or null), checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount, pricePerNightMinor, currency }`. Served by `hotel-bookings` (`HotelSearchController`, registered before `GET /hotels/:id`).
+
+**Filters and sorting (HTL-12):** a hotel's price per night (`pricePerNightMinor`) is the lowest current `basePriceMinor` (as HTL-15 shows it and HTL-16 charges it) among its **qualifying rooms**, the rooms free for the whole stay above; one `BOOKING_CURRENCY`, so minor units compare directly. All optional:
+- `minPriceMinor` / `maxPriceMinor`: integers 0..`MAX_AMOUNT_MINOR`, inclusive, either alone; `maxPriceMinor < minPriceMinor` → 400 on `maxPriceMinor`. Applied to that price only (a dearer free room inside the range does not qualify the hotel).
+- `minRating`: a number `MIN_REVIEW_RATING`..`MAX_REVIEW_RATING` (decimals allowed, averages have one decimal); keeps hotels with `reviewCount > 0` and `avgRating >= minRating`, so unrated hotels are left out.
+- `sortBy`: `NAME` (default, the HTL-11 order), `PRICE` (`pricePerNightMinor`) or `RATING` (`avgRating`; unrated hotels count as 0); `sortOrder`: `ASC` (default) or `DESC` (`SortOrder`, `common/enums`). Ties go by `name`, then `_id`, ascending, so paging is stable.
+- The price is not stored on the hotel, so the candidates (already bounded by place and free rooms) are ordered in memory (`orderSearchResults`) and only the requested page's hotels are loaded; `total` counts the hotels left after every filter.
 
 **Free rooms (HTL-02, HTL-15):** `GET /api/hotels/:id?checkInDate&checkOutDate` lists `availableRooms`: the hotel's `ACTIVE`, non-deleted rooms free for every night of the stay (same rule as the search), each with `{ id, roomNumber, roomType, bedCount, maxOccupancy, bedConfiguration, amenities, images, currency, pricePerNightMinor, nightCount, totalMinor, nights: [{ localDate, priceMinor }] }`. `pricePerNightMinor` is the room's current `basePriceMinor`, and `totalMinor = nightCount × pricePerNightMinor`, exactly what HTL-16 would charge now.
 
@@ -887,7 +906,7 @@ State machine (GEN-11, shared `booking-lifecycle.ts`): `PENDING_PAYMENT → CONF
 
 A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (nothing held). (Atlas runs a replica set, so transactions are available.)
 
-**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation, or for an admin any reservation, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. A Pending Payment reservation whose hold has ended is expired first. Also returns `review`: the reservation's review (§7.2 view, hidden or not) or null (HTL-23), so the guest can edit or delete it by its id.
+**`GET /api/hotel-bookings/:id`** (HTL-18; HTL-20 "open full details"): the owner's reservation, or for an admin any reservation, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. A Pending Payment reservation whose hold has ended is expired first. Also returns `review`: the reservation's review (§7.2 view, hidden or not) or null (HTL-23), so the guest can edit or delete it by its id, and `cancelledAt`, `cancelledBy` (`USER | HOTEL | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, HTL-21).
 
 **`GET /api/hotel-bookings`** (HTL-20), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed). Query `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, plus `page` / `limit` (GEN-05); returns `Paginated<{ id, status, bookingReference, hotel: { id, name }, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, guestCount, price: { currency, totalMinor }, createdAt, cancelledAt }>` of the signed-in user's reservations only (`HotelCheckoutService.listForUser`). Only booked reservations are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. "Today" is the date in the reservation's hotel zone (`policySnapshot.timeZone`, UTC if none), computed in the query (`$dateToString` with that zone), so grouping is exact per hotel and still paginates in MongoDB.
 - `UPCOMING`: `CONFIRMED` and `checkOutDate >= today` (a stay in progress included); `checkInDate` ascending.
@@ -901,7 +920,13 @@ Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each 
 **Transitions**
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
 - **Confirm (HTL-17, `HotelCheckoutService.confirm`):** the same rules as flights (§5.6 "Confirmation"): only after Stripe verified the payment, only if Stripe recorded it within the hold, the reservation is still `PENDING_PAYMENT` and this is its latest payment (otherwise `NOT_CONFIRMABLE`, refunded in full, §7.4 step 6). One transaction: conditional update → `CONFIRMED`, `confirmedAt`, `paymentStatus: SUCCEEDED`, a new `bookingReference`; then `HotelsService.bookHeldNights`: the reservation's rows `HELD → BOOKED` with `heldUntil = null`, which must be all rooms × nights or the transaction aborts. After the commit, `BOOKING_CONFIRMED` with the hotel, dates, rooms, guests and total. `GET /api/hotel-bookings/:id` also returns `bookingReference`, `confirmedAt`, `paymentStatus` and `refund` (§7.5).
-- **Cancel:** rows → `AVAILABLE`, but only for nights that are still in the future; compute the refund from `policySnapshot`.
+- **Cancel (HTL-21, implemented):** see "User cancellation (HTL-21)" below.
+
+**User cancellation (HTL-21)**, traveler, own reservation only (`JwtAuthGuard`, `RolesGuard`, `TRAVELER`; no verified email needed; anyone else's, unknown or malformed → 404, ACC-11; a moderator or admin → 403). Cancelled **as a whole**: no partial cancellation.
+- Refund (SCHEMA §0.4, the shared `tierRefund` in `flight-bookings/booking-rules.ts`): the hotel's tiers from `policySnapshot.cancellationPolicy` (HTL-10, as accepted at the hold, PAY-02), on the **full total** `priceSnapshot.totalMinor`, by the hours left before check-in = `checkInDate` at `policySnapshot.checkInTime` in `policySnapshot.timeZone` (`checkInAt`). No policy, non-refundable or no tier → 0. A reservation without a snapshot uses the hotel's current policy (as GET policies shows it); a hotel that can't be read gives 0.
+- "Before the check-in date": allowed only while today in the hotel's zone `< checkInDate`; on the check-in date itself it is blocked. So every night is still ahead when a reservation is cancelled.
+- **`GET /api/hotel-bookings/:id/cancellation`** ("after viewing the refund"), read only: `{ bookingId, cancellable, reason: null | NOT_CONFIRMED | CHECK_IN_REACHED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeCheckIn, policy: { hotelId, hotelName, refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } }` (`quoteHotelCancellation`). A blocked quote shows refund 0.
+- **`POST /api/hotel-bookings/:id/cancel`** `{ confirm: true, expectedRefundMinor }` (400 otherwise, unknown fields included). One transaction (`HotelCheckoutService.cancelByUser`) re-reads the reservation and recomputes the quote; blocked → 409 `INVALID_STATE_TRANSITION` (not `CONFIRMED`: pending, expired, completed or cancelled) / `CHECK_IN_REACHED`; an amount other than `expectedRefundMinor` (a tier boundary passed) → 409 `REFUND_CHANGED` with the new quote in `details`, nothing changed. Otherwise: conditional `CONFIRMED → CANCELLED` with `cancelledAt`, `cancelledBy: USER`, `cancellationReason: null`, `refundDueMinor`; `HotelsService.releaseBookedNights`: every `BOOKED` night of every room → `AVAILABLE`, `bookingId: null` (a count other than rooms × nights is logged, never blocks the cancellation); `recordRefund(USER_CANCELLATION, appliedPolicy: { policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor })` in the same transaction (a refund of 0 records none). After the commit: `submitRefund` (failure logged; the refund sweep resends it) and `BOOKING_CANCELLED` (emailed; sent even with no refund), the refund sending its own `REFUND_ISSUED`. Returns the reservation details. Two cancels at once are serialized by the transaction: one wins, the other gets 409, and only one refund exists (unique `paymentId`).
 - **Complete (GEN-11; HTL-23 "a Confirmed reservation becomes Completed once its check-out date has passed"):** `HotelCheckoutService.completeFinishedStays`, every 15 minutes (`COMPLETION_SWEEP_CRON`; not scheduled in tests). A reservation completes once `checkOutDate` at `policySnapshot.checkOutTime`, in `policySnapshot.timeZone`, has passed (no snapshot: `DEFAULT_CHECK_OUT_TIME` in UTC; a check-out time skipped by a clock change means one hour later). Candidates are `CONFIRMED` with `checkOutDate <=` tomorrow in UTC (the `{ status, checkOutDate }` index); each is one conditional update on `status: CONFIRMED` setting `COMPLETED` and `completedAt`, so a cancelled reservation is never completed and parallel sweeps complete it once. Each one completed then gets one in-app `REVIEW_ELIGIBLE` notification (not emailed; best effort): "How was your stay at <hotel>?", payload `{ bookingType: HOTEL, bookingId }`.
 
 **Indexes**
@@ -934,6 +959,11 @@ View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, tex
 **`PATCH /api/reviews/:id`** (HTL-23 "later edit"). Body: any non-empty subset of `{ rating, text }` with the same rules (none → 400; `text: null` or `""` removes the text, the rating stays). One transaction: read the review (unknown, malformed or someone else's **hidden** review → 404; someone else's → 403 `FORBIDDEN`, as for comments BLG-07); hidden by an admin → 403 (it can still be deleted); conditional update on `moderation.isHidden != true` setting the fields and `editedAt` (no match → 404); recompute. → 200 with the view.
 
 **`DELETE /api/reviews/:id`** (HTL-23 "or delete it"). Hard delete, hidden or not; the same 404 / 403 rules. One transaction: delete (already deleted → 404), resolve its OPEN reports as `DELETED` through the `onContentRemoved` handler registered by administration (§9, as for comments), recompute. → 204. The reservation can then be reviewed again.
+
+**`GET /api/hotels/:id/reviews?page=&limit=`** (HTL-24 "view a hotel's average rating, number of ratings and reviews (newest first, paginated)"), public (guests and registered users), served by `hotel-bookings` (`HotelDetailsController`, `HotelBookingsService.listHotelReviews`), which owns reviews. An unknown, malformed or deactivated hotel → 404 `NOT_FOUND`, as `GET /api/hotels/:id` (ACC-15); invalid `page` / `limit` or an unknown parameter → 400. Returns `{ hotelId, avgRating, reviewCount, items: [{ id, rating, text, authorName, createdAt, editedAt }], page, limit, total }`:
+- `avgRating` / `reviewCount` are the hotel's stored stats (recomputed with every review write, above; `HotelsService.findActiveSummariesByIds`).
+- `items` are the visible reviews (`moderation.isHidden: false`; a hidden one is in neither the list nor the stats, so `total = reviewCount`), sorted `createdAt` then `_id`, descending (the `{ hotelId, 'moderation.isHidden', createdAt }` index). A rating-only review has `text: null`. The author is shown by name only, "Deleted user" when deactivated (ACC-12); never the email.
+- The same reviews (the same private `listVisibleReviews`) are also embedded in `GET /api/hotels/:id` as `reviews`.
 
 Indexes: `{ hotelBookingId: 1 }` unique, `{ hotelId: 1, 'moderation.isHidden': 1, createdAt: -1 }`, `{ authorUserId: 1 }`
 
@@ -1069,7 +1099,7 @@ If the computed refund is 0, **no Refund document is created**. The booking reco
 5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
 6. `getForBooking(bookingType, bookingId)` returns the latest refund for the booking details: `GET /api/hotel-bookings/:id` carries `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`. `listForBooking` returns all of them, newest first: `GET /api/flight-bookings/:id` carries `refunds` and `refund` (the first of them).
 
-**Callers today:** the late-payment refund (§7.4 step 6), the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`) the FLT-26 user cancellation (§5.7, the outbound tier, `USER_CANCELLATION` with `appliedPolicy`) and the FLT-27 lower fare (§5.9, `FLIGHT_CHANGE` with its `changeId`). HTL-21 is not implemented yet; it calls steps 1-2 when it is.
+**Callers today:** the late-payment refund (§7.4 step 6), the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`), the FLT-26 user cancellation (§5.7, the outbound tier, `USER_CANCELLATION` with `appliedPolicy`), the HTL-21 user cancellation (§7.1, the hotel's tier on the full total, `USER_CANCELLATION` with `appliedPolicy`) and the FLT-27 lower fare (§5.9, `FLIGHT_CHANGE` with its `changeId`).
 
 A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
 
@@ -1093,6 +1123,7 @@ Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId:
 | `days` | `ItineraryDay[]` | ✓ | `[]` | ≤ `MAX_ITINERARY_DAYS` (60, ITN-05); **array position is the order** |
 | `transportCosts` | `TransportCost[]` | ✓ | `[]` | |
 | `clonedFrom` | `{ itineraryId, authorUserId, authorName, title, clonedAt }` (`_id: false`) \| null | | null | an attribution snapshot that survives deletion of the source |
+| `linkedBookings` | `LinkedBooking[]` | | `[]` | ITN-27; ≤ `MAX_LINKED_BOOKINGS` (30); owner only |
 
 **`ItineraryDay`** (keeps `_id` = `:dayId`): `cityId` (ObjectId(City), ✓; must be in one of `countryIds`) · `notes` · `activities: Activity[]` (≤ `MAX_ACTIVITIES_PER_DAY`; array order) · `budgetEntries: BudgetEntry[]`
 **Do not store** `order`, `dayNumber`, or `date`. They are computed when the itinerary is read:
@@ -1113,17 +1144,22 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Update with `arrayFilters`, e.g. `{ $set: { 'days.$[d].activities.$[a].title': … } }` with `arrayFilters: [{ 'd.activities._id': id }, { 'a._id': id }]`.
 - Always add `ownerUserId: currentUser` to the filter. A non-owner gets 404 (do not reveal that the item exists).
 
-**Budget summary (ITN-14, ITN-18)**
-- Every amount is converted to `displayCurrency` (or `?currency=`) via `FxService`.
-- The response contains per-day totals, per-category totals, the transport total, the grand total, the rates used, and `ratesFetchedAt`.
+**`LinkedBooking`** (ITN-27, keeps `_id` = `:linkId`): `bookingType` (enum `FLIGHT \| HOTEL`, ✓) · `bookingId` (ObjectId of the flight booking or hotel reservation, ✓) · `linkedAt` (✓). **No day is stored**: on every read the booking sits on the day whose date is its own (a flight: its outbound departure date at the origin airport, from the **live** flight when it still exists, as FLT-05 may have moved it; a hotel: its check-in date). After a reorder (ITN-08), a start-date change (ITN-01) or a day deletion (ITN-07) the link follows its date, or stays listed with `dayId: null` and is not counted until the dates match again.
 
-**FxService (FXRatesAPI, backend only)**
-- The API key comes from env (`FXRATES_API_KEY`) and is never sent to the frontend.
-- In-memory cache per base currency for `FX_CACHE_TTL_MINUTES`.
-- Errors:
-  - Unknown currency code → 400 `INVALID_CURRENCY`.
-  - No rate available, or the API fails with no cached value → 503 `FX_UNAVAILABLE`, and the body includes the unconverted totals grouped by currency.
-  - API failure with a stale cached value → serve the stale value with `stale: true`.
+**Linked bookings (ITN-27, bonus)** — owner only (anyone else's itinerary → 404, ACC-11):
+- `POST /api/itineraries/:id/bookings` `{ bookingType, bookingId }` → 201, the owner view. The booking must be the caller's (anyone else's, unknown → 404; malformed → 400) and `CONFIRMED` or `COMPLETED` (else 409 `BOOKING_NOT_LINKABLE`); its date must be a day of the itinerary (else 400 on `bookingId`). Once per itinerary (409 `ALREADY_LINKED`), at most 30 (400 on `linkedBookings`). One conditional `$push` (start date and that day unchanged, not yet linked, below the cap), so parallel links of the same booking add one.
+- `DELETE /api/itineraries/:id/bookings/:linkId` → 200, the owner view; the booking itself is untouched; unknown link → 404.
+- Every owner response that returns the itinerary carries `linkedBookings: [{ id, bookingType, bookingId, bookingReference, status, label, date, dayId, category: ACCOMMODATION | TRANSPORT, totalMinor, refundDueMinor, countedMinor, currency, linkedAt }]`, read live from the booking modules (a booking that no longer exists is left out). `countedMinor` = what was paid net of refunds: the total while Confirmed / Completed; once Cancelled, `max(0, total - refundDueMinor)`, 0 when the refund is unknown. It is added to its day's city-group `budgetSubtotals` in the platform currency.
+- Never on the public view (ITN-21), the BLG-13 link or a clone (a clone's response has `linkedBookings: []`); the PDF (ITN-28) does not list them.
+
+**Budget summary (ITN-14, ITN-18): `GET /api/itineraries/:id/budget-summary?currency=`**
+- Owner only, same not-found rules as `GET /api/itineraries/:id` (ACC-11). Built from that owner view, so linked bookings count with their live status.
+- Currency: `?currency=` (3 letters, case-insensitive; must be supported, GEN-12, else 400 `INVALID_CURRENCY`), otherwise the user's preferred currency (ACC-09, `preferences.displayCurrency`), otherwise the itinerary's `displayCurrency`.
+- Lines that count (ITN-14): budget entries under their category; activity costs under `ACTIVITY`; ITN-16 transport costs and linked flights under `TRANSPORT`; linked hotels under `ACCOMMODATION` (their `countedMinor`). A linked booking on no day is not counted; a transport cost on no day (older documents) counts in the total but in no day (`unassignedMinor`).
+- Each line is converted once (cross rate through `FX_BASE_CURRENCY`, each currency's decimals from `Intl`, rounded half up to the target's minor unit) and every total is a sum of converted lines, so the totals add up exactly.
+- Returns `{ itineraryId, currency, rateDate, ratesFetchedAt, stale, totalMinor, byCategory: [{ category: FOOD | ACCOMMODATION | LOCAL_TRANSPORT | ACTIVITY | TRANSPORT, amountMinor }], byDay: [{ dayId, dayNumber, date, cityId, totalMinor, byCategory }], byCityGroup: [{ cityId, fromDay, toDay, dayCount, totalMinor }], unassignedMinor, lines: [{ source: BUDGET_ENTRY | ACTIVITY | TRANSPORT_COST | BOOKING, id, dayId, category, amountMinor, currency, convertedMinor }], rates: [{ currency, rate }] }`.
+- PAY-04 "Booking prices are not converted": bookings, payments and refunds keep the platform currency everywhere; only a linked booking's share of this budget is converted (its line keeps the original amount and currency). `GET :id` keeps its per-currency subtotals and the PDF is not converted.
+- 503 `FX_UNAVAILABLE` when there are no rates at all (never fetched and the API is down) or a currency is missing from them; `details: { totalsByCurrency, missingCurrencies }` carries the unconverted totals.
 
 **Clone (ITN-21)**
 - Only for PUBLIC itineraries owned by someone else.
@@ -1147,13 +1183,26 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Arabic is shaped (joined letters) and laid out right to left with the Unicode bidi algorithm (bidi-js). Paragraphs that start with Arabic are right-aligned, and Latin words and numbers inside them stay left to right. Only control characters are removed; nothing is replaced with `?`.
 - Not covered: scripts outside these fonts (CJK, emoji, the Persian/Urdu-only letters چ ژ گ ک ی) show the font's empty glyph. Images are not included.
 
-**Bonus, not implemented:** attaching bookings (ITN-27).
-
 **Indexes**
 - `{ ownerUserId: 1, updatedAt: -1 }`
 - `{ visibility: 1, countryIds: 1, publishedAt: -1 }`
 - `{ title: 'text', description: 'text' }`
 - `{ 'days.activities._id': 1 }`, `{ 'days.budgetEntries._id': 1 }`, `{ 'transportCosts._id': 1 }`, `{ 'days._id': 1 }`
+
+### 8.2 `fx` — `ExchangeRate` (ITN-18)
+"Exchange rates fetched once per day from a configured public exchange-rate API and cached in the database ... If the API is unavailable, the last cached rates are used." (requirements.md; this replaces the earlier in-memory cache design.)
+
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `_id` | string | ✓ | the base currency (`FX_BASE_CURRENCY`, `USD`); one document |
+| `rates` | `{ [code]: number }` | ✓ | units of each currency per 1 base unit; the base itself is 1 |
+| `rateDate` | `YYYY-MM-DD` | ✓ | the provider's last update (UTC date), shown to users |
+| `providerUpdatedAt` | Date | ✓ | |
+| `fetchedAt` | Date | ✓ | when this server stored them |
+
+- **API:** open.er-api.com (ExchangeRate-API open access: free, no key, daily, covers every supported currency), `GET {FX_RATES_URL}/USD`; `FX_RATES_URL` (env, optional) defaults to `https://open.er-api.com/v6/latest`. 10 s timeout; an error result, a wrong base or missing rates count as a failure. Behind the `FX_RATES_CLIENT` token (tests use a fake).
+- **Once per day:** the `FX_FETCH_CRON` job (where ScheduleModule runs, not in tests). A request finding no rates, or rates older than `FX_REFRESH_AFTER_HOURS`, tries one fetch, not again within `FX_RETRY_MINUTES` of a failure; concurrent requests share one fetch.
+- A successful fetch replaces the document (upsert); a failed one never touches it, so the last cached rates stay in use (`stale: true` once older than `FX_STALE_AFTER_HOURS`).
 
 ---
 
@@ -1241,7 +1290,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PRICE_CHANGED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400)`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PRICE_CHANGED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400), BOOKING_NOT_LINKABLE (409, ITN-27), ALREADY_LINKED (409, ITN-27)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).

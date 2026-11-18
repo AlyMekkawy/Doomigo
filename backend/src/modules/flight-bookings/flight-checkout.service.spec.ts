@@ -139,6 +139,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       paymentsService as never,
       seatAssignmentModel as never,
       refundsService as never,
+      { registerDeactivationHandler: jest.fn() } as never,
       changeHolds as never,
     );
     refundsService.listForBooking.mockResolvedValue([]);

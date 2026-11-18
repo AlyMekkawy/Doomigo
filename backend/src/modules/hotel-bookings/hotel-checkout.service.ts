@@ -10,6 +10,7 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import {
+  ClientSession,
   Connection,
   Model,
   QueryFilter,
@@ -33,6 +34,11 @@ import {
 } from '../../config/business.constants';
 import { localDateTimeToUtc } from '../flights/utils/flight-time.util';
 import { canTransition } from '../flight-bookings/booking-lifecycle';
+import { tierRefund } from '../flight-bookings/booking-rules';
+import type {
+  CancellationPolicyValue,
+  TierRefundValue,
+} from '../flight-bookings/booking-rules';
 import {
   HotelsService,
   stayNights,
@@ -47,18 +53,21 @@ import type {
   PayableBooking,
   PaymentBookingHandler,
 } from '../payments/payment-booking-handler';
-import { BookingType } from '../payments/payments.enums';
+import { BookingType, RefundReason } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
+import { UsersService } from '../users/users.service';
 import type { RefundView } from '../payments/refunds.service';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
-import { HotelBookingGroup } from './hotel-bookings.enums';
+import { HotelBookingGroup, HotelCancelledBy } from './hotel-bookings.enums';
 import { HotelBookingsService } from './hotel-bookings.service';
 import type { ReviewView } from './hotel-bookings.service';
 import { HotelBooking } from './schemas/hotel-booking.schema';
 
 const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 3_600_000;
+const HOURS_PER_DAY = 24;
 
 // ---------- Views ----------
 
@@ -93,6 +102,44 @@ export interface HotelReservationView {
   refund: RefundView | null;
   // HTL-23: the guest's review of this stay (hidden or not), or null.
   review: ReviewView | null;
+  // HTL-21: who cancelled it, when, and the refund due under the tiers (all null unless
+  // Cancelled).
+  cancelledAt: Date | null;
+  cancelledBy: HotelCancelledBy | null;
+  cancellationReason: string | null;
+  refundDueMinor: number | null;
+}
+
+// HTL-21: why the reservation can't be cancelled by its guest: it is not Confirmed (GEN-11:
+// Pending Payment only expires), or the check-in date has come in the hotel's zone ("before the
+// check-in date").
+export type HotelCancellationBlock = 'NOT_CONFIRMED' | 'CHECK_IN_REACHED';
+
+// HTL-21: "after viewing the refund computed from the hotel's tiers (HTL-10) on the full total".
+export interface HotelCancellationQuote {
+  bookingId: string;
+  cancellable: boolean;
+  reason: HotelCancellationBlock | null;
+  paidMinor: number;
+  currency: string;
+  refundMinor: number;
+  refundPercent: number;
+  flatFeeMinor: number;
+  hoursBeforeCheckIn: number;
+  policy: {
+    hotelId: string;
+    hotelName: string | null;
+    refundable: boolean;
+    tiers: { daysBeforeCheckIn: number; refundPercent: number }[];
+  };
+}
+
+// The policies a cancellation is judged by: the reservation's snapshot (PAY-02), or the hotel's
+// current ones for a reservation made before snapshots existed.
+export interface HotelCancellationPolicies {
+  cancellationPolicy: CancellationPolicyValue | null;
+  checkInTime: string;
+  timeZone: string;
 }
 
 // HTL-20: one row of the user's reservation list: reference, hotel, rooms, dates, guests, total
@@ -195,6 +242,36 @@ const reservationBusy = () =>
     message: 'The hotel is busy right now; nothing was held. Please try again.',
   });
 
+// HTL-21: the guest can't cancel this reservation (see HotelCancellationBlock).
+const cancellationBlocked = (
+  reason: HotelCancellationBlock,
+  status: BookingStatus,
+) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    ...(reason === 'CHECK_IN_REACHED'
+      ? {
+          code: 'CHECK_IN_REACHED',
+          message:
+            'The check-in date has come: the reservation can no longer be cancelled',
+        }
+      : {
+          code: 'INVALID_STATE_TRANSITION',
+          message: `Only a Confirmed reservation can be cancelled; this one is ${status}`,
+        }),
+  });
+
+// HTL-21: the refund now differs from the amount the guest saw and confirmed (a tier boundary
+// passed in between). Nothing was changed; the new quote is in details.
+const refundChanged = (quote: HotelCancellationQuote) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'REFUND_CHANGED',
+    message:
+      'The refund has changed since you viewed it; review the new amount and confirm again',
+    details: { quote },
+  });
+
 // A WriteConflict, or anything MongoDB labels TransientTransactionError (the same check as
 // withTransaction, which has already retried it until its deadline).
 const isTransientTransactionError = (error: unknown): boolean => {
@@ -254,23 +331,101 @@ interface StoredStayEnd {
 export const stayEndsAt = ({
   checkOutDate,
   policySnapshot,
-}: Pick<StoredStayEnd, 'checkOutDate' | 'policySnapshot'>): Date => {
-  const time = policySnapshot?.checkOutTime ?? DEFAULT_CHECK_OUT_TIME;
-  const zone = policySnapshot?.timeZone ?? 'UTC';
+}: Pick<StoredStayEnd, 'checkOutDate' | 'policySnapshot'>): Date =>
+  hotelLocalInstant(
+    checkOutDate,
+    policySnapshot?.checkOutTime ?? DEFAULT_CHECK_OUT_TIME,
+    policySnapshot?.timeZone ?? 'UTC',
+  );
+
+// A hotel's local date and HH:mm time as an instant. A time that never happens that day (skipped
+// when clocks go forward) means one hour later; if that fails too, the time is read as UTC.
+export const hotelLocalInstant = (
+  date: string,
+  time: string,
+  zone: string,
+): Date => {
   try {
-    return localDateTimeToUtc(`${checkOutDate}T${time}`, zone);
+    return localDateTimeToUtc(`${date}T${time}`, zone);
   } catch {
     const [hour, minute] = time.split(':').map(Number);
     if (hour < 23) {
       try {
         const later = `${String(hour + 1).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-        return localDateTimeToUtc(`${checkOutDate}T${later}`, zone);
+        return localDateTimeToUtc(`${date}T${later}`, zone);
       } catch {
         // Fall through to UTC.
       }
     }
-    return new Date(`${checkOutDate}T${time}:00.000Z`);
+    return new Date(`${date}T${time}:00.000Z`);
   }
+};
+
+// HTL-21 / SCHEMA.md §0.4: "check-in" for the refund tiers is the check-in date at the hotel's
+// check-in time, in the hotel's zone.
+export const checkInAt = (
+  checkInDate: string,
+  policies: Pick<HotelCancellationPolicies, 'checkInTime' | 'timeZone'>,
+): Date =>
+  hotelLocalInstant(checkInDate, policies.checkInTime, policies.timeZone);
+
+// HTL-21: what cancelling the reservation now would refund, or why it can't be cancelled. The
+// hotel's tiers (HTL-10, as snapshotted at the hold) are applied to the full total paid by the
+// hours left before check-in (SCHEMA.md §0.4). A blocked cancellation quotes no refund.
+export const quoteHotelCancellation = (
+  reservation: Pick<
+    StoredReservation,
+    '_id' | 'hotelId' | 'status' | 'checkInDate' | 'priceSnapshot'
+  >,
+  policies: HotelCancellationPolicies,
+  hotelName: string | null,
+  now: Date,
+): {
+  quote: HotelCancellationQuote;
+  refund: TierRefundValue & { hoursBefore: number };
+} => {
+  const paidMinor = reservation.priceSnapshot.totalMinor;
+  const hoursBefore =
+    (checkInAt(reservation.checkInDate, policies).getTime() - now.getTime()) /
+    MS_PER_HOUR;
+  const refund = {
+    ...tierRefund(policies.cancellationPolicy, hoursBefore, paidMinor),
+    hoursBefore,
+  };
+  const reason: HotelCancellationBlock | null =
+    reservation.status !== BookingStatus.CONFIRMED
+      ? 'NOT_CONFIRMED'
+      : todayInZone(policies.timeZone, now) >= reservation.checkInDate
+        ? 'CHECK_IN_REACHED'
+        : null;
+  const tiers = (policies.cancellationPolicy?.tiers ?? [])
+    .map((tier) => ({
+      daysBeforeCheckIn: tier.minHoursBefore / HOURS_PER_DAY,
+      refundPercent: tier.refundPercent,
+    }))
+    .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn);
+  return {
+    refund,
+    quote: {
+      bookingId: reservation._id.toString(),
+      cancellable: reason === null,
+      reason,
+      paidMinor,
+      currency: reservation.priceSnapshot.currency,
+      refundMinor: reason ? 0 : refund.refundMinor,
+      refundPercent: reason ? 0 : refund.refundPercent,
+      flatFeeMinor: reason ? 0 : refund.flatFeeMinor,
+      hoursBeforeCheckIn: Math.max(0, hoursBefore),
+      policy: {
+        hotelId: reservation.hotelId.toString(),
+        hotelName,
+        refundable:
+          (policies.cancellationPolicy?.refundable ?? false) &&
+          tiers.length > 0,
+        tiers,
+      },
+    },
+  };
 };
 
 // ---------- Pricing ----------
@@ -327,6 +482,9 @@ interface StoredReservation {
   } | null;
   policyAcceptedAt?: Date | null;
   cancelledAt?: Date | null;
+  cancelledBy?: HotelCancelledBy | null;
+  cancellationReason?: string | null;
+  refundDueMinor?: number | null;
   createdAt: Date;
 }
 
@@ -368,6 +526,10 @@ const toView = (
     currency: reservation.priceSnapshot.currency,
     totalMinor: reservation.priceSnapshot.totalMinor,
   },
+  cancelledAt: reservation.cancelledAt ?? null,
+  cancelledBy: reservation.cancelledBy ?? null,
+  cancellationReason: reservation.cancellationReason ?? null,
+  refundDueMinor: reservation.refundDueMinor ?? null,
 });
 
 type StoredSummary = Pick<
@@ -506,12 +668,25 @@ export class HotelCheckoutService
     private readonly refundsService: RefundsService,
     // HTL-23: the reservation's review on its details.
     private readonly hotelBookingsService: HotelBookingsService,
+    // ACC-12: registers the account-deactivation handler.
+    private readonly usersService: UsersService,
   ) {}
 
   // PAY-01: payments reaches hotel reservations through this handler; this module imports
   // PaymentsModule, never the other way round (ARCHITECTURE.md §5).
   onModuleInit(): void {
     this.paymentsService.registerBookingHandler(BookingType.HOTEL, this);
+    // ACC-12: users reaches hotel reservations through this handler (this module imports
+    // users, never the other way round).
+    this.usersService.registerDeactivationHandler('hotelReservations', {
+      countUpcomingConfirmed: (userId, now, session) =>
+        this.countUpcomingConfirmed(userId, now, session),
+      expirePending: (userId, _now, session) =>
+        this.expirePendingForUser(userId, session),
+      afterExpired: async (ids) => {
+        for (const id of ids) await this.afterExpiry(id);
+      },
+    });
   }
 
   // ---------- PAY-01 (PaymentBookingHandler) ----------
@@ -989,6 +1164,217 @@ export class HotelCheckoutService
     );
   }
 
+  // ---------- HTL-21: the guest cancels their reservation ----------
+
+  // HTL-21: "after viewing the refund computed from the hotel's tiers (HTL-10) on the full
+  // total". The owner's reservation (anyone else's -> 404, ACC-11) with what cancelling now would
+  // refund, or why it can't be cancelled. Read only.
+  async getCancellationQuote(
+    userId: string,
+    id: string,
+    now = new Date(),
+  ): Promise<HotelCancellationQuote> {
+    if (!isValidObjectId(id)) throw reservationNotFound();
+    const reservation = await this.reservationModel
+      .findOne({ _id: id, userId: new Types.ObjectId(userId) })
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) throw reservationNotFound();
+    const { policies, hotelName } =
+      await this.cancellationPolicies(reservation);
+    return quoteHotelCancellation(reservation, policies, hotelName, now).quote;
+  }
+
+  // HTL-21: "cancel their own Confirmed reservation as a whole before the check-in date ... The
+  // reservation becomes Cancelled, all its rooms are released for those dates and a refund is
+  // created (PAY-03). Partial cancellation is not supported." One transaction that re-reads the
+  // reservation, so two cancels at once are serialized (the loser is retried and sees the
+  // winner's result):
+  //   - the quote is recomputed; it must still be cancellable and equal what the guest saw
+  //     (expectedRefundMinor), or nothing changes (409 REFUND_CHANGED with the new quote);
+  //   - CONFIRMED -> CANCELLED (GEN-11, cancelledBy USER, refundDueMinor), every room's nights
+  //     released, and the refund recorded (PAY-03; a refund of 0 records none).
+  // After the commit the refund is sent to Stripe and the guest is notified (GEN-01).
+  async cancelByUser(
+    userId: string,
+    id: string,
+    expectedRefundMinor: number,
+    now = new Date(),
+  ): Promise<HotelReservationView> {
+    if (!canTransition(BookingStatus.CONFIRMED, BookingStatus.CANCELLED)) {
+      throw new Error('GEN-11 no longer allows CONFIRMED -> CANCELLED');
+    }
+    if (!isValidObjectId(id)) throw reservationNotFound();
+    const owned = { _id: id, userId: new Types.ObjectId(userId) };
+    if (!(await this.reservationModel.exists(owned).exec())) {
+      throw reservationNotFound();
+    }
+
+    const cancelled = await withTransaction(
+      this.connection,
+      async (session) => {
+        const reservation = await this.reservationModel
+          .findOne(owned)
+          .session(session)
+          .lean<StoredReservation>()
+          .exec();
+        if (!reservation) throw reservationNotFound();
+        const { policies, hotelName } =
+          await this.cancellationPolicies(reservation);
+        const { quote, refund } = quoteHotelCancellation(
+          reservation,
+          policies,
+          hotelName,
+          now,
+        );
+        if (quote.reason) {
+          throw cancellationBlocked(quote.reason, reservation.status);
+        }
+        if (quote.refundMinor !== expectedRefundMinor) {
+          throw refundChanged(quote);
+        }
+
+        const updated = await this.reservationModel
+          .updateOne(
+            { _id: reservation._id, status: BookingStatus.CONFIRMED },
+            {
+              $set: {
+                status: BookingStatus.CANCELLED,
+                cancelledAt: now,
+                cancelledBy: HotelCancelledBy.USER,
+                cancellationReason: null,
+                refundDueMinor: quote.refundMinor,
+              },
+            },
+            { session },
+          )
+          .exec();
+        if (updated.modifiedCount !== 1) {
+          throw cancellationBlocked('NOT_CONFIRMED', reservation.status);
+        }
+        // HTL-21: "all its rooms are released for those dates".
+        const released = await this.hotelsService.releaseBookedNights(
+          reservation._id,
+          session,
+        );
+        // PAY-03: the tier refund on the full total. A refund of 0 records nothing.
+        const refundId =
+          quote.refundMinor > 0 && refund.matchedTierMinHours !== null
+            ? await this.refundsService.recordRefund(
+                {
+                  bookingType: BookingType.HOTEL,
+                  bookingId: reservation._id,
+                  amountMinor: quote.refundMinor,
+                  reason: RefundReason.USER_CANCELLATION,
+                  appliedPolicy: {
+                    policyVersion: refund.policyVersion ?? 0,
+                    hoursBefore: refund.hoursBefore,
+                    matchedTierMinHours: refund.matchedTierMinHours,
+                    refundPercent: refund.refundPercent,
+                    flatFeeMinor: refund.flatFeeMinor,
+                  },
+                },
+                session,
+              )
+            : null;
+        return {
+          reservation,
+          hotelName,
+          released,
+          refundMinor: quote.refundMinor,
+          refundId,
+        };
+      },
+    );
+
+    const expectedNights =
+      cancelled.reservation.rooms.length * cancelled.reservation.nightCount;
+    if (cancelled.released !== expectedNights) {
+      // Never blocks the guest's cancellation: the inventory needs a look, nothing else.
+      this.logger.warn(
+        `Hotel reservation ${id} was cancelled and released ${cancelled.released} of its ${expectedNights} booked nights`,
+      );
+    }
+    if (cancelled.refundId) {
+      try {
+        await this.refundsService.submitRefund(cancelled.refundId);
+      } catch (error) {
+        // Recorded in the cancellation's transaction: the refund sweep sends it.
+        this.logger.error(
+          `Hotel reservation ${id} was cancelled, but its refund could not be sent yet`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    await this.notifyCancelledByUser(
+      cancelled.reservation,
+      cancelled.hotelName,
+      cancelled.refundMinor,
+    );
+    return this.getForUser(userId, id);
+  }
+
+  // HTL-21: the policies the cancellation is judged by (PAY-02: the snapshot taken at the hold;
+  // a reservation made before snapshots existed uses the hotel's current ones, as GET policies
+  // shows them; a hotel that can no longer be read gives no refund), and the hotel's name.
+  private async cancellationPolicies(reservation: StoredReservation): Promise<{
+    policies: HotelCancellationPolicies;
+    hotelName: string | null;
+  }> {
+    const hotelId = reservation.hotelId.toString();
+    const snapshot = reservation.policySnapshot;
+    if (snapshot) {
+      const names = await this.hotelsService.findNamesByIds([hotelId]);
+      return {
+        policies: {
+          cancellationPolicy: snapshot.cancellationPolicy ?? null,
+          checkInTime: snapshot.checkInTime,
+          timeZone: snapshot.timeZone,
+        },
+        hotelName: names.get(hotelId) ?? null,
+      };
+    }
+    const current = await this.hotelsService.findHotelForBooking(hotelId);
+    return {
+      policies: {
+        cancellationPolicy: current?.cancellationPolicy ?? null,
+        checkInTime: current?.checkInTime ?? '00:00',
+        timeZone: current?.timeZone ?? 'UTC',
+      },
+      hotelName: current?.name ?? null,
+    };
+  }
+
+  // GEN-01: "cancellation" (also emailed, GEN-01b), sent even when nothing is refunded; a refund
+  // sends its own REFUND_ISSUED. Best effort: never undoes the cancellation.
+  private async notifyCancelledByUser(
+    reservation: StoredReservation,
+    hotelName: string | null,
+    refundMinor: number,
+  ): Promise<void> {
+    const { currency } = reservation.priceSnapshot;
+    const refund =
+      refundMinor > 0
+        ? `A refund of ${(refundMinor / 100).toFixed(2)} ${currency} is on its way to your card.`
+        : "Under the hotel's cancellation policy, no refund is due.";
+    try {
+      await this.notificationsService.notify(reservation.userId, {
+        type: NotificationType.BOOKING_CANCELLED,
+        title: 'Reservation cancelled',
+        message: `Your reservation ${reservation.bookingReference ?? ''} at ${hotelName ?? 'the hotel'} (check-in ${reservation.checkInDate}, check-out ${reservation.checkOutDate}) is cancelled. ${refund}`,
+        payload: {
+          bookingType: BookingType.HOTEL,
+          bookingId: reservation._id.toString(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Hotel reservation ${reservation._id.toString()} was cancelled, but its notification failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
   // HTL-20: one group of the user's reservations (see groupQuery), one page at a time (GEN-05).
   // Read only: Pending Payment and Expired are never listed, so no hold needs expiring first.
   async listForUser(
@@ -1041,33 +1427,85 @@ export class HotelCheckoutService
     if (!canTransition(BookingStatus.PENDING_PAYMENT, BookingStatus.EXPIRED)) {
       throw new Error('GEN-11 no longer allows PENDING_PAYMENT -> EXPIRED');
     }
-    const expired = await withTransaction(this.connection, async (session) => {
-      const reservation = await this.reservationModel
-        .findOneAndUpdate(
-          { _id: id, ...pendingAndExpired(now) },
-          { $set: { status: BookingStatus.EXPIRED } },
-          { session },
-        )
-        .lean<StoredReservation>()
-        .exec();
-      if (!reservation) return null;
-      await this.hotelsService.releaseHeldNights(reservation._id, session);
-      return reservation;
-    });
+    const expired = await withTransaction(this.connection, (session) =>
+      this.expireInSession({ _id: id, ...pendingAndExpired(now) }, session),
+    );
     if (!expired) return false;
+    await this.afterExpiry(expired._id.toString());
+    return true;
+  }
 
+  // PENDING_PAYMENT -> EXPIRED for the reservation matching `filter`, conditional on it still
+  // being Pending Payment, and only then its held nights released: released at most once.
+  private async expireInSession(
+    filter: QueryFilter<HotelBooking>,
+    session: ClientSession,
+  ): Promise<StoredReservation | null> {
+    const reservation = await this.reservationModel
+      .findOneAndUpdate(
+        { ...filter, status: BookingStatus.PENDING_PAYMENT },
+        { $set: { status: BookingStatus.EXPIRED } },
+        { session },
+      )
+      .lean<StoredReservation>()
+      .exec();
+    if (!reservation) return null;
+    await this.hotelsService.releaseHeldNights(reservation._id, session);
+    return reservation;
+  }
+
+  // After an expiry commits: PAY-01 cancels the PaymentIntent. Best effort.
+  private async afterExpiry(id: string): Promise<void> {
     try {
-      await this.paymentsService.onBookingExpired(
-        BookingType.HOTEL,
-        expired._id.toString(),
-      );
+      await this.paymentsService.onBookingExpired(BookingType.HOTEL, id);
     } catch (error) {
       this.logger.error(
-        `Hotel reservation ${expired._id.toString()} expired, but the payment hook failed`,
+        `Hotel reservation ${id} expired, but the payment hook failed`,
         error instanceof Error ? error.stack : String(error),
       );
     }
-    return true;
+  }
+
+  // ---------- ACC-12: the guest deactivates their account ----------
+
+  // "Deactivation is blocked while the user has upcoming Confirmed bookings": the HTL-20
+  // Upcoming group (Confirmed, check-out today or later in the hotel's zone; a stay in
+  // progress counts).
+  countUpcomingConfirmed(
+    userId: Types.ObjectId,
+    now: Date,
+    session: ClientSession,
+  ): Promise<number> {
+    return this.reservationModel
+      .countDocuments({
+        userId,
+        ...groupQuery(HotelBookingGroup.UPCOMING, now).filter,
+      })
+      .session(session)
+      .exec();
+  }
+
+  // A payment still in progress is cancelled with the account: every Pending Payment
+  // reservation of the user expires (inside its hold or not) and its rooms are released, in the
+  // deactivation's transaction. A payment that still succeeds finds it Expired and is refunded
+  // in full (NOT_CONFIRMABLE). Returns the ids it expired.
+  async expirePendingForUser(
+    userId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<string[]> {
+    const pending = await this.reservationModel
+      .find({ userId, status: BookingStatus.PENDING_PAYMENT })
+      .select({ _id: 1 })
+      .session(session)
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const expired: string[] = [];
+    for (const { _id } of pending) {
+      if (await this.expireInSession({ _id }, session)) {
+        expired.push(_id.toString());
+      }
+    }
+    return expired;
   }
 
   // HTL-18: expires every Pending Payment reservation whose hold has passed, each in its own

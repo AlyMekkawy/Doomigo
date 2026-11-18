@@ -70,6 +70,14 @@ const reviewAlreadyExists = () =>
     message: 'This reservation already has a review; edit or delete it instead',
   });
 
+// HTL-24: the same answer as the hotel page for an unknown, malformed or deactivated hotel.
+const hotelNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Hotel not found',
+  });
+
 const reviewNotFound = () =>
   new NotFoundException({
     statusCode: HttpStatus.NOT_FOUND,
@@ -147,8 +155,19 @@ export interface HotelReviewResponse {
   editedAt: Date | null;
 }
 
+// Swagger text for HotelReviewResponse (the hotel page and HTL-24).
+export const HOTEL_REVIEW_DOC =
+  '{ id, rating, text (null when only a rating was given), authorName ("Deleted user" for a deactivated reviewer, ACC-12), createdAt, editedAt }';
+
 export interface HotelDetailsWithReviews extends HotelDetails {
   reviews: Paginated<HotelReviewResponse>;
+}
+
+// HTL-24: "a hotel's average rating, number of ratings and reviews (newest first, paginated)".
+export interface HotelReviewsPage extends Paginated<HotelReviewResponse> {
+  hotelId: string;
+  avgRating: number;
+  reviewCount: number;
 }
 
 interface StoredReview {
@@ -523,6 +542,29 @@ export class HotelBookingsService {
     const reviews = await this.listVisibleReviews(id, page, limit);
 
     return { ...hotel, reviews };
+  }
+
+  // HTL-24: "view a hotel's average rating, number of ratings and reviews (newest first,
+  // paginated)". Public. The rating and count are the hotel's stored stats, recomputed with
+  // every review write (HTL-23; hidden reviews excluded), and the reviews are the visible ones,
+  // so total always equals reviewCount. An unknown, malformed or deactivated hotel is a 404, as
+  // on the hotel page (ACC-15).
+  async listHotelReviews(
+    id: string,
+    { page, limit }: { page: number; limit: number },
+  ): Promise<HotelReviewsPage> {
+    const hotel = (await this.hotelsService.findActiveSummariesByIds([id])).get(
+      id,
+    );
+    if (!hotel) throw hotelNotFound();
+
+    const reviews = await this.listVisibleReviews(id, page, limit);
+    return {
+      hotelId: hotel.id,
+      avgRating: hotel.avgRating,
+      reviewCount: hotel.reviewCount,
+      ...reviews,
+    };
   }
 
   // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms.

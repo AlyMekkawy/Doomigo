@@ -18,6 +18,8 @@ describe('HotelBookingsController', () => {
     getForUser: jest.fn(),
     getForAdmin: jest.fn(),
     listForUser: jest.fn(),
+    getCancellationQuote: jest.fn(),
+    cancelByUser: jest.fn(),
   };
   const hotelBookings = { createReview: jest.fn() };
   const handler = (name: keyof HotelBookingsController) =>
@@ -44,7 +46,7 @@ describe('HotelBookingsController', () => {
     controller = module.get<HotelBookingsController>(HotelBookingsController);
   });
 
-  it.each(['book', 'list', 'review'] as const)(
+  it.each(['book', 'list', 'review', 'cancellationQuote', 'cancel'] as const)(
     '%s needs a session and the traveler role',
     (name) => {
       expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
@@ -74,15 +76,18 @@ describe('HotelBookingsController', () => {
     ]);
   });
 
-  it.each(['findOne', 'list', 'review'] as const)(
-    '%s does not need a verified email',
-    (name) => {
-      expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual([
-        JwtAuthGuard,
-        RolesGuard,
-      ]);
-    },
-  );
+  it.each([
+    'findOne',
+    'list',
+    'review',
+    'cancellationQuote',
+    'cancel',
+  ] as const)('%s does not need a verified email', (name) => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual([
+      JwtAuthGuard,
+      RolesGuard,
+    ]);
+  });
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
@@ -148,5 +153,25 @@ describe('HotelBookingsController', () => {
       'r1',
       dto,
     );
+  });
+
+  it("quotes the cancellation of the signed-in user's own reservation (HTL-21)", async () => {
+    checkout.getCancellationQuote.mockResolvedValue({ refundMinor: 500 });
+
+    await expect(
+      controller.cancellationQuote('r1', { id: 'user-1' } as never),
+    ).resolves.toEqual({ refundMinor: 500 });
+    expect(checkout.getCancellationQuote).toHaveBeenCalledWith('user-1', 'r1');
+  });
+
+  it('cancels for the signed-in user with the refund they were shown (HTL-21)', async () => {
+    checkout.cancelByUser.mockResolvedValue({ id: 'r1', status: 'CANCELLED' });
+
+    await expect(
+      controller.cancel('r1', { confirm: true, expectedRefundMinor: 500 }, {
+        id: 'user-1',
+      } as never),
+    ).resolves.toEqual({ id: 'r1', status: 'CANCELLED' });
+    expect(checkout.cancelByUser).toHaveBeenCalledWith('user-1', 'r1', 500);
   });
 });
