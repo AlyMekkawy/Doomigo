@@ -140,6 +140,7 @@ export class ContentReportsService {
       this.closeReportsOnRemovedContent(removed, session);
     blogService.onContentRemoved(closeReports);
     itinerariesService.onContentRemoved(closeReports);
+    hotelBookingsService.onContentRemoved(closeReports);
 
     this.adapters = {
       [ReportTargetType.BLOG_POST]: {

@@ -1,4 +1,4 @@
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -27,6 +27,7 @@ describe('HotelBookingsService.findUserIdsWithUpcomingStays (ACC-15)', () => {
         { provide: getModelToken(Review.name), useValue: {} },
         { provide: HotelsService, useValue: {} },
         { provide: UsersService, useValue: {} },
+        { provide: getConnectionToken(), useValue: {} },
       ],
     }).compile();
 

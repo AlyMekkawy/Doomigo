@@ -13,6 +13,7 @@ import { HotelDetailsController } from './hotel-details.controller';
 import { HotelReservationsController } from './hotel-reservations.controller';
 import { HotelRoomDeletionController } from './hotel-room-deletion.controller';
 import { HotelSearchController } from './hotel-search.controller';
+import { ReviewsController } from './reviews.controller';
 import {
   HotelBooking,
   HotelBookingSchema,
@@ -44,6 +45,8 @@ import { Review, ReviewSchema } from './schemas/review.schema';
     HotelRoomDeletionController,
     // HTL-22: GET /api/hotels/:id/reservations (moderator).
     HotelReservationsController,
+    // HTL-23: PATCH / DELETE /api/reviews/:id (the author's own review).
+    ReviewsController,
   ],
   providers: [HotelBookingsService, HotelCheckoutService],
   exports: [HotelBookingsService],

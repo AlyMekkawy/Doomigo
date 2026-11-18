@@ -1,7 +1,14 @@
-import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import {
+  ConflictException,
+  ForbiddenException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import {
   ClientSession,
+  Connection,
   Model,
   QueryFilter,
   Types,
@@ -9,18 +16,23 @@ import {
 } from 'mongoose';
 
 import type { LinkableBooking } from '../../common/booking/linkable-booking';
+import { withTransaction } from '../../common/database/with-transaction';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import type {
+  ContentRemovedHandler,
   ModerationDeleteResult,
   ModerationHideInput,
   ModerationTarget,
 } from '../../common/moderation/moderation-target';
+import { MAX_REVIEW_RATING } from '../../config/business.constants';
 import { AvailabilityStatus } from '../hotels/hotels.enums';
 import { HotelsService, roomHasBeenReserved } from '../hotels/hotels.service';
 import type { HotelDetails } from '../hotels/hotels.service';
 import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
+import { CreateReviewDto } from './dto/create-review.dto';
+import { UpdateReviewDto } from './dto/update-review.dto';
 import { GetAvailabilityQueryDto } from './dto/get-availability-query.dto';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import {
@@ -30,10 +42,105 @@ import {
 import { HotelBooking } from './schemas/hotel-booking.schema';
 import { Review } from './schemas/review.schema';
 
+const MONGO_DUPLICATE_KEY = 11000;
+
+// ---------- HTL-23 errors ----------
+
+// ACC-11: someone else's reservation is the same 404 as an unknown one.
+const reservationNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Reservation not found',
+  });
+
+// HTL-23: only a Completed reservation (its check-out has passed) can be reviewed.
+const reservationNotCompleted = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'RESERVATION_NOT_COMPLETED',
+    message: `The reservation is ${status.toLowerCase().replace('_', ' ')}; only a completed stay can be reviewed`,
+  });
+
+// HTL-23: "one rating ... per Completed reservation, regardless of the number of rooms".
+const reviewAlreadyExists = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'REVIEW_ALREADY_EXISTS',
+    message: 'This reservation already has a review; edit or delete it instead',
+  });
+
+const reviewNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Review not found',
+  });
+
+// The review exists and is public, but belongs to someone else (as for comments, BLG-07).
+const reviewForbidden = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'You can only change your own reviews',
+  });
+
+// GEN-10: the author still sees a review an admin hid, but cannot edit it.
+const hiddenReviewLocked = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message:
+      'A review hidden by a moderator cannot be edited; you can delete it',
+  });
+
+const isDuplicateKey = (error: unknown): boolean =>
+  (error as { code?: number } | null)?.code === MONGO_DUPLICATE_KEY;
+
+// HTL-23: a review as its author sees it (POST, PATCH, and the reservation's details).
+export interface ReviewView {
+  id: string;
+  hotelBookingId: string;
+  hotelId: string;
+  rating: number;
+  text: string | null;
+  isHidden: boolean;
+  createdAt: Date;
+  editedAt: Date | null;
+}
+
+// Swagger text for ReviewView.
+export const REVIEW_VIEW_DOC =
+  '{ id, hotelBookingId, hotelId, rating, text (null when only a rating was given), isHidden, createdAt, editedAt }';
+
+interface StoredOwnReview {
+  _id: Types.ObjectId;
+  hotelBookingId: Types.ObjectId;
+  hotelId: Types.ObjectId;
+  authorUserId: Types.ObjectId;
+  rating: number;
+  text?: string | null;
+  moderation?: { isHidden?: boolean };
+  createdAt: Date;
+  editedAt?: Date | null;
+}
+
+const toReviewView = (review: StoredOwnReview): ReviewView => ({
+  id: review._id.toString(),
+  hotelBookingId: review.hotelBookingId.toString(),
+  hotelId: review.hotelId.toString(),
+  rating: review.rating,
+  text: review.text ?? null,
+  isHidden: review.moderation?.isHidden ?? false,
+  createdAt: review.createdAt,
+  editedAt: review.editedAt ?? null,
+});
+
 export interface HotelReviewResponse {
   id: string;
   rating: number;
-  text: string;
+  // HTL-23: null when the reviewer only gave a rating.
+  text: string | null;
   // ACC-12: "Deleted user" when the reviewer's account is deactivated.
   authorName: string;
   createdAt: Date;
@@ -48,7 +155,7 @@ interface StoredReview {
   _id: Types.ObjectId;
   authorUserId: Types.ObjectId;
   rating: number;
-  text: string;
+  text?: string | null;
   createdAt: Date;
   editedAt?: Date | null;
 }
@@ -158,17 +265,179 @@ export class HotelBookingsService {
     @InjectModel(Review.name) private readonly reviewModel: Model<Review>,
     private readonly hotelsService: HotelsService,
     private readonly usersService: UsersService,
+    @InjectConnection() private readonly connection: Connection,
   ) {}
+
+  // GEN-10 / SCHEMA §9: set by the administration module, which closes the OPEN reports on a
+  // review its author deletes. Unset (no administration module), nothing to close.
+  private contentRemoved: ContentRemovedHandler | null = null;
+
+  onContentRemoved(handler: ContentRemovedHandler): void {
+    this.contentRemoved = handler;
+  }
+
+  // ---------- HTL-23: the guest's own review ----------
+
+  // "Submit one rating (1-5) and an optional review per Completed reservation, regardless of
+  // the number of rooms." Only the reservation's owner (ACC-11: anyone else's is a 404), only
+  // once it is Completed; the hotel comes from the reservation. The insert and the hotel's new
+  // average commit together. Two parallel submissions: the unique hotelBookingId index lets one
+  // through; the other is a write conflict (retried, then sees the review) or a duplicate key.
+  async createReview(
+    userId: string,
+    bookingId: string,
+    dto: CreateReviewDto,
+  ): Promise<ReviewView> {
+    if (!isValidObjectId(bookingId)) throw reservationNotFound();
+
+    try {
+      return await withTransaction(this.connection, async (session) => {
+        const booking = await this.hotelBookingModel
+          .findOne(
+            { _id: bookingId, userId: new Types.ObjectId(userId) },
+            { hotelId: 1, status: 1 },
+            { session },
+          )
+          .lean<{
+            _id: Types.ObjectId;
+            hotelId: Types.ObjectId;
+            status: BookingStatus;
+          }>()
+          .exec();
+        if (!booking) throw reservationNotFound();
+        if (booking.status !== BookingStatus.COMPLETED) {
+          throw reservationNotCompleted(booking.status);
+        }
+        const existing = await this.reviewModel
+          .exists({ hotelBookingId: booking._id })
+          .session(session)
+          .exec();
+        if (existing) throw reviewAlreadyExists();
+
+        const [created] = await this.reviewModel.create(
+          [
+            {
+              hotelBookingId: booking._id,
+              hotelId: booking.hotelId,
+              authorUserId: new Types.ObjectId(userId),
+              rating: dto.rating,
+              text: dto.text ?? null,
+            },
+          ],
+          { session },
+        );
+        await this.recomputeHotelRating(booking.hotelId, session);
+        return toReviewView(created.toObject() as unknown as StoredOwnReview);
+      });
+    } catch (error) {
+      if (isDuplicateKey(error)) throw reviewAlreadyExists();
+      throw error;
+    }
+  }
+
+  // "... and later edit ... it": the rating and/or the written review (null removes the text).
+  // A review an admin hid cannot be edited (it can still be deleted), as for comments (BLG-07).
+  async updateReview(
+    userId: string,
+    reviewId: string,
+    dto: UpdateReviewDto,
+  ): Promise<ReviewView> {
+    const $set: Record<string, unknown> = { editedAt: new Date() };
+    if (dto.rating !== undefined) $set.rating = dto.rating;
+    if (dto.text !== undefined) $set.text = dto.text;
+
+    return withTransaction(this.connection, async (session) => {
+      const review = await this.findOwnReview(reviewId, userId, session);
+      if (review.moderation?.isHidden) throw hiddenReviewLocked();
+
+      const updated = await this.reviewModel
+        .findOneAndUpdate(
+          {
+            _id: review._id,
+            authorUserId: review.authorUserId,
+            'moderation.isHidden': { $ne: true },
+          },
+          { $set },
+          { session, returnDocument: 'after', runValidators: true },
+        )
+        .lean<StoredOwnReview>()
+        .exec();
+      // Deleted, or hidden by an admin, by a write that committed first.
+      if (!updated) throw reviewNotFound();
+
+      await this.recomputeHotelRating(updated.hotelId, session);
+      return toReviewView(updated);
+    });
+  }
+
+  // "... or delete it": a hard delete, also of a hidden review; the hotel's average and the
+  // review's OPEN reports (SCHEMA §9) are updated in the same transaction.
+  async deleteReview(userId: string, reviewId: string): Promise<void> {
+    await withTransaction(this.connection, async (session) => {
+      const review = await this.findOwnReview(reviewId, userId, session);
+      const deleted = await this.reviewModel
+        .deleteOne(
+          { _id: review._id, authorUserId: review.authorUserId },
+          { session },
+        )
+        .exec();
+      // Already deleted by a parallel request.
+      if (deleted.deletedCount === 0) throw reviewNotFound();
+
+      await this.contentRemoved?.(
+        [{ type: 'REVIEW', ids: [review._id] }],
+        session,
+      );
+      await this.recomputeHotelRating(review.hotelId, session);
+    });
+  }
+
+  // The reservation's review for its details page (GET /api/hotel-bookings/:id), hidden or not
+  // (the owner and admins may see a hidden review, GEN-10). The caller has checked access.
+  async findReviewForBooking(
+    bookingId: Types.ObjectId | string,
+  ): Promise<ReviewView | null> {
+    const review = await this.reviewModel
+      .findOne({ hotelBookingId: new Types.ObjectId(bookingId) })
+      .lean<StoredOwnReview>()
+      .exec();
+    return review ? toReviewView(review) : null;
+  }
+
+  // The caller's review. Unknown, malformed, or someone else's hidden review → 404 (only its
+  // author and admins can see it); someone else's visible review → 403.
+  private async findOwnReview(
+    reviewId: string,
+    userId: string,
+    session: ClientSession,
+  ): Promise<StoredOwnReview> {
+    if (!isValidObjectId(reviewId)) throw reviewNotFound();
+    const review = await this.reviewModel
+      .findById(reviewId, null, { session })
+      .lean<StoredOwnReview>()
+      .exec();
+    if (!review) throw reviewNotFound();
+    if (review.authorUserId.toString() !== userId) {
+      throw review.moderation?.isHidden ? reviewNotFound() : reviewForbidden();
+    }
+    return review;
+  }
 
   // GEN-09 / GEN-10: moderation entry points for the administration module.
   async findReviewForModeration(id: string): Promise<ModerationTarget | null> {
     if (!Types.ObjectId.isValid(id)) return null;
     const review = await this.reviewModel
-      .findById(id, { authorUserId: 1, text: 1, 'moderation.isHidden': 1 })
+      .findById(id, {
+        authorUserId: 1,
+        rating: 1,
+        text: 1,
+        'moderation.isHidden': 1,
+      })
       .lean<{
         _id: Types.ObjectId;
         authorUserId: Types.ObjectId;
-        text: string;
+        rating: number;
+        text?: string | null;
         moderation?: { isHidden?: boolean };
       }>()
       .exec();
@@ -177,7 +446,8 @@ export class HotelBookingsService {
     return {
       id: review._id,
       ownerId: review.authorUserId,
-      excerpt: review.text,
+      // HTL-23: a rating-only review has no text to quote.
+      excerpt: review.text ?? `Rating ${review.rating}/${MAX_REVIEW_RATING}`,
       isHidden,
       isReportable: !isHidden,
     };
@@ -374,7 +644,7 @@ export class HotelBookingsService {
       items: rows.map((row) => ({
         id: row._id.toString(),
         rating: row.rating,
-        text: row.text,
+        text: row.text ?? null,
         authorName: authorName(row.authorUserId.toString()),
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,

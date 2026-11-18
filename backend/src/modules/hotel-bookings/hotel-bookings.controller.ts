@@ -28,6 +28,7 @@ import {
   ACCESS_COOKIE_NAME,
   HOTEL_HOLD_MINUTES,
   MAX_CHILD_AGE,
+  MAX_REVIEW_TEXT_LENGTH,
   MAX_ROOMS_PER_RESERVATION,
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -38,7 +39,13 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CreateHotelBookingDto } from './dto/create-hotel-booking.dto';
+import { CreateReviewDto } from './dto/create-review.dto';
 import { ListHotelBookingsQueryDto } from './dto/list-hotel-bookings-query.dto';
+import {
+  HotelBookingsService,
+  REVIEW_VIEW_DOC,
+} from './hotel-bookings.service';
+import type { ReviewView } from './hotel-bookings.service';
 import { HotelCheckoutService } from './hotel-checkout.service';
 import type {
   HotelReservationSummary,
@@ -54,7 +61,10 @@ const SUMMARY = `{ id, status, bookingReference, hotel: { id, name }, rooms: [{ 
 @ApiTags('hotel-bookings')
 @Controller('hotel-bookings')
 export class HotelBookingsController {
-  constructor(private readonly checkout: HotelCheckoutService) {}
+  constructor(
+    private readonly checkout: HotelCheckoutService,
+    private readonly hotelBookings: HotelBookingsService,
+  ) {}
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -132,7 +142,7 @@ export class HotelBookingsController {
   })
   @ApiParam({ name: 'id', description: 'Reservation id' })
   @ApiOkResponse({
-    description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus and refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03).`,
+    description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus and refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03), and review: ${REVIEW_VIEW_DOC} | null (HTL-23; edit or delete it with PATCH / DELETE /api/reviews/:id).`,
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
@@ -150,5 +160,39 @@ export class HotelBookingsController {
     return current.role === Role.ADMIN
       ? this.checkout.getForAdmin(id)
       : this.checkout.getForUser(current.id, id);
+  }
+
+  @Post(':id/review')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Rate and review a completed stay (HTL-23)',
+    description: `One rating (1-5) and an optional written review (at most ${MAX_REVIEW_TEXT_LENGTH} characters) per Completed reservation, however many rooms it has. A reservation is Completed once its check-out time has passed in the hotel's time zone (GEN-11). The hotel's average rating and number of ratings are recalculated in the same transaction. Edit or delete the review later with PATCH / DELETE /api/reviews/:id.`,
+  })
+  @ApiParam({ name: 'id', description: 'Reservation id' })
+  @ApiCreatedResponse({ description: `Returns ${REVIEW_VIEW_DOC}.` })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: rating missing or not a whole number from 1 to 5, the review not a string or over ${MAX_REVIEW_TEXT_LENGTH} characters, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers review their stays.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's reservation (ACC-11).",
+  })
+  @ApiConflictResponse({
+    description:
+      'RESERVATION_NOT_COMPLETED: the reservation is not Completed (pending payment, expired, confirmed with check-out still ahead, or cancelled). REVIEW_ALREADY_EXISTS: this reservation already has a review; edit or delete it instead.',
+  })
+  review(
+    @Param('id') id: string,
+    @Body() dto: CreateReviewDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ReviewView> {
+    return this.hotelBookings.createReview(current.id, id, dto);
   }
 }

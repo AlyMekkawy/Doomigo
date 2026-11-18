@@ -27,7 +27,10 @@ export const MAX_REPORT_EXCERPT_LENGTH = 500;
 export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
-export const MAX_REVIEW_TEXT_LENGTH = 2000;
+// HTL-23: "one rating (1-5) and an optional review (max 1000 characters)".
+export const MIN_REVIEW_RATING = 1;
+export const MAX_REVIEW_RATING = 5;
+export const MAX_REVIEW_TEXT_LENGTH = 1000;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 // ITN-10: activity text is bounded like the rest of the itinerary, so 60 days of 30
