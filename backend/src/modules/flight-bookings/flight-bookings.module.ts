@@ -9,9 +9,15 @@ import { FlightCancellationController } from './flight-cancellation.controller';
 import { FlightManifestController } from './flight-manifest.controller';
 import { FlightManifestService } from './flight-manifest.service';
 import { FlightBookingsService } from './flight-bookings.service';
+import { FlightChangeHolds } from './flight-change-holds.service';
+import { FlightChangeService } from './flight-change.service';
 import { FlightCheckoutService } from './flight-checkout.service';
 import { FlightSeatsController } from './flight-seats.controller';
 import { FlightSeatsService } from './flight-seats.service';
+import {
+  FlightBookingChange,
+  FlightBookingChangeSchema,
+} from './schemas/flight-booking-change.schema';
 import {
   FlightBooking,
   FlightBookingSchema,
@@ -33,6 +39,8 @@ import {
       { name: FlightBooking.name, schema: FlightBookingSchema },
       // FLT-28: which passenger holds which seat.
       { name: FlightSeatAssignment.name, schema: FlightSeatAssignmentSchema },
+      // FLT-27: changes of a booked flight (and the holds of those waiting for payment).
+      { name: FlightBookingChange.name, schema: FlightBookingChangeSchema },
     ]),
   ],
   // FLT-06: POST /api/flights/:id/cancel, here because it cancels the flight's bookings.
@@ -46,6 +54,9 @@ import {
   providers: [
     FlightBookingsService,
     FlightCheckoutService,
+    // FLT-27: change a booked flight.
+    FlightChangeHolds,
+    FlightChangeService,
     FlightSeatsService,
     FlightManifestService,
   ],

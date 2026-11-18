@@ -3,6 +3,9 @@ export enum NotificationType {
   BOOKING_CONFIRMED = 'BOOKING_CONFIRMED',
   BOOKING_CANCELLED = 'BOOKING_CANCELLED',
   BOOKING_EXPIRED = 'BOOKING_EXPIRED',
+  // FLT-27: the traveler moved a flight booking to another flight (in-app only: GEN-01 does not
+  // list it).
+  BOOKING_CHANGED = 'BOOKING_CHANGED',
   PAYMENT_FAILED = 'PAYMENT_FAILED',
   REFUND_ISSUED = 'REFUND_ISSUED',
   FLIGHT_SCHEDULE_CHANGED = 'FLIGHT_SCHEDULE_CHANGED',

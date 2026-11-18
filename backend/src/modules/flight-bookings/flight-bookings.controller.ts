@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   StreamableFile,
@@ -41,6 +42,12 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CancelFlightBookingDto } from './dto/cancel-flight-booking.dto';
+import { ChangeFlightDto, ChangeFlightQueryDto } from './dto/change-flight.dto';
+import { FlightChangeService } from './flight-change.service';
+import type {
+  FlightChangeQuote,
+  FlightChangeResult,
+} from './flight-change.service';
 import { FlightBookingRequestDto } from './dto/flight-booking-request.dto';
 import { ListFlightBookingsQueryDto } from './dto/list-flight-bookings-query.dto';
 import { FlightCheckoutService } from './flight-checkout.service';
@@ -51,6 +58,12 @@ import type {
   FlightBookingListItem,
 } from './flight-checkout.service';
 
+// FLT-27: why a change is refused, for the quote and the change.
+const CHANGE_VALIDATION_ERRORS =
+  "VALIDATION_FAILED: direction not OUTBOUND or RETURN or not on the booking (direction), a malformed flightId, or the new flight (flightId) is the current one, flies another route, has no cabin of the booking's class, breaks the round trip's order (the return must depart after the outbound arrives), would make a passenger another type by age on a new outbound date, or does not allow a passenger's extra bags (count over its airline's maximum, weight over its cabin's).";
+const CHANGE_CONFLICTS =
+  'INVALID_STATE_TRANSITION: the booking is not Confirmed. FLIGHT_DEPARTED: the flight being changed has departed. FLIGHT_CANCELLED_BY_AIRLINE: a flight of the booking was cancelled (refunded in full automatically). FLIGHT_NOT_BOOKABLE: the new flight is not Scheduled or has departed. INSUFFICIENT_INVENTORY: not enough seats left in that cabin.';
+
 const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, a malformed id, a missing or invalid passenger field (fullName, dateOfBirth, documentNumber, passengerType), a passengerType that does not match the age on the departure date, no adult, more infants than adults, more than ${MAX_PASSENGERS_PER_BOOKING} passengers, extra bags over the airline's maximum (FLT-08) or over the cabin's weight per bag (FLT-04), an extra-bags direction the trip does not have, a round trip whose return does not go back the same way after the outbound arrives, or an unknown field.`;
 
 // FLT-19 (passenger details), FLT-21 (summary) and FLT-22 (proceed to payment). Booking is for
@@ -58,7 +71,11 @@ const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, 
 @ApiTags('flight-bookings')
 @Controller('flight-bookings')
 export class FlightBookingsController {
-  constructor(private readonly checkout: FlightCheckoutService) {}
+  constructor(
+    private readonly checkout: FlightCheckoutService,
+    // FLT-27: change one flight of a Confirmed booking.
+    private readonly changes: FlightChangeService,
+  ) {}
 
   @Post('summary')
   @HttpCode(HttpStatus.OK)
@@ -259,6 +276,76 @@ export class FlightBookingsController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<BookingView> {
     return this.checkout.cancelByUser(current.id, id, dto.expectedRefundMinor);
+  }
+
+  @Get(':id/change-flight')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'What changing one flight of your booking would cost (FLT-27)',
+    description:
+      "Read only. Prices the new flight as a new booking of that flight (its cabin's fares now, and its airline's extra-bag price for the bags you have on it) and returns the difference with what that flight cost you: > 0 is paid via Stripe, < 0 is refunded. The new flight must fly the same route, have the same cabin class and enough seats; any date or airline. When the airline changes, its cancellation and baggage policies are in `policies` and must be accepted with the change. Send differenceMinor to PATCH /api/flight-bookings/:id/change-flight.",
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'Returns { bookingId, direction, from, to: { ...flight, seatsAvailable }, oldLegMinor, newLegMinor, differenceMinor, newTotalMinor, currency, airlineChanged, policies: { airlineId, airlineName, cancellation: { refundable, tiers }, baggage: { extraBagPriceMinor, maxExtraBagsPerPassenger } } | null, pendingChange }. from/to are { direction, flight: { id, flightNumber, airline, originAirportId, destinationAirportId, departure, arrival }, cabin } (GEN-06 times).',
+  })
+  @ApiBadRequestResponse({ description: CHANGE_VALIDATION_ERRORS })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: only travelers have flight bookings.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11); an unknown new flight or one whose airline is deactivated (ACC-15).",
+  })
+  @ApiConflictResponse({ description: CHANGE_CONFLICTS })
+  changeQuote(
+    @Param('id') id: string,
+    @Query() query: ChangeFlightQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<FlightChangeQuote> {
+    return this.changes.quote(current.id, id, query.direction, query.flightId);
+  }
+
+  @Patch(':id/change-flight')
+  @UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)
+  @Roles(Role.TRAVELER)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiBody({ type: ChangeFlightDto })
+  @ApiOperation({
+    summary:
+      "Change a Confirmed booking's date or flight, same route and cabin (FLT-27)",
+    description: `Needs { direction, flightId, expectedDifferenceMinor } with the differenceMinor shown by GET /api/flight-bookings/:id/change-flight, and acceptPolicies: true when the airline changes (PAY-02). The seats on the new flight are reserved only if enough remain (subject to seat availability). The same or a lower fare: applied at once; a lower fare is refunded through Stripe (PAY-03). A higher fare: the new seats are held for ${FLIGHT_HOLD_MINUTES} minutes and the change waits for payment: pay change.amountDueMinor with POST /api/payments { bookingType: FLIGHT_CHANGE, bookingId: change.id }; the verified payment applies it, and an unpaid hold is released with the booking unchanged. A new change replaces one still waiting for payment. Applying a change returns the old flight's seats to inventory and frees the seats chosen on it (FLT-28); the booking stays Confirmed with the same reference and tickets. A BOOKING_CHANGED notification is sent.`,
+  })
+  @ApiParam({ name: 'id', description: 'Booking id' })
+  @ApiOkResponse({
+    description:
+      'Returns { change: { id, bookingId, status: APPLIED | PENDING_PAYMENT, direction, flight, differenceMinor, amountDueMinor, refundMinor, currency, holdExpiresAt, paymentStatus, appliedAt, createdAt }, booking } with the booking details as GET /api/flight-bookings/:id (already changed unless the change waits for payment, then in booking.pendingChange).',
+  })
+  @ApiBadRequestResponse({
+    description: `${CHANGE_VALIDATION_ERRORS} Also expectedDifferenceMinor missing or not a whole number, acceptPolicies not a boolean, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: only travelers have flight bookings. EMAIL_NOT_VERIFIED (ACC-02).',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11); an unknown new flight or one whose airline is deactivated (ACC-15).",
+  })
+  @ApiConflictResponse({
+    description: `${CHANGE_CONFLICTS} PRICE_CHANGED: the difference is not expectedDifferenceMinor (new quote in details.quote), nothing changed. POLICIES_NOT_ACCEPTED: another airline without acceptPolicies: true. CONFLICT: the flight was busy; nothing changed, retry.`,
+  })
+  change(
+    @Param('id') id: string,
+    @Body() dto: ChangeFlightDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<FlightChangeResult> {
+    return this.changes.change(current.id, id, dto);
   }
 
   @Get(':id/e-ticket')

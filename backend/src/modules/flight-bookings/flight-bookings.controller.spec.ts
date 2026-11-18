@@ -8,6 +8,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { FlightBookingsController } from './flight-bookings.controller';
 import { FlightBookingGroup } from './flight-bookings.enums';
+import { FlightChangeService } from './flight-change.service';
 import { FlightCheckoutService } from './flight-checkout.service';
 
 describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
@@ -20,6 +21,7 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     getETicket: jest.fn(),
     listForUser: jest.fn(),
   };
+  const changes = { quote: jest.fn(), change: jest.fn() };
   const user = { id: 'u1', role: Role.TRAVELER, sessionId: 's1' };
   const handler = (name: keyof FlightBookingsController) =>
     Object.getOwnPropertyDescriptor(FlightBookingsController.prototype, name)!
@@ -29,7 +31,10 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     jest.resetAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [FlightBookingsController],
-      providers: [{ provide: FlightCheckoutService, useValue: checkout }],
+      providers: [
+        { provide: FlightCheckoutService, useValue: checkout },
+        { provide: FlightChangeService, useValue: changes },
+      ],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
@@ -105,7 +110,52 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     });
   });
 
+  it('quotes a flight change for the session user (FLT-27)', async () => {
+    changes.quote.mockResolvedValue({ differenceMinor: 4500 });
+    const query = { direction: 'OUTBOUND', flightId: 'f2' } as never;
+
+    await expect(controller.changeQuote('b1', query, user)).resolves.toEqual({
+      differenceMinor: 4500,
+    });
+    expect(changes.quote).toHaveBeenCalledWith('u1', 'b1', 'OUTBOUND', 'f2');
+  });
+
+  it("changes a flight of the session user's booking with the confirmed difference (FLT-27)", async () => {
+    changes.change.mockResolvedValue({ change: { id: 'c1' } });
+    const dto = {
+      direction: 'RETURN',
+      flightId: 'f3',
+      expectedDifferenceMinor: -1000,
+    } as never;
+
+    await expect(controller.change('b1', dto, user)).resolves.toEqual({
+      change: { id: 'c1' },
+    });
+    expect(changes.change).toHaveBeenCalledWith('u1', 'b1', dto);
+  });
+
   describe('guards', () => {
+    it.each(['changeQuote', 'change'] as const)(
+      '%s (FLT-27) needs a session and the traveler role',
+      (name) => {
+        expect(Reflect.getMetadata(GUARDS_METADATA, handler(name))).toEqual(
+          expect.arrayContaining([JwtAuthGuard, RolesGuard]),
+        );
+        expect(Reflect.getMetadata(ROLES_KEY, handler(name))).toEqual([
+          Role.TRAVELER,
+        ]);
+      },
+    );
+
+    it('changing a flight needs a verified email, as booking does (ACC-02); the quote does not', () => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler('change'))).toContain(
+        EmailVerifiedGuard,
+      );
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, handler('changeQuote')),
+      ).not.toContain(EmailVerifiedGuard);
+    });
+
     it.each(['summary', 'book', 'list', 'eTicket'] as const)(
       '%s needs a session and the traveler role',
       (name) => {

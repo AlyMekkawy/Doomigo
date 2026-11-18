@@ -251,9 +251,13 @@ export class PaymentsService {
     );
   }
 
+  // Only bookings have provider policies to accept. A FLT-27 flight change (FLIGHT_CHANGE) has its
+  // new airline's policies accepted in the change request itself, so it is not found here.
   private policyHandlerFor(type: string): PaymentBookingHandler {
     const bookingType = type.toUpperCase() as BookingType;
-    const handler = Object.values(BookingType).includes(bookingType)
+    const handler = [BookingType.FLIGHT, BookingType.HOTEL].includes(
+      bookingType,
+    )
       ? this.handlers.get(bookingType)
       : undefined;
     if (!handler) throw bookingNotFound();

@@ -92,8 +92,14 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
   };
   const notificationsService = { notify: jest.fn() };
   const paymentsService = { onBookingExpired: jest.fn() };
-  const refundsService = { getForBooking: jest.fn() };
+  const refundsService = { listForBooking: jest.fn() };
   const seatAssignmentModel = { deleteMany: jest.fn() };
+  // FLT-27: no flight change is waiting for payment in these tests.
+  const changeHolds = {
+    expireDue: jest.fn(),
+    findPending: jest.fn(),
+    expireForCancelledFlights: jest.fn(),
+  };
   let service: FlightCheckoutService;
 
   const chain = (value: unknown) => ({
@@ -134,7 +140,12 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       seatAssignmentModel as never,
       refundsService as never,
       { registerDeactivationHandler: jest.fn() } as never,
+      changeHolds as never,
     );
+    refundsService.listForBooking.mockResolvedValue([]);
+    changeHolds.expireDue.mockResolvedValue(0);
+    changeHolds.findPending.mockResolvedValue(null);
+    changeHolds.expireForCancelledFlights.mockResolvedValue(0);
   });
 
   describe('book (FLT-22)', () => {

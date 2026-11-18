@@ -111,7 +111,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 
 ---
 
-## 1. Module → collection ownership (27 collections)
+## 1. Module → collection ownership (28 collections)
 
 | Module | Collections owned | Notes |
 |---|---|---|
@@ -121,7 +121,7 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `notifications` | `notifications` | `NotificationsService` is exported |
 | `reference-data` | `countries`, `cities`, `airports`, `attractions` | seeded, read-only through the API; `GET /api/airports` is served here |
 | `flights` | `airlines`, `flights` | cabin inventory is **embedded** in `flights` |
-| `flight-bookings` | `flight_bookings`, `flight_seat_assignments` | FLT-22: the seat hold is the Pending Payment booking itself (`holdExpiresAt`); there is no separate holds collection. FLT-28: `flight_seat_assignments` records which seat label a passenger chose (§5.8); the seat *count* stays in the flight's cabin counters |
+| `flight-bookings` | `flight_bookings`, `flight_seat_assignments`, `flight_booking_changes` | FLT-22: the seat hold is the Pending Payment booking itself (`holdExpiresAt`); there is no separate holds collection. FLT-28: `flight_seat_assignments` records which seat label a passenger chose (§5.8); the seat *count* stays in the flight's cabin counters. FLT-27: `flight_booking_changes` records each change of a booked flight; a change waiting for its fare difference holds the new seats itself (§5.9) |
 | `hotels` | `hotels`, `rooms`, `room_availabilities` | |
 | `hotel-bookings` | `hotel_bookings`, `reviews` | |
 | `payments` | `payments`, `refunds`, `stripe_events` | |
@@ -491,10 +491,11 @@ Indexes: `{ code: 1 }` unique, `{ name: 1 }`
 - Body `{ confirm: true, reason? }`: FLT-06 "after confirmation"; `confirm` must be `true`, `reason` is trimmed (blank = none), at most 500 characters; unknown fields → 400 `VALIDATION_FAILED`.
 - **The flight** (`FlightsService.cancelFlight`): one conditional update, `SCHEDULED` with a future departure → `CANCELLED` with `cancelledAt` and `cancellationReason`. Of two requests at once, one wins and the other gets 409. Already cancelled, or departed (FLT-30, recorded as `DEPARTED` on the way) → 409 `INVALID_STATE_TRANSITION`. From then on the flight is out of search and Reserve (both require `SCHEDULED`).
 - **Its bookings** (`FlightCheckoutService.settleBookingsOfCancelledFlights`): every booking `PENDING_PAYMENT` or `CONFIRMED` with a segment on it, each in **its own transaction** that re-reads it (a payment confirming at the same moment is serialized with it):
-  - `CONFIRMED → CANCELLED` (GEN-11) with `cancelledAt`, `cancelledBy: 'AIRLINE'`, `cancellationReason`, `refundDueMinor` = the total paid (**100%**: FLT-06 and PAY-03 "provider-initiated cancellations at 100%"; VERIFY-19 resolved). A round trip is cancelled as a whole: Cancel confirmed n on **every** segment (the other flight gets its seats back), its seat assignments deleted (§5.8), and the refund recorded in the same transaction (`RefundsService.recordRefund`, `PROVIDER_CANCELLATION`, `appliedPolicy: null`). After the commit it is sent to Stripe (`submitRefund`; on failure the refund sweep sends it).
+  - `CONFIRMED → CANCELLED` (GEN-11) with `cancelledAt`, `cancelledBy: 'AIRLINE'`, `cancellationReason`, `refundDueMinor` = the total paid (**100%**: FLT-06 and PAY-03 "provider-initiated cancellations at 100%"; VERIFY-19 resolved). A round trip is cancelled as a whole: Cancel confirmed n on **every** segment (the other flight gets its seats back), its seat assignments deleted (§5.8), and the refund recorded in the same transaction (`RefundsService.recordRefunds`, `PROVIDER_CANCELLATION`, `appliedPolicy: null`, from every payment that paid for it: FLT-27's paid changes too, §7.5). A FLT-27 change of it waiting for payment is released in the same transaction. After the commit each refund is sent to Stripe (`submitRefund`; on failure the refund sweep sends it).
   - `PENDING_PAYMENT → EXPIRED` (GEN-11 has no `PENDING_PAYMENT → CANCELLED`): its holds are released (Release hold n + seat assignments), and after the commit its PaymentIntent is cancelled (`onBookingExpired`). A charge Stripe still reports later is refunded in full (§7.4 step 6).
   - After the commit, the owner gets `FLIGHT_CANCELLED` (also emailed) naming the cancelled flight, the reason and, for a confirmed booking, the refunded amount; payload `{ bookingType: FLIGHT, bookingId, flightId }`. The refund sends its own `REFUND_ISSUED`. A re-sent payment success for a cancelled booking is `ALREADY_CONFIRMED` (`confirmedAt` set), so it is never refunded twice.
   - One booking failing is logged and doesn't stop the others. **Recovery:** the every-minute flight sweep (`runScheduledSweep`) first settles any booking still Pending or Confirmed on a `CANCELLED` flight (`FlightsService.findCancelledFlights`), so an interrupted cancellation finishes within a minute; every step is conditional, so nothing runs twice.
+- **FLT-27 changes onto it** (§5.9): first, every change waiting for payment whose new flight this is becomes `EXPIRED` in its own transaction (Release hold n: "pending seat holds are released"); after the commit its PaymentIntent is cancelled and its owner told (`BOOKING_EXPIRED`, "Flight change not completed"). The booking it would have changed is untouched.
 - Returns 200 `{ flight, cancelledBookings, expiredBookings }`: the flight response (status `CANCELLED`) and the bookings this request settled.
 - No AuditLog entry: GEN-07 logs admin actions, and this is a moderator's.
 
@@ -531,6 +532,7 @@ FLT-22: "When a user proceeds to payment, the system shall atomically reserve th
 - `CONFIRMED → COMPLETED` (GEN-11): once the booking's **last flight has landed** (for a round trip, the return), decided on each flight's **current** arrival (`FlightsService.findFlightTimes`): FLT-05 can move a booked flight while the booking keeps its snapshot, and a booking completed on a stale arrival could no longer be cancelled (FLT-26) nor refunded if the airline then cancels the flight (FLT-06). A flight the airline cancelled never completes its bookings (FLT-06 cancels and refunds them). The snapshot arrivals (`flightSnapshot.arrivalUtc <= now` on every segment) are only the indexed pre-filter, so a flight moved earlier completes at its snapshot time at the latest (late, never early). `FlightCheckoutService.completeFinishedBookings`, every 15 minutes (`COMPLETION_SWEEP_CRON`; not scheduled in tests): one conditional `updateMany` on the ready ids with `status: CONFIRMED`, setting `COMPLETED` and `completedAt`, so a booking cancelled meanwhile is never completed. No notification.
 - `PENDING_PAYMENT → EXPIRED`: **implemented**, the hold timeout (FLT-22).
 - `CONFIRMED → CANCELLED`: **implemented** for FLT-06 airline cancellation (§4, `FlightCheckoutService.settleBookingsOfCancelledFlights`) and FLT-26 user cancellation (§5.7, `FlightCheckoutService.cancelByUser`).
+- A FLT-27 change of flight (§5.9) is **not** a transition: the booking stays `CONFIRMED` with the same reference and ticket numbers. The change has its own small lifecycle.
 
 Nothing else is allowed. Every transition is a conditional update on the current status, so parallel workers cannot apply the same transition twice. A Pending Payment booking cannot be cancelled; it can only expire.
 
@@ -569,7 +571,7 @@ Nothing else is allowed. Every transition is a conditional update on the current
   4. insert the booking: `PENDING_PAYMENT`, with the snapshots, and `holdExpiresAt = min(now + FLIGHT_HOLD_MINUTES, first departure)`.
 
   If any step fails the whole transaction aborts: no partial booking. A transaction that keeps conflicting until the retry deadline → 409 `CONFLICT` (retry). Returns the summary plus `{ id, status, holdExpiresAt, createdAt }`.
-- **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking, or for an admin any booking, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06).
+- **`GET /api/flight-bookings/:id`** (FLT-25 "open full details"). The owner's booking, or for an admin any booking, read only (ACC-11, ACC-17); another traveler's, unknown or malformed → 404 (ACC-11); a moderator → 403. It expires the booking first if its hold has ended. It also returns `cancelledAt`, `cancelledBy` (`USER | AIRLINE | ADMIN | SYSTEM`), `cancellationReason` and `refundDueMinor` (all null unless `CANCELLED`, e.g. by FLT-06). PAY-03 / FLT-27: `refunds` lists every refund of the booking, newest first (`refund` is the latest, or null); `pendingChange` is the FLT-27 change waiting for payment, or null (§5.9). A change whose hold has ended is released first.
 - **`GET /api/flight-bookings?group=&page=&limit=`** (FLT-25), traveler only (`JwtAuthGuard`, `RolesGuard`; no verified email needed), declared before `:id`. `group` = `UPCOMING` (default) | `PAST` | `CANCELLED`, paginated (GEN-05), the signed-in user's bookings only (`FlightCheckoutService.listForUser`). As HTL-20, only booked bookings are listed: `PENDING_PAYMENT` and `EXPIRED` never are (an in-progress checkout is opened by id), so the list is read only and expires nothing. A flight counts as flown once its departure has passed (FLT-30), compared as UTC instants:
   - `UPCOMING`: `CONFIRMED` with some flight still to depart (a round trip whose return is ahead included); first departure ascending.
   - `PAST`: `COMPLETED`, or `CONFIRMED` with every flight departed (a flown booking stays Confirmed until the completion sweep, after its last flight lands); last departure descending.
@@ -659,7 +661,7 @@ Payments are implemented in `payments/` (§7.3). The booking modules import `Pay
 
 **User cancellation (FLT-26, implemented)**, traveler, own booking only (anyone else's, unknown or malformed → 404, ACC-11):
 - **`GET /api/flight-bookings/:id/cancellation`** ("after viewing the refund amount"), read only: `{ bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent }] } }`. `bookingRefund` on the booking's snapshot, with the outbound departure taken from the **live flight** (a FLT-05 schedule change counts; the snapshot only if the flight can't be read). Blocked (refund 0): not `CONFIRMED` (GEN-11: Pending Payment only expires), a flight of it cancelled by the airline (FLT-06 refunds it in full), the outbound departed ("cancellation after departure is blocked").
-- **`POST /api/flight-bookings/:id/cancel`** `{ confirm: true, expectedRefundMinor }` ("and confirming"; 400 otherwise, unknown fields included). One transaction re-reads the booking and its live flights and recomputes the quote; blocked → 409 `INVALID_STATE_TRANSITION` / `FLIGHT_DEPARTED` / `FLIGHT_CANCELLED_BY_AIRLINE`; an amount other than `expectedRefundMinor` (a tier boundary passed) → 409 `REFUND_CHANGED` with the new quote in `details`, nothing changed. Otherwise: conditional `CONFIRMED → CANCELLED` with `cancelledAt`, `cancelledBy: USER`, `refundDueMinor`; Cancel confirmed n on **every** segment; seat assignments deleted (§5.8); `recordRefund(USER_CANCELLATION, appliedPolicy: { policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor })` in the same transaction (a refund of 0 records none). After the commit: `submitRefund` (failure logged; the refund sweep resends it) and `BOOKING_CANCELLED` (emailed; sent even with no refund), the refund sending its own `REFUND_ISSUED`. Returns the booking details. Two cancels at once, or one racing the FLT-06 settlement or a confirmation, are serialized by the transaction: one wins, the other gets 409; a re-sent payment success stays `ALREADY_CONFIRMED`, so nothing is refunded twice.
+- **`POST /api/flight-bookings/:id/cancel`** `{ confirm: true, expectedRefundMinor }` ("and confirming"; 400 otherwise, unknown fields included). One transaction re-reads the booking and its live flights and recomputes the quote; blocked → 409 `INVALID_STATE_TRANSITION` / `FLIGHT_DEPARTED` / `FLIGHT_CANCELLED_BY_AIRLINE`; an amount other than `expectedRefundMinor` (a tier boundary passed) → 409 `REFUND_CHANGED` with the new quote in `details`, nothing changed. Otherwise: conditional `CONFIRMED → CANCELLED` with `cancelledAt`, `cancelledBy: USER`, `refundDueMinor`; Cancel confirmed n on **every** segment; seat assignments deleted (§5.8); `recordRefunds(USER_CANCELLATION, appliedPolicy: { policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor })` in the same transaction, from every payment that paid for the booking (FLT-27: its paid changes too, §7.5; a refund of 0 records none), and a FLT-27 change waiting for payment released. After the commit: `submitRefund` for each refund (failure logged; the refund sweep resends it) and `BOOKING_CANCELLED` (emailed; sent even with no refund), the refund sending its own `REFUND_ISSUED`. Returns the booking details. Two cancels at once, or one racing the FLT-06 settlement or a confirmation, are serialized by the transaction: one wins, the other gets 409; a re-sent payment success stays `ALREADY_CONFIRMED`, so nothing is refunded twice.
 
 **Indexes**
 - `{ bookingReference: 1 }` unique, `partialFilterExpression: { bookingReference: { $type: 'string' } }`
@@ -712,9 +714,70 @@ Errors:
 **Release.** Every transition that releases a booking's seats deletes its assignments (`deleteMany({ bookingId })`) **in the same transaction**:
 - `PENDING_PAYMENT → EXPIRED`: implemented (§5.5).
 - `CONFIRMED → CANCELLED`: implemented for FLT-06 (§4) and FLT-26 (§5.7): the assignments are deleted in the cancellation transaction.
-- FLT-27 change-flight: the replaced segment's assignment.
+- FLT-27 change-flight: implemented (§5.9): only the **replaced flight's** assignments (`deleteMany({ bookingId, flightId: <old flight> })`), in the transaction that applies the change; the other flight's stay.
 
 `PENDING_PAYMENT → CONFIRMED` keeps the seats; `COMPLETED` and departed flights keep them as history.
+
+### 5.9 Change flight (FLT-27)
+FLT-27: "The system shall allow a registered user to change a Confirmed flight booking's date or flight (same route and cabin), paying any fare difference via Stripe or receiving a refund of a lower fare, subject to seat availability." Decided with the student: **any airline** on the route (its policies accepted with the change), **one flight per request**, a higher fare paid through the **existing PAY-01 flow** with a 10-minute hold, and a **quote + confirmed amount** (as FLT-26).
+
+**Rules** (`flight-bookings/flight-change-rules.ts`, `planFlightChange`; checked by the quote and again inside the change's transaction, on the flights as they are now):
+- The booking is the traveler's (anyone else's, unknown or malformed → 404, ACC-11) and `CONFIRMED` (else 409 `INVALID_STATE_TRANSITION`). `direction` must be on it (400 `direction`).
+- The flight being replaced has not departed (live departure; 409 `FLIGHT_DEPARTED`) and no flight of the booking was cancelled by the airline (409 `FLIGHT_CANCELLED_BY_AIRLINE`: FLT-06 refunds it).
+- The new flight: known and its airline active (else 404, ACC-15), `SCHEDULED` with a future departure (409 `FLIGHT_NOT_BOOKABLE`), not the current one, the **same origin and destination**, a cabin of the **same `cabinClass`** (400 on `flightId` otherwise). Any date and any airline.
+- A round trip keeps its order: the return departs after the outbound arrives (live times; 400 `flightId`).
+- A new outbound date must not make a passenger another type by age (FLT-12(b): e.g. an infant turning 2 would need a seat): 400 `flightId`, book again.
+- The extra bags on that flight must fit the new airline's maximum (none without a policy) and the new cabin's weight per bag (400 `flightId`); bags are never dropped silently.
+- **Price:** the new flight is priced as a new booking of it (`priceBooking`: its cabin's fares now, bags at its airline's extra-bag price now). `oldLegMinor` = the booking's price lines for that direction; `differenceMinor = newLegMinor - oldLegMinor`. The other flight's lines are kept; the new `priceSnapshot` is both.
+- **Policies:** one snapshot per airline still on the booking; an airline it already had keeps its snapshot, a new one is snapshotted as it is now. When the airline changes, the PATCH needs `acceptPolicies: true` (PAY-02; else 409 `POLICIES_NOT_ACCEPTED`). FLT-26 then follows the (new) outbound airline's tiers.
+- **Seats:** §4.2 Reserve n on the new cabin (409 `INSUFFICIENT_INVENTORY`; the quote checks it too, counting the traveler's own pending hold on that cabin as theirs).
+
+**`flight_booking_changes` — `FlightBookingChange`**
+| Field | Type | Req | Notes |
+|---|---|---|---|
+| `userId`, `bookingId` | ObjectId | ✓ | |
+| `direction` | `OUTBOUND \| RETURN` | ✓ | |
+| `from` | `{ flightId, cabinId }` | ✓ | the flight it replaces |
+| `to` | `Segment` (§5.7) | ✓ | the new flight, snapshotted |
+| `seats` | int ≥ 1 | ✓ | adults + children |
+| `newPrice` | `PriceSnapshot` | ✓ | the booking's whole price once applied |
+| `newPolicySnapshots` | as `policySnapshots` | | |
+| `oldLegMinor`, `newLegMinor` | int ≥ 0 | ✓ | |
+| `differenceMinor` | int | ✓ | `newLegMinor - oldLegMinor` (schema-checked) |
+| `currency` | string | ✓ | |
+| `status` | `PENDING_PAYMENT \| APPLIED \| EXPIRED` | ✓ | |
+| `holdExpiresAt` | Date \| null | ✓ while `PENDING_PAYMENT` | `min(now + FLIGHT_HOLD_MINUTES, new departure, old departure)` |
+| `policyAcceptedAt` | Date \| null | | when the airline changed |
+| `latestPaymentId`, `paymentStatus` | | | PAY-01, as on a booking |
+| `appliedAt`, `expiredAt` | Date \| null | | |
+
+Lifecycle: `PENDING_PAYMENT → APPLIED | EXPIRED`, every write conditional on the status; a change costing the same or less is inserted `APPLIED`. Changes are never deleted.
+
+Indexes: `{ bookingId: 1 }` unique partial `{ status: 'PENDING_PAYMENT' }` (one change waiting per booking), `{ bookingId: 1, status: 1, createdAt: -1 }`, `{ status: 1, holdExpiresAt: 1 }` (the sweep), `{ 'to.flightId': 1, status: 1 }` (FLT-06).
+
+**Routes** (travelers only, `JwtAuthGuard`, `RolesGuard`; moderators and admins 403, guests 401):
+- **`GET /api/flight-bookings/:id/change-flight?direction=&flightId=`**: read only (a change whose hold has ended is released first). Returns `{ bookingId, direction, from, to: { ...flight, seatsAvailable }, oldLegMinor, newLegMinor, differenceMinor, newTotalMinor, currency, airlineChanged, policies, pendingChange }`; `from`/`to` as the booking's segments (GEN-06 times); `policies` = the new airline's `{ airlineId, airlineName, cancellation: { refundable, tiers }, baggage: { extraBagPriceMinor, maxExtraBagsPerPassenger } }` when the airline changes, else null.
+- **`PATCH /api/flight-bookings/:id/change-flight`** (also `EmailVerifiedGuard`, ACC-02): `{ direction, flightId, expectedDifferenceMinor: int, acceptPolicies?: boolean }`; unknown fields → 400. Returns 200 `{ change: { id, bookingId, status, direction, flight, differenceMinor, amountDueMinor, refundMinor, currency, holdExpiresAt, paymentStatus, appliedAt, createdAt }, booking }` (`booking` as `GET /api/flight-bookings/:id`).
+
+**The change** (`FlightChangeService.change`), one transaction:
+1. Re-read the booking and the flights, recompute the plan. `differenceMinor ≠ expectedDifferenceMinor` → 409 `PRICE_CHANGED` with the new quote in `details.quote`; nothing changed.
+2. **Claim the booking** (a real write, conditional on `CONFIRMED` and the old flight still on that segment; else 409 `INVALID_STATE_TRANSITION`), so a cancellation, the FLT-06 settlement, a payment applying another change or a parallel change is serialized with it. Claim the new airline active (ACC-15).
+3. Release the booking's change still waiting for payment, if any (this one replaces it; Release hold n), then Reserve n on the new cabin.
+4. **`differenceMinor > 0`**: insert the change `PENDING_PAYMENT` (the seats stay held). The traveler pays `amountDueMinor` with `POST /api/payments { bookingType: FLIGHT_CHANGE, bookingId: <change id> }` (§7.3; retry as usual).
+5. **Otherwise**: Confirm n on the new cabin, **apply** the change, insert it `APPLIED`, and for a negative difference record the refund (`recordRefunds`, `FLIGHT_CHANGE`, `changeId`, from the booking's payments, §7.5).
+
+After the commit: each refund is sent to Stripe, a replaced change's PaymentIntent is cancelled, and an applied change sends `BOOKING_CHANGED` (in-app only: GEN-01 does not list it). A transaction that keeps conflicting → 409 `CONFLICT`.
+
+**Applying a change** (also by the payment, below): conditional on the booking still `CONFIRMED` on the old flight, `segments.<i>` becomes `to` and `priceSnapshot` / `policySnapshots` the new ones; §4.2 **Cancel confirmed n** on the old flight; the old flight's seat assignments deleted (FLT-28, §5.8). Same reference and ticket numbers.
+
+**Paying a higher fare** (`FlightChangeService` is PAY-01's `PaymentBookingHandler` for `FLIGHT_CHANGE`, registered in `onModuleInit`): `getPayable` is the traveler's change waiting for payment inside its hold, for `differenceMinor` (409 `HOLD_EXPIRED` once expired, `INVALID_STATE_TRANSITION` once applied; no PAY-02 step: accepted in the PATCH; `/api/bookings/FLIGHT_CHANGE/...` policies routes → 404); `claimPayment` / `syncPaymentStatus` on the change; `getStatus` reports `APPLIED` as `CONFIRMED` with the booking's reference. `confirm` (webhook), one transaction:
+- this payment already applied it → `ALREADY_CONFIRMED`; another payment is the latest, or the change no longer waits → `NOT_CONFIRMABLE`;
+- the success came after the hold, or the booking is no longer `CONFIRMED` on the old flight → the change is released now and `NOT_CONFIRMABLE` (refunded in full, §7.4 step 6);
+- otherwise `APPLIED`, Confirm n on the new cabin, and the change applied.
+
+**Expiry** (`FlightChangeHolds`, kept apart from `FlightChangeService` so `FlightCheckoutService` can release changes without a cycle): a change's `PENDING_PAYMENT → EXPIRED` is conditional and only then releases its held seats, so a hold is released once. Due changes are expired by the sweep (`HOLD_SWEEP_CRON`, `expireDue`; not scheduled in tests) and on reading the booking or the quote; after the commit `onBookingExpired(FLIGHT_CHANGE, id)` cancels the PaymentIntent and the traveler is told the booking is unchanged. FLT-26 and FLT-06 release the booking's pending change in their own transaction (§5.7, §4).
+
+Errors: 400 `VALIDATION_FAILED`; 404 `NOT_FOUND`; 409 `INVALID_STATE_TRANSITION`, `FLIGHT_DEPARTED`, `FLIGHT_CANCELLED_BY_AIRLINE`, `FLIGHT_NOT_BOOKABLE`, `INSUFFICIENT_INVENTORY`, `PRICE_CHANGED`, `POLICIES_NOT_ACCEPTED`, `CONFLICT`.
 
 ---
 
@@ -932,7 +995,7 @@ Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires
 
 **Stripe (test mode only).** `STRIPE_SECRET_KEY` (must start `sk_test_`), `STRIPE_WEBHOOK_SECRET` (`whsec_`), `STRIPE_PUBLISHABLE_KEY` (`pk_test_`, returned to the frontend). Without the secret key the client (`STRIPE_CLIENT`, `payments/stripe.provider.ts`) is null and every payment route answers 503 `PAYMENTS_UNAVAILABLE`.
 
-**`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL, bookingId }`; nothing else (an amount → 400).
+**`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL | FLIGHT_CHANGE, bookingId }`; nothing else (an amount → 400). `FLIGHT_CHANGE` pays a FLT-27 change's fare difference: `bookingId` is the change id (§5.9).
 1. `getPayable` (above). If the booking's latest payment is `PENDING` or `PROCESSING` → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
 2. Insert the Payment (`PENDING`, `attemptNumber` = attempts so far + 1, `idempotencyKey = randomUUID()`), **then** `claimPayment`. Inserting first means a parallel start that reads the new `latestPaymentId` always finds an open payment. The loser's payment becomes `CANCELED` → 409 `PAYMENT_IN_PROGRESS`.
 3. `paymentIntents.create({ amount, currency (lowercase), automatic_payment_methods, metadata: { paymentId, bookingType, bookingId } }, { idempotencyKey })`. If Stripe fails: the payment → `FAILED` and 502 `PAYMENT_PROVIDER_ERROR`.
@@ -942,10 +1005,10 @@ Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires
 | Field | Type | Req | Default | Notes |
 |---|---|---|---|---|
 | `userId` | ObjectId(User) | ✓ | | the booking owner |
-| `bookingType` | enum `FLIGHT \| HOTEL` | ✓ | | matches `:type` in `/api/bookings/:type/:id` |
+| `bookingType` | enum `FLIGHT \| HOTEL \| FLIGHT_CHANGE` | ✓ | | matches `:type` in `/api/bookings/:type/:id` (FLIGHT and HOTEL only; FLT-27 changes accept their policies in the change request) |
 | `bookingId` | ObjectId | ✓ | | refers to `flight_bookings` or `hotel_bookings` depending on `bookingType` |
 | `attemptNumber` | int | ✓ | | 1, 2, … per booking |
-| `amountMinor` | int | ✓ | | **always** taken from the booking's `priceSnapshot.totalMinor`; never from the client |
+| `amountMinor` | int | ✓ | | **always** taken from the booking's `priceSnapshot.totalMinor` (for `FLIGHT_CHANGE`, the change's `differenceMinor`); never from the client |
 | `currency` | string | ✓ | | |
 | `status` | enum `PaymentStatus` | ✓ | `PENDING` | |
 | `stripePaymentIntentId` | string \| null | | null | |
@@ -974,7 +1037,7 @@ Never store card data or the Stripe `client_secret`. Return the client secret in
 **Indexes**
 - `{ idempotencyKey: 1 }` unique
 - `{ stripePaymentIntentId: 1 }` unique, `partialFilterExpression: { stripePaymentIntentId: { $type: 'string' } }` (do **not** use `sparse`: Mongoose may write explicit `null`)
-- `{ bookingType: 1, bookingId: 1, status: 1 }` unique, `partialFilterExpression: { status: 'SUCCEEDED' }` (at most one successful payment per booking)
+- `{ bookingType: 1, bookingId: 1, status: 1 }` unique, `partialFilterExpression: { status: 'SUCCEEDED' }` (at most one successful payment per booking, or per FLT-27 change)
 - `{ bookingType: 1, bookingId: 1, createdAt: -1 }`
 - `{ userId: 1, createdAt: -1 }`
 
@@ -1007,37 +1070,40 @@ State machine (`payments/refund-lifecycle.ts`): `PENDING → REFUNDED | FAILED`;
 
 | Field | Type | Req | Notes |
 |---|---|---|---|
-| `paymentId` | ObjectId(Payment) | ✓ | a payment Stripe verified as succeeded; **unique**: one refund per payment |
+| `paymentId` | ObjectId(Payment) | ✓ | a payment Stripe verified as succeeded; **unique with `changeId`** |
 | `userId` | ObjectId(User) | ✓ | |
-| `bookingType` / `bookingId` | as in Payment | ✓ | |
-| `amountMinor` | int > 0 | ✓ | ≤ `payment.amountMinor` |
+| `bookingType` / `bookingId` | the booking it is shown on | ✓ | as in Payment, except that a flight booking's refund taken from a FLT-27 change's payment is stored on the booking (`FLIGHT`) |
+| `amountMinor` | int > 0 | ✓ | a payment's refunds (FAILED ones aside) never add up to more than `payment.amountMinor` |
 | `currency` | string | ✓ | the payment's |
 | `status` | enum `RefundStatus`: `PENDING \| REFUNDED \| FAILED` | ✓ | default `PENDING` |
 | `stripeRefundId` | string \| null | | null until Stripe accepted it |
-| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY \| DUPLICATE_PAYMENT` | ✓ | |
-| `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment |
+| `reason` | enum `USER_CANCELLATION \| PROVIDER_CANCELLATION \| ADMIN \| LATE_PAYMENT_NO_INVENTORY \| DUPLICATE_PAYMENT \| FLIGHT_CHANGE` | ✓ | |
+| `appliedPolicy` | `{ policyVersion, hoursBefore, matchedTierMinHours, refundPercent, flatFeeMinor }` \| null | | null only for full refunds caused by the provider or a late payment, and FLT-27 lower fares |
+| `changeId` | ObjectId \| null | | FLT-27: the change whose lower fare it refunds; null otherwise |
 | `failureReason` | string \| null | | set when `FAILED` |
 | `checkedAt` | Date \| null | | when the sweep last asked Stripe about it (reconciliation); written without touching `updatedAt` |
 
-**One refund per payment.** A booking is cancelled at most once and as a whole (GEN-11; HTL-21: "partial cancellation is not supported"), so a payment is refunded at most once. The unique `paymentId` index makes a repeated webhook or a retried cancellation find the existing refund instead of refunding twice.
+**One refund per payment and change.** A booking is cancelled at most once and as a whole (GEN-11; HTL-21: "partial cancellation is not supported"), so a payment gets at most one refund with `changeId: null`; FLT-27 adds at most one per change (a lower fare). The unique `{ paymentId, changeId }` index makes a repeated webhook or a retried cancellation find the existing refund instead of refunding twice. It replaced the unique `{ paymentId: 1 }` index; Mongoose never drops an index, so `RefundsService.onModuleInit` drops `paymentId_1` when a database still has it (idempotent; nothing to do on a new database).
+
+**Several payments per flight booking (FLT-27).** A changed booking was paid by its own payment and each change's fare difference (`FLIGHT_CHANGE` payments), and a lower fare already took part of a payment back. `recordRefunds` therefore allocates a refund over the booking's `SUCCEEDED` payments plus `extraPayers` (its `APPLIED` changes with a positive difference), **newest first**, each giving at most its amount minus its earlier non-FAILED refunds; it refuses (and records nothing) when they cannot cover the amount. Each part is its own Refund (Stripe refunds one PaymentIntent at a time).
 
 If the computed refund is 0, **no Refund document is created**. The booking records `refundDueMinor: 0`.
 
 **`RefundsService`** (payments module, exported; how FLT-26, HTL-21 and FLT-06 refund):
-1. Inside the cancellation transaction: `CONFIRMED → CANCELLED`, release the inventory, store `refundDueMinor`, and `recordRefund({ bookingType, bookingId, amountMinor, reason, appliedPolicy }, session)`. It finds the booking's `SUCCEEDED` payment and inserts the refund as `PENDING` with no `stripeRefundId`; an amount of 0 inserts nothing (returns null). It first looks for the payment's refund **in the session** and returns it: inside a transaction a duplicate-key error aborts the whole transaction, so it cannot be caught there (it is rethrown; a parallel transaction meets a write conflict, which `withTransaction` retries, and the retry finds the refund). Only outside a session is a duplicate key caught and the existing refund read. The amount is computed by the booking module, never sent by a client.
-2. After the commit: `submitRefund(refundId)`. A Stripe call never runs inside a transaction. It calls `stripe.refunds.create({ payment_intent, amount, metadata: { refundId, bookingType, bookingId } })` with the idempotency key `refund-<refundId>`, stores `stripeRefundId` (conditional on it still being null) and Stripe's status, and sends the `REFUND_ISSUED` notification (also emailed, GEN-01-b).
+1. Inside the cancellation transaction: `CONFIRMED → CANCELLED`, release the inventory, store `refundDueMinor`, and `recordRefunds({ bookingType, bookingId, amountMinor, reason, appliedPolicy, changeId?, extraPayers? }, session)` (flights; `recordRefund` returns the first id or null, unchanged for hotels). It allocates over the payments as above and inserts each part as `PENDING` with no `stripeRefundId`; an amount of 0 inserts nothing. It first looks for this request's refunds (same payments, `reason` and `changeId`) **in the session** and returns them: inside a transaction a duplicate-key error aborts the whole transaction, so it cannot be caught there (it is rethrown; a parallel transaction meets a write conflict, which `withTransaction` retries, and the retry finds the refund). Only outside a session is a duplicate key caught and the existing refund read. The amount is computed by the booking module, never sent by a client.
+2. After the commit: `submitRefund(refundId)` for each. A Stripe call never runs inside a transaction. It calls `stripe.refunds.create({ payment_intent, amount, metadata: { refundId, bookingType, bookingId } })` with the idempotency key `refund-<refundId>`, stores `stripeRefundId` (conditional on it still being null) and Stripe's status, and sends the `REFUND_ISSUED` notification (also emailed, GEN-01-b).
    - Stripe rejects it (`StripeInvalidRequestError`, `StripeCardError`, e.g. already refunded) → `FAILED` with `failureReason`, and a "Refund failed" notification (same type).
    - Stripe cannot be reached (any other error) or is not configured → stays `PENDING`.
 3. The sweep (`HOLD_SWEEP_CRON`, not scheduled in tests) sends every `PENDING` refund that has no `stripeRefundId`, e.g. when the process stopped between the commit and the Stripe call. The idempotency key makes that safe.
 4. **Status updates** (`syncRefund(stripeRefundId)`): on a refund webhook (§7.4 step 3), the refund is read again from Stripe (the event body is never trusted), mapped as above and applied conditionally. A change to `FAILED`, also after `REFUNDED`, sends the "Refund failed" notification once. Unknown refunds, and ours not yet stored as sent, are ignored (the sweep catches up).
 5. **Reconciliation** (`reconcilePending`, in the same sweep): refunds with a `stripeRefundId` still `PENDING` and unchanged for a minute are re-checked with `syncRefund`, never-checked first and then least recently checked (`checkedAt`, stamped after every check), at most 100 a run, so refunds Stripe keeps pending never starve the others, so statuses settle without webhooks (a missed delivery, local development).
-6. `getForBooking(bookingType, bookingId)` returns the refund for the booking details: `GET /api/flight-bookings/:id` and `GET /api/hotel-bookings/:id` carry `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`.
+6. `getForBooking(bookingType, bookingId)` returns the latest refund for the booking details: `GET /api/hotel-bookings/:id` carries `refund: { id, amountMinor, currency, status, reason, failureReason, createdAt, updatedAt } | null`. `listForBooking` returns all of them, newest first: `GET /api/flight-bookings/:id` carries `refunds` and `refund` (the first of them).
 
-**Callers today:** the late-payment refund (§7.4 step 6), the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`) and the FLT-26 user cancellation (§5.7, the outbound tier, `USER_CANCELLATION` with `appliedPolicy`) and the HTL-21 user cancellation (§7.1, the hotel's tier on the full total, `USER_CANCELLATION` with `appliedPolicy`).
+**Callers today:** the late-payment refund (§7.4 step 6), the FLT-06 airline cancellation (§4, 100%, `PROVIDER_CANCELLATION`), the FLT-26 user cancellation (§5.7, the outbound tier, `USER_CANCELLATION` with `appliedPolicy`), the HTL-21 user cancellation (§7.1, the hotel's tier on the full total, `USER_CANCELLATION` with `appliedPolicy`) and the FLT-27 lower fare (§5.9, `FLIGHT_CHANGE` with its `changeId`).
 
 A `FAILED` refund is not retried automatically: PAY-03 asks only to show the status.
 
-Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1 }` unique, `{ userId: 1, createdAt: -1 }`, `{ bookingType: 1, bookingId: 1, createdAt: -1 }` (booking details), `{ status: 1, checkedAt: 1 }` (the sweep)
+Indexes: `{ stripeRefundId: 1 }` unique partial `$type: 'string'`, `{ paymentId: 1, changeId: 1 }` unique, `{ userId: 1, createdAt: -1 }`, `{ bookingType: 1, bookingId: 1, createdAt: -1 }` (booking details), `{ status: 1, checkedAt: 1 }` (the sweep)
 
 ---
 
@@ -1203,7 +1269,8 @@ Indexes: `{ userId: 1, targetType: 1, targetId: 1 }` unique, `{ userId: 1, creat
 |---|---|
 | Flight booking create (seat reservation) / expire (seat release), FLT-22 | `airlines` (claim), `flights` (1–2), `flight_bookings`; expire also `flight_seat_assignments` |
 | Seat selection, FLT-28 | `flight_bookings` (claim), `flight_seat_assignments` |
-| Flight booking confirm / cancel (FLT-23, FLT-26, FLT-06) | `flight_bookings`, `flights`, `refunds` |
+| Flight booking confirm / cancel (FLT-23, FLT-26, FLT-06) | `flight_bookings`, `flights`, `refunds`; cancel also `flight_booking_changes` (a pending change released) |
+| Flight change, FLT-27: request, payment confirmation, expiry | `flight_bookings` (claim, apply), `airlines` (claim), `flights` (2), `flight_seat_assignments`, `flight_booking_changes`, `refunds` |
 | Hotel booking create / expire / confirm / cancel | `room_availabilities` (many), `hotel_bookings`, `refunds` |
 | Like / comment add or remove | `likes` or `comments` + `blog_posts` counter |
 | Report resolution with hide/delete | `content_reports`, target collection, `audit_logs` |
@@ -1223,7 +1290,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Image | deleting the subdoc also deletes the stored file via `storageKey` |
 
 ### 10.3 Error codes (used in the consistent error envelope `{ statusCode, code, message, details? }`)
-`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400), BOOKING_NOT_LINKABLE (409, ITN-27), ALREADY_LINKED (409, ITN-27)`
+`VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ACCOUNT_LOCKED, ACCOUNT_SUSPENDED, EMAIL_TAKEN, INSUFFICIENT_INVENTORY, FLIGHT_NOT_BOOKABLE, CONFLICT, NOT_IMPLEMENTED, ROOMS_UNAVAILABLE, HOLD_EXPIRED, INVALID_STATE_TRANSITION, POLICIES_NOT_ACCEPTED, PRICE_CHANGED, PAYMENT_IN_PROGRESS, ROOM_HAS_FUTURE_BOOKINGS, ROOM_NUMBER_TAKEN, ROOM_HAS_BEEN_RESERVED, FLIGHT_NUMBER_TAKEN, CABIN_CLASS_TAKEN, FLIGHT_HAS_BOOKINGS, AVAILABILITY_OVERLAP, INVALID_CURRENCY, FX_UNAVAILABLE, ALREADY_REVIEWED, NOT_ELIGIBLE_FOR_REVIEW, CANNOT_REPORT_OWN_CONTENT, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, HOTEL_PHOTOS_CHANGED, EMAIL_NOT_VERIFIED, INVALID_VERIFICATION_TOKEN, EMAIL_ALREADY_VERIFIED, VERIFICATION_RECENTLY_SENT, SEAT_TAKEN, PAYMENTS_UNAVAILABLE (503), PAYMENT_PROVIDER_ERROR (502), INVALID_STRIPE_SIGNATURE (400), BOOKING_NOT_LINKABLE (409, ITN-27), ALREADY_LINKED (409, ITN-27)`
 
 ### 10.4 Pagination
 - Every list endpoint takes `page` (default 1) and `limit` (default 10, max 100).
