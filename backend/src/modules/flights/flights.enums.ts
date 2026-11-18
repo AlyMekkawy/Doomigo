@@ -14,8 +14,5 @@ export enum FlightSearchSortBy {
   DEPARTURE_TIME = 'DEPARTURE_TIME',
 }
 
-// FLT-15: the direction of the sort.
-export enum SortOrder {
-  ASC = 'ASC',
-  DESC = 'DESC',
-}
+// FLT-15: the direction of the sort (shared with HTL-12).
+export { SortOrder } from '../../common/enums/shared.enums';
