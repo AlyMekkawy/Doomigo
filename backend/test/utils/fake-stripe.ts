@@ -140,6 +140,25 @@ export class FakeStripe {
             ),
           );
         }
+        // As Stripe: a PaymentIntent can be refunded in several parts (FLT-27: a lower fare, then
+        // a cancellation), never for more than it charged in all (failed refunds aside).
+        const refunded = [...this.refundsById.values()]
+          .filter(
+            (each) =>
+              each.payment_intent === params.payment_intent &&
+              each.status !== 'failed',
+          )
+          .reduce((sum, each) => sum + each.amount, 0);
+        if (refunded + params.amount > intent.amount) {
+          return Promise.reject(
+            Object.assign(
+              new Error(
+                `Refund amount (${params.amount}) is greater than unrefunded amount on charge (${intent.amount - refunded})`,
+              ),
+              { type: 'StripeInvalidRequestError' },
+            ),
+          );
+        }
         this.refundCounter += 1;
         const refund: FakeRefund = {
           id: `re_fake_${this.refundCounter}`,

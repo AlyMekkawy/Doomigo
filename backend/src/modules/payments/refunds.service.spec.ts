@@ -70,8 +70,9 @@ describe('RefundsService (PAY-03)', () => {
     findById: jest.fn(),
     find: jest.fn(),
     updateOne: jest.fn(),
+    aggregate: jest.fn(),
   };
-  const paymentModel = { findOne: jest.fn(), findById: jest.fn() };
+  const paymentModel = { find: jest.fn(), findById: jest.fn() };
   const notifications = { notify: jest.fn() };
   const stripe = { refunds: { create: jest.fn(), retrieve: jest.fn() } };
 
@@ -93,7 +94,9 @@ describe('RefundsService (PAY-03)', () => {
     refundModel.create.mockResolvedValue([{ _id: refundId }]);
     refundModel.findOne.mockReturnValue(query(null));
     refundModel.updateOne.mockReturnValue(query({ modifiedCount: 1 }));
-    paymentModel.findOne.mockReturnValue(query(payment));
+    paymentModel.find.mockReturnValue(query([payment]));
+    refundModel.find.mockReturnValue(query([]));
+    refundModel.aggregate.mockReturnValue(query([]));
     paymentModel.findById.mockReturnValue(
       query({ stripePaymentIntentId: 'pi_paid' }),
     );
@@ -122,10 +125,9 @@ describe('RefundsService (PAY-03)', () => {
         refundId,
       );
 
-      expect(paymentModel.findOne).toHaveBeenCalledWith({
-        bookingType: BookingType.HOTEL,
-        bookingId,
+      expect(paymentModel.find).toHaveBeenCalledWith({
         status: PaymentStatus.SUCCEEDED,
+        $or: [{ bookingType: BookingType.HOTEL, bookingId }],
       });
       const [docs, options] = refundModel.create.mock.calls[0] as [
         Record<string, unknown>[],
@@ -134,11 +136,14 @@ describe('RefundsService (PAY-03)', () => {
       expect(docs[0]).toMatchObject({
         paymentId,
         userId,
+        bookingType: BookingType.HOTEL,
+        bookingId,
         amountMinor: 15000,
         currency: 'USD',
         status: RefundStatus.PENDING,
         stripeRefundId: null,
         reason: RefundReason.USER_CANCELLATION,
+        changeId: null,
       });
       expect(options.session).toBe(session);
       expect(stripe.refunds.create).not.toHaveBeenCalled();
@@ -158,7 +163,7 @@ describe('RefundsService (PAY-03)', () => {
 
       await expect(
         service.recordRefund({ ...request, amountMinor: 20001 }),
-      ).rejects.toThrow(/Cannot refund/);
+      ).rejects.toThrow(/can be refunded 20000 at most/);
       expect(refundModel.create).not.toHaveBeenCalled();
     });
 
@@ -174,7 +179,7 @@ describe('RefundsService (PAY-03)', () => {
     });
 
     it('refuses a booking without a successful payment', async () => {
-      paymentModel.findOne.mockReturnValue(query(null));
+      paymentModel.find.mockReturnValue(query([]));
       const service = await build();
 
       await expect(service.recordRefund(request)).rejects.toThrow(
@@ -182,17 +187,21 @@ describe('RefundsService (PAY-03)', () => {
       );
     });
 
-    it("returns the existing refund, looked up in the caller's session, without inserting a second one (one per payment)", async () => {
+    it("returns the refund already recorded for this booking and reason, looked up in the caller's session, without inserting a second one", async () => {
       const existing = new Types.ObjectId();
-      const lookup = query({ _id: existing });
-      refundModel.findOne.mockReturnValue(lookup);
+      const lookup = query([{ _id: existing }]);
+      refundModel.find.mockReturnValue(lookup);
       const service = await build();
       const session = { id: 'session' } as never;
 
       await expect(service.recordRefund(request, session)).resolves.toEqual(
         existing,
       );
-      expect(refundModel.findOne).toHaveBeenCalledWith({ paymentId });
+      expect(refundModel.find).toHaveBeenCalledWith({
+        paymentId: { $in: [paymentId] },
+        changeId: null,
+        reason: RefundReason.USER_CANCELLATION,
+      });
       expect(lookup.session).toHaveBeenCalledWith(session);
       expect(refundModel.create).not.toHaveBeenCalled();
     });
@@ -216,6 +225,173 @@ describe('RefundsService (PAY-03)', () => {
         service.recordRefund(request, { id: 'session' } as never),
       ).rejects.toEqual({ code: 11000 });
       expect(refundModel.findOne).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // FLT-27: a changed flight booking was paid by several payments (its own, and each change's fare
+  // difference), and a payment can fund several refunds (a lower fare, then a cancellation).
+  describe('recordRefunds (FLT-27)', () => {
+    const changeId = new Types.ObjectId();
+    const changePaymentId = new Types.ObjectId();
+    // Newest first, as the query sorts them.
+    const changePayment = {
+      ...payment,
+      _id: changePaymentId,
+      bookingType: BookingType.FLIGHT_CHANGE,
+      bookingId: changeId,
+      amountMinor: 5000,
+      stripePaymentIntentId: 'pi_change',
+    };
+    const flightPayment = { ...payment, bookingType: BookingType.FLIGHT };
+    const request = {
+      bookingType: BookingType.FLIGHT,
+      bookingId,
+      amountMinor: 0,
+      reason: RefundReason.PROVIDER_CANCELLATION,
+      appliedPolicy: null,
+      extraPayers: [
+        { bookingType: BookingType.FLIGHT_CHANGE, bookingId: changeId },
+      ],
+    };
+    const created = () =>
+      refundModel.create.mock.calls.map(
+        ([docs]) => (docs as Record<string, unknown>[])[0],
+      );
+
+    beforeEach(() => {
+      paymentModel.find.mockReturnValue(query([changePayment, flightPayment]));
+      refundModel.create.mockImplementation(() =>
+        Promise.resolve([{ _id: new Types.ObjectId() }]),
+      );
+    });
+
+    it("looks for the booking's own and its changes' successful payments", async () => {
+      const service = await build();
+
+      await service.recordRefunds({ ...request, amountMinor: 100 });
+
+      expect(paymentModel.find).toHaveBeenCalledWith({
+        status: PaymentStatus.SUCCEEDED,
+        $or: [
+          { bookingType: BookingType.FLIGHT, bookingId },
+          { bookingType: BookingType.FLIGHT_CHANGE, bookingId: changeId },
+        ],
+      });
+    });
+
+    it('takes the newest payment first and the rest from the older one, every part shown on the booking', async () => {
+      const service = await build();
+
+      const ids = await service.recordRefunds({
+        ...request,
+        amountMinor: 25000,
+      });
+
+      expect(ids).toHaveLength(2);
+      expect(created()).toEqual([
+        expect.objectContaining({
+          paymentId: changePaymentId,
+          amountMinor: 5000,
+          bookingType: BookingType.FLIGHT,
+          bookingId,
+        }),
+        expect.objectContaining({
+          paymentId,
+          amountMinor: 20000,
+          bookingType: BookingType.FLIGHT,
+          bookingId,
+        }),
+      ]);
+    });
+
+    it('takes only what each payment has left after its earlier refunds (a failed one gave nothing back)', async () => {
+      refundModel.aggregate.mockReturnValue(
+        query([
+          { _id: changePaymentId, total: 5000 },
+          { _id: paymentId, total: 3000 },
+        ]),
+      );
+      const service = await build();
+
+      await service.recordRefunds({ ...request, amountMinor: 17000 });
+
+      expect(created()).toEqual([
+        expect.objectContaining({ paymentId, amountMinor: 17000 }),
+      ]);
+      const [pipeline] = refundModel.aggregate.mock.calls[0] as [
+        { $match?: Record<string, unknown> }[],
+      ];
+      expect(pipeline[0].$match).toEqual({
+        paymentId: { $in: [changePaymentId, paymentId] },
+        status: { $ne: RefundStatus.FAILED },
+      });
+    });
+
+    it('refuses more than the payments have left, recording nothing', async () => {
+      refundModel.aggregate.mockReturnValue(
+        query([{ _id: paymentId, total: 3000 }]),
+      );
+      const service = await build();
+
+      await expect(
+        service.recordRefunds({ ...request, amountMinor: 22001 }),
+      ).rejects.toThrow(/can be refunded 22000 at most, not 22001/);
+      expect(refundModel.create).not.toHaveBeenCalled();
+    });
+
+    it("a lower fare's refund carries its change, so the same payment can still be refunded on cancellation", async () => {
+      const lowerFare = new Types.ObjectId();
+      const service = await build();
+
+      await service.recordRefunds({
+        ...request,
+        amountMinor: 1000,
+        reason: RefundReason.FLIGHT_CHANGE,
+        changeId: lowerFare,
+      });
+
+      expect(refundModel.find).toHaveBeenCalledWith({
+        paymentId: { $in: [changePaymentId, paymentId] },
+        changeId: lowerFare,
+        reason: RefundReason.FLIGHT_CHANGE,
+      });
+      expect(refundModel.findOne).toHaveBeenCalledWith({
+        paymentId: changePaymentId,
+        changeId: lowerFare,
+      });
+      expect(created()).toEqual([
+        expect.objectContaining({
+          paymentId: changePaymentId,
+          amountMinor: 1000,
+          changeId: lowerFare,
+          reason: RefundReason.FLIGHT_CHANGE,
+        }),
+      ]);
+    });
+
+    it('returns [] for 0 without reading anything', async () => {
+      const service = await build();
+
+      await expect(service.recordRefunds(request)).resolves.toEqual([]);
+      expect(paymentModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onModuleInit (FLT-27)', () => {
+    it('drops the former unique paymentId index, and ignores it already being gone', async () => {
+      const service = await build();
+      const dropIndex = jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce({ code: 27 });
+      Object.assign(refundModel, { collection: { dropIndex } });
+
+      await service.onModuleInit();
+      await service.onModuleInit();
+
+      expect(dropIndex).toHaveBeenCalledWith('paymentId_1');
+      expect(dropIndex).toHaveBeenCalledTimes(2);
+      delete (refundModel as { collection?: unknown }).collection;
     });
   });
 

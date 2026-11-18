@@ -324,9 +324,9 @@ export class FlightSeatsService {
     return this.view(userId, id);
   }
 
-  // FLT-26 / FLT-06 / FLT-27 (not implemented yet): a transition that releases a booking's
-  // seats deletes its assignments in its own transaction (SCHEMA.md §5.8). Expiry does the same
-  // in FlightCheckoutService.
+  // A transition that releases a booking's seats deletes its assignments in its own transaction
+  // (SCHEMA.md §5.8): expiry, FLT-26 and FLT-06 do it in FlightCheckoutService, and an FLT-27
+  // change deletes the replaced flight's only (FlightChangeService).
   async releaseForBooking(
     bookingId: Types.ObjectId,
     session: ClientSession,

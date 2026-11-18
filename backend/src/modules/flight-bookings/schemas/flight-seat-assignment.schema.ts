@@ -9,8 +9,9 @@ import { SEAT_LABEL_REGEX } from '../seat-map';
 // which seat selection never changes.
 // SERVICE-RULE: written only by FlightSeatsService, in a transaction that also claims the booking
 // (a conditional write on it), so a selection can never outlive the booking's expiry.
-// SERVICE-RULE: every transition that releases a booking's seats (expiry now; FLT-26, FLT-06 and
-// FLT-27 later) deletes the booking's assignments in the same transaction.
+// SERVICE-RULE: every transition that releases a booking's seats (expiry, FLT-26, FLT-06) deletes
+// the booking's assignments in the same transaction; an FLT-27 change deletes those of the flight
+// it replaces.
 @Schema({
   timestamps: true,
   collection: 'flight_seat_assignments',

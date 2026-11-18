@@ -61,6 +61,9 @@ import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
 import type { RefundView } from '../payments/refunds.service';
 import { canTransition } from './booking-lifecycle';
+import { flightTime, toChangeView, toSegmentViews } from './booking-views';
+import type { FlightChangeView } from './booking-views';
+import { FlightChangeHolds } from './flight-change-holds.service';
 import {
   PassengerCountsValue,
   PriceValue,
@@ -153,8 +156,14 @@ export interface BookingView extends Omit<BookingSummary, 'passengers'> {
   cancellationReason: string | null;
   refundDueMinor: number | null;
   createdAt: Date;
-  // PAY-03: the booking's refund and its status (Pending, Refunded, Failed), or null.
+  // PAY-03: the booking's refund and its status (Pending, Refunded, Failed), or null: the latest
+  // one when there are several.
   refund: RefundView | null;
+  // PAY-03 / FLT-27: every refund of the booking, newest first (a changed booking can have a
+  // lower fare's, and a cancellation's split over the payments that paid for it).
+  refunds: RefundView[];
+  // FLT-27: the change of a flight waiting for its fare difference to be paid, or null.
+  pendingChange: FlightChangeView | null;
 }
 
 // FLT-25: one row of the user's booking list: "reference, flight, date, passengers, cabin and
@@ -294,28 +303,39 @@ const pendingAndExpired = (now: Date) => ({
 
 // ---------- Stored shape ----------
 
-interface StoredBooking {
+// One booked flight, as stored (also a FLT-27 change's new flight).
+export interface StoredSegment {
+  direction: TripDirection;
+  flightId: Types.ObjectId;
+  cabinId: Types.ObjectId;
+  cabinClass: CabinClass;
+  flightSnapshot: {
+    airlineId: Types.ObjectId;
+    airlineName: string;
+    airlineCode: string;
+    flightNumber: string;
+    originAirportId: string;
+    originCode?: string;
+    originTimeZone: string;
+    destinationAirportId: string;
+    destinationCode?: string;
+    destinationTimeZone: string;
+    departureUtc: Date;
+    arrivalUtc: Date;
+  };
+  fareSnapshot?: {
+    adultMinor: number;
+    childMinor: number;
+    infantMinor: number;
+    currency: string;
+  };
+}
+
+export interface StoredBooking {
   _id: Types.ObjectId;
   userId: Types.ObjectId;
   tripType: TripType;
-  segments: {
-    direction: TripDirection;
-    flightId: Types.ObjectId;
-    cabinId: Types.ObjectId;
-    cabinClass: CabinClass;
-    flightSnapshot: {
-      airlineId: Types.ObjectId;
-      airlineName: string;
-      airlineCode: string;
-      flightNumber: string;
-      originAirportId: string;
-      originTimeZone: string;
-      destinationAirportId: string;
-      destinationTimeZone: string;
-      departureUtc: Date;
-      arrivalUtc: Date;
-    };
-  }[];
+  segments: StoredSegment[];
   passengers: (BookingSummary['passengers'][number] & {
     _id?: Types.ObjectId;
     ticketNumber?: string | null;
@@ -357,45 +377,18 @@ export const toCancellationView = (
   };
 };
 
-const flightTime = (utc: Date, timeZone: string): BookingFlightTime => ({
-  utc,
-  ...toLocalFlightTime(utc, timeZone),
-});
-
-// The booked flights as the details and the list (FLT-25) show them: snapshot data, each time in
-// its airport's local time zone (GEN-06).
-const toSegmentViews = (
-  segments: StoredBooking['segments'],
-): BookingSummary['segments'] =>
-  segments.map((segment) => ({
-    direction: segment.direction,
-    flight: {
-      id: segment.flightId.toString(),
-      flightNumber: segment.flightSnapshot.flightNumber,
-      airline: {
-        id: segment.flightSnapshot.airlineId.toString(),
-        name: segment.flightSnapshot.airlineName,
-        code: segment.flightSnapshot.airlineCode,
-      },
-      originAirportId: segment.flightSnapshot.originAirportId,
-      destinationAirportId: segment.flightSnapshot.destinationAirportId,
-      departure: flightTime(
-        segment.flightSnapshot.departureUtc,
-        segment.flightSnapshot.originTimeZone,
-      ),
-      arrival: flightTime(
-        segment.flightSnapshot.arrivalUtc,
-        segment.flightSnapshot.destinationTimeZone,
-      ),
-    },
-    cabin: { id: segment.cabinId.toString(), cabinClass: segment.cabinClass },
-  }));
-
+// The booking details. `refunds` newest first (PAY-03); `pendingChange` a FLT-27 change waiting
+// for payment.
 const toBookingView = (
   booking: StoredBooking,
-  refund: RefundView | null = null,
+  {
+    refunds = [],
+    pendingChange = null,
+  }: { refunds?: RefundView[]; pendingChange?: FlightChangeView | null } = {},
 ): BookingView => ({
-  refund,
+  refund: refunds[0] ?? null,
+  refunds,
+  pendingChange,
   id: booking._id.toString(),
   status: booking.status,
   holdExpiresAt: booking.holdExpiresAt ?? null,
@@ -676,6 +669,9 @@ export class FlightCheckoutService
     @InjectModel(FlightSeatAssignment.name)
     private readonly seatAssignmentModel: Model<FlightSeatAssignment>,
     private readonly refundsService: RefundsService,
+    // FLT-27: a cancellation releases the booking's flight change waiting for payment, and its
+    // refund also comes from the changes' payments.
+    private readonly changeHolds: FlightChangeHolds,
   ) {}
 
   // PAY-01: payments reaches flight bookings through this handler; this module imports
@@ -1206,15 +1202,22 @@ export class FlightCheckoutService
       throw bookingNotFound();
 
     await this.expireBooking(filter._id);
+    // FLT-27: a change whose hold has passed is released first too, so it is never shown as
+    // payable.
+    await this.changeHolds.expireDue(new Date(), filter._id);
     const booking = await this.bookingModel
       .findOne(filter)
       .lean<StoredBooking>()
       .exec();
     if (!booking) throw bookingNotFound();
-    return toBookingView(
-      booking,
-      await this.refundsService.getForBooking(BookingType.FLIGHT, booking._id),
-    );
+    const [refunds, pending] = await Promise.all([
+      this.refundsService.listForBooking(BookingType.FLIGHT, booking._id),
+      this.changeHolds.findPending(booking._id),
+    ]);
+    return toBookingView(booking, {
+      refunds,
+      pendingChange: pending ? toChangeView(pending) : null,
+    });
   }
 
   // FLT-25: one group of the user's own bookings (see flightGroupQuery), one page at a time
@@ -1440,6 +1443,11 @@ export class FlightCheckoutService
       flights ?? (await this.flightsService.findCancelledFlights());
     const result = { cancelledBookings: 0, expiredBookings: 0 };
     if (cancelled.length === 0) return result;
+    // FLT-27: flight changes waiting for payment onto these flights release their held seats
+    // ("pending seat holds are released"); the bookings they would have changed are unaffected.
+    await this.changeHolds.expireForCancelledFlights(
+      cancelled.map((flight) => flight.id),
+    );
     const reasons = new Map(
       cancelled.map((flight) => [flight.id, flight.cancellationReason]),
     );
@@ -1555,14 +1563,25 @@ export class FlightCheckoutService
         { bookingId: booking._id },
         { session },
       );
-      // PAY-03: "provider-initiated cancellations at 100%".
-      const refundId = await this.refundsService.recordRefund(
+      // FLT-27: a change of this booking waiting for payment is released with it.
+      const expiredChanges = await this.changeHolds.expireInSession(
+        { bookingId: booking._id },
+        new Date(),
+        session,
+      );
+      // PAY-03: "provider-initiated cancellations at 100%", from every payment that paid for it
+      // (FLT-27: its paid flight changes too).
+      const refundIds = await this.refundsService.recordRefunds(
         {
           bookingType: BookingType.FLIGHT,
           bookingId: booking._id,
           amountMinor: refundDueMinor,
           reason: RefundReason.PROVIDER_CANCELLATION,
           appliedPolicy: null,
+          extraPayers: await this.changeHolds.paidChangePayers(
+            booking._id,
+            session,
+          ),
         },
         session,
       );
@@ -1570,23 +1589,17 @@ export class FlightCheckoutService
         booking,
         segment,
         reason,
-        refundId,
+        refundIds,
+        expiredChanges,
         status: BookingStatus.CANCELLED as const,
       };
     });
     if (!settled) return null;
 
     const { booking, segment, reason } = settled;
-    if (settled.status === BookingStatus.CANCELLED && settled.refundId) {
-      try {
-        await this.refundsService.submitRefund(settled.refundId);
-      } catch (error) {
-        // Recorded in the cancellation's transaction: the refund sweep sends it.
-        this.logger.error(
-          `Flight booking ${booking._id.toString()} was cancelled, but its refund could not be sent yet`,
-          error instanceof Error ? error.stack : String(error),
-        );
-      }
+    if (settled.status === BookingStatus.CANCELLED) {
+      await this.submitRefunds(booking._id, settled.refundIds);
+      await this.changeHolds.afterExpired(settled.expiredChanges, null);
     }
     await this.notifyFlightCancelled(booking, segment, reason, settled.status);
     if (settled.status === BookingStatus.EXPIRED) {
@@ -1738,10 +1751,17 @@ export class FlightCheckoutService
           { bookingId: booking._id },
           { session },
         );
-        // PAY-03: the tier refund on the whole amount paid. A refund of 0 records nothing.
-        const refundId =
+        // FLT-27: a change of this booking waiting for payment is released with it.
+        const expiredChanges = await this.changeHolds.expireInSession(
+          { bookingId: booking._id },
+          now,
+          session,
+        );
+        // PAY-03: the tier refund on the whole amount paid, from every payment that paid for it
+        // (FLT-27: its paid flight changes too). A refund of 0 records nothing.
+        const refundIds =
           quote.refundMinor > 0 && refund.matchedTierMinHours !== null
-            ? await this.refundsService.recordRefund(
+            ? await this.refundsService.recordRefunds(
                 {
                   bookingType: BookingType.FLIGHT,
                   bookingId: booking._id,
@@ -1754,27 +1774,45 @@ export class FlightCheckoutService
                     refundPercent: refund.refundPercent,
                     flatFeeMinor: refund.flatFeeMinor,
                   },
+                  extraPayers: await this.changeHolds.paidChangePayers(
+                    booking._id,
+                    session,
+                  ),
                 },
                 session,
               )
-            : null;
-        return { booking, refundMinor: quote.refundMinor, refundId };
+            : [];
+        return {
+          booking,
+          refundMinor: quote.refundMinor,
+          refundIds,
+          expiredChanges,
+        };
       },
     );
 
-    if (cancelled.refundId) {
+    await this.submitRefunds(cancelled.booking._id, cancelled.refundIds);
+    await this.changeHolds.afterExpired(cancelled.expiredChanges, null);
+    await this.notifyCancelledByUser(cancelled.booking, cancelled.refundMinor);
+    return this.getForUser(userId, id);
+  }
+
+  // PAY-03: after the commit, each recorded refund goes to Stripe. A failure is logged: the refund
+  // was recorded in the same transaction as its cause, and the refund sweep sends it.
+  async submitRefunds(
+    bookingId: Types.ObjectId,
+    refundIds: Types.ObjectId[],
+  ): Promise<void> {
+    for (const refundId of refundIds) {
       try {
-        await this.refundsService.submitRefund(cancelled.refundId);
+        await this.refundsService.submitRefund(refundId);
       } catch (error) {
-        // Recorded in the cancellation's transaction: the refund sweep sends it.
         this.logger.error(
-          `Flight booking ${id} was cancelled, but its refund could not be sent yet`,
+          `Flight booking ${bookingId.toString()}: refund ${refundId.toString()} could not be sent yet`,
           error instanceof Error ? error.stack : String(error),
         );
       }
     }
-    await this.notifyCancelledByUser(cancelled.booking, cancelled.refundMinor);
-    return this.getForUser(userId, id);
   }
 
   // GEN-01: "cancellation" (also emailed, GEN-01b), sent even when nothing is refunded; a

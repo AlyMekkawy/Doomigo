@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
@@ -15,7 +15,11 @@ import {
   RefundStatus,
 } from './payments.enums';
 import { Payment } from './schemas/payment.schema';
-import { AppliedPolicy, Refund } from './schemas/refund.schema';
+import {
+  AppliedPolicy,
+  LEGACY_REFUND_PAYMENT_INDEX,
+  Refund,
+} from './schemas/refund.schema';
 import { STRIPE_CLIENT } from './stripe.provider';
 import type { StripeClient } from './stripe.provider';
 
@@ -31,6 +35,14 @@ export interface RefundRequest {
   reason: RefundReason;
   // The tier that produced the amount; null only for full provider or late-payment refunds.
   appliedPolicy: AppliedPolicy | null;
+  // FLT-27: the flight change whose lower fare this refunds; omitted (null) for a cancellation.
+  changeId?: Types.ObjectId | string | null;
+  // FLT-27: whoever else paid for this booking: its paid flight changes (FLIGHT_CHANGE + the
+  // change id). Their successful payments are refunded from too.
+  extraPayers?: {
+    bookingType: BookingType;
+    bookingId: Types.ObjectId | string;
+  }[];
 }
 
 // PAY-03: "show its status (Pending, Refunded, Failed) on the booking details".
@@ -91,6 +103,17 @@ const errorText = (error: unknown): string =>
 const formatAmount = (minor: number, currency: string): string =>
   `${(minor / 100).toFixed(2)} ${currency}`;
 
+const toRefundView = (refund: StoredRefund): RefundView => ({
+  id: refund._id.toString(),
+  amountMinor: refund.amountMinor,
+  currency: refund.currency,
+  status: refund.status,
+  reason: refund.reason,
+  failureReason: refund.failureReason ?? null,
+  createdAt: refund.createdAt,
+  updatedAt: refund.updatedAt,
+});
+
 /**
  * PAY-03: "For every cancellation with a positive refund amount (user cancellations per the
  * provider's tiers; provider-initiated cancellations at 100%), the system shall issue a refund
@@ -106,7 +129,7 @@ const formatAmount = (minor: number, currency: string): string =>
  * The payments module never changes a booking; the booking module decides.
  */
 @Injectable()
-export class RefundsService {
+export class RefundsService implements OnModuleInit {
   private readonly logger = new Logger(RefundsService.name);
 
   constructor(
@@ -116,44 +139,161 @@ export class RefundsService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
+  // FLT-27: the refunds index used to be unique on paymentId alone (one refund per payment). It is
+  // now unique on { paymentId, changeId }, and Mongoose only builds missing indexes, so a database
+  // created before keeps the old one, which would reject a cancellation refund after a lower-fare
+  // refund of the same payment. Dropped once here; nothing to do when it is already gone.
+  async onModuleInit(): Promise<void> {
+    const collection = this.refundModel.collection as
+      { dropIndex?: (name: string) => Promise<unknown> } | undefined;
+    if (typeof collection?.dropIndex !== 'function') return;
+    try {
+      await collection.dropIndex(LEGACY_REFUND_PAYMENT_INDEX);
+      this.logger.log(
+        `Dropped the former refunds index ${LEGACY_REFUND_PAYMENT_INDEX} (FLT-27: several refunds per payment)`,
+      );
+    } catch (error) {
+      // 26 NamespaceNotFound (no refunds yet), 27 IndexNotFound (already dropped).
+      const code = (error as { code?: number } | null)?.code;
+      if (code === 26 || code === 27) return;
+      this.logger.warn(
+        `Could not drop the former refunds index ${LEGACY_REFUND_PAYMENT_INDEX}: ${errorText(error)}`,
+      );
+    }
+  }
+
   // ---------- Recording ----------
 
   // Records the refund of the booking's successful payment, as PENDING and not yet sent to
   // Stripe. Pass the cancellation's session so the refund commits with it. Returns the refund's
   // id, or null when the amount is 0 (SCHEMA.md §7.5: no Refund document; the booking stores
-  // refundDueMinor 0). A payment already refunded returns its existing refund (one per payment).
+  // refundDueMinor 0). Called again for the same booking, it returns the refund already recorded.
+  // A booking paid by one payment (every hotel reservation) gets exactly one refund; a flight
+  // booking that was changed (FLT-27) uses recordRefunds.
   async recordRefund(
     request: RefundRequest,
     session?: ClientSession,
   ): Promise<Types.ObjectId | null> {
+    const [first] = await this.recordRefunds(request, session);
+    return first ?? null;
+  }
+
+  // PAY-03 / FLT-27: records the refund of `amountMinor` across every successful payment that
+  // paid for the booking (its own, plus `extraPayers`: the flight changes it paid a fare
+  // difference for), newest payment first. Each payment gives at most what is left of it after
+  // its earlier refunds (FAILED ones gave nothing back), so no payment is ever refunded more than
+  // it took. Each part is its own Refund (Stripe refunds one PaymentIntent at a time), stored on
+  // the booking so its details show them all. Pass the caller's session so they commit with it.
+  // Returns the refund ids ([] for 0). Called again for the same booking, reason and change, it
+  // returns the refunds already recorded instead of refunding twice. Throws when the payments
+  // cannot cover the amount: the caller's transaction then aborts and nothing is recorded.
+  async recordRefunds(
+    request: RefundRequest,
+    session?: ClientSession,
+  ): Promise<Types.ObjectId[]> {
     if (!Number.isInteger(request.amountMinor) || request.amountMinor < 0) {
       throw new Error(
         `A refund amount must be a whole number of minor units >= 0, got ${request.amountMinor}`,
       );
     }
-    if (request.amountMinor === 0) return null;
+    if (request.amountMinor === 0) return [];
 
-    const payment = await this.paymentModel
-      .findOne({
-        bookingType: request.bookingType,
-        bookingId: new Types.ObjectId(request.bookingId.toString()),
-        status: PaymentStatus.SUCCEEDED,
-      })
+    const owner = {
+      bookingType: request.bookingType,
+      bookingId: new Types.ObjectId(request.bookingId.toString()),
+    };
+    const changeId = request.changeId
+      ? new Types.ObjectId(request.changeId.toString())
+      : null;
+    const payers = [
+      owner,
+      ...(request.extraPayers ?? []).map((payer) => ({
+        bookingType: payer.bookingType,
+        bookingId: new Types.ObjectId(payer.bookingId.toString()),
+      })),
+    ];
+    const payments = await this.paymentModel
+      .find({ status: PaymentStatus.SUCCEEDED, $or: payers })
+      .sort({ createdAt: -1, _id: -1 })
       .session(session ?? null)
-      .lean<RefundablePayment>()
+      .lean<(RefundablePayment & { createdAt: Date })[]>()
       .exec();
-    if (!payment) {
+    if (payments.length === 0) {
       throw new Error(
         `${BOOKING_LABEL[request.bookingType]} ${request.bookingId.toString()} has no successful payment to refund`,
       );
     }
-    return this.insertRefund(
+    const paymentIds = payments.map((payment) => payment._id);
+
+    // Already recorded (the same cancellation or change, retried): those refunds. Read in the
+    // caller's session: inside a transaction a duplicate-key error would abort it.
+    const recorded = await this.refundModel
+      .find({
+        paymentId: { $in: paymentIds },
+        changeId,
+        reason: request.reason,
+      })
+      .sort({ createdAt: 1, _id: 1 })
+      .select({ _id: 1 })
+      .session(session ?? null)
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    if (recorded.length > 0) return recorded.map((refund) => refund._id);
+
+    const taken = await this.refundedByPayment(paymentIds, session);
+    const parts = payments.map((payment) => ({
       payment,
-      request.amountMinor,
-      request.reason,
-      request.appliedPolicy,
-      session,
-    );
+      available: Math.max(
+        0,
+        payment.amountMinor - (taken.get(payment._id.toString()) ?? 0),
+      ),
+    }));
+    const refundable = parts.reduce((sum, part) => sum + part.available, 0);
+    if (refundable < request.amountMinor) {
+      throw new Error(
+        `${BOOKING_LABEL[request.bookingType]} ${request.bookingId.toString()} can be refunded ${refundable} at most, not ${request.amountMinor}`,
+      );
+    }
+
+    const ids: Types.ObjectId[] = [];
+    let left = request.amountMinor;
+    for (const { payment, available } of parts) {
+      if (left === 0) break;
+      if (available === 0) continue;
+      const part = Math.min(available, left);
+      ids.push(
+        await this.insertRefund(
+          payment,
+          part,
+          request.reason,
+          request.appliedPolicy,
+          session,
+          { owner, changeId },
+        ),
+      );
+      left -= part;
+    }
+    return ids;
+  }
+
+  // How much of each payment its refunds already give back. A FAILED refund returned nothing.
+  private async refundedByPayment(
+    paymentIds: Types.ObjectId[],
+    session?: ClientSession,
+  ): Promise<Map<string, number>> {
+    const rows = await this.refundModel
+      .aggregate<{ _id: Types.ObjectId; total: number }>([
+        {
+          $match: {
+            paymentId: { $in: paymentIds },
+            status: { $ne: RefundStatus.FAILED },
+          },
+        },
+        { $group: { _id: '$paymentId', total: { $sum: '$amountMinor' } } },
+      ])
+      .session(session ?? null)
+      .exec();
+    return new Map(rows.map((row) => [row._id.toString(), row.total]));
   }
 
   // PAY-01 / PAY-03: a payment Stripe verified as succeeded that its booking cannot take (it
@@ -181,23 +321,35 @@ export class RefundsService {
     await this.submitRefund(refundId);
   }
 
+  // `owner`: the booking the refund is shown on (by default the payment's own); `changeId`: the
+  // FLT-27 change it refunds the lower fare of (null otherwise).
   private async insertRefund(
     payment: RefundablePayment,
     amountMinor: number,
     reason: RefundReason,
     appliedPolicy: AppliedPolicy | null,
     session?: ClientSession,
+    {
+      owner = {
+        bookingType: payment.bookingType,
+        bookingId: payment.bookingId,
+      },
+      changeId = null,
+    }: {
+      owner?: { bookingType: BookingType; bookingId: Types.ObjectId };
+      changeId?: Types.ObjectId | null;
+    } = {},
   ): Promise<Types.ObjectId> {
     if (amountMinor > payment.amountMinor) {
       throw new Error(
         `Cannot refund ${amountMinor} of payment ${payment._id.toString()}, which is ${payment.amountMinor}`,
       );
     }
-    // One refund per payment. Look first, in the caller's session: inside a transaction a
-    // duplicate-key error aborts the whole transaction (MongoDB), so it cannot be caught and
-    // recovered from there. A parallel writer in another transaction meets a write conflict
-    // instead, which the caller's withTransaction retries, and the retry finds this refund.
-    const recorded = await this.findRefundOf(payment._id, session);
+    // One refund per payment and change. Look first, in the caller's session: inside a
+    // transaction a duplicate-key error aborts the whole transaction (MongoDB), so it cannot be
+    // caught and recovered from there. A parallel writer in another transaction meets a write
+    // conflict instead, which the caller's withTransaction retries, and the retry finds this refund.
+    const recorded = await this.findRefundOf(payment._id, changeId, session);
     if (recorded) return recorded;
     try {
       const [created] = await this.refundModel.create(
@@ -205,14 +357,15 @@ export class RefundsService {
           {
             paymentId: payment._id,
             userId: payment.userId,
-            bookingType: payment.bookingType,
-            bookingId: payment.bookingId,
+            bookingType: owner.bookingType,
+            bookingId: owner.bookingId,
             amountMinor,
             currency: payment.currency,
             status: RefundStatus.PENDING,
             stripeRefundId: null,
             reason,
             appliedPolicy,
+            changeId,
             failureReason: null,
           },
         ],
@@ -221,11 +374,11 @@ export class RefundsService {
       return created._id;
     } catch (error) {
       // Outside a transaction a parallel insert can still win between the look-up and the
-      // insert; the unique paymentId index rejects this one, and the winner's refund is the
-      // payment's refund. Inside a transaction the error has aborted it: rethrow.
+      // insert; the unique { paymentId, changeId } index rejects this one, and the winner's refund
+      // is the payment's refund. Inside a transaction the error has aborted it: rethrow.
       if (!isDuplicateKey(error) || session) throw error;
     }
-    const existing = await this.findRefundOf(payment._id);
+    const existing = await this.findRefundOf(payment._id, changeId);
     if (!existing) {
       throw new Error(
         `Refund of payment ${payment._id.toString()} collided but cannot be found`,
@@ -236,10 +389,11 @@ export class RefundsService {
 
   private async findRefundOf(
     paymentId: Types.ObjectId,
+    changeId: Types.ObjectId | null,
     session?: ClientSession,
   ): Promise<Types.ObjectId | null> {
     const existing = await this.refundModel
-      .findOne({ paymentId })
+      .findOne({ paymentId, changeId })
       .session(session ?? null)
       .select({ _id: 1 })
       .lean<{ _id: Types.ObjectId }>()
@@ -431,20 +585,28 @@ export class RefundsService {
         bookingType,
         bookingId: new Types.ObjectId(bookingId.toString()),
       })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .lean<StoredRefund>()
       .exec();
-    if (!refund) return null;
-    return {
-      id: refund._id.toString(),
-      amountMinor: refund.amountMinor,
-      currency: refund.currency,
-      status: refund.status,
-      reason: refund.reason,
-      failureReason: refund.failureReason ?? null,
-      createdAt: refund.createdAt,
-      updatedAt: refund.updatedAt,
-    };
+    return refund ? toRefundView(refund) : null;
+  }
+
+  // PAY-03 / FLT-27: every refund of the booking, newest first. A changed flight booking can have
+  // several: a lower fare's, and a cancellation's split over the payments that paid for it.
+  async listForBooking(
+    bookingType: BookingType,
+    bookingId: Types.ObjectId | string,
+  ): Promise<RefundView[]> {
+    if (!isValidObjectId(bookingId)) return [];
+    const refunds = await this.refundModel
+      .find({
+        bookingType,
+        bookingId: new Types.ObjectId(bookingId.toString()),
+      })
+      .sort({ createdAt: -1, _id: -1 })
+      .lean<StoredRefund[]>()
+      .exec();
+    return refunds.map(toRefundView);
   }
 
   // ---------- Internals ----------
@@ -495,7 +657,9 @@ export class RefundsService {
         ? `Your payment for your ${booking} arrived after its hold ended, so it could not be confirmed. ${amount} is being refunded in full to your card.`
         : refund.reason === RefundReason.DUPLICATE_PAYMENT
           ? `Your ${booking} was already paid, so your second payment of ${amount} is being refunded in full to your card.`
-          : `A refund of ${amount} for your ${booking} has been issued to your card.`;
+          : refund.reason === RefundReason.FLIGHT_CHANGE
+            ? `Your new flight costs less: ${amount} for your changed ${booking} has been refunded to your card.`
+            : `A refund of ${amount} for your ${booking} has been issued to your card.`;
     await this.notify(refund, { title: 'Refund issued', message });
   }
 
