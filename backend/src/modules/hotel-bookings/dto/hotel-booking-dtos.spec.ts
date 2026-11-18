@@ -1,6 +1,9 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
+import { SortOrder } from '../../../common/enums/shared.enums';
+import { MAX_AMOUNT_MINOR } from '../../../config/business.constants';
+import { HotelSearchSortBy } from '../../hotels/hotels.enums';
 import { CreateHotelBookingDto } from './create-hotel-booking.dto';
 import { SearchHotelsQueryDto } from './search-hotels-query.dto';
 
@@ -98,6 +101,98 @@ describe('SearchHotelsQueryDto (HTL-11)', () => {
     });
 
     expect(fields).toEqual([]);
+  });
+});
+
+// HTL-12: the filter and sort parameters of the same query.
+describe('SearchHotelsQueryDto filters and sort (HTL-12)', () => {
+  const valid = {
+    cityId: 'cairo',
+    checkInDate: '2099-01-01',
+    checkOutDate: '2099-01-03',
+    guests: '2',
+  };
+
+  it('defaults to sorting by name, ascending, with no filters', async () => {
+    const { dto, fields } = await check(SearchHotelsQueryDto, valid);
+
+    expect(fields).toEqual([]);
+    expect(dto).toMatchObject({
+      sortBy: HotelSearchSortBy.NAME,
+      sortOrder: SortOrder.ASC,
+    });
+    expect(dto.minPriceMinor).toBeUndefined();
+    expect(dto.maxPriceMinor).toBeUndefined();
+    expect(dto.minRating).toBeUndefined();
+  });
+
+  it.each([
+    [{ minPriceMinor: '1000' }, { minPriceMinor: 1000 }],
+    [{ maxPriceMinor: '5000' }, { maxPriceMinor: 5000 }],
+    [
+      { minPriceMinor: '2500', maxPriceMinor: '2500' },
+      { minPriceMinor: 2500, maxPriceMinor: 2500 },
+    ],
+    [
+      { minPriceMinor: '0', maxPriceMinor: String(MAX_AMOUNT_MINOR) },
+      { minPriceMinor: 0, maxPriceMinor: MAX_AMOUNT_MINOR },
+    ],
+    [{ minRating: '1' }, { minRating: 1 }],
+    [{ minRating: '4.5' }, { minRating: 4.5 }],
+    [{ minRating: '5' }, { minRating: 5 }],
+    [
+      { sortBy: 'PRICE', sortOrder: 'DESC' },
+      { sortBy: HotelSearchSortBy.PRICE, sortOrder: SortOrder.DESC },
+    ],
+    [{ sortBy: 'RATING' }, { sortBy: HotelSearchSortBy.RATING }],
+  ])('accepts %j', async (query, expected) => {
+    const { dto, fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      ...query,
+    });
+
+    expect(fields).toEqual([]);
+    expect(dto).toMatchObject(expected);
+  });
+
+  it.each([
+    [{ minPriceMinor: '-1' }, 'minPriceMinor'],
+    [{ minPriceMinor: '10.5' }, 'minPriceMinor'],
+    [{ maxPriceMinor: 'abc' }, 'maxPriceMinor'],
+    [{ maxPriceMinor: String(MAX_AMOUNT_MINOR + 1) }, 'maxPriceMinor'],
+    [{ minRating: '0' }, 'minRating'],
+    [{ minRating: '5.1' }, 'minRating'],
+    [{ minRating: 'abc' }, 'minRating'],
+    [{ sortBy: 'price' }, 'sortBy'],
+    [{ sortBy: 'STARS' }, 'sortBy'],
+    [{ sortOrder: 'down' }, 'sortOrder'],
+  ])('rejects %j on %s', async (query, field) => {
+    const { fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      ...query,
+    });
+
+    expect(fields).toEqual([field]);
+  });
+
+  it('rejects a minimum above the maximum, on maxPriceMinor only', async () => {
+    const { fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      minPriceMinor: '5001',
+      maxPriceMinor: '5000',
+    });
+
+    expect(fields).toEqual(['maxPriceMinor']);
+  });
+
+  it('reports a malformed minimum on its own field only', async () => {
+    const { fields } = await check(SearchHotelsQueryDto, {
+      ...valid,
+      minPriceMinor: 'x',
+      maxPriceMinor: '10',
+    });
+
+    expect(fields).toEqual(['minPriceMinor']);
   });
 });
 
