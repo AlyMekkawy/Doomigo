@@ -22,6 +22,12 @@ export enum BookingStatus {
   COMPLETED = 'COMPLETED',
 }
 
+// FLT-15 / HTL-12: the direction of a search sort.
+export enum SortOrder {
+  ASC = 'ASC',
+  DESC = 'DESC',
+}
+
 export enum PaymentStatus {
   PENDING = 'PENDING',
   PROCESSING = 'PROCESSING',
