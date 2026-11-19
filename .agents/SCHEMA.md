@@ -1315,6 +1315,19 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 - Responses use `{ items, page, limit, total }`.
 - Sorting is restricted to an allowlist per endpoint.
 
+### 10.5 API documentation (Swagger)
+- Served at **`/api/docs`** (UI) and **`/api/docs-json`** (OpenAPI document), set up once in `src/swagger.ts`
+  (`setupSwagger`, used by `main.ts` and the docs test). The page explains how to try the API: log in with
+  `POST /api/auth/login` from the page; the httpOnly cookies are then sent on every call (same origin, ACC-19).
+- Security schemes are named after their cookies (`access_token`, `refresh_token`, `password_change_token`), which is
+  what `@ApiCookieAuth(ACCESS_COOKIE_NAME)` refers to.
+- The Swagger CLI plugin is not enabled: every DTO field needs its `@ApiProperty` / `@ApiPropertyOptional`, every route
+  an `@ApiOperation` summary and its responses.
+- **Enforced by `test/swagger-docs.e2e-spec.ts`**, which walks every registered route: it must be in the document, with
+  a summary and a tag, a described 2xx and error responses (logout and currencies have none), declared path params, a
+  cookie scheme that exists on every `JwtAuthGuard` route, every class-validator field of its `@Body` / `@Query` DTO
+  documented, and uploads as `multipart/form-data` with a binary field. A new endpoint without docs fails it.
+
 ---
 
 ## 11. Open items ([VERIFY] index)

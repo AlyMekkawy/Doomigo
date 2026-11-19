@@ -148,7 +148,11 @@ export class FlightsController {
       "Public. The airline, flight number, both airports with their names, departure and arrival in each airport's local time (with zone and UTC offset), the duration, every cabin category with its price, seats remaining (seatsAvailable) and free baggage, and the airline's current cancellation policy. Any status: a Cancelled or Departed flight still opens and shows its status.",
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
-  @ApiOkResponse({ type: FlightDetailsResponseDto })
+  @ApiOkResponse({
+    type: FlightDetailsResponseDto,
+    description:
+      'Returns the flight details (FLT-17): airline, flight number, airports, local departure and arrival times, duration, each cabin with price, seats remaining and baggage allowance, and the airline cancellation policy (see the schema below).',
+  })
   @ApiNotFoundResponse({
     description:
       'NOT_FOUND: unknown or malformed id, or the airline is deactivated (ACC-15).',
