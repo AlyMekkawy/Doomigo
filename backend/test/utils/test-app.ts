@@ -24,6 +24,9 @@ export interface TestAppOptions {
   env?: Record<string, string>;
   // Replaces providers before compiling, e.g. a fake Stripe client (PAY-01).
   override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
+  // Runs after configureApp and before app.init(), as main.ts does, e.g. to mount the Swagger
+  // UI (routes added after init are not reachable).
+  beforeInit?: (app: INestApplication<App>) => void;
 }
 
 // Boots the real AppModule against a throwaway in-memory MongoDB
@@ -60,6 +63,7 @@ export const createTestApp = async (
       rawBody: true,
     });
     configureApp(app);
+    options.beforeInit?.(app);
     await app.init();
 
     const connection = app.get<Connection>(getConnectionToken());

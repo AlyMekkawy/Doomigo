@@ -100,7 +100,11 @@ export class AirlinesController {
   @Get(':id')
   @ApiOperation({ summary: 'Get an airline profile (FLT-01)' })
   @ApiParam({ name: 'id', description: 'Airline id' })
-  @ApiOkResponse({ type: AirlineResponseDto })
+  @ApiOkResponse({
+    type: AirlineResponseDto,
+    description:
+      'Returns the airline profile (FLT-01): the AirlineResponseDto schema below.',
+  })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: unknown, malformed or inactive airline.',
   })
