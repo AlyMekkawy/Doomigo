@@ -1,4 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { maxLength } from 'class-validator';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 
 import { Image, ImageSchema } from '../../../common/schemas/image.schema';
@@ -20,6 +21,8 @@ import {
   MAX_ACTIVITY_DESCRIPTION_LENGTH,
   MAX_ACTIVITY_TITLE_LENGTH,
   MAX_AMOUNT_MINOR,
+  MAX_BUDGET_ENTRIES_PER_DAY,
+  MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH,
   MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAY_NOTES_LENGTH,
   MAX_ITINERARY_DAYS,
@@ -90,10 +93,24 @@ export class BudgetEntry {
   @Prop({ type: String, enum: Object.values(BudgetCategory), required: true })
   category: BudgetCategory;
 
-  @Prop({ type: String })
-  description?: string;
+  @Prop({
+    type: String,
+    validate: {
+      // Match the DTO's character count for strings with supplementary characters.
+      validator: (value: string | null) =>
+        value === null || maxLength(value, MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH),
+      message: `{PATH} must be at most ${MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH} characters`,
+    },
+  })
+  description?: string | null;
 
-  @Prop({ type: Number, required: true, min: 0, validate: integerValidator })
+  @Prop({
+    type: Number,
+    required: true,
+    min: 0,
+    max: MAX_AMOUNT_MINOR,
+    validate: integerValidator,
+  })
   amountMinor: number;
 
   @Prop({ type: String, required: true, match: CURRENCY_REGEX })
@@ -121,7 +138,11 @@ export class ItineraryDay {
   })
   activities: Activity[];
 
-  @Prop({ type: [BudgetEntrySchema], default: [] })
+  @Prop({
+    type: [BudgetEntrySchema],
+    default: [],
+    validate: maxArraySize(MAX_BUDGET_ENTRIES_PER_DAY),
+  })
   budgetEntries: BudgetEntry[];
 }
 

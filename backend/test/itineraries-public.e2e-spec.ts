@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
+import { MAX_BUDGET_ENTRIES_PER_DAY } from '../src/config/business.constants';
 import { cookieHeader } from './utils/cookies';
 import { TestApp, createTestApp, insertUser } from './utils/test-app';
 
@@ -319,6 +320,30 @@ describe('Public itineraries ITN-21 (e2e)', () => {
       sourceId = await create(author.cookie);
       await fillDays(sourceId);
       await publish(sourceId, author.cookie);
+    });
+
+    it('clones a day with the maximum number of budget entries', async () => {
+      await itineraries().updateOne(
+        { _id: new Types.ObjectId(sourceId) },
+        {
+          $set: {
+            'days.0.budgetEntries': Array.from(
+              { length: MAX_BUDGET_ENTRIES_PER_DAY },
+              () => ({
+                _id: new Types.ObjectId(),
+                category: 'FOOD',
+                amountMinor: 100,
+                currency: 'EGP',
+              }),
+            ),
+          },
+        },
+      );
+
+      const res = await clone(sourceId, reader.cookie);
+
+      expect(res.status).toBe(201);
+      expect(res.body.days[0].budgetEntries).toHaveLength(MAX_BUDGET_ENTRIES_PER_DAY);
     });
 
     it('requires a session (401 for guests) and creates nothing', async () => {

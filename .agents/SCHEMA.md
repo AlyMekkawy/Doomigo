@@ -94,6 +94,8 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
 | `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
+| `MAX_BUDGET_ENTRIES_PER_DAY` | 30 | ITN-14 |
+| `MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH` | 500 | ITN-14 |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_FETCH_CRON` | daily, 00:05 UTC | ITN-18: "fetched once per day" |
@@ -1135,7 +1137,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **`Activity`** (keeps `_id`): `title` (✓; the activity's name; max `MAX_ACTIVITY_TITLE_LENGTH` (100)) · `description` (max `MAX_ACTIVITY_DESCRIPTION_LENGTH` (2000)) · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `cost` (`{ amountMinor, currency }` \| null, `_id: false`; ITN-10 optional cost, counted in city-group budget subtotals; `amountMinor` integer 0 – `MAX_AMOUNT_MINOR` (10^12), `currency` must be supported (GEN-12)) · `images: Image[]`
 
-**`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
+**`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` (≤ `MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH`, 500) · `amountMinor` (✓; integer 0 to `MAX_AMOUNT_MINOR`) · `currency` (✓; a supported code, GEN-12). The schema enforces the description and amount limits and caps each day at `MAX_BUDGET_ENTRIES_PER_DAY` (30). `POST /api/itineraries/:id/days/:dayId/budgets` also enforces the day cap atomically. POST accepts `null` or `""` for no description, and PATCH accepts either to clear it. Edit and delete entries with `PATCH|DELETE /api/budgets/:id`. The budget summary counts them under their category.
 
 **`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `dayId` (ObjectId of one of `days`; required by the ITN-16 routes, optional on older documents) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
 
@@ -1173,7 +1175,11 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 - Runs the hotel search itself (`HotelsService.searchHotels`, HTL-11), so the free-room, occupancy and active-hotel rules are identical. A group whose first day is in the past → 400 `VALIDATION_FAILED` on `checkInDate` (from HTL-11).
 - Returns `{ cityId, fromDay, toDay, checkInDate, checkOutDate, items, page, limit, total }`; `items` are as in `GET /api/hotels/search`. Open a result with `GET /api/hotels/:id?checkInDate&checkOutDate` (HTL-15).
 
-**Flights from the itinerary (ITN-26), not implemented yet:** use an origin airport chosen by the user and the airports of the first day's city for the FLT-11/FLT-12 search; the outbound date defaults to `startDate` and the return date to the last day's date.
+**Flights from the itinerary (ITN-26)**
+- `GET /api/itineraries/:id/flights` is owner-only and follows the not-found rules of `GET /api/itineraries/:id` (ACC-11).
+- Reuses the FLT-11/FLT-12 search from the chosen origin to the selected airport of the first day's city. If that city has exactly one airport, the search can select it automatically. A round trip returns from that airport to the origin. The outbound date defaults to `startDate` and the return date defaults to the last day's date.
+- A departure after the default return date gives 400 `VALIDATION_FAILED` on `departureDate`. A supplied return date before departure, or one supplied for a one-way search, gives the error on `returnDate`.
+- If the automatic destination matches the origin, the error is on `originAirportId`. A matching explicit destination, an airport outside the first day's city, or a missing airport choice when the city has several gives the error on `destinationAirportId`. A city with no airport also reports `destinationAirportId`.
 
 **PDF export (ITN-28, bonus)**
 - `GET /api/itineraries/:id/pdf`: owner only, with the same not-found rules as `GET /api/itineraries/:id` (ITN-03). Other users' public itineraries cannot be exported.

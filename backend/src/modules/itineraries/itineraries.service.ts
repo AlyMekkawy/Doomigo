@@ -30,6 +30,7 @@ import { imageLimitReached } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_BUDGET_ENTRIES_PER_DAY,
   MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAYS,
   MAX_LINKED_BOOKINGS,
@@ -37,22 +38,32 @@ import {
 } from '../../config/business.constants';
 import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
+import { FlightSearchSortBy, SortOrder } from '../flights/flights.enums';
+import { FlightsService } from '../flights/flights.service';
+import type {
+  FlightSearchResult,
+  RoundTripFlightSearchResult,
+} from '../flights/flights.service';
 import { HotelsService } from '../hotels/hotels.service';
 import type { HotelSearchResult } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
+import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { SearchItineraryFlightsQueryDto } from './dto/search-itinerary-flights-query.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
+import { UpdateBudgetEntryDto } from './dto/update-budget-entry.dto';
 import { UpdateTransportCostDto } from './dto/update-transport-cost.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
 import {
   BudgetCategory,
+  ItineraryFlightTripType,
   LinkedBookingType,
   TransportMode,
   Visibility,
@@ -138,6 +149,13 @@ const activityNotFound = () =>
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
     message: 'Activity not found',
+  });
+
+const budgetEntryNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Budget entry not found',
   });
 
 // ITN-27: unknown, malformed or someone else's booking, said the same way (ACC-11).
@@ -355,6 +373,18 @@ export interface ItineraryGroupHotels extends Paginated<HotelSearchResult> {
   toDay: number;
   checkInDate: string;
   checkOutDate: string;
+}
+
+// ITN-26: the search that was run, then FLT-11's own result unchanged (a page for ONE_WAY,
+// { outbound, return } for ROUND_TRIP).
+export interface ItineraryFlightSearch {
+  tripType: ItineraryFlightTripType;
+  cityId: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureDate: string;
+  returnDate: string | null;
+  results: Paginated<FlightSearchResult> | RoundTripFlightSearchResult;
 }
 
 export interface TransportCostView {
@@ -676,6 +706,8 @@ export class ItinerariesService {
     // ITN-27: the owner's bookings linked to an itinerary, read live.
     private readonly flightBookingsService: FlightBookingsService,
     private readonly hotelBookingsService: HotelBookingsService,
+    // ITN-26: the flight search (FLT-11/FLT-12) from an itinerary.
+    private readonly flightsService: FlightsService,
   ) {}
 
   // ITN-27: every owner response goes through here, so all of them show the linked bookings
@@ -1012,6 +1044,119 @@ export class ItinerariesService {
       checkOutDate,
       ...results,
     };
+  }
+
+  // ITN-26: owner only. Reuses the flight search (FLT-11/FLT-12) from the user's origin to an
+  // airport of the first day's city. The return leg reverses that route. Outbound and return
+  // dates default to the first and last days respectively. Results are sorted by departure time.
+  async searchFlights(
+    ownerUserId: string,
+    id: string,
+    query: SearchItineraryFlightsQueryDto,
+  ): Promise<ItineraryFlightSearch> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ _id: 0, startDate: 1, 'days.cityId': 1 })
+      .lean<{ startDate: string; days?: { cityId: string }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+
+    const days = itinerary.days ?? [];
+    const [firstDay] = days;
+    if (!firstDay) {
+      throw fieldError(
+        'days',
+        "Add a day first: the destination comes from the first day's city.",
+      );
+    }
+    const roundTrip = query.tripType === ItineraryFlightTripType.ROUND_TRIP;
+    if (!roundTrip && query.returnDate !== undefined) {
+      throw fieldError('returnDate', 'returnDate is only for a ROUND_TRIP search');
+    }
+
+    const { cityId } = firstDay;
+    const destinationAirportId = await this.destinationAirportFor(
+      cityId,
+      query.destinationAirportId,
+    );
+    const departureDate = query.departureDate ?? itinerary.startDate;
+    const returnDate = roundTrip
+      ? (query.returnDate ?? addDaysToDate(itinerary.startDate, days.length - 1))
+      : undefined;
+    // FLT-12(a); the FLT-11 query DTO checks this for /api/flights/search, but its service does not.
+    if (returnDate !== undefined && returnDate < departureDate) {
+      if (query.returnDate === undefined) {
+        throw fieldError(
+          'departureDate',
+          `departureDate is after the default return date (${returnDate}). Supply a returnDate on or after departureDate.`,
+        );
+      }
+      throw fieldError('returnDate', 'returnDate must be on or after departureDate');
+    }
+    if (
+      query.destinationAirportId === undefined &&
+      query.originAirportId === destinationAirportId
+    ) {
+      throw fieldError(
+        'originAirportId',
+        `${destinationAirportId} is the only airport in ${cityId}, the itinerary's first city. Choose a different origin airport.`,
+      );
+    }
+
+    const results = await this.flightsService.searchFlights({
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      ...(returnDate !== undefined && { returnDate }),
+      ...(query.cabinClass !== undefined && { cabinClass: query.cabinClass }),
+      adults: query.adults,
+      children: query.children,
+      infants: query.infants,
+      page: query.page,
+      limit: query.limit,
+      sortBy: FlightSearchSortBy.DEPARTURE_TIME,
+      sortOrder: SortOrder.ASC,
+    });
+    return {
+      tripType: query.tripType,
+      cityId,
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      returnDate: returnDate ?? null,
+      results,
+    };
+  }
+
+  // ITN-26: "any airport in the city": the one the user chose, which must be in that city, or
+  // the city's only airport. Several airports and none chosen, or no airport, is a 400.
+  private async destinationAirportFor(
+    cityId: string,
+    chosen: string | undefined,
+  ): Promise<string> {
+    const codes = (await this.referenceDataService.findAllAirports({ cityId })).map(
+      (airport) => airport.iataCode,
+    );
+    if (codes.length === 0) {
+      throw fieldError('destinationAirportId', `${cityId} has no airport in the airport list`);
+    }
+    if (chosen !== undefined) {
+      if (!codes.includes(chosen)) {
+        throw fieldError(
+          'destinationAirportId',
+          `${chosen} is not an airport of ${cityId}; choose one of ${codes.join(', ')}`,
+        );
+      }
+      return chosen;
+    }
+    if (codes.length > 1) {
+      throw fieldError(
+        'destinationAirportId',
+        `${cityId} has several airports; choose one of ${codes.join(', ')}`,
+      );
+    }
+    return codes[0];
   }
 
   // ITN-28: the owner's itinerary as a PDF, with city and country names resolved. It goes
@@ -1660,6 +1805,133 @@ export class ItinerariesService {
       itinerary && findActivity(itinerary.days, activityId.toString());
     if (!activity) throw activityNotFound();
     return activity;
+  }
+
+  // ITN-14: appends a budget entry to a day. As for activities, the filter only matches
+  // while the day has fewer than MAX_BUDGET_ENTRIES_PER_DAY entries, so the limit holds
+  // under concurrent requests. The budget summary (budget-summary.ts) reads the entries
+  // straight from the days, so nothing else has to change.
+  async addBudgetEntry(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+    dto: CreateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    await this.assertSupportedCurrency('currency', dto.currency);
+    const dayObjectId = new Types.ObjectId(dayId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          days: {
+            $elemMatch: {
+              _id: dayObjectId,
+              [`budgetEntries.${MAX_BUDGET_ENTRIES_PER_DAY - 1}`]: { $exists: false },
+            },
+          },
+        },
+        {
+          $push: {
+            'days.$.budgetEntries': {
+              _id: new Types.ObjectId(),
+              category: dto.category,
+              description: dto.description || null,
+              amountMinor: dto.amountMinor,
+              currency: dto.currency,
+            },
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return this.ownerView(updated);
+
+    // Nothing matched: work out whether the itinerary, the day or the limit was the reason.
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days._id': 1 })
+      .lean<{ days: { _id: Types.ObjectId }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId))
+      throw dayNotFound();
+    throw fieldError(
+      'budgetEntries',
+      `A day can have at most ${MAX_BUDGET_ENTRIES_PER_DAY} budget entries`,
+    );
+  }
+
+  // ITN-14: edits a budget entry wherever it is; another user's entry is simply not found.
+  async updateBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+    dto: UpdateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    if (dto.currency !== undefined) {
+      await this.assertSupportedCurrency('currency', dto.currency);
+    }
+    const objectId = new Types.ObjectId(entryId);
+
+    const path = (field: string) => `days.$[d].budgetEntries.$[b].${field}`;
+    const fields: Record<string, unknown> = {};
+    if (dto.category !== undefined) fields[path('category')] = dto.category;
+    if (dto.amountMinor !== undefined) fields[path('amountMinor')] = dto.amountMinor;
+    if (dto.currency !== undefined) fields[path('currency')] = dto.currency;
+    if (dto.description !== undefined) {
+      fields[path('description')] = dto.description || null;
+    }
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $set: fields },
+        {
+          arrayFilters: [
+            { 'd.budgetEntries._id': objectId },
+            { 'b._id': objectId },
+          ],
+          returnDocument: 'after',
+          runValidators: true,
+        },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // ITN-14: deletes a budget entry (the frontend asks for confirmation first, GEN-03).
+  async removeBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    const objectId = new Types.ObjectId(entryId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $pull: { 'days.$.budgetEntries': { _id: objectId } } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // GEN-12: amounts must use a supported currency, so budget totals and the conversion to
+  // the display currency (ITN-18) can always handle them.
+  private async assertSupportedCurrency(field: string, currency: string): Promise<void> {
+    if (!(await this.referenceDataService.isSupportedCurrency(currency))) {
+      throw fieldError(field, `Unsupported currency: ${currency}`);
+    }
   }
 
   // ITN-16: adds a transport cost on one of the itinerary's days. $push skips the

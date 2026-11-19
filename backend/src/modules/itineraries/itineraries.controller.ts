@@ -36,9 +36,11 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
+import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
 import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
+import { SearchItineraryFlightsQueryDto } from './dto/search-itinerary-flights-query.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
@@ -46,6 +48,7 @@ import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
 import type {
   ItineraryDetail,
+  ItineraryFlightSearch,
   ItineraryGroupHotels,
   ItineraryResponse,
   OwnerItineraryDetail,
@@ -136,6 +139,29 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryGroupHotels> {
     return this.itinerariesService.searchGroupHotels(current.id, id, query);
+  }
+
+  @Get(':id/flights')
+  @ApiOperation({
+    summary: "Search flights to your itinerary's first city (ITN-26)",
+    description:
+      "Runs the flight search (FLT-11, FLT-12) from originAirportId to an airport of the first day's city: destinationAirportId if sent (it must be in that city), otherwise the city's only airport. tripType is ONE_WAY or ROUND_TRIP. departureDate defaults to the itinerary's start date and, for ROUND_TRIP, returnDate to the last day's date; other dates may be sent. Passengers (adults, children, infants), cabinClass and page/limit follow GET /api/flights/search; results are in its default order (departure time).",
+  })
+  @ApiOkResponse({
+    description:
+      "Returns { tripType, cityId, originAirportId, destinationAirportId, departureDate, returnDate, results }. results is GET /api/flights/search's own response: a page for ONE_WAY, { outbound, return } for ROUND_TRIP. An empty items list means no flights found.",
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: details.days (the itinerary has no days), details.tripType, details.destinationAirportId (invalid or missing city airport choice, no city airport, or an explicit match with the origin), details.originAirportId (matches the automatic destination or is unknown), details.departureDate (after the default return date), details.returnDate (sent with ONE_WAY or before departureDate), or another FLT-11/12 validation rule.",
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  searchFlights(
+    @Param('id') id: string,
+    @Query() query: SearchItineraryFlightsQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryFlightSearch> {
+    return this.itinerariesService.searchFlights(current.id, id, query);
   }
 
   @Get(':id/pdf')
@@ -317,6 +343,31 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addActivity(current.id, id, dayId, dto);
+  }
+
+  @Post(':id/days/:dayId/budgets')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Add a budget entry to a day (ITN-14)',
+    description:
+      'Food, accommodation, in-city transport or activities, in a supported currency. The entry counts in the city group\'s budgetSubtotals and in GET /api/itineraries/:id/budget-summary, by category and by day.',
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary. The entry is { id, category, description, amountMinor, currency } in days[].budgetEntries.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.category (not FOOD, ACCOMMODATION, LOCAL_TRANSPORT or ACTIVITY), details.amountMinor (not a whole number from 0 to 1000000000000), details.currency (not a supported 3-letter code), details.description (over 500 characters), or details.budgetEntries (the day already has 30 entries).',
+  })
+  @ApiNotFoundResponse({ description: `${NOT_FOUND} Also returned for an unknown or malformed day id.` })
+  addBudgetEntry(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body() dto: CreateBudgetEntryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addBudgetEntry(current.id, id, dayId, dto);
   }
 
   // Declared before ':id/days/:dayId' so that "reorder" is not taken as a day id.
