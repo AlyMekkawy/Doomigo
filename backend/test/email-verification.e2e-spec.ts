@@ -215,6 +215,59 @@ describe('Email verification (ACC-02, e2e)', () => {
     });
   });
 
+  // Project Description §8.1: GET /api/auth/verify-email, the same operation as the POST.
+  describe('GET /api/auth/verify-email', () => {
+    const verifyByLink = (query: Record<string, string>) =>
+      http().get('/api/auth/verify-email').query(query);
+
+    it('verifies the email with the token in the query string, once', async () => {
+      await register();
+      const cookie = await login();
+      const token = tokenFromMail();
+
+      const res = await verifyByLink({ token });
+
+      expect(res.status).toBe(204);
+      expect((await me(cookie)).body.emailVerified).toBe(true);
+      // The same link is used up, on either route.
+      const again = await verifyByLink({ token });
+      expect(again.status).toBe(400);
+      expect(again.body.code).toBe('INVALID_VERIFICATION_TOKEN');
+      expect((await verify(token)).body.code).toBe('INVALID_VERIFICATION_TOKEN');
+    });
+
+    it('rejects an unknown token', async () => {
+      await register();
+
+      const res = await verifyByLink({ token: 'A'.repeat(43) });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('INVALID_VERIFICATION_TOKEN');
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { token: '' }],
+      ['not URL-safe', { token: 'abc$def' }],
+      ['too long', { token: 'a'.repeat(129) }],
+    ])('rejects a %s token as a field error', async (_label, query) => {
+      const res = await verifyByLink(query);
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(res.body.details.token.length).toBeGreaterThan(0);
+    });
+
+    it('rejects an unknown query parameter', async () => {
+      await register();
+
+      const res = await verifyByLink({ token: tokenFromMail(), extra: '1' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+    });
+  });
+
   describe('POST /api/auth/verify-email/resend', () => {
     it('requires a login', async () => {
       const res = await resend();

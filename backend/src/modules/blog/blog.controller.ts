@@ -50,6 +50,7 @@ import { BlogService } from './blog.service';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreatePostDto } from './dto/create-post.dto';
 import { ListPostsQueryDto } from './dto/list-posts-query.dto';
+import { LinkPostItineraryDto } from './dto/link-post-itinerary.dto';
 import { UpdatePostDto } from './dto/update-post.dto';
 
 @ApiTags('posts')
@@ -226,6 +227,44 @@ export class BlogController {
       });
     }
     return this.blogService.update(current.id, id, dto);
+  }
+
+  // Project Description §8.9: PATCH /api/posts/:id/itinerary (BLG-13, bonus). The same update as
+  // itineraryId on PATCH /api/posts/:id: the same ownership and linkability rules, one call.
+  @Patch(':id/itinerary')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Link or unlink an itinerary on your own post (BLG-13)',
+    description:
+      'The same operation as itineraryId on PATCH /api/posts/:id: one of your own itineraries, or a PUBLIC one whose owner is active; null unlinks it.',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns the updated post, as PATCH /api/posts/:id does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: itineraryId missing, not an id and not null, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the post belongs to another user.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else's private one, or its owner is deactivated).",
+  })
+  linkItinerary(
+    @Param('id') id: string,
+    @Body() dto: LinkPostItineraryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogService.update(current.id, id, {
+      itineraryId: dto.itineraryId,
+    });
   }
 
   @Delete(':id')
