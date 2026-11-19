@@ -5,6 +5,7 @@ import { Types } from 'mongoose';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
 import { AccountStatus } from '../users/users.enums';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../users/users.service';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
@@ -45,6 +46,7 @@ describe('HotelBookingsService', () => {
         { provide: getModelToken(Review.name), useValue: reviewModel },
         { provide: HotelsService, useValue: hotelsService },
         { provide: UsersService, useValue: usersService },
+        { provide: NotificationsService, useValue: { notify: jest.fn() } },
         { provide: getConnectionToken(), useValue: {} },
       ],
     }).compile();
@@ -185,12 +187,19 @@ describe('HotelBookingsService', () => {
       const { reviews } = await service.getHotelDetails(hotelId, query);
 
       expect(reviews.items).toEqual([
-        { ...base, id: firstId.toString(), authorName: 'Jane', editedAt: null },
+        {
+          ...base,
+          id: firstId.toString(),
+          authorName: 'Jane',
+          editedAt: null,
+          replies: [],
+        },
         {
           ...base,
           id: secondId.toString(),
           authorName: 'Deleted user',
           editedAt: createdAt,
+          replies: [],
         },
       ]);
     });

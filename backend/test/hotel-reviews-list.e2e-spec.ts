@@ -138,6 +138,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           authorName: 'Omar Said',
           createdAt: expect.any(String),
           editedAt: expect.any(String),
+          replies: [],
         },
         {
           id: middle,
@@ -146,6 +147,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           authorName: 'Jane Doe',
           createdAt: expect.any(String),
           editedAt: null,
+          replies: [],
         },
         {
           id: oldest,
@@ -154,6 +156,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           authorName: 'Jane Doe',
           createdAt: expect.any(String),
           editedAt: null,
+          replies: [],
         },
       ],
       page: 1,

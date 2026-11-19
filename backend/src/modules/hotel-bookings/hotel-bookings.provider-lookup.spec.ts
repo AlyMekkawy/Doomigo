@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../users/users.service';
 import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelBooking } from './schemas/hotel-booking.schema';
@@ -27,6 +28,7 @@ describe('HotelBookingsService.findUserIdsWithUpcomingStays (ACC-15)', () => {
         { provide: getModelToken(Review.name), useValue: {} },
         { provide: HotelsService, useValue: {} },
         { provide: UsersService, useValue: {} },
+        { provide: NotificationsService, useValue: { notify: jest.fn() } },
         { provide: getConnectionToken(), useValue: {} },
       ],
     }).compile();

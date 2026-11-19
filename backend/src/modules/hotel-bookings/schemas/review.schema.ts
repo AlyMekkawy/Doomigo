@@ -9,9 +9,34 @@ import { baseToJSON } from '../../../common/schemas/schema.transforms';
 import { integerValidator } from '../../../common/schemas/schema.validators';
 import {
   MAX_REVIEW_RATING,
+  MAX_REVIEW_REPLY_LENGTH,
   MAX_REVIEW_TEXT_LENGTH,
   MIN_REVIEW_RATING,
 } from '../../../config/business.constants';
+
+// HTL-26: "a hotel moderator ... reply to a review". One entry of the review's reply thread,
+// oldest first; moderatorUserId is the moderator who wrote it (never shown publicly).
+@Schema({ _id: true })
+export class ReviewReply {
+  _id: Types.ObjectId;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
+  moderatorUserId: Types.ObjectId;
+
+  @Prop({
+    type: String,
+    required: true,
+    trim: true,
+    minlength: 1,
+    maxlength: MAX_REVIEW_REPLY_LENGTH,
+  })
+  text: string;
+
+  @Prop({ type: Date, required: true })
+  createdAt: Date;
+}
+
+export const ReviewReplySchema = SchemaFactory.createForClass(ReviewReply);
 
 // SERVICE-RULE: authorUserId must own the booking and its status must be COMPLETED (HTL-23).
 // SERVICE-RULE: one review per reservation, however many rooms it has (the unique index below).
@@ -50,6 +75,10 @@ export class Review {
 
   @Prop({ type: Date, default: null })
   editedAt: Date | null;
+
+  // HTL-26: the hotel's replies, oldest first, at most MAX_REPLIES_PER_REVIEW.
+  @Prop({ type: [ReviewReplySchema], default: [] })
+  replies: ReviewReply[];
 }
 
 export type ReviewDocument = HydratedDocument<Review>;

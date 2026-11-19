@@ -4,6 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
 import { HotelsService } from '../hotels/hotels.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { AccountStatus } from '../users/users.enums';
 import { DELETED_USER_NAME, UsersService } from '../users/users.service';
 import { HotelBookingsService } from './hotel-bookings.service';
@@ -43,6 +44,8 @@ describe('HotelBookingsService.listHotelReviews (HTL-24)', () => {
         { provide: getModelToken(Review.name), useValue: reviewModel },
         { provide: HotelsService, useValue: hotelsService },
         { provide: UsersService, useValue: usersService },
+        // HTL-26: the review-reply notification (not used by the list).
+        { provide: NotificationsService, useValue: { notify: jest.fn() } },
         { provide: getConnectionToken(), useValue: {} },
       ],
     }).compile();
