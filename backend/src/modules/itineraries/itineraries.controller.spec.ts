@@ -21,6 +21,7 @@ describe('ItinerariesController', () => {
     removeDay: jest.fn(),
     reorderDays: jest.fn(),
     addActivity: jest.fn(),
+    addBudgetEntry: jest.fn(),
     exportPdf: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
@@ -194,5 +195,19 @@ describe('ItinerariesController', () => {
       disposition: 'inline; filename="cairo-trip.pdf"',
       length: pdf.length,
     });
+  });
+
+  it('adds a budget entry to a day for the signed-in user (ITN-14)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const dto = { category: 'FOOD' as const, amountMinor: 30000, currency: 'EGP' };
+    itinerariesService.addBudgetEntry.mockResolvedValue(detail);
+
+    await expect(controller.addBudgetEntry('itinerary-id', 'day-id', dto, user)).resolves.toBe(detail);
+    expect(itinerariesService.addBudgetEntry).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+      'day-id',
+      dto,
+    );
   });
 });

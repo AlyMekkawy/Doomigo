@@ -8,6 +8,7 @@ import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
 import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { ActivitiesController } from './activities.controller';
+import { BudgetEntriesController } from './budget-entries.controller';
 import { ItinerariesController } from './itineraries.controller';
 import { ItinerariesService } from './itineraries.service';
 import { ItineraryBudgetController } from './itinerary-budget.controller';
@@ -40,6 +41,8 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     ItinerariesController,
     ActivitiesController,
     TransportCostsController,
+    // ITN-14: PATCH/DELETE /api/budgets/:id.
+    BudgetEntriesController,
     // ITN-18: GET /api/itineraries/:id/budget-summary.
     ItineraryBudgetController,
   ],

@@ -1927,4 +1927,215 @@ describe('ItinerariesService', () => {
       ]);
     });
   });
+
+  describe('budget entries (ITN-14)', () => {
+    const dayId = new Types.ObjectId();
+    const entryId = new Types.ObjectId();
+    const entry = (extra: Record<string, unknown> = {}) => ({
+      _id: entryId,
+      category: 'FOOD',
+      description: 'Koshary',
+      amountMinor: 30000,
+      currency: 'EGP',
+      ...extra,
+    });
+    const valid = { category: 'FOOD' as const, amountMinor: 30000, currency: 'EGP' };
+
+    describe('addBudgetEntry', () => {
+      it('returns 404 for a malformed day or itinerary id without writing', async () => {
+        await expect(
+          service.addBudgetEntry(OWNER_ID, ITINERARY_ID, 'bad', valid),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+        await expect(
+          service.addBudgetEntry(OWNER_ID, 'bad', dayId.toString(), valid),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('rejects an unsupported currency without writing', async () => {
+        referenceDataService.isSupportedCurrency.mockResolvedValue(false);
+
+        await expect(
+          service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), { ...valid, currency: 'XYZ' }),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { details: { currency: ['Unsupported currency: XYZ'] } },
+        });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('pushes the entry onto the day only while it has fewer than 30', async () => {
+        model.findOneAndUpdate.mockImplementation((_filter, update) =>
+          queryChain(
+            stored({ days: [storedDay('cairo', { _id: dayId, budgetEntries: [update.$push['days.$.budgetEntries']] })] }),
+          ),
+        );
+
+        const detail = await service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), {
+          ...valid,
+          description: 'Koshary',
+        });
+
+        const [filter, update, options] = model.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({
+          _id: ITINERARY_ID,
+          ownerUserId: OWNER_ID,
+          days: { $elemMatch: { _id: dayId, 'budgetEntries.29': { $exists: false } } },
+        });
+        expect(update.$push['days.$.budgetEntries']).toEqual({
+          _id: expect.any(Types.ObjectId),
+          category: 'FOOD',
+          description: 'Koshary',
+          amountMinor: 30000,
+          currency: 'EGP',
+        });
+        expect(options).toEqual({ returnDocument: 'after', runValidators: true });
+        expect(detail.days[0].budgetEntries).toEqual([
+          {
+            id: expect.any(String),
+            category: 'FOOD',
+            description: 'Koshary',
+            amountMinor: 30000,
+            currency: 'EGP',
+          },
+        ]);
+      });
+
+      it('stores a blank description as null', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+        await service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), {
+          ...valid,
+          description: '',
+        });
+
+        expect(model.findOneAndUpdate.mock.calls[0][1].$push['days.$.budgetEntries'].description).toBeNull();
+      });
+
+      it('rejects a 31st entry', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo', { _id: dayId })] })));
+
+        await expect(
+          service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), valid),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { details: { budgetEntries: ['A day can have at most 30 budget entries'] } },
+        });
+      });
+
+      it('returns 404 for a day that is not in the itinerary', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+        await expect(
+          service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), valid),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Day not found' } });
+      });
+
+      it("returns 404 when the itinerary is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+        model.findOne.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.addBudgetEntry(OWNER_ID, ITINERARY_ID, dayId.toString(), valid),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Itinerary not found' } });
+        expect(model.findOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      });
+    });
+
+    describe('updateBudgetEntry', () => {
+      it('returns 404 for a malformed entry id without writing', async () => {
+        await expect(
+          service.updateBudgetEntry(OWNER_ID, 'bad', { amountMinor: 1 }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Budget entry not found' } });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it('rejects an unsupported currency without writing', async () => {
+        referenceDataService.isSupportedCurrency.mockResolvedValue(false);
+
+        await expect(
+          service.updateBudgetEntry(OWNER_ID, entryId.toString(), { currency: 'XYZ' }),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it("sets only the supplied fields on the caller's entry", async () => {
+        model.findOneAndUpdate.mockReturnValue(
+          queryChain(stored({ days: [storedDay('cairo', { budgetEntries: [entry({ amountMinor: 45000 })] })] })),
+        );
+
+        const detail = await service.updateBudgetEntry(OWNER_ID, entryId.toString(), {
+          amountMinor: 45000,
+          category: 'ACCOMMODATION',
+        });
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { ownerUserId: OWNER_ID, 'days.budgetEntries._id': entryId },
+          {
+            $set: {
+              'days.$[d].budgetEntries.$[b].category': 'ACCOMMODATION',
+              'days.$[d].budgetEntries.$[b].amountMinor': 45000,
+            },
+          },
+          {
+            arrayFilters: [{ 'd.budgetEntries._id': entryId }, { 'b._id': entryId }],
+            returnDocument: 'after',
+            runValidators: true,
+          },
+        );
+        expect(referenceDataService.isSupportedCurrency).not.toHaveBeenCalled();
+        expect(detail.days[0].budgetEntries[0].amountMinor).toBe(45000);
+      });
+
+      it('clears the description when it is sent as null or empty', async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [] })));
+
+        await service.updateBudgetEntry(OWNER_ID, entryId.toString(), { description: null });
+        await service.updateBudgetEntry(OWNER_ID, entryId.toString(), { description: '' });
+
+        for (const [, update] of model.findOneAndUpdate.mock.calls) {
+          expect(update).toEqual({ $set: { 'days.$[d].budgetEntries.$[b].description': null } });
+        }
+      });
+
+      it("returns 404 when the entry is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+        await expect(
+          service.updateBudgetEntry(OWNER_ID, entryId.toString(), { amountMinor: 1 }),
+        ).rejects.toMatchObject({ status: 404, response: { message: 'Budget entry not found' } });
+      });
+    });
+
+    describe('removeBudgetEntry', () => {
+      it('returns 404 for a malformed entry id without writing', async () => {
+        await expect(service.removeBudgetEntry(OWNER_ID, 'bad')).rejects.toMatchObject({ status: 404 });
+        expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it("pulls the entry from the caller's itinerary", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(stored({ days: [storedDay('cairo')] })));
+
+        const detail = await service.removeBudgetEntry(OWNER_ID, entryId.toString());
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { ownerUserId: OWNER_ID, 'days.budgetEntries._id': entryId },
+          { $pull: { 'days.$.budgetEntries': { _id: entryId } } },
+          { returnDocument: 'after' },
+        );
+        expect(detail.days[0].budgetEntries).toEqual([]);
+      });
+
+      it("returns 404 when the entry is unknown or not the caller's", async () => {
+        model.findOneAndUpdate.mockReturnValue(queryChain(null));
+
+        await expect(service.removeBudgetEntry(OWNER_ID, entryId.toString())).rejects.toMatchObject({
+          status: 404,
+          response: { message: 'Budget entry not found' },
+        });
+      });
+    });
+  });
 });

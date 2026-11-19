@@ -94,6 +94,8 @@ FLT-08: "Each extra bag has the same maximum weight as the cabin's free baggage 
 | `MAX_AVAILABILITY_RANGE_DAYS` | 366 | |
 | `MAX_ITINERARY_DAYS` | 60 | ITN-05 (VERIFY-11 resolved) |
 | `MAX_ACTIVITIES_PER_DAY` | 30 | |
+| `MAX_BUDGET_ENTRIES_PER_DAY` | 30 | ITN-14 |
+| `MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH` | 500 | ITN-14 |
 | `MAX_IMAGES_PER_ENTITY` | 5 | GEN-08 (VERIFY-2 resolved) |
 | `MAX_TAGS_PER_POST` | 5 | BLG-08; distinct tags, each ≤ `MAX_TAG_LENGTH` (30 chars) |
 | `FX_FETCH_CRON` | daily, 00:05 UTC | ITN-18: "fetched once per day" |
@@ -1135,7 +1137,7 @@ Adding, deleting or reordering days (ITN-05, ITN-07, ITN-08) therefore needs no 
 
 **`Activity`** (keeps `_id`): `title` (✓; the activity's name; max `MAX_ACTIVITY_TITLE_LENGTH` (100)) · `description` (max `MAX_ACTIVITY_DESCRIPTION_LENGTH` (2000)) · `attractionId` (ObjectId(Attraction) \| null; must be in the day's city) · `startTime` (`HH:mm` \| null) · `cost` (`{ amountMinor, currency }` \| null, `_id: false`; ITN-10 optional cost, counted in city-group budget subtotals; `amountMinor` integer 0 – `MAX_AMOUNT_MINOR` (10^12), `currency` must be supported (GEN-12)) · `images: Image[]`
 
-**`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` · `amountMinor` (✓) · `currency` (✓)
+**`BudgetEntry`** (keeps `_id`): `category` (enum `FOOD \| ACCOMMODATION \| LOCAL_TRANSPORT \| ACTIVITY`, ✓) · `description` (≤ `MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH`, 500) · `amountMinor` (✓; integer 0 to `MAX_AMOUNT_MINOR`) · `currency` (✓; a supported code, GEN-12). ITN-14: at most `MAX_BUDGET_ENTRIES_PER_DAY` (30) per day; created with `POST /api/itineraries/:id/days/:dayId/budgets`, edited and deleted with `PATCH|DELETE /api/budgets/:id` (null or `""` clears the description). The budget summary counts them under their category.
 
 **`TransportCost`** (keeps `_id`): `fromCityId` (✓) · `toCityId` (✓, ≠ from) · `dayId` (ObjectId of one of `days`; required by the ITN-16 routes, optional on older documents) · `mode` (enum `FLIGHT \| TRAIN \| BUS \| CAR \| FERRY \| OTHER`) · `description` · `amountMinor` (✓) · `currency` (✓). Both cities must appear in `days`.
 

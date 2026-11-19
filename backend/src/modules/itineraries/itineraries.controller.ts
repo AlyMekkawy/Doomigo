@@ -36,6 +36,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
+import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
 import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
@@ -317,6 +318,31 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryDetail> {
     return this.itinerariesService.addActivity(current.id, id, dayId, dto);
+  }
+
+  @Post(':id/days/:dayId/budgets')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Add a budget entry to a day (ITN-14)',
+    description:
+      'Food, accommodation, in-city transport or activities, in a supported currency. The entry counts in the city group\'s budgetSubtotals and in GET /api/itineraries/:id/budget-summary, by category and by day.',
+  })
+  @ApiCreatedResponse({
+    description:
+      'Returns the full itinerary. The entry is { id, category, description, amountMinor, currency } in days[].budgetEntries.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: details.category (not FOOD, ACCOMMODATION, LOCAL_TRANSPORT or ACTIVITY), details.amountMinor (not a whole number from 0 to 1000000000000), details.currency (not a supported 3-letter code), details.description (over 500 characters), or details.budgetEntries (the day already has 30 entries).',
+  })
+  @ApiNotFoundResponse({ description: `${NOT_FOUND} Also returned for an unknown or malformed day id.` })
+  addBudgetEntry(
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body() dto: CreateBudgetEntryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryDetail> {
+    return this.itinerariesService.addBudgetEntry(current.id, id, dayId, dto);
   }
 
   // Declared before ':id/days/:dayId' so that "reorder" is not taken as a day id.

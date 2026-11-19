@@ -30,6 +30,7 @@ import { imageLimitReached } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_BUDGET_ENTRIES_PER_DAY,
   MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAYS,
   MAX_LINKED_BOOKINGS,
@@ -42,11 +43,13 @@ import type { HotelSearchResult } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
+import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
+import { UpdateBudgetEntryDto } from './dto/update-budget-entry.dto';
 import { UpdateTransportCostDto } from './dto/update-transport-cost.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
@@ -138,6 +141,13 @@ const activityNotFound = () =>
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
     message: 'Activity not found',
+  });
+
+const budgetEntryNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Budget entry not found',
   });
 
 // ITN-27: unknown, malformed or someone else's booking, said the same way (ACC-11).
@@ -1660,6 +1670,133 @@ export class ItinerariesService {
       itinerary && findActivity(itinerary.days, activityId.toString());
     if (!activity) throw activityNotFound();
     return activity;
+  }
+
+  // ITN-14: appends a budget entry to a day. As for activities, the filter only matches
+  // while the day has fewer than MAX_BUDGET_ENTRIES_PER_DAY entries, so the limit holds
+  // under concurrent requests. The budget summary (budget-summary.ts) reads the entries
+  // straight from the days, so nothing else has to change.
+  async addBudgetEntry(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+    dto: CreateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    await this.assertSupportedCurrency('currency', dto.currency);
+    const dayObjectId = new Types.ObjectId(dayId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          days: {
+            $elemMatch: {
+              _id: dayObjectId,
+              [`budgetEntries.${MAX_BUDGET_ENTRIES_PER_DAY - 1}`]: { $exists: false },
+            },
+          },
+        },
+        {
+          $push: {
+            'days.$.budgetEntries': {
+              _id: new Types.ObjectId(),
+              category: dto.category,
+              description: dto.description || null,
+              amountMinor: dto.amountMinor,
+              currency: dto.currency,
+            },
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return this.ownerView(updated);
+
+    // Nothing matched: work out whether the itinerary, the day or the limit was the reason.
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days._id': 1 })
+      .lean<{ days: { _id: Types.ObjectId }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId))
+      throw dayNotFound();
+    throw fieldError(
+      'budgetEntries',
+      `A day can have at most ${MAX_BUDGET_ENTRIES_PER_DAY} budget entries`,
+    );
+  }
+
+  // ITN-14: edits a budget entry wherever it is; another user's entry is simply not found.
+  async updateBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+    dto: UpdateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    if (dto.currency !== undefined) {
+      await this.assertSupportedCurrency('currency', dto.currency);
+    }
+    const objectId = new Types.ObjectId(entryId);
+
+    const path = (field: string) => `days.$[d].budgetEntries.$[b].${field}`;
+    const fields: Record<string, unknown> = {};
+    if (dto.category !== undefined) fields[path('category')] = dto.category;
+    if (dto.amountMinor !== undefined) fields[path('amountMinor')] = dto.amountMinor;
+    if (dto.currency !== undefined) fields[path('currency')] = dto.currency;
+    if (dto.description !== undefined) {
+      fields[path('description')] = dto.description || null;
+    }
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $set: fields },
+        {
+          arrayFilters: [
+            { 'd.budgetEntries._id': objectId },
+            { 'b._id': objectId },
+          ],
+          returnDocument: 'after',
+          runValidators: true,
+        },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // ITN-14: deletes a budget entry (the frontend asks for confirmation first, GEN-03).
+  async removeBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    const objectId = new Types.ObjectId(entryId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $pull: { 'days.$.budgetEntries': { _id: objectId } } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // GEN-12: amounts must use a supported currency, so budget totals and the conversion to
+  // the display currency (ITN-18) can always handle them.
+  private async assertSupportedCurrency(field: string, currency: string): Promise<void> {
+    if (!(await this.referenceDataService.isSupportedCurrency(currency))) {
+      throw fieldError(field, `Unsupported currency: ${currency}`);
+    }
   }
 
   // ITN-16: adds a transport cost on one of the itinerary's days. $push skips the
