@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  applyDecorators,
   Get,
   Header,
   HttpCode,
@@ -68,6 +69,39 @@ const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, 
 
 // FLT-19 (passenger details), FLT-21 (summary) and FLT-22 (proceed to payment). Booking is for
 // travelers; moderators and admins are rejected by RolesGuard.
+// FLT-22: POST /api/flight-bookings and POST /api/flight-bookings/hold share every guard, status
+// code and Swagger text, so the two routes stay one operation.
+const ProceedToPayment = (summary: string, alias: string) =>
+  applyDecorators(
+    HttpCode(HttpStatus.CREATED),
+    // ACC-02: booking requires a verified email.
+    UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard),
+    Roles(Role.TRAVELER),
+    ApiCookieAuth(ACCESS_COOKIE_NAME),
+    ApiOperation({
+      summary,
+      description: `Same body as the summary. In one transaction, reserves the seats of every flight only if enough remain (adults + children; infants take no seat) and creates the booking in PENDING_PAYMENT, held for ${FLIGHT_HOLD_MINUTES} minutes (never past the first departure). If any part fails, nothing is reserved. An unpaid booking becomes EXPIRED when its hold ends and its seats are released. ${alias}`,
+    }),
+    ApiCreatedResponse({
+      description:
+        'Returns the summary plus { id, status: "PENDING_PAYMENT", holdExpiresAt, createdAt }.',
+    }),
+    ApiBadRequestResponse({ description: REQUEST_ERRORS }),
+    ApiUnauthorizedResponse({ description: 'No valid session.' }),
+    ApiForbiddenResponse({
+      description:
+        'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book flights.',
+    }),
+    ApiNotFoundResponse({
+      description:
+        'NOT_FOUND: an unknown flight (or one whose airline is deactivated, ACC-15), or a cabin that is not on that flight.',
+    }),
+    ApiConflictResponse({
+      description:
+        'INSUFFICIENT_INVENTORY: not enough seats left. FLIGHT_NOT_BOOKABLE: not Scheduled or departed (FLT-30). CONFLICT: the flight was too busy; nothing was booked, try again.',
+    }),
+  );
+
 @ApiTags('flight-bookings')
 @Controller('flight-bookings')
 export class FlightBookingsController {
@@ -110,35 +144,26 @@ export class FlightBookingsController {
   }
 
   @Post()
-  @HttpCode(HttpStatus.CREATED)
-  // ACC-02: booking requires a verified email.
-  @UseGuards(JwtAuthGuard, RolesGuard, EmailVerifiedGuard)
-  @Roles(Role.TRAVELER)
-  @ApiCookieAuth(ACCESS_COOKIE_NAME)
-  @ApiOperation({
-    summary:
-      'Proceed to payment: reserve the seats and create the Pending Payment booking (FLT-22)',
-    description: `Same body as the summary. In one transaction, reserves the seats of every flight only if enough remain (adults + children; infants take no seat) and creates the booking in PENDING_PAYMENT, held for ${FLIGHT_HOLD_MINUTES} minutes (never past the first departure). If any part fails, nothing is reserved. An unpaid booking becomes EXPIRED when its hold ends and its seats are released.`,
-  })
-  @ApiCreatedResponse({
-    description:
-      'Returns the summary plus { id, status: "PENDING_PAYMENT", holdExpiresAt, createdAt }.',
-  })
-  @ApiBadRequestResponse({ description: REQUEST_ERRORS })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
-  @ApiForbiddenResponse({
-    description:
-      'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book flights.',
-  })
-  @ApiNotFoundResponse({
-    description:
-      'NOT_FOUND: an unknown flight (or one whose airline is deactivated, ACC-15), or a cabin that is not on that flight.',
-  })
-  @ApiConflictResponse({
-    description:
-      'INSUFFICIENT_INVENTORY: not enough seats left. FLIGHT_NOT_BOOKABLE: not Scheduled or departed (FLT-30). CONFLICT: the flight was too busy; nothing was booked, try again.',
-  })
+  @ProceedToPayment(
+    'Proceed to payment: reserve the seats and create the Pending Payment booking (FLT-22; the passengers and summary of FLT-19, FLT-21)',
+    'The same operation as POST /api/flight-bookings/hold.',
+  )
   book(
+    @Body() dto: FlightBookingRequestDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BookingView> {
+    return this.checkout.book(current.id, dto);
+  }
+
+  // Project Description §8.4: POST /api/flight-bookings/hold (FLT-22). The same operation as
+  // POST /api/flight-bookings, through one service call, so the two can never diverge. A static
+  // segment, so it never clashes with the :id routes (all of which have two segments).
+  @Post('hold')
+  @ProceedToPayment(
+    'Hold the seats: create the Pending Payment booking (FLT-22)',
+    'The same operation as POST /api/flight-bookings.',
+  )
+  hold(
     @Body() dto: FlightBookingRequestDto,
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<BookingView> {

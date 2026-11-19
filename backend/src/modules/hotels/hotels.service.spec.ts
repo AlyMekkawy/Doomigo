@@ -649,6 +649,87 @@ describe('HotelsService', () => {
         }),
       );
     });
+
+    describe('listAvailableRooms (GET /api/hotels/:id/rooms/available, HTL-15)', () => {
+      const room = (id: Types.ObjectId, roomNumber: string) => ({
+        _id: id,
+        roomNumber,
+        roomType: 'DOUBLE',
+        bedCount: 1,
+        maxOccupancy: 2,
+        basePriceMinor: 10000,
+        amenities: [],
+        images: [],
+        currency: 'USD',
+      });
+
+      it('pages the same free rooms the details list, with the stay', async () => {
+        const ids = [
+          new Types.ObjectId(),
+          new Types.ObjectId(),
+          new Types.ObjectId(),
+        ];
+        const nights = ids.flatMap((roomId) => [
+          { roomId, localDate: '2099-01-01' },
+          { roomId, localDate: '2099-01-02' },
+        ]);
+        availabilityModel.find.mockReturnValue(queryChain(nights));
+        roomModel.find.mockReturnValue(
+          queryChain(ids.map((id, i) => room(id, `10${i}`))),
+        );
+        const all = (await service.getDetails(hotelId.toString(), stay))
+          .availableRooms!;
+
+        availabilityModel.find.mockReturnValue(queryChain(nights));
+        roomModel.find.mockReturnValue(
+          queryChain(ids.map((id, i) => room(id, `10${i}`))),
+        );
+        const page = await service.listAvailableRooms(
+          hotelId.toString(),
+          stay,
+          2,
+          2,
+        );
+
+        expect(page).toEqual({
+          hotelId: hotelId.toString(),
+          checkInDate: '2099-01-01',
+          checkOutDate: '2099-01-03',
+          nightCount: 2,
+          items: all.slice(2, 4),
+          page: 2,
+          limit: 2,
+          total: 3,
+        });
+      });
+
+      it('answers like the details for an unknown, malformed or inactive hotel and a past check-in', async () => {
+        await expect(
+          service.listAvailableRooms('bad', stay, 1, 10),
+        ).rejects.toMatchObject({ status: 404 });
+
+        await expect(
+          service.listAvailableRooms(
+            hotelId.toString(),
+            { checkInDate: '2000-01-01', checkOutDate: '2000-01-02' },
+            1,
+            10,
+          ),
+        ).rejects.toMatchObject({ status: 400 });
+
+        model.findOne.mockReturnValue({
+          exec: jest.fn().mockResolvedValue(null),
+        });
+        await expect(
+          service.listAvailableRooms(hotelId.toString(), stay, 1, 10),
+        ).rejects.toMatchObject({ status: 404 });
+        expect(model.findOne).toHaveBeenLastCalledWith({
+          _id: hotelId.toString(),
+          isActive: true,
+        });
+        expect(availabilityModel.find).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('createRoom (HTL-03)', () => {

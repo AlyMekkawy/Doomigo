@@ -634,4 +634,87 @@ describe('GET /api/hotels/:id (e2e)', () => {
       expect(res.body.code).toBe('VALIDATION_FAILED');
     });
   });
+
+  // Project Description §8.5: GET /api/hotels/:id/rooms/available (HTL-15), public.
+  describe('GET /api/hotels/:id/rooms/available (HTL-15)', () => {
+    const available = (id: unknown, query: object = {}) =>
+      http()
+        .get(`/api/hotels/${String(id)}/rooms/available`)
+        .query(query as Record<string, string>);
+
+    it("lists the same free rooms as the details' availableRooms, to a guest, paged", async () => {
+      const id = await insertHotel();
+      const second = await insertBookableRoom(id, { roomNumber: '102' });
+      const first = await insertBookableRoom(id, { roomNumber: '101' });
+      const taken = await insertRoom(id, { roomNumber: '103' });
+      await insertNight(id, taken, CHECK_IN);
+      await insertNight(id, taken, SECOND_NIGHT, { status: 'BOOKED' });
+
+      const res = await available(id, STAY);
+      const fromDetails = await details(id, STAY);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        hotelId: id.toString(),
+        checkInDate: CHECK_IN,
+        checkOutDate: CHECK_OUT,
+        nightCount: 2,
+        items: fromDetails.body.availableRooms,
+        page: 1,
+        limit: 10,
+        total: 2,
+      });
+      expect(res.body.items.map((room: { id: string }) => room.id)).toEqual([
+        first.toString(),
+        second.toString(),
+      ]);
+
+      const page2 = await available(id, { ...STAY, page: 2, limit: 1 });
+      expect(page2.body).toMatchObject({ page: 2, limit: 1, total: 2 });
+      expect(page2.body.items.map((room: { id: string }) => room.id)).toEqual([
+        second.toString(),
+      ]);
+    });
+
+    it('answers an empty page when nothing is free', async () => {
+      const id = await insertHotel();
+
+      const res = await available(id, STAY);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ items: [], total: 0 });
+    });
+
+    it.each([
+      ['checkInDate', {}],
+      ['checkOutDate', { checkInDate: CHECK_IN }],
+      ['checkInDate', { checkOutDate: CHECK_OUT }],
+      [
+        'checkInDate',
+        { checkInDate: '2030-02-30', checkOutDate: '2030-03-02' },
+      ],
+      ['checkOutDate', { checkInDate: CHECK_IN, checkOutDate: CHECK_IN }],
+      [
+        'checkInDate',
+        { checkInDate: dayOffset(-2), checkOutDate: dayOffset(-1) },
+      ],
+      ['limit', { ...STAY, limit: 0 }],
+    ])('rejects invalid dates or paging on %s: %j', async (field, query) => {
+      const id = await insertHotel();
+
+      const res = await available(id, query);
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(res.body.details[field].length).toBeGreaterThan(0);
+    });
+
+    it('is a 404 for an unknown, malformed or deactivated hotel (ACC-15)', async () => {
+      const inactive = await insertHotel({ isActive: false });
+
+      expect((await available(new Types.ObjectId(), STAY)).status).toBe(404);
+      expect((await available('nope', STAY)).status).toBe(404);
+      expect((await available(inactive, STAY)).status).toBe(404);
+    });
+  });
 });
