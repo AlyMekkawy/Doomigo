@@ -11,7 +11,7 @@ import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { CabinClass } from '../../common/enums/shared.enums';
-import { ItineraryFlightTripType, Visibility } from './itineraries.enums';
+import { ItineraryFlightTripType, LinkedBookingType, Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
 import { Itinerary } from './schemas/itinerary.schema';
 
@@ -2164,12 +2164,14 @@ describe('ItinerariesService', () => {
       limit: 10,
     };
     const withDays = (...cityIds: string[]) =>
-      model.findOne.mockReturnValue({
-        lean: jest.fn().mockReturnThis(),
-        exec: jest.fn().mockResolvedValue(
-          stored({ startDate: '2027-03-30', days: cityIds.map((cityId) => storedDay(cityId)) }),
+      model.findOne.mockReturnValue(
+        queryChain(
+          stored({
+            startDate: '2027-03-30',
+            days: cityIds.map((cityId) => storedDay(cityId)),
+          }),
         ),
-      });
+      );
 
     beforeEach(() => {
       flightsService.searchFlights.mockResolvedValue(page);
@@ -2226,6 +2228,35 @@ describe('ItinerariesService', () => {
       expect(result).toMatchObject({ tripType: 'ROUND_TRIP', returnDate: '2027-04-01', results: roundTrip });
     });
 
+    it('projects just the owned itinerary search fields and skips linked bookings', async () => {
+      const itinerary = stored({
+        ownerUserId: new Types.ObjectId(OWNER_ID),
+        startDate: '2027-03-30',
+        days: [storedDay('dubai')],
+        linkedBookings: [
+          {
+            _id: new Types.ObjectId(),
+            bookingType: LinkedBookingType.FLIGHT,
+            bookingId: new Types.ObjectId(),
+            linkedAt: new Date(),
+          },
+        ],
+      });
+      const lookup = queryChain(itinerary);
+      model.findOne.mockReturnValue(lookup);
+      flightBookingsService.findForItinerary.mockResolvedValue([]);
+      hotelBookingsService.findForItinerary.mockResolvedValue([]);
+
+      await service.searchFlights(OWNER_ID, ITINERARY_ID, base);
+
+      expect(model.findOne).toHaveBeenCalledTimes(1);
+      expect(model.findOne).toHaveBeenCalledWith({ _id: ITINERARY_ID, ownerUserId: OWNER_ID });
+      expect(lookup.select).toHaveBeenCalledWith({ _id: 0, startDate: 1, 'days.cityId': 1 });
+      expect(lookup.lean).toHaveBeenCalledTimes(1);
+      expect(flightBookingsService.findForItinerary).not.toHaveBeenCalled();
+      expect(hotelBookingsService.findForItinerary).not.toHaveBeenCalled();
+    });
+
     it('uses the dates the user sends, even outside the itinerary', async () => {
       withDays('dubai');
 
@@ -2250,7 +2281,27 @@ describe('ItinerariesService', () => {
       expect(flightsService.searchFlights).not.toHaveBeenCalled();
     });
 
-    it('rejects a return before the outbound, as FLT-12 does, without searching', async () => {
+    it('reports departureDate when departure is after the default return date', async () => {
+      withDays('dubai', 'cairo');
+
+      await expect(
+        service.searchFlights(OWNER_ID, ITINERARY_ID, {
+          ...base,
+          tripType: ItineraryFlightTripType.ROUND_TRIP,
+          departureDate: '2027-04-10',
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: {
+          details: {
+            departureDate: [expect.stringMatching(/default return date \(2027-03-31\).*returnDate/)],
+          },
+        },
+      });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
+    it('reports returnDate when the supplied return precedes departure', async () => {
       withDays('dubai');
 
       await expect(
@@ -2258,6 +2309,7 @@ describe('ItinerariesService', () => {
           ...base,
           tripType: ItineraryFlightTripType.ROUND_TRIP,
           departureDate: '2027-04-10',
+          returnDate: '2027-04-09',
         }),
       ).rejects.toMatchObject({
         status: 400,
@@ -2295,6 +2347,18 @@ describe('ItinerariesService', () => {
       });
     });
 
+    it('reports originAirportId when the automatic destination matches the origin', async () => {
+      withDays('dubai');
+
+      await expect(
+        service.searchFlights(OWNER_ID, ITINERARY_ID, { ...base, originAirportId: 'DXB' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { originAirportId: [expect.stringMatching(/DXB.*dubai.*origin/)] } },
+      });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
     it('asks the user to choose when the city has several airports', async () => {
       withDays('dubai');
       referenceDataService.findAllAirports.mockResolvedValue([airport('DXB', 'dubai'), airport('DWC', 'dubai')]);
@@ -2317,7 +2381,7 @@ describe('ItinerariesService', () => {
     });
 
     it("returns 404 for an unknown or someone else's itinerary without searching", async () => {
-      model.findOne.mockReturnValue({ lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(null) });
+      model.findOne.mockReturnValue(queryChain(null));
 
       await expect(service.searchFlights(OWNER_ID, ITINERARY_ID, base)).rejects.toMatchObject({ status: 404 });
       expect(flightsService.searchFlights).not.toHaveBeenCalled();

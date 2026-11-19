@@ -1047,16 +1047,24 @@ export class ItinerariesService {
   }
 
   // ITN-26: owner only. Reuses the flight search (FLT-11/FLT-12) from the user's origin to an
-  // airport of the first day's city. The outbound date defaults to the start date and a round
-  // trip's return to the last day's date; the user may send other dates. Results are FLT-11's,
-  // in its default order (departure time).
+  // airport of the first day's city. The return leg reverses that route. Outbound and return
+  // dates default to the first and last days respectively. Results are sorted by departure time.
   async searchFlights(
     ownerUserId: string,
     id: string,
     query: SearchItineraryFlightsQueryDto,
   ): Promise<ItineraryFlightSearch> {
-    const itinerary = await this.getById(ownerUserId, id);
-    if (itinerary.days.length === 0) {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ _id: 0, startDate: 1, 'days.cityId': 1 })
+      .lean<{ startDate: string; days?: { cityId: string }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+
+    const days = itinerary.days ?? [];
+    const [firstDay] = days;
+    if (!firstDay) {
       throw fieldError(
         'days',
         "Add a day first: the destination comes from the first day's city.",
@@ -1067,18 +1075,33 @@ export class ItinerariesService {
       throw fieldError('returnDate', 'returnDate is only for a ROUND_TRIP search');
     }
 
-    const cityId = itinerary.days[0].cityId;
+    const { cityId } = firstDay;
     const destinationAirportId = await this.destinationAirportFor(
       cityId,
       query.destinationAirportId,
     );
     const departureDate = query.departureDate ?? itinerary.startDate;
     const returnDate = roundTrip
-      ? (query.returnDate ?? itinerary.days[itinerary.days.length - 1].date)
+      ? (query.returnDate ?? addDaysToDate(itinerary.startDate, days.length - 1))
       : undefined;
     // FLT-12(a); the FLT-11 query DTO checks this for /api/flights/search, but its service does not.
     if (returnDate !== undefined && returnDate < departureDate) {
+      if (query.returnDate === undefined) {
+        throw fieldError(
+          'departureDate',
+          `departureDate is after the default return date (${returnDate}). Supply a returnDate on or after departureDate.`,
+        );
+      }
       throw fieldError('returnDate', 'returnDate must be on or after departureDate');
+    }
+    if (
+      query.destinationAirportId === undefined &&
+      query.originAirportId === destinationAirportId
+    ) {
+      throw fieldError(
+        'originAirportId',
+        `${destinationAirportId} is the only airport in ${cityId}, the itinerary's first city. Choose a different origin airport.`,
+      );
     }
 
     const results = await this.flightsService.searchFlights({

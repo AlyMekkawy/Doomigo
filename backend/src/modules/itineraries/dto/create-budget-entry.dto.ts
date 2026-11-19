@@ -17,7 +17,8 @@ import {
   MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH,
 } from '../../../config/business.constants';
 import { BudgetCategory } from '../itineraries.enums';
-import { isProvided, trim } from './create-itinerary.dto';
+import { isSet } from './create-activity.dto';
+import { trim } from './create-itinerary.dto';
 import { upper } from './create-transport-cost.dto';
 
 // ITN-14: a non-negative amount spent on one day, in one of the four categories and a
@@ -52,14 +53,16 @@ export class CreateBudgetEntryDto {
   currency: string;
 
   @ApiPropertyOptional({
+    type: String,
     example: 'Koshary lunch',
+    nullable: true,
     maxLength: MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH,
   })
   @Transform(trim)
-  @ValidateIf(isProvided)
+  @ValidateIf(isSet)
   @IsString({ message: 'Description must be text' })
   @MaxLength(MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH, {
     message: `Description must be at most ${MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH} characters`,
   })
-  description?: string;
+  description?: string | null;
 }

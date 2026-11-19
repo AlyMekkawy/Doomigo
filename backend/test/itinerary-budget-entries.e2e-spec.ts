@@ -4,7 +4,10 @@
 import { Connection, Types } from 'mongoose';
 import request from 'supertest';
 
-import { MAX_AMOUNT_MINOR } from '../src/config/business.constants';
+import {
+  MAX_AMOUNT_MINOR,
+  MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH,
+} from '../src/config/business.constants';
 import {
   FX_RATES_CLIENT,
   type FetchedRates,
@@ -143,6 +146,14 @@ describe('Budget entries (e2e, ITN-14)', () => {
       expect(entriesOf(res)[0]).toMatchObject({ description: 'Koshary', currency: 'EGP' });
     });
 
+    it('accepts and stores a null description', async () => {
+      const res = await addEntry({ ...FOOD, description: null });
+
+      expect(res.status).toBe(201);
+      expect(entriesOf(res)[0].description).toBeNull();
+      expect((await stored())!.days[0].budgetEntries[0].description).toBeNull();
+    });
+
     it('accepts zero but rejects negative, fractional or too large amounts', async () => {
       expect((await addEntry({ ...FOOD, amountMinor: 0 })).status).toBe(201);
       expectFieldError(await addEntry({ ...FOOD, amountMinor: -1 }), 'amountMinor');
@@ -167,8 +178,9 @@ describe('Budget entries (e2e, ITN-14)', () => {
     });
 
     it('limits the description to 500 characters', async () => {
-      expect((await addEntry({ ...FOOD, description: 'a'.repeat(500) })).status).toBe(201);
-      expectFieldError(await addEntry({ ...FOOD, description: 'a'.repeat(501) }), 'description');
+      const description = '🍜'.repeat(MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH);
+      expect((await addEntry({ ...FOOD, description })).status).toBe(201);
+      expectFieldError(await addEntry({ ...FOOD, description: description + '🍜' }), 'description');
     });
 
     it('rejects fields outside a budget entry', async () => {

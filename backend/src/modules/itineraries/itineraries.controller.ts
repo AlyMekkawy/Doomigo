@@ -153,7 +153,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      "VALIDATION_FAILED: details.days (the itinerary has no days), details.tripType, details.destinationAirportId (not an airport of the first day's city, the city has several and none was chosen, or it has none), details.returnDate (sent with ONE_WAY, or before departureDate), or any FLT-11/12 rule (airport not in the list, identical airports, passengers, cabinClass, paging).",
+      "VALIDATION_FAILED: details.days (the itinerary has no days), details.tripType, details.destinationAirportId (invalid or missing city airport choice, no city airport, or an explicit match with the origin), details.originAirportId (matches the automatic destination or is unknown), details.departureDate (after the default return date), details.returnDate (sent with ONE_WAY or before departureDate), or another FLT-11/12 validation rule.",
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   searchFlights(

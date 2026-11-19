@@ -252,9 +252,39 @@ describe('GET /api/itineraries/:id/flights (e2e, ITN-26)', () => {
       await itineraryFlights({ tripType: 'ONE_WAY', originAirportId: 'LHR', adults: 1, departureDate: '2027-02-30' }),
       'departureDate',
     );
-    // FLT-02: only airports from the list; FLT-11: origin and destination must differ.
+    // FLT-02: only airports from the list.
     expectFieldError(await itineraryFlights({ tripType: 'ONE_WAY', originAirportId: 'JFK', adults: 1 }), 'originAirportId');
-    expectFieldError(await itineraryFlights({ tripType: 'ONE_WAY', originAirportId: 'DXB', adults: 1 }), 'destinationAirportId');
+  });
+
+  it('reports the supplied date responsible for an invalid round trip', async () => {
+    const query = {
+      tripType: 'ROUND_TRIP',
+      originAirportId: 'LHR',
+      adults: 1,
+      departureDate: isoDate(43),
+    };
+
+    const defaulted = await itineraryFlights(query);
+    expectFieldError(defaulted, 'departureDate');
+    expect(defaulted.body.details.departureDate[0]).toContain(LAST);
+    expect(defaulted.body.details.returnDate).toBeUndefined();
+
+    const explicit = await itineraryFlights({ ...query, returnDate: LAST });
+    expectFieldError(explicit, 'returnDate');
+    expect(explicit.body.details.returnDate).toEqual(['returnDate must be on or after departureDate']);
+  });
+
+  it('reports the origin for an automatic airport match and the destination for an explicit match', async () => {
+    const query = { tripType: 'ONE_WAY', originAirportId: 'DXB', adults: 1 };
+
+    const automatic = await itineraryFlights(query);
+    expectFieldError(automatic, 'originAirportId');
+    expect(automatic.body.details.originAirportId[0]).toContain('DXB');
+    expect(automatic.body.details.destinationAirportId).toBeUndefined();
+
+    const explicit = await itineraryFlights({ ...query, destinationAirportId: 'DXB' });
+    expectFieldError(explicit, 'destinationAirportId');
+    expect(explicit.body.details.destinationAirportId).toEqual(['Departure and arrival airports must be different']);
   });
 
   it('does not take FLT-15 price or sort options', async () => {
