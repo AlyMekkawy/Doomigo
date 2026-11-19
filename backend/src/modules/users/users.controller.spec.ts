@@ -18,7 +18,7 @@ import { UsersService } from './users.service';
 
 describe('UsersController', () => {
   let controller: UsersController;
-  const usersService = { updateProfile: jest.fn() };
+  const usersService = { updateProfile: jest.fn(), findProfile: jest.fn() };
   const referenceDataService = { isSupportedCurrency: jest.fn() };
   const authService = { deactivateOwnAccount: jest.fn() };
   const currentUser: AuthenticatedUser = {
@@ -46,6 +46,39 @@ describe('UsersController', () => {
     const module: TestingModule = await builder.compile();
 
     controller = module.get<UsersController>(UsersController);
+  });
+
+  describe('getMe (ACC-11, ACC-09)', () => {
+    it("returns the session user's own profile, for any signed-in role", async () => {
+      const profile = {
+        id: currentUser.id,
+        name: 'Jane Traveler',
+        email: 'jane@example.com',
+        role: Role.TRAVELER,
+        phone: null,
+        displayCurrency: 'EGP',
+      };
+      usersService.findProfile.mockResolvedValue(profile);
+
+      await expect(controller.getMe(currentUser)).resolves.toEqual(profile);
+      expect(usersService.findProfile).toHaveBeenCalledWith(currentUser.id);
+      const handler = Object.getOwnPropertyDescriptor(
+        UsersController.prototype,
+        'getMe',
+      )!.value as object;
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        JwtAuthGuard,
+      ]);
+      expect(Reflect.getMetadata(ROLES_KEY, handler)).toBeUndefined();
+    });
+
+    it('answers 401 when the account is gone or no longer active', async () => {
+      usersService.findProfile.mockResolvedValue(null);
+
+      await expect(controller.getMe(currentUser)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
   });
 
   it('updates and returns the current user profile', async () => {

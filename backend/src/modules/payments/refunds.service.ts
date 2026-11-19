@@ -1,4 +1,11 @@
-import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
@@ -67,6 +74,21 @@ interface RefundablePayment {
   currency: string;
   stripePaymentIntentId: string | null;
 }
+
+// PAY-03: GET /api/refunds/:id — the refund and what it refunds.
+export interface RefundDetailView extends RefundView {
+  bookingType: BookingType;
+  bookingId: string;
+  paymentId: string;
+}
+
+// ACC-11: someone else's refund is the same 404 as an unknown one.
+const refundNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Refund not found',
+  });
 
 export type StoredRefund = Refund & {
   _id: Types.ObjectId;
@@ -575,6 +597,29 @@ export class RefundsService implements OnModuleInit {
   // ---------- Reading ----------
 
   // PAY-03: the booking's refund for its details page, or null when it has none.
+  // PAY-03 / ACC-11: one of the traveler's refunds (GET /api/refunds/:id), with the booking and
+  // payment it belongs to. Stored state only; Stripe is never called here (the webhook and the
+  // sweep keep the status current). Unknown, malformed or someone else's refund → 404.
+  async getForUser(
+    refundId: string,
+    userId: string,
+  ): Promise<RefundDetailView> {
+    if (!isValidObjectId(refundId) || !isValidObjectId(userId)) {
+      throw refundNotFound();
+    }
+    const refund = await this.refundModel
+      .findOne({ _id: refundId, userId: new Types.ObjectId(userId) })
+      .lean<StoredRefund>()
+      .exec();
+    if (!refund) throw refundNotFound();
+    return {
+      ...toRefundView(refund),
+      bookingType: refund.bookingType,
+      bookingId: refund.bookingId.toString(),
+      paymentId: refund.paymentId.toString(),
+    };
+  }
+
   async getForBooking(
     bookingType: BookingType,
     bookingId: Types.ObjectId | string,

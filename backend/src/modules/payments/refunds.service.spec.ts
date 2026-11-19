@@ -102,6 +102,47 @@ describe('RefundsService (PAY-03)', () => {
     );
   });
 
+  describe('getForUser (GET /api/refunds/:id, ACC-11)', () => {
+    it("returns the caller's refund with its booking and payment, from stored state only", async () => {
+      const service = await build();
+      refundModel.findOne.mockReturnValue(query(pendingRefund()));
+
+      await expect(
+        service.getForUser(refundId.toString(), userId.toString()),
+      ).resolves.toEqual({
+        id: refundId.toString(),
+        amountMinor: 15000,
+        currency: 'USD',
+        status: RefundStatus.PENDING,
+        reason: RefundReason.USER_CANCELLATION,
+        failureReason: null,
+        createdAt: expect.any(Date),
+        updatedAt: expect.any(Date),
+        bookingType: BookingType.HOTEL,
+        bookingId: bookingId.toString(),
+        paymentId: paymentId.toString(),
+      });
+      // Owner-scoped query: another user's refund simply does not match.
+      expect(refundModel.findOne).toHaveBeenCalledWith({
+        _id: refundId.toString(),
+        userId,
+      });
+      expect(stripe.refunds.retrieve).not.toHaveBeenCalled();
+    });
+
+    it("is a 404 for someone else's, an unknown or a malformed refund", async () => {
+      const service = await build();
+      refundModel.findOne.mockReturnValue(query(null));
+
+      for (const id of [refundId.toString(), 'nope']) {
+        await expect(
+          service.getForUser(id, userId.toString()),
+        ).rejects.toMatchObject({ status: 404 });
+      }
+      expect(refundModel.findOne).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('recordRefund', () => {
     const request = {
       bookingType: BookingType.HOTEL,

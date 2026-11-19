@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { BookingPoliciesController } from './booking-policies.controller';
 import { PaymentsController } from './payments.controller';
+import { RefundsController } from './refunds.controller';
 import { PaymentsService } from './payments.service';
 import { RefundsService } from './refunds.service';
 import { Payment, PaymentSchema } from './schemas/payment.schema';
@@ -24,7 +25,12 @@ import { stripeClientProvider } from './stripe.provider';
     ]),
   ],
   // PAY-02: GET/POST /api/bookings/:type/:id/(accept-)policies.
-  controllers: [PaymentsController, BookingPoliciesController],
+  // PAY-03: GET /api/refunds/:id.
+  controllers: [
+    PaymentsController,
+    BookingPoliciesController,
+    RefundsController,
+  ],
   providers: [PaymentsService, RefundsService, stripeClientProvider],
   // The booking modules register their PaymentBookingHandler on PaymentsService and call
   // onBookingExpired; payments never imports them (payment-booking-handler.ts). PAY-03: their

@@ -182,6 +182,24 @@ interface StoredUserProfile {
   preferences?: { displayCurrency?: string };
 }
 
+// ACC-09: the profile fields, read and written by GET and PATCH /api/users/me.
+const PROFILE_FIELDS = {
+  name: 1,
+  email: 1,
+  role: 1,
+  'profile.phone': 1,
+  'preferences.displayCurrency': 1,
+} as const;
+
+const toProfileView = (user: StoredUserProfile): UserProfileView => ({
+  id: user._id.toString(),
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  phone: user.profile?.phone ?? null,
+  displayCurrency: user.preferences?.displayCurrency ?? null,
+});
+
 // ACC-12: what a booking module answers when a user deactivates their own account. The
 // booking modules register one each (they import this module; it must not import them), the
 // same callback pattern as PaymentsService.registerBookingHandler.
@@ -334,25 +352,23 @@ export class UsersService {
         { $set: fields },
         { returnDocument: 'after', runValidators: true },
       )
-      .select({
-        name: 1,
-        email: 1,
-        role: 1,
-        'profile.phone': 1,
-        'preferences.displayCurrency': 1,
-      })
+      .select(PROFILE_FIELDS)
       .lean<StoredUserProfile>()
       .exec();
 
-    if (!user) return null;
-    return {
-      id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      phone: user.profile?.phone ?? null,
-      displayCurrency: user.preferences?.displayCurrency ?? null,
-    };
+    return user ? toProfileView(user) : null;
+  }
+
+  // ACC-11 / ACC-09: the session user's own profile (GET /api/users/me), the same view PATCH
+  // returns. Null when the account is gone or no longer active (the caller answers 401).
+  async findProfile(id: string): Promise<UserProfileView | null> {
+    if (!isValidObjectId(id)) return null;
+    const user = await this.userModel
+      .findOne({ _id: id, status: AccountStatus.ACTIVE })
+      .select(PROFILE_FIELDS)
+      .lean<StoredUserProfile>()
+      .exec();
+    return user ? toProfileView(user) : null;
   }
 
   // ACC-05: loads passwordHash (select: false elsewhere) to verify a login.

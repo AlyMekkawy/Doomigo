@@ -238,6 +238,44 @@ describe('UsersService', () => {
     await expect(service.createTraveler(input)).rejects.toBe(boom);
   });
 
+  describe('findProfile (GET /api/users/me, ACC-11 / ACC-09)', () => {
+    it("returns the active account's profile, unset values as null", async () => {
+      const id = new Types.ObjectId();
+      userModel.findOne.mockReturnValue(
+        query({
+          _id: id,
+          name: 'Jane',
+          email: 'jane@example.com',
+          role: Role.TRAVELER,
+          preferences: { displayCurrency: 'EGP' },
+        }),
+      );
+
+      await expect(service.findProfile(id.toString())).resolves.toEqual({
+        id: id.toString(),
+        name: 'Jane',
+        email: 'jane@example.com',
+        role: Role.TRAVELER,
+        phone: null,
+        displayCurrency: 'EGP',
+      });
+      expect(userModel.findOne).toHaveBeenCalledWith({
+        _id: id.toString(),
+        status: AccountStatus.ACTIVE,
+      });
+    });
+
+    it('returns null for a malformed id or an account that is gone or not active', async () => {
+      await expect(service.findProfile('nope')).resolves.toBeNull();
+      expect(userModel.findOne).not.toHaveBeenCalled();
+
+      userModel.findOne.mockReturnValue(query(null));
+      await expect(
+        service.findProfile(new Types.ObjectId().toString()),
+      ).resolves.toBeNull();
+    });
+  });
+
   describe('findModeratorIdsByProvider (ACC-15)', () => {
     it("returns the provider's moderators that are not deactivated", async () => {
       const providerId = new Types.ObjectId();
