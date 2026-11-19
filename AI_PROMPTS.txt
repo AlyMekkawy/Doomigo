@@ -747,3 +747,13 @@ Prompt: ITN-14: a user adds, edits and deletes non-negative budget entries for e
 
 How the output was used: Generated the plan, unit and black-box e2e tests (with a fake FX client, checking the summary picks the entries up), the create/update budget-entry DTOs, ItinerariesService.addBudgetEntry (supported currency, atomic 30-per-day cap), updateBudgetEntry and removeBudgetEntry (owner-scoped, 404 otherwise), the POST /api/itineraries/:id/days/:dayId/budgets route and a BudgetEntriesController for PATCH/DELETE /api/budgets/:id; added the two limits to business.constants.ts and SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+
+Date: 2026-11-19
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-26 (with FLT-02, FLT-11, FLT-12, ITN-05)
+
+Prompt: ITN-26: a user searches one-way or round-trip flights from a chosen origin airport to any airport in the city of the itinerary's first day; the outbound date defaults to the start date and the return date to the last day's date; the search reuses FLT-11 and FLT-12. List what is needed before starting and assume nothing; compare the pasted FLT-02/11/12 rows with the existing search code.
+
+How the output was used: Generated the questions and plan (destination chosen from the first-day city's airports, tripType with optional date overrides, FLT-11/12 options only, owner-only, 400 for no days or an ambiguous city), unit and black-box e2e tests (results identical to GET /api/flights/search), SearchItineraryFlightsQueryDto (picked from the FLT-11 query), ItinerariesService.searchFlights reusing FlightsService.searchFlights, and the GET /api/itineraries/:id/flights route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================

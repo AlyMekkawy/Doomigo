@@ -38,6 +38,12 @@ import {
 } from '../../config/business.constants';
 import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
+import { FlightSearchSortBy, SortOrder } from '../flights/flights.enums';
+import { FlightsService } from '../flights/flights.service';
+import type {
+  FlightSearchResult,
+  RoundTripFlightSearchResult,
+} from '../flights/flights.service';
 import { HotelsService } from '../hotels/hotels.service';
 import type { HotelSearchResult } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
@@ -46,6 +52,7 @@ import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { SearchItineraryFlightsQueryDto } from './dto/search-itinerary-flights-query.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
@@ -56,6 +63,7 @@ import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
 import {
   BudgetCategory,
+  ItineraryFlightTripType,
   LinkedBookingType,
   TransportMode,
   Visibility,
@@ -365,6 +373,18 @@ export interface ItineraryGroupHotels extends Paginated<HotelSearchResult> {
   toDay: number;
   checkInDate: string;
   checkOutDate: string;
+}
+
+// ITN-26: the search that was run, then FLT-11's own result unchanged (a page for ONE_WAY,
+// { outbound, return } for ROUND_TRIP).
+export interface ItineraryFlightSearch {
+  tripType: ItineraryFlightTripType;
+  cityId: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureDate: string;
+  returnDate: string | null;
+  results: Paginated<FlightSearchResult> | RoundTripFlightSearchResult;
 }
 
 export interface TransportCostView {
@@ -686,6 +706,8 @@ export class ItinerariesService {
     // ITN-27: the owner's bookings linked to an itinerary, read live.
     private readonly flightBookingsService: FlightBookingsService,
     private readonly hotelBookingsService: HotelBookingsService,
+    // ITN-26: the flight search (FLT-11/FLT-12) from an itinerary.
+    private readonly flightsService: FlightsService,
   ) {}
 
   // ITN-27: every owner response goes through here, so all of them show the linked bookings
@@ -1022,6 +1044,96 @@ export class ItinerariesService {
       checkOutDate,
       ...results,
     };
+  }
+
+  // ITN-26: owner only. Reuses the flight search (FLT-11/FLT-12) from the user's origin to an
+  // airport of the first day's city. The outbound date defaults to the start date and a round
+  // trip's return to the last day's date; the user may send other dates. Results are FLT-11's,
+  // in its default order (departure time).
+  async searchFlights(
+    ownerUserId: string,
+    id: string,
+    query: SearchItineraryFlightsQueryDto,
+  ): Promise<ItineraryFlightSearch> {
+    const itinerary = await this.getById(ownerUserId, id);
+    if (itinerary.days.length === 0) {
+      throw fieldError(
+        'days',
+        "Add a day first: the destination comes from the first day's city.",
+      );
+    }
+    const roundTrip = query.tripType === ItineraryFlightTripType.ROUND_TRIP;
+    if (!roundTrip && query.returnDate !== undefined) {
+      throw fieldError('returnDate', 'returnDate is only for a ROUND_TRIP search');
+    }
+
+    const cityId = itinerary.days[0].cityId;
+    const destinationAirportId = await this.destinationAirportFor(
+      cityId,
+      query.destinationAirportId,
+    );
+    const departureDate = query.departureDate ?? itinerary.startDate;
+    const returnDate = roundTrip
+      ? (query.returnDate ?? itinerary.days[itinerary.days.length - 1].date)
+      : undefined;
+    // FLT-12(a); the FLT-11 query DTO checks this for /api/flights/search, but its service does not.
+    if (returnDate !== undefined && returnDate < departureDate) {
+      throw fieldError('returnDate', 'returnDate must be on or after departureDate');
+    }
+
+    const results = await this.flightsService.searchFlights({
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      ...(returnDate !== undefined && { returnDate }),
+      ...(query.cabinClass !== undefined && { cabinClass: query.cabinClass }),
+      adults: query.adults,
+      children: query.children,
+      infants: query.infants,
+      page: query.page,
+      limit: query.limit,
+      sortBy: FlightSearchSortBy.DEPARTURE_TIME,
+      sortOrder: SortOrder.ASC,
+    });
+    return {
+      tripType: query.tripType,
+      cityId,
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      returnDate: returnDate ?? null,
+      results,
+    };
+  }
+
+  // ITN-26: "any airport in the city": the one the user chose, which must be in that city, or
+  // the city's only airport. Several airports and none chosen, or no airport, is a 400.
+  private async destinationAirportFor(
+    cityId: string,
+    chosen: string | undefined,
+  ): Promise<string> {
+    const codes = (await this.referenceDataService.findAllAirports({ cityId })).map(
+      (airport) => airport.iataCode,
+    );
+    if (codes.length === 0) {
+      throw fieldError('destinationAirportId', `${cityId} has no airport in the airport list`);
+    }
+    if (chosen !== undefined) {
+      if (!codes.includes(chosen)) {
+        throw fieldError(
+          'destinationAirportId',
+          `${chosen} is not an airport of ${cityId}; choose one of ${codes.join(', ')}`,
+        );
+      }
+      return chosen;
+    }
+    if (codes.length > 1) {
+      throw fieldError(
+        'destinationAirportId',
+        `${cityId} has several airports; choose one of ${codes.join(', ')}`,
+      );
+    }
+    return codes[0];
   }
 
   // ITN-28: the owner's itinerary as a PDF, with city and country names resolved. It goes

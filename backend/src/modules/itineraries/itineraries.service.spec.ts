@@ -5,10 +5,13 @@ import { Types } from 'mongoose';
 import { ImageUploadService } from '../../common/media/image-upload.service';
 import { StorageService } from '../../common/media/storage.service';
 import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
+import { FlightSearchSortBy, SortOrder } from '../flights/flights.enums';
+import { FlightsService } from '../flights/flights.service';
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
-import { Visibility } from './itineraries.enums';
+import { CabinClass } from '../../common/enums/shared.enums';
+import { ItineraryFlightTripType, Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
 import { Itinerary } from './schemas/itinerary.schema';
 
@@ -52,7 +55,9 @@ describe('ItinerariesService', () => {
     findCitiesByIds: jest.fn(),
     findCityNamesByIds: jest.fn(),
     findCountryNamesByIds: jest.fn(),
+    findAllAirports: jest.fn(),
   };
+  const flightsService = { searchFlights: jest.fn() };
   const imageUploadService = { processUpload: jest.fn() };
   const storageService = { delete: jest.fn() };
   const hotelsService = { searchHotels: jest.fn() };
@@ -73,6 +78,7 @@ describe('ItinerariesService', () => {
         { provide: HotelsService, useValue: hotelsService },
         { provide: FlightBookingsService, useValue: flightBookingsService },
         { provide: HotelBookingsService, useValue: hotelBookingsService },
+        { provide: FlightsService, useValue: flightsService },
       ],
     }).compile();
 
@@ -2136,6 +2142,185 @@ describe('ItinerariesService', () => {
           response: { message: 'Budget entry not found' },
         });
       });
+    });
+  });
+
+  describe('searchFlights (ITN-26)', () => {
+    const airport = (iataCode: string, cityId: string) => ({
+      iataCode,
+      name: `${iataCode} Airport`,
+      city: { id: cityId, name: cityId },
+      country: { code: 'XX', name: 'Country' },
+      timeZone: 'UTC',
+    });
+    const page = { items: [], page: 1, limit: 10, total: 0 };
+    const base = {
+      tripType: ItineraryFlightTripType.ONE_WAY,
+      originAirportId: 'LHR',
+      adults: 2,
+      children: 1,
+      infants: 0,
+      page: 1,
+      limit: 10,
+    };
+    const withDays = (...cityIds: string[]) =>
+      model.findOne.mockReturnValue({
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue(
+          stored({ startDate: '2027-03-30', days: cityIds.map((cityId) => storedDay(cityId)) }),
+        ),
+      });
+
+    beforeEach(() => {
+      flightsService.searchFlights.mockResolvedValue(page);
+      referenceDataService.findAllAirports.mockResolvedValue([airport('DXB', 'dubai')]);
+    });
+
+    it("searches one-way to the first day's city airport on the start date", async () => {
+      withDays('dubai', 'dubai', 'cairo');
+
+      const result = await service.searchFlights(OWNER_ID, ITINERARY_ID, base);
+
+      expect(referenceDataService.findAllAirports).toHaveBeenCalledWith({ cityId: 'dubai' });
+      expect(flightsService.searchFlights).toHaveBeenCalledWith({
+        originAirportId: 'LHR',
+        destinationAirportId: 'DXB',
+        departureDate: '2027-03-30',
+        adults: 2,
+        children: 1,
+        infants: 0,
+        page: 1,
+        limit: 10,
+        sortBy: FlightSearchSortBy.DEPARTURE_TIME,
+        sortOrder: SortOrder.ASC,
+      });
+      expect(result).toEqual({
+        tripType: 'ONE_WAY',
+        cityId: 'dubai',
+        originAirportId: 'LHR',
+        destinationAirportId: 'DXB',
+        departureDate: '2027-03-30',
+        returnDate: null,
+        results: page,
+      });
+    });
+
+    it("defaults a round trip's return to the last day's date, across a month boundary", async () => {
+      withDays('dubai', 'dubai', 'cairo');
+      const roundTrip = { outbound: page, return: page };
+      flightsService.searchFlights.mockResolvedValue(roundTrip);
+
+      const result = await service.searchFlights(OWNER_ID, ITINERARY_ID, {
+        ...base,
+        tripType: ItineraryFlightTripType.ROUND_TRIP,
+        cabinClass: CabinClass.BUSINESS,
+      });
+
+      expect(flightsService.searchFlights).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departureDate: '2027-03-30',
+          returnDate: '2027-04-01',
+          cabinClass: 'BUSINESS',
+        }),
+      );
+      expect(result).toMatchObject({ tripType: 'ROUND_TRIP', returnDate: '2027-04-01', results: roundTrip });
+    });
+
+    it('uses the dates the user sends, even outside the itinerary', async () => {
+      withDays('dubai');
+
+      await service.searchFlights(OWNER_ID, ITINERARY_ID, {
+        ...base,
+        tripType: ItineraryFlightTripType.ROUND_TRIP,
+        departureDate: '2027-03-29',
+        returnDate: '2027-04-05',
+      });
+
+      expect(flightsService.searchFlights).toHaveBeenCalledWith(
+        expect.objectContaining({ departureDate: '2027-03-29', returnDate: '2027-04-05' }),
+      );
+    });
+
+    it('rejects a return date on a one-way search without searching', async () => {
+      withDays('dubai');
+
+      await expect(
+        service.searchFlights(OWNER_ID, ITINERARY_ID, { ...base, returnDate: '2027-04-05' }),
+      ).rejects.toMatchObject({ status: 400, response: { details: { returnDate: expect.any(Array) } } });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
+    it('rejects a return before the outbound, as FLT-12 does, without searching', async () => {
+      withDays('dubai');
+
+      await expect(
+        service.searchFlights(OWNER_ID, ITINERARY_ID, {
+          ...base,
+          tripType: ItineraryFlightTripType.ROUND_TRIP,
+          departureDate: '2027-04-10',
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { returnDate: ['returnDate must be on or after departureDate'] } },
+      });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
+    it('rejects an itinerary with no days without searching', async () => {
+      withDays();
+
+      await expect(service.searchFlights(OWNER_ID, ITINERARY_ID, base)).rejects.toMatchObject({
+        status: 400,
+        response: {
+          details: { days: ["Add a day first: the destination comes from the first day's city."] },
+        },
+      });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
+    it("accepts a chosen airport of the city and rejects one outside it", async () => {
+      withDays('dubai');
+      referenceDataService.findAllAirports.mockResolvedValue([airport('DXB', 'dubai'), airport('DWC', 'dubai')]);
+
+      await service.searchFlights(OWNER_ID, ITINERARY_ID, { ...base, destinationAirportId: 'DWC' });
+      expect(flightsService.searchFlights).toHaveBeenCalledWith(
+        expect.objectContaining({ destinationAirportId: 'DWC' }),
+      );
+
+      await expect(
+        service.searchFlights(OWNER_ID, ITINERARY_ID, { ...base, destinationAirportId: 'CAI' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { details: { destinationAirportId: ['CAI is not an airport of dubai; choose one of DXB, DWC'] } },
+      });
+    });
+
+    it('asks the user to choose when the city has several airports', async () => {
+      withDays('dubai');
+      referenceDataService.findAllAirports.mockResolvedValue([airport('DXB', 'dubai'), airport('DWC', 'dubai')]);
+
+      await expect(service.searchFlights(OWNER_ID, ITINERARY_ID, base)).rejects.toMatchObject({
+        status: 400,
+        response: { details: { destinationAirportId: ['dubai has several airports; choose one of DXB, DWC'] } },
+      });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
+    });
+
+    it('rejects a city with no airport', async () => {
+      withDays('petra');
+      referenceDataService.findAllAirports.mockResolvedValue([]);
+
+      await expect(service.searchFlights(OWNER_ID, ITINERARY_ID, base)).rejects.toMatchObject({
+        status: 400,
+        response: { details: { destinationAirportId: ['petra has no airport in the airport list'] } },
+      });
+    });
+
+    it("returns 404 for an unknown or someone else's itinerary without searching", async () => {
+      model.findOne.mockReturnValue({ lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(null) });
+
+      await expect(service.searchFlights(OWNER_ID, ITINERARY_ID, base)).rejects.toMatchObject({ status: 404 });
+      expect(flightsService.searchFlights).not.toHaveBeenCalled();
     });
   });
 });

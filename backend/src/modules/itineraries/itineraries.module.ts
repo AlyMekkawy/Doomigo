@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { MediaModule } from '../../common/media/media.module';
 import { AuthModule } from '../auth/auth.module';
 import { FlightBookingsModule } from '../flight-bookings/flight-bookings.module';
+import { FlightsModule } from '../flights/flights.module';
 import { FxModule } from '../fx/fx.module';
 import { HotelBookingsModule } from '../hotel-bookings/hotel-bookings.module';
 import { HotelsModule } from '../hotels/hotels.module';
@@ -30,6 +31,8 @@ import { Itinerary, ItinerarySchema } from './schemas/itinerary.schema';
     HotelBookingsModule,
     // ITN-18: exchange rates for the budget summary.
     FxModule,
+    // ITN-26: the flight search (FLT-11/FLT-12) from an itinerary.
+    FlightsModule,
     MongooseModule.forFeature([
       { name: Itinerary.name, schema: ItinerarySchema },
     ]),

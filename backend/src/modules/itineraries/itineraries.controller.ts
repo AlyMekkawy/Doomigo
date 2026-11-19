@@ -40,6 +40,7 @@ import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
 import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
+import { SearchItineraryFlightsQueryDto } from './dto/search-itinerary-flights-query.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
@@ -47,6 +48,7 @@ import { UpdateItineraryDto } from './dto/update-itinerary.dto';
 import { ItinerariesService } from './itineraries.service';
 import type {
   ItineraryDetail,
+  ItineraryFlightSearch,
   ItineraryGroupHotels,
   ItineraryResponse,
   OwnerItineraryDetail,
@@ -137,6 +139,29 @@ export class ItinerariesController {
     @CurrentUser() current: AuthenticatedUser,
   ): Promise<ItineraryGroupHotels> {
     return this.itinerariesService.searchGroupHotels(current.id, id, query);
+  }
+
+  @Get(':id/flights')
+  @ApiOperation({
+    summary: "Search flights to your itinerary's first city (ITN-26)",
+    description:
+      "Runs the flight search (FLT-11, FLT-12) from originAirportId to an airport of the first day's city: destinationAirportId if sent (it must be in that city), otherwise the city's only airport. tripType is ONE_WAY or ROUND_TRIP. departureDate defaults to the itinerary's start date and, for ROUND_TRIP, returnDate to the last day's date; other dates may be sent. Passengers (adults, children, infants), cabinClass and page/limit follow GET /api/flights/search; results are in its default order (departure time).",
+  })
+  @ApiOkResponse({
+    description:
+      "Returns { tripType, cityId, originAirportId, destinationAirportId, departureDate, returnDate, results }. results is GET /api/flights/search's own response: a page for ONE_WAY, { outbound, return } for ROUND_TRIP. An empty items list means no flights found.",
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: details.days (the itinerary has no days), details.tripType, details.destinationAirportId (not an airport of the first day's city, the city has several and none was chosen, or it has none), details.returnDate (sent with ONE_WAY, or before departureDate), or any FLT-11/12 rule (airport not in the list, identical airports, passengers, cabinClass, paging).",
+  })
+  @ApiNotFoundResponse({ description: NOT_FOUND })
+  searchFlights(
+    @Param('id') id: string,
+    @Query() query: SearchItineraryFlightsQueryDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<ItineraryFlightSearch> {
+    return this.itinerariesService.searchFlights(current.id, id, query);
   }
 
   @Get(':id/pdf')
