@@ -30,7 +30,7 @@ export class HotelDetailsController {
       'Hotel details: profile, photos, amenities, times, cancellation policy, rating and reviews, and available rooms when dates are provided',
   })
   @ApiOkResponse({
-    description: `Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [${HOTEL_REVIEW_DOC}], page, limit, total } newest first, and availableRooms: null without dates, otherwise rooms free for every night of the stay with { nightCount, totalMinor, nights: [{ localDate, priceMinor }] }.`,
+    description: `Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [${HOTEL_REVIEW_DOC}], page, limit, total } newest first, and availableRooms: null without dates, otherwise one page of the rooms free for every night of the stay, { items: [{ ..., nightCount, totalMinor, nights: [{ localDate, priceMinor }] }], page, limit, total } (roomsPage / roomsLimit, 10 per page by default, GEN-05; page / limit page the reviews).`,
   })
   @ApiBadRequestResponse({
     description:

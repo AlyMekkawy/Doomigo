@@ -18,11 +18,7 @@ import { UsersService } from '../users/users.service';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightStatus } from './flights.enums';
-import {
-  FLIGHT_BOOKING_NOTIFIER,
-  FlightBookingNotifier,
-  FlightsService,
-} from './flights.service';
+import { FlightBookingNotifier, FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
 import { Flight } from './schemas/flight.schema';
 
@@ -142,11 +138,12 @@ describe('FlightsService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
         { provide: ReferenceDataService, useValue: referenceDataService },
-        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: mockNotifier },
       ],
     }).compile();
 
     service = module.get<FlightsService>(FlightsService);
+    // FLT-05: the flight-bookings module registers the notifier on startup.
+    service.registerBookingNotifier(mockNotifier);
   });
 
   // ==========================================

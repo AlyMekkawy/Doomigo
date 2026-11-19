@@ -11,7 +11,7 @@ import {
 describe('ReferenceDataController', () => {
   let controller: ReferenceDataController;
   let service: {
-    findAllAirports: jest.Mock;
+    listAirports: jest.Mock;
     findAirportById: jest.Mock;
   };
 
@@ -25,7 +25,7 @@ describe('ReferenceDataController', () => {
 
   beforeEach(async () => {
     service = {
-      findAllAirports: jest.fn(),
+      listAirports: jest.fn(),
       findAirportById: jest.fn(),
     };
 
@@ -43,23 +43,24 @@ describe('ReferenceDataController', () => {
   });
 
   describe('GET /api/airports (findAll)', () => {
-    it('returns the predefined list of airports from ReferenceDataService', async () => {
-      service.findAllAirports.mockResolvedValue([sampleAirport]);
+    it('returns one page of the predefined airports from ReferenceDataService (GEN-05)', async () => {
+      const page = { items: [sampleAirport], page: 1, limit: 10, total: 1 };
+      service.listAirports.mockResolvedValue(page);
 
-      const query: ListAirportsQueryDto = { q: 'Cairo' };
+      const query: ListAirportsQueryDto = { q: 'Cairo', page: 1, limit: 10 };
       const result = await controller.findAll(query);
 
-      expect(service.findAllAirports).toHaveBeenCalledWith(query);
-      expect(result).toEqual([sampleAirport]);
+      expect(service.listAirports).toHaveBeenCalledWith(query);
+      expect(result).toEqual(page);
     });
 
-    it('returns empty array when no airports match filter', async () => {
-      service.findAllAirports.mockResolvedValue([]);
+    it('returns an empty page when no airports match the filter', async () => {
+      const empty = { items: [], page: 1, limit: 10, total: 0 };
+      service.listAirports.mockResolvedValue(empty);
 
-      const result = await controller.findAll({});
+      const result = await controller.findAll({ page: 1, limit: 10 });
 
-      expect(service.findAllAirports).toHaveBeenCalledWith({});
-      expect(result).toEqual([]);
+      expect(result).toEqual(empty);
     });
   });
 

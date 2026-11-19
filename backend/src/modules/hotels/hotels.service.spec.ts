@@ -596,7 +596,12 @@ describe('HotelsService', () => {
         ],
       });
       expect(roomModel.find).not.toHaveBeenCalled();
-      expect(result.availableRooms).toEqual([]);
+      expect(result.availableRooms).toEqual({
+        items: [],
+        page: 1,
+        limit: 10,
+        total: 0,
+      });
     });
 
     // HTL-15 / HTL-16: the total is nights x the room's price per night.
@@ -634,7 +639,7 @@ describe('HotelsService', () => {
         status: RoomStatus.ACTIVE,
         deletedAt: null,
       });
-      expect(result.availableRooms?.[0]).toEqual(
+      expect(result.availableRooms?.items[0]).toEqual(
         expect.objectContaining({
           id: fullRoom.toString(),
           bedCount: 1,
@@ -696,7 +701,7 @@ describe('HotelsService', () => {
           checkInDate: '2099-01-01',
           checkOutDate: '2099-01-03',
           nightCount: 2,
-          items: all.slice(2, 4),
+          items: all.items.slice(2, 4),
           page: 2,
           limit: 2,
           total: 3,
@@ -1490,6 +1495,7 @@ describe('HotelsService', () => {
         moderatorId,
         '2099-01-01',
         '2099-01-05',
+        { page: 1, limit: 10 },
       );
 
       expect(roomModel.find).toHaveBeenCalledWith({
@@ -1499,37 +1505,75 @@ describe('HotelsService', () => {
       });
       expect(availabilityModel.find).toHaveBeenCalledWith({
         hotelId: hotelObjectId,
-        roomId: { $in: [roomB, roomA] },
+        // Only the page's rooms, in room-number order ("9" before "102").
+        roomId: { $in: [roomA, roomB] },
         localDate: { $gte: '2099-01-01', $lte: '2099-01-05' },
       });
-      expect(rooms).toEqual([
-        {
-          roomId: roomA.toString(),
-          roomNumber: '9',
-          roomType: 'DOUBLE',
-          nights: [
-            {
-              localDate: '2099-01-01',
-              status: AvailabilityStatus.BOOKED,
-              bookingId,
-              blockedReason: null,
-            },
-          ],
-        },
-        {
-          roomId: roomB.toString(),
-          roomNumber: '102',
-          roomType: 'SUITE',
-          nights: [
-            {
-              localDate: '2099-01-02',
-              status: AvailabilityStatus.BLOCKED,
-              bookingId: null,
-              blockedReason: 'x',
-            },
-          ],
-        },
-      ]);
+      expect(rooms).toEqual({
+        total: 2,
+        rooms: [
+          {
+            roomId: roomA.toString(),
+            roomNumber: '9',
+            roomType: 'DOUBLE',
+            nights: [
+              {
+                localDate: '2099-01-01',
+                status: AvailabilityStatus.BOOKED,
+                bookingId,
+                blockedReason: null,
+              },
+            ],
+          },
+          {
+            roomId: roomB.toString(),
+            roomNumber: '102',
+            roomType: 'SUITE',
+            nights: [
+              {
+                localDate: '2099-01-02',
+                status: AvailabilityStatus.BLOCKED,
+                bookingId: null,
+                blockedReason: 'x',
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    // GEN-05: one page of rooms, in room-number order; only that page's nights are read.
+    it("pages the rooms and reads only that page's nights", async () => {
+      roomModel.find.mockReturnValue(
+        queryChain([
+          { _id: roomB, roomNumber: '102', roomType: 'SUITE' },
+          { _id: roomA, roomNumber: '9', roomType: 'DOUBLE' },
+        ]),
+      );
+      availabilityModel.find.mockReturnValue(queryChain([]));
+
+      const page = await service.listRoomNights(
+        hotelId,
+        moderatorId,
+        '2099-01-01',
+        '2099-01-05',
+        { page: 2, limit: 1 },
+      );
+
+      expect(page).toEqual({
+        total: 2,
+        rooms: [
+          {
+            roomId: roomB.toString(),
+            roomNumber: '102',
+            roomType: 'SUITE',
+            nights: [],
+          },
+        ],
+      });
+      expect(availabilityModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({ roomId: { $in: [roomB] } }),
+      );
     });
 
     it("rejects another hotel's moderator and an inactive hotel", async () => {
@@ -1542,6 +1586,7 @@ describe('HotelsService', () => {
           moderatorId,
           '2099-01-01',
           '2099-01-02',
+          { page: 1, limit: 10 },
         ),
       ).rejects.toMatchObject({ response: { statusCode: 403 } });
       expect(roomModel.find).not.toHaveBeenCalled();
@@ -1554,6 +1599,7 @@ describe('HotelsService', () => {
           moderatorId,
           '2099-01-01',
           '2099-01-02',
+          { page: 1, limit: 10 },
         ),
       ).rejects.toMatchObject({ response: { statusCode: 404 } });
     });

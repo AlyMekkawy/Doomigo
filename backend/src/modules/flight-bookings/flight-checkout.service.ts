@@ -38,6 +38,7 @@ import {
 import type {
   FlightForBooking,
   FlightResponse,
+  FlightScheduleChangeNotification,
 } from '../flights/flights.service';
 import { FlightsService } from '../flights/flights.service';
 import { FlightStatus } from '../flights/flights.enums';
@@ -690,6 +691,65 @@ export class FlightCheckoutService
         this.expirePendingForUser(userId, session),
       afterExpired: (ids) => this.afterDeactivationExpired(ids),
     });
+    // FLT-05 / GEN-01: flights reaches flight bookings through this notifier (this module
+    // imports flights, never the other way round).
+    this.flightsService.registerBookingNotifier({
+      notifyScheduleChange: async (change) => {
+        await this.notifyScheduleChange(change);
+      },
+    });
+  }
+
+  // ---------- FLT-05 / GEN-01: a booked flight's schedule changed ----------
+
+  // "Any time change sends an in-app notification to passengers with Confirmed bookings":
+  // one FLIGHT_SCHEDULE_CHANGED (also emailed, GEN-01b) per Confirmed booking with a segment on
+  // the flight, with the previous and new times as each airport's clock shows them (GEN-06).
+  // Pending, expired, cancelled and completed bookings are not told. A failing notification is
+  // logged and does not stop the others. Returns how many bookings were told.
+  async notifyScheduleChange(
+    change: FlightScheduleChangeNotification,
+  ): Promise<number> {
+    const bookings = await this.bookingModel
+      .find({
+        'segments.flightId': new Types.ObjectId(change.flightId),
+        status: BookingStatus.CONFIRMED,
+      })
+      .select({ userId: 1, bookingReference: 1 })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          userId: Types.ObjectId;
+          bookingReference?: string | null;
+        }[]
+      >()
+      .exec();
+
+    const local = (value: string) => value.replace('T', ' ');
+    const departure = `departure ${local(change.previousDepartureLocal)} → ${local(change.newDepartureLocal)} (${change.originTimeZone})`;
+    const arrival = `arrival ${local(change.previousArrivalLocal)} → ${local(change.newArrivalLocal)} (${change.destinationTimeZone})`;
+    let told = 0;
+    for (const booking of bookings) {
+      try {
+        await this.notificationsService.notify(booking.userId, {
+          type: NotificationType.FLIGHT_SCHEDULE_CHANGED,
+          title: `Flight ${change.flightNumber} schedule changed`,
+          message: `The schedule of flight ${change.flightNumber} in your booking ${booking.bookingReference ?? ''} has changed: ${departure}, ${arrival}. Local times at each airport.`,
+          payload: {
+            bookingType: BookingType.FLIGHT,
+            bookingId: booking._id.toString(),
+            flightId: change.flightId,
+          },
+        });
+        told += 1;
+      } catch (error) {
+        this.logger.error(
+          `Flight ${change.flightId} schedule changed, but notifying booking ${booking._id.toString()} failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return told;
   }
 
   // ---------- PAY-01 (PaymentBookingHandler) ----------

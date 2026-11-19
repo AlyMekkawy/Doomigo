@@ -314,16 +314,16 @@ export interface ViewedNight {
   blockedReason: string | null;
 }
 
-export interface HotelAvailabilityView {
+// HTL-08: one page of rooms (rows, GEN-05), each with every night of the range.
+export interface HotelAvailabilityView extends Paginated<{
+  roomId: string;
+  roomNumber: string;
+  roomType: string;
+  nights: ViewedNight[];
+}> {
   hotelId: string;
   startDate: string;
   endDate: string;
-  rooms: {
-    roomId: string;
-    roomNumber: string;
-    roomType: string;
-    nights: ViewedNight[];
-  }[];
 }
 
 @Injectable()
@@ -699,11 +699,16 @@ export class HotelBookingsService {
     id: string,
     query: GetHotelDetailsQueryDto,
   ): Promise<HotelDetailsWithReviews> {
-    const { checkInDate, checkOutDate, page, limit } = query;
+    const { checkInDate, checkOutDate, page, limit, roomsPage, roomsLimit } =
+      query;
     const stay =
       checkInDate && checkOutDate ? { checkInDate, checkOutDate } : undefined;
 
-    const hotel = await this.hotelsService.getDetails(id, stay);
+    // page / limit page the reviews; roomsPage / roomsLimit the available rooms (GEN-05).
+    const hotel = await this.hotelsService.getDetails(id, stay, {
+      page: roomsPage,
+      limit: roomsLimit,
+    });
     const reviews = await this.listVisibleReviews(id, page, limit);
 
     return { ...hotel, reviews };
@@ -732,17 +737,19 @@ export class HotelBookingsService {
     };
   }
 
-  // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms.
+  // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms. One
+  // page of rooms (rows) at a time (GEN-05), each with every night of the range.
   async viewAvailability(
     hotelId: string,
     moderatorUserId: string,
-    { startDate, endDate }: GetAvailabilityQueryDto,
+    { startDate, endDate, page, limit }: GetAvailabilityQueryDto,
   ): Promise<HotelAvailabilityView> {
-    const rooms = await this.hotelsService.listRoomNights(
+    const { rooms, total } = await this.hotelsService.listRoomNights(
       hotelId,
       moderatorUserId,
       startDate,
       endDate,
+      { page, limit },
     );
 
     const bookingIds = rooms.flatMap((room) =>
@@ -768,7 +775,10 @@ export class HotelBookingsService {
       hotelId,
       startDate,
       endDate,
-      rooms: rooms.map((room) => ({
+      page,
+      limit,
+      total,
+      items: rooms.map((room) => ({
         roomId: room.roomId,
         roomNumber: room.roomNumber,
         roomType: room.roomType,

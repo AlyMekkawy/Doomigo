@@ -30,6 +30,7 @@ import {
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
+  DEFAULT_PAGE_LIMIT,
   MAX_AVAILABILITY_RANGE_DAYS,
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_ENTITY,
@@ -287,7 +288,8 @@ export interface RoomForBooking {
 export interface HotelDetails extends HotelResponse {
   houseRules?: string;
   cancellationPolicy: CancellationPolicy | null;
-  availableRooms: AvailableRoomResponse[] | null;
+  // HTL-02 / GEN-05: one page of the rooms free for the stay; null without a stay.
+  availableRooms: Paginated<AvailableRoomResponse> | null;
 }
 
 interface StoredNight {
@@ -411,6 +413,18 @@ export const todayInZone = (timeZone: string, now = new Date()): string =>
 
 export const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
   (Date.parse(checkOutDate) - Date.parse(checkInDate)) / MS_PER_DAY;
+
+// GEN-05: one page of an already ordered list.
+export const pageOf = <T>(
+  items: T[],
+  page: number,
+  limit: number,
+): Paginated<T> => ({
+  items: items.slice((page - 1) * limit, page * limit),
+  page,
+  limit,
+  total: items.length,
+});
 
 // The nights of a stay: checkInDate up to, not including, checkOutDate.
 export const stayNights = (stay: HotelStay): string[] =>
@@ -875,14 +889,25 @@ export class HotelsService {
     moderatorUserId: string,
     startDate: string,
     endDate: string,
-  ): Promise<ManagedRoomAvailability[]> {
+    { page, limit }: { page: number; limit: number },
+  ): Promise<{ rooms: ManagedRoomAvailability[]; total: number }> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
 
-    const rooms = await this.roomModel
+    // GEN-05: one page of rooms (rows), in natural room-number order ("2" before "10", which a
+    // database sort cannot do), so only that page's nights are read.
+    const allRooms = await this.roomModel
       .find({ hotelId: hotel._id, status: RoomStatus.ACTIVE, deletedAt: null })
       .select({ roomNumber: 1, roomType: 1 })
       .lean<{ _id: Types.ObjectId; roomNumber: string; roomType: string }[]>()
       .exec();
+    const rooms = allRooms
+      .sort(
+        (a, b) =>
+          a.roomNumber.localeCompare(b.roomNumber, undefined, {
+            numeric: true,
+          }) || a._id.toString().localeCompare(b._id.toString()),
+      )
+      .slice((page - 1) * limit, page * limit);
     const nights = await this.availabilityModel
       .find({
         hotelId: hotel._id,
@@ -920,16 +945,15 @@ export class HotelsService {
       nightsByRoom.set(key, list);
     }
 
-    return rooms
-      .sort((a, b) =>
-        a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }),
-      )
-      .map((room) => ({
+    return {
+      rooms: rooms.map((room) => ({
         roomId: room._id.toString(),
         roomNumber: room.roomNumber,
         roomType: room.roomType,
         nights: nightsByRoom.get(room._id.toString()) ?? [],
-      }));
+      })),
+      total: allRooms.length,
+    };
   }
 
   // HTL-06: the room's moderator checks, before the booking module looks for bookings.
@@ -1352,13 +1376,25 @@ export class HotelsService {
     );
   }
 
-  async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
+  // HTL-02: with a stay, availableRooms is one page of the free rooms (GEN-05): `rooms` picks
+  // it (defaults: the first page of 10), the same list GET /api/hotels/:id/rooms/available pages.
+  async getDetails(
+    id: string,
+    stay?: HotelStay,
+    rooms: { page: number; limit: number } = {
+      page: 1,
+      limit: DEFAULT_PAGE_LIMIT,
+    },
+  ): Promise<HotelDetails> {
     const hotel = await this.findActiveHotelForStay(id, stay);
 
-    const [city, availableRooms] = await Promise.all([
+    const [city, freeRooms] = await Promise.all([
       this.referenceDataService.findCityById(hotel.cityId),
       stay ? this.findAvailableRooms(hotel._id, stay) : null,
     ]);
+    const availableRooms = freeRooms
+      ? pageOf(freeRooms, rooms.page, rooms.limit)
+      : null;
 
     return {
       ...this.toResponse(hotel, city?.countryCode ?? null),
@@ -1408,10 +1444,7 @@ export class HotelsService {
       checkInDate: stay.checkInDate,
       checkOutDate: stay.checkOutDate,
       nightCount: countNights(stay),
-      items: rooms.slice((page - 1) * limit, page * limit),
-      page,
-      limit,
-      total: rooms.length,
+      ...pageOf(rooms, page, limit),
     };
   }
 

@@ -3,12 +3,10 @@ import {
   ConflictException,
   ForbiddenException,
   HttpStatus,
-  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
@@ -59,8 +57,6 @@ import {
   localDateTimeToUtc,
   utcOffset,
 } from './utils/flight-time.util';
-
-export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
 
 export interface FlightScheduleChangeNotification {
   flightId: string;
@@ -713,10 +709,17 @@ export class FlightsService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
-    @Optional()
-    @Inject(FLIGHT_BOOKING_NOTIFIER)
-    private readonly bookingNotifier?: FlightBookingNotifier,
   ) {}
+
+  // FLT-05 / GEN-01: who tells passengers about a schedule change. The flight-bookings module
+  // registers it on startup (it owns the bookings and imports this module; this module must not
+  // import it), the same pattern as PaymentsService.registerBookingHandler. Unset (no
+  // flight-bookings module), a change notifies nobody.
+  private bookingNotifier: FlightBookingNotifier | null = null;
+
+  registerBookingNotifier(notifier: FlightBookingNotifier): void {
+    this.bookingNotifier = notifier;
+  }
 
   // ==========================================
   // FLT-01: Airline Profile Management

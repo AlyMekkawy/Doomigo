@@ -1752,4 +1752,95 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
       expect(await backfillFlightLocalTimes(models())).toBe(0);
     });
   });
+
+  // FLT-05 / GEN-01: "Any time change sends an in-app notification to passengers with Confirmed
+  // bookings", through the real module wiring (flight-bookings registers the notifier).
+  describe('schedule-change notifications (FLT-05, GEN-01)', () => {
+    let travelerId: Types.ObjectId;
+    let refCounter = 0;
+
+    // A booking on the flight, inserted directly (only what the notifier reads matters here).
+    const insertBooking = async (flightId: string, status: string) => {
+      const _id = new Types.ObjectId();
+      await connection.collection('flight_bookings').insertOne({
+        _id,
+        userId: travelerId,
+        tripType: 'ONE_WAY',
+        segments: [
+          { direction: 'OUTBOUND', flightId: new Types.ObjectId(flightId) },
+        ],
+        passengers: [],
+        status,
+        bookingReference:
+          status === 'PENDING_PAYMENT'
+            ? null
+            : `SC${String(++refCounter).padStart(4, '0')}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      return _id.toString();
+    };
+    const scheduleNotifications = async (flightId: string) => {
+      const res = await http()
+        .get('/api/notifications')
+        .query({ limit: 100 })
+        .set('Cookie', travelerCookie);
+      expect(res.status).toBe(200);
+      return (
+        res.body.items as {
+          type: string;
+          message: string;
+          payload: { flightId?: string; bookingId?: string } | null;
+        }[]
+      ).filter(
+        (item) =>
+          item.type === 'FLIGHT_SCHEDULE_CHANGED' &&
+          item.payload?.flightId === flightId,
+      );
+    };
+
+    beforeAll(async () => {
+      travelerId = (await connection
+        .collection('users')
+        .findOne({ email: TRAVELER_EMAIL }))!._id as Types.ObjectId;
+    });
+
+    it('tells each Confirmed booking, with the new local times, and no one else', async () => {
+      const flight = await newFlight();
+      const confirmed = await insertBooking(flight.id, 'CONFIRMED');
+      await insertBooking(flight.id, 'PENDING_PAYMENT');
+      await insertBooking(flight.id, 'CANCELLED');
+
+      const res = await patchFlight(flight.id, {
+        departureLocal: '2030-11-20T12:15',
+        arrivalLocal: '2030-11-20T16:45',
+      });
+      expect(res.status).toBe(200);
+
+      const told = await scheduleNotifications(flight.id);
+      expect(told).toHaveLength(1);
+      expect(told[0].payload).toMatchObject({
+        bookingType: 'FLIGHT',
+        bookingId: confirmed,
+        flightId: flight.id,
+      });
+      // GEN-06: Cairo and London local times, previous and new.
+      expect(told[0].message).toContain(
+        'departure 2030-11-20 10:00 → 2030-11-20 12:15 (Africa/Cairo)',
+      );
+      expect(told[0].message).toContain(
+        'arrival 2030-11-20 14:30 → 2030-11-20 16:45 (Europe/London)',
+      );
+    });
+
+    it('sends nothing when the times do not change', async () => {
+      const { flightId, cabinId } = await newFlightWithCabin();
+      await insertBooking(flightId, 'CONFIRMED');
+
+      const res = await patchCabin(flightId, cabinId, { priceMinor: 25000 });
+      expect(res.status).toBe(200);
+
+      expect(await scheduleNotifications(flightId)).toEqual([]);
+    });
+  });
 });

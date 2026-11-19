@@ -63,9 +63,9 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
     nights: NightView[];
   }
   const roomRow = (
-    body: { rooms: RoomView[] },
+    body: { items: RoomView[] },
     room: Types.ObjectId = roomId,
-  ) => body.rooms.find((entry) => entry.roomId === room.toString());
+  ) => body.items.find((entry) => entry.roomId === room.toString());
   const nightDates = (from: number, to: number) =>
     Array.from({ length: to - from + 1 }, (_unused, index) =>
       day(from + index),
@@ -231,7 +231,10 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
         hotelId: hotelId.toString(),
         startDate: day(0),
         endDate: day(2),
-        rooms: [
+        page: 1,
+        limit: 10,
+        total: 1,
+        items: [
           {
             roomId: roomId.toString(),
             roomNumber: '101',
@@ -392,6 +395,36 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
   });
 
   describe('the rooms listed', () => {
+    // GEN-05: the rows (rooms) are paged, 10 by default, each with every night of the range.
+    it('pages the rooms, 10 by default, in room-number order', async () => {
+      // With the fixture's room 101, the hotel has 13 rooms (numeric order: 1..12, 101).
+      const ids: Types.ObjectId[] = [];
+      for (let n = 1; n <= 12; n++) {
+        ids.push(await insertRoom(hotelId, { roomNumber: String(n) }));
+      }
+      await insertNight(day(0), {}, ids[11]);
+
+      const first = await view(range(0, 2));
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ page: 1, limit: 10, total: 13 });
+      expect(first.body.items.map((room: RoomView) => room.roomNumber)).toEqual(
+        ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+      );
+
+      const second = await view({ ...range(0, 2), page: '2' });
+      expect(second.body).toMatchObject({ page: 2, limit: 10, total: 13 });
+      expect(
+        second.body.items.map((room: RoomView) => room.roomNumber),
+      ).toEqual(['11', '12', '101']);
+      // Room 12's night is on page 2, with its row.
+      expect(dateList(roomRow(second.body, ids[11]))).toEqual([day(0)]);
+
+      const small = await view({ ...range(0, 2), limit: '5', page: '3' });
+      expect(small.body.items.map((room: RoomView) => room.roomNumber)).toEqual(
+        ['11', '12', '101'],
+      );
+    });
+
     it('lists every active room of the hotel ordered by room number', async () => {
       const second = await insertRoom(hotelId, { roomNumber: '102' });
       const tenth = await insertRoom(hotelId, { roomNumber: '1010' });
@@ -400,7 +433,7 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
 
       const res = await view(range(0, 1));
 
-      expect(res.body.rooms.map((room: RoomView) => room.roomId)).toEqual([
+      expect(res.body.items.map((room: RoomView) => room.roomId)).toEqual([
         first.toString(),
         roomId.toString(),
         second.toString(),
@@ -430,7 +463,7 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
 
       const res = await view(range(0, 1));
 
-      expect(res.body.rooms.map((room: RoomView) => room.roomNumber)).toEqual([
+      expect(res.body.items.map((room: RoomView) => room.roomNumber)).toEqual([
         '101',
       ]);
     });
@@ -464,7 +497,7 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
 
       const res = await view(range(0, 1));
 
-      expect(res.body.rooms.map((room: RoomView) => room.roomId)).toEqual([
+      expect(res.body.items.map((room: RoomView) => room.roomId)).toEqual([
         roomId.toString(),
       ]);
       expect(JSON.stringify(res.body)).not.toContain('secret');
@@ -474,7 +507,7 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
       await connection.collection('rooms').deleteMany({});
       const res = await view(range(0, 1));
       expect(res.status).toBe(200);
-      expect(res.body.rooms).toEqual([]);
+      expect(res.body.items).toEqual([]);
     });
   });
 

@@ -36,7 +36,7 @@ export class HotelAvailabilityController {
   })
   @ApiOkResponse({
     description:
-      'Returns { hotelId, startDate, endDate, rooms: [{ roomId, roomNumber, roomType, nights: [{ localDate, status, reservationReference, blockedReason }] }] }. status is AVAILABLE, BOOKED (reservationReference set once the reservation is confirmed, null while its payment is pending) or BLOCKED (blockedReason). Both end dates are included; dates with no availability defined are omitted; deactivated and deleted rooms are not listed.',
+      'Returns { hotelId, startDate, endDate, items: [{ roomId, roomNumber, roomType, nights: [{ localDate, status, reservationReference, blockedReason }] }], page, limit, total }: one page of rooms (rows, in room-number order; page and limit, 10 by default, GEN-05), each with every night of the range. status is AVAILABLE, BOOKED (reservationReference set once the reservation is confirmed, null while its payment is pending) or BLOCKED (blockedReason). Both end dates are included; dates with no availability defined are omitted; deactivated and deleted rooms are not listed.',
   })
   @ApiBadRequestResponse({
     description:

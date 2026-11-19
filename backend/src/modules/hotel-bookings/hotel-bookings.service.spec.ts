@@ -112,7 +112,14 @@ describe('HotelBookingsService', () => {
 
   describe('getHotelDetails', () => {
     const hotelId = new Types.ObjectId().toString();
-    const query = { page: 2, limit: 5 } as GetHotelDetailsQueryDto;
+    const query = {
+      page: 2,
+      limit: 5,
+      roomsPage: 3,
+      roomsLimit: 4,
+    } as GetHotelDetailsQueryDto;
+    // GEN-05: roomsPage / roomsLimit page availableRooms (page / limit page the reviews).
+    const rooms = { page: 3, limit: 4 };
 
     beforeEach(() => {
       hotelsService.getDetails.mockResolvedValue({ id: hotelId });
@@ -126,11 +133,16 @@ describe('HotelBookingsService', () => {
       expect(hotelsService.getDetails).toHaveBeenLastCalledWith(
         hotelId,
         undefined,
+        rooms,
       );
 
       const stay = { checkInDate: '2030-01-01', checkOutDate: '2030-01-03' };
       await service.getHotelDetails(hotelId, Object.assign({}, query, stay));
-      expect(hotelsService.getDetails).toHaveBeenLastCalledWith(hotelId, stay);
+      expect(hotelsService.getDetails).toHaveBeenLastCalledWith(
+        hotelId,
+        stay,
+        rooms,
+      );
     });
 
     it('does not read reviews when the hotel lookup fails', async () => {
@@ -288,7 +300,12 @@ describe('HotelBookingsService', () => {
   });
 
   describe('viewAvailability (HTL-08)', () => {
-    const query = { startDate: '2099-01-01', endDate: '2099-01-04' };
+    const query = {
+      startDate: '2099-01-01',
+      endDate: '2099-01-04',
+      page: 1,
+      limit: 10,
+    };
     const confirmed = new Types.ObjectId();
     const pending = new Types.ObjectId();
     const night = (
@@ -304,20 +321,28 @@ describe('HotelBookingsService', () => {
     });
 
     it('maps the stored statuses and attaches the reservation reference', async () => {
-      hotelsService.listRoomNights.mockResolvedValue([
-        {
-          roomId: 'room-1',
-          roomNumber: '101',
-          roomType: 'DOUBLE',
-          nights: [
-            night('2099-01-01', 'AVAILABLE'),
-            night('2099-01-02', 'BOOKED', confirmed),
-            night('2099-01-03', 'HELD', pending),
-            night('2099-01-04', 'BLOCKED', null, 'Renovation'),
-          ],
-        },
-        { roomId: 'room-2', roomNumber: '102', roomType: 'SUITE', nights: [] },
-      ]);
+      hotelsService.listRoomNights.mockResolvedValue({
+        rooms: [
+          {
+            roomId: 'room-1',
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            nights: [
+              night('2099-01-01', 'AVAILABLE'),
+              night('2099-01-02', 'BOOKED', confirmed),
+              night('2099-01-03', 'HELD', pending),
+              night('2099-01-04', 'BLOCKED', null, 'Renovation'),
+            ],
+          },
+          {
+            roomId: 'room-2',
+            roomNumber: '102',
+            roomType: 'SUITE',
+            nights: [],
+          },
+        ],
+        total: 2,
+      });
       model.find.mockReturnValue(
         chain([
           { _id: confirmed, bookingReference: 'ABC123' },
@@ -332,14 +357,19 @@ describe('HotelBookingsService', () => {
         'user-id',
         '2099-01-01',
         '2099-01-04',
+        { page: 1, limit: 10 },
       );
       expect(model.find).toHaveBeenCalledWith({
         _id: { $in: [confirmed, pending] },
       });
       expect(view).toEqual({
         hotelId: 'hotel-id',
-        ...query,
-        rooms: [
+        startDate: '2099-01-01',
+        endDate: '2099-01-04',
+        page: 1,
+        limit: 10,
+        total: 2,
+        items: [
           {
             roomId: 'room-1',
             roomNumber: '101',
@@ -382,14 +412,17 @@ describe('HotelBookingsService', () => {
     });
 
     it('does not query bookings when no night is reserved', async () => {
-      hotelsService.listRoomNights.mockResolvedValue([
-        {
-          roomId: 'room-1',
-          roomNumber: '101',
-          roomType: 'DOUBLE',
-          nights: [night('2099-01-01', 'AVAILABLE')],
-        },
-      ]);
+      hotelsService.listRoomNights.mockResolvedValue({
+        rooms: [
+          {
+            roomId: 'room-1',
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            nights: [night('2099-01-01', 'AVAILABLE')],
+          },
+        ],
+        total: 2,
+      });
 
       await service.viewAvailability('hotel-id', 'user-id', query);
 
@@ -397,19 +430,22 @@ describe('HotelBookingsService', () => {
     });
 
     it('shows a null reference when the booking cannot be found', async () => {
-      hotelsService.listRoomNights.mockResolvedValue([
-        {
-          roomId: 'room-1',
-          roomNumber: '101',
-          roomType: 'DOUBLE',
-          nights: [night('2099-01-02', 'BOOKED', confirmed)],
-        },
-      ]);
+      hotelsService.listRoomNights.mockResolvedValue({
+        rooms: [
+          {
+            roomId: 'room-1',
+            roomNumber: '101',
+            roomType: 'DOUBLE',
+            nights: [night('2099-01-02', 'BOOKED', confirmed)],
+          },
+        ],
+        total: 2,
+      });
       model.find.mockReturnValue(chain([]));
 
       const view = await service.viewAvailability('hotel-id', 'user-id', query);
 
-      expect(view.rooms[0].nights[0]).toEqual(
+      expect(view.items[0].nights[0]).toEqual(
         expect.objectContaining({
           status: 'BOOKED',
           reservationReference: null,
