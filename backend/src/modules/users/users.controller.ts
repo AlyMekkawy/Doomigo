@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   HttpCode,
   HttpStatus,
   Patch,
@@ -48,6 +49,29 @@ export class UsersController {
     // ACC-12: deactivation checks the password and ends the sessions, which auth owns.
     private readonly authService: AuthService,
   ) {}
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @ApiOperation({
+    summary: 'Your own profile (ACC-11, ACC-09)',
+    description:
+      "Always the signed-in account: no route outside /api/admin takes another user's id (ACC-11). Any role. The same profile PATCH /api/users/me returns; GET /api/auth/me stays the short session check (ACC-19).",
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { id, name, email, role, phone, displayCurrency }. Unset optional values are null.',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  async getMe(
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<UserProfileView> {
+    const profile = await this.usersService.findProfile(current.id);
+    if (!profile) throw unauthenticated();
+    return profile;
+  }
 
   @Patch('me')
   @UseGuards(JwtAuthGuard)

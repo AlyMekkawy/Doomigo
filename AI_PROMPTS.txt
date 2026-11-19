@@ -778,3 +778,39 @@ Prompt: ITN-26: a user searches one-way or round-trip flights from a chosen orig
 
 How the output was used: Generated the questions and plan (destination chosen from the first-day city's airports, tripType with optional date overrides, FLT-11/12 options only, owner-only, 400 for no days or an ambiguous city), unit and black-box e2e tests (results identical to GET /api/flights/search), SearchItineraryFlightsQueryDto (picked from the FLT-11 query), ItinerariesService.searchFlights reusing FlightsService.searchFlights, and the GET /api/itineraries/:id/flights route. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
+Date: 2026-11-19
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-11, PAY-03 (with ACC-09; Project Description §8.1, §8.7)
+
+Prompt: Check that every endpoint in the Project Description (SRS) is implemented, ignoring correctness for now; then, on a new branch with no upstream, add the missing endpoints, first making sure they are not just under a different endpoint (ACC-11 was meant to be covered by #198 and PAY-03 by #190).
+
+How the output was used: The PDF's Milestone 1 tables (119 endpoints) were extracted and compared with every route develop declares (a small script reading the controllers' decorators; 137 routes, all 29 controllers registered). Six had no exact match: two optional ones exist in another form (POST /auth/verify-email, itineraryId on PATCH /posts/:id), two exist under other routes and are left for a second commit (POST /flight-bookings creates the hold; GET /hotels/:id?dates returns the free rooms), and two were missing: #198 added no routes (it enforced ownership on existing ones; GET /auth/me returns only id, name, email, role, emailVerified) and #190 added payment and policy routes but none for refunds (status only on the booking details). Generated: GET /api/users/me (UsersService.findProfile sharing the profile select and mapping with updateProfile, ACTIVE accounts only; any role; always the session user; 401 when gone) and GET /api/refunds/:id (RefundsService.getForUser filtering on the refund's userId, the refund view plus bookingType, bookingId, paymentId, stored state only; a new RefundsController with the same guards as GET /api/payments/:id), SCHEMA.md §2 and §7.5, Swagger, unit specs and test/user-profile.e2e-spec.ts + test/refunds.e2e-spec.ts (profile after PATCH, every role, 401; owner view without internal fields, 404 for another user's/unknown/malformed, admin 403, guest 401). Mutation checks: dropping the owner filter failed the e2e and unit tests; dropping the ACTIVE filter failed the unit test (the guard already stops such sessions in e2e). Every restore byte-identical by checksum. Reviewed before keeping.
+================================================
+Date: 2026-11-19
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-22, HTL-15 (Project Description §8.4, §8.5)
+
+Prompt: Investigate POST /api/flight-bookings/hold (FLT-22) and GET /api/hotels/:id/rooms/available (HTL-15), which the code served under other routes; the PDF endpoint has the highest priority: when it is called it has to exist and work.
+
+How the output was used: Planned first. POST /api/flight-bookings already reserved the seats and created the Pending Payment booking, and the free rooms only came inside GET /api/hotels/:id?checkInDate&checkOutDate. Decision taken with the student: /hold is the same operation as POST /api/flight-bookings, with nothing existing changed. Generated: a shared ProceedToPayment decorator set (guards, roles, 201, Swagger) used by both flight routes, which call the same FlightCheckoutService.book; HotelsService.listAvailableRooms (the details' hotel and date checks extracted into one helper, then the same findAvailableRooms, paged per GEN-05) with GetAvailableRoomsQueryDto (both dates required) and a public GET :id/rooms/available on HotelsController; SCHEMA.md §5 and §6; unit specs (hold has the same guards, roles, status and service call as book; the rooms route is public; listAvailableRooms pages the details' rooms and answers 404/400 like them) and e2e cases in test/flight-bookings.e2e-spec.ts (hold behaves exactly like POST /flight-bookings: response, price, held seats, invariant, 409, 400, 401, 403) and test/hotels-details.e2e-spec.ts (same rooms as availableRooms, paging, empty page, date and paging 400s, 404s). Reviewed before keeping.
+================================================
+Date: 2026-11-19
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-02, BLG-13 (optional; Project Description §8.1, §8.9)
+
+Prompt: Are GET /api/auth/verify-email (ACC-02) and PATCH /api/posts/:id/itinerary (BLG-13) implemented? They must be callable no matter what.
+
+How the output was used: Planned first. Both features existed under other routes: POST /api/auth/verify-email { token }, and itineraryId on PATCH /api/posts/:id. Generated thin routes over the same calls: GET /api/auth/verify-email?token= (VerifyEmailDto from the query string, EmailVerificationService.verify, 204, public) and PATCH /api/posts/:id/itinerary with LinkPostItineraryDto (itineraryId required, an id or null) calling BlogService.update with only itineraryId, so ownership (403), linkability (404) and the response stay the BLG-13 rules; SCHEMA.md 2 (the "never on a GET" sentence corrected: the emailed link still opens the frontend page, so scanners cannot use a token up) and the BLG-13 note; unit specs (handler metadata, the same service calls, the DTO) and e2e cases in test/email-verification.e2e-spec.ts (verify once by GET, the token used up on both routes, unknown/malformed/unknown-parameter 400s) and test/blog-attach-itinerary.e2e-spec.ts (link own private and another's public, null unlinks, 404, 403, 400s, 401). Mutation checks (GET not verifying; the route not passing itineraryId) were caught; restores byte-identical. Reviewed before keeping.
+================================================
+Date: 2026-11-19
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: Project Description §8 (Milestone 1: documented API); GEN-13 / ACC-19 context
+
+Prompt: Ensure Swagger documentation and testability for every endpoint, all served under /api/docs; write the documentation wherever it is missing.
+
+How the output was used: Planned first. The real OpenAPI document was generated from the built app against an in-memory database and audited operation by operation (143 operations), together with Nest's route metadata: every route was in the document, every DTO field and query parameter documented, uploads multipart. Gaps found and fixed: the security scheme was registered under the default name "cookie" while every protected route referenced "access_token" (and one "password_change_token"), so no protected route pointed at an existing scheme; GET /api/health had no summary; two typed 200 responses had no description; the Stripe webhook documented its header but not its body; the page had no guidance on trying the API. Generated: src/swagger.ts (one setupSwagger used by main.ts and the test: cookie schemes named after their cookies, tag descriptions, a how-to-try section, UI options), the fixes above, a beforeInit hook in test/utils/test-app.ts, SCHEMA.md 10.5, and test/swagger-docs.e2e-spec.ts, which serves /api/docs and /api/docs-json and checks every registered route for documentation, responses, path params, existing security schemes, documented body and query fields and multipart uploads. Mutation checks (default scheme name, a missing @ApiOperation, a missing @ApiProperty, an empty 200 description) each failed the test; restores byte-identical by checksum. Reviewed before keeping.
+================================================

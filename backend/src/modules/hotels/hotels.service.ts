@@ -193,6 +193,14 @@ export interface AvailableRoomResponse {
   nights: { localDate: string; priceMinor: number }[];
 }
 
+// HTL-15: GET /api/hotels/:id/rooms/available, the free rooms for the stay, one page at a time.
+export interface AvailableRoomsPage extends Paginated<AvailableRoomResponse> {
+  hotelId: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+}
+
 // HTL-11: the search request, already validated (SearchHotelsQueryDto).
 export interface HotelSearchCriteria {
   cityId?: string;
@@ -1345,19 +1353,7 @@ export class HotelsService {
   }
 
   async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
-    if (!isValidObjectId(id)) throw hotelNotFound();
-
-    const hotel = await this.hotelModel
-      .findOne({ _id: id, isActive: true })
-      .exec();
-    if (!hotel) throw hotelNotFound();
-
-    if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
-      throw validationFailed(
-        'checkInDate',
-        'Check-in date cannot be in the past',
-      );
-    }
+    const hotel = await this.findActiveHotelForStay(id, stay);
 
     const [city, availableRooms] = await Promise.all([
       this.referenceDataService.findCityById(hotel.cityId),
@@ -1371,6 +1367,51 @@ export class HotelsService {
         ? toCancellationPolicyResponse(hotel.cancellationPolicy)
         : null,
       availableRooms,
+    };
+  }
+
+  // HTL-02 / HTL-15: an active hotel (unknown, malformed or deactivated → 404, ACC-15) and, when
+  // a stay is given, a check-in that is not before today in the hotel's own zone (→ 400).
+  private async findActiveHotelForStay(
+    id: string,
+    stay?: HotelStay,
+  ): Promise<HotelDocument> {
+    if (!isValidObjectId(id)) throw hotelNotFound();
+
+    const hotel = await this.hotelModel
+      .findOne({ _id: id, isActive: true })
+      .exec();
+    if (!hotel) throw hotelNotFound();
+
+    if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed(
+        'checkInDate',
+        'Check-in date cannot be in the past',
+      );
+    }
+    return hotel;
+  }
+
+  // HTL-15 (Project Description §8.5): GET /api/hotels/:id/rooms/available. The same rooms as
+  // the details' availableRooms (findAvailableRooms), after the same hotel and date checks, one
+  // page at a time (GEN-05).
+  async listAvailableRooms(
+    id: string,
+    stay: HotelStay,
+    page: number,
+    limit: number,
+  ): Promise<AvailableRoomsPage> {
+    const hotel = await this.findActiveHotelForStay(id, stay);
+    const rooms = await this.findAvailableRooms(hotel._id, stay);
+    return {
+      hotelId: hotel._id.toString(),
+      checkInDate: stay.checkInDate,
+      checkOutDate: stay.checkOutDate,
+      nightCount: countNights(stay),
+      items: rooms.slice((page - 1) * limit, page * limit),
+      page,
+      limit,
+      total: rooms.length,
     };
   }
 

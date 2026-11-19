@@ -264,4 +264,65 @@ describe('Linking an itinerary to a post (e2e, BLG-13)', () => {
   it('shows itinerary null on a post that never had one', async () => {
     expect(await publicItinerary(await createPost())).toBeNull();
   });
+
+  // Project Description §8.9: PATCH /api/posts/:id/itinerary, the same update as itineraryId on
+  // PATCH /api/posts/:id.
+  describe('PATCH /api/posts/:id/itinerary', () => {
+    const link = (
+      id: string,
+      body: unknown,
+      cookie: string | null = janeCookie,
+    ) => {
+      const req = http().patch(`/api/posts/${id}/itinerary`);
+      return (cookie ? req.set('Cookie', cookie) : req).send(body as object);
+    };
+
+    it("links the author's own and someone else's public itinerary, and unlinks with null", async () => {
+      const postId = await createPost();
+      const own = await createItinerary(janeCookie, 'PRIVATE');
+      const theirs = await createItinerary(samCookie, 'PUBLIC');
+
+      const linked = await link(postId, { itineraryId: own });
+      expect(linked.status).toBe(200);
+      expect(linked.body).toMatchObject({ id: postId, itineraryId: own });
+      expect((await storedLink(postId))?.toString()).toBe(own);
+
+      expect((await link(postId, { itineraryId: theirs })).status).toBe(200);
+      expect(await publicItinerary(postId)).toMatchObject({ id: theirs });
+
+      const unlinked = await link(postId, { itineraryId: null });
+      expect(unlinked.status).toBe(200);
+      expect(unlinked.body.itineraryId).toBeNull();
+      expect(await storedLink(postId)).toBeNull();
+    });
+
+    it("refuses someone else's private or a missing itinerary (404) and another author's post (403)", async () => {
+      const postId = await createPost();
+      const samsPrivate = await createItinerary(samCookie, 'PRIVATE');
+
+      expectItineraryNotFound(await link(postId, { itineraryId: samsPrivate }));
+      expectItineraryNotFound(
+        await link(postId, { itineraryId: new Types.ObjectId().toString() }),
+      );
+      const own = await createItinerary(janeCookie, 'PRIVATE');
+      expect((await link(postId, { itineraryId: own }, samCookie)).status).toBe(
+        403,
+      );
+      expect(await storedLink(postId)).toBeNull();
+    });
+
+    it('validates the body (400) and needs a session (401)', async () => {
+      const postId = await createPost();
+
+      for (const body of [{}, { itineraryId: 'nope' }, { itineraryId: null, title: 'x' }]) {
+        const res = await link(postId, body);
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('VALIDATION_FAILED');
+      }
+      expect((await link(postId, { itineraryId: null }, null)).status).toBe(401);
+      expect(
+        (await link(new Types.ObjectId().toString(), { itineraryId: null })).status,
+      ).toBe(404);
+    });
+  });
 });

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -45,6 +46,29 @@ describe('BlogController', () => {
 
       await controller.update('p1', dto, user);
       expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
+    });
+
+    // Project Description §8.9: PATCH /api/posts/:id/itinerary, the same update as itineraryId on
+    // PATCH /api/posts/:id.
+    it('PATCH :id/itinerary links or unlinks through the same update, with a session (BLG-13)', async () => {
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      for (const itineraryId of ['6650f1c2a1b2c3d4e5f60718', null]) {
+        await expect(
+          controller.linkItinerary('p1', { itineraryId }, user),
+        ).resolves.toEqual({ id: 'p1' });
+        expect(blogService.update).toHaveBeenLastCalledWith('u1', 'p1', {
+          itineraryId,
+        });
+      }
+      const handler = Object.getOwnPropertyDescriptor(
+        BlogController.prototype,
+        'linkItinerary',
+      )!.value as object;
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        JwtAuthGuard,
+      ]);
+      expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/itinerary');
     });
 
     it('accepts an edit that only links or unlinks an itinerary (BLG-13)', async () => {

@@ -14,6 +14,7 @@ import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import {
   ApiBadRequestResponse,
+  ApiBody,
   ApiBadGatewayResponse,
   ApiConflictResponse,
   ApiCookieAuth,
@@ -108,6 +109,27 @@ export class PaymentsController {
     name: 'stripe-signature',
     required: true,
     description: "Stripe's signature of the raw body",
+  })
+  @ApiBody({
+    description:
+      'A Stripe event, exactly as Stripe sends it (payment_intent.* and refund events are handled). It can only be tried with a payload signed by Stripe, e.g. with `stripe listen --forward-to localhost:3000/api/payments/webhook` and `stripe trigger payment_intent.succeeded`; an unsigned body from this page gets 400 INVALID_STRIPE_SIGNATURE.',
+    schema: {
+      type: 'object',
+      required: ['id', 'type', 'data'],
+      properties: {
+        id: { type: 'string', example: 'evt_1Q2w3E4r5T6y7U8i' },
+        type: { type: 'string', example: 'payment_intent.succeeded' },
+        data: {
+          type: 'object',
+          properties: {
+            object: {
+              type: 'object',
+              description: 'The PaymentIntent or Refund the event is about',
+            },
+          },
+        },
+      },
+    },
   })
   @ApiOkResponse({
     description:

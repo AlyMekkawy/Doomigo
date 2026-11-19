@@ -1,4 +1,8 @@
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import {
+  GUARDS_METADATA,
+  HTTP_CODE_METADATA,
+  PATH_METADATA,
+} from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
@@ -63,6 +67,25 @@ describe('FlightBookingsController (FLT-19, FLT-21, FLT-22)', () => {
     await controller.book(dto, user);
 
     expect(checkout.book).toHaveBeenCalledWith('u1', dto);
+  });
+
+  // Project Description §8.4: POST /api/flight-bookings/hold (FLT-22) is the same operation as
+  // POST /api/flight-bookings.
+  it('hold is the same operation as book: same service call, guards, roles and status', async () => {
+    checkout.book.mockResolvedValue({ id: 'b1' });
+    const dto = { tripType: 'ONE_WAY', userId: 'someone-else' } as never;
+
+    await expect(controller.hold(dto, user)).resolves.toEqual({ id: 'b1' });
+    expect(checkout.book).toHaveBeenCalledWith('u1', dto);
+    for (const key of [GUARDS_METADATA, ROLES_KEY, HTTP_CODE_METADATA]) {
+      expect(Reflect.getMetadata(key, handler('hold'))).toEqual(
+        Reflect.getMetadata(key, handler('book')),
+      );
+    }
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('hold'))).toContain(
+      EmailVerifiedGuard,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('hold'))).toBe('hold');
   });
 
   it('reads a booking as the session user (ACC-11)', async () => {

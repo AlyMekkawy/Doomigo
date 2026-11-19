@@ -1,10 +1,12 @@
 import {
   Body,
   Controller,
+  Get,
   Param,
   Patch,
   Post,
   Put,
+  Query,
   Req,
   UploadedFiles,
   UseGuards,
@@ -41,12 +43,14 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
+import { GetAvailableRoomsQueryDto } from './dto/get-available-rooms-query.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto, UpdateHotelRequestBody } from './dto/update-hotel.dto';
 import { HotelsService } from './hotels.service';
 import type {
+  AvailableRoomsPage,
   CreatedRoomResponse,
   HotelPhotoFile,
   HotelPoliciesResponse,
@@ -199,6 +203,38 @@ export class HotelsController {
     @Body() dto: CreateRoomDto,
   ): Promise<CreatedRoomResponse> {
     return this.hotelsService.createRoom(id, moderator.id, dto);
+  }
+
+  // HTL-15 (Project Description §8.5). Public: guests and registered users. A static "available"
+  // segment; no GET /hotels/:id/rooms/:roomId exists, so it cannot be read as a room id.
+  @Get(':id/rooms/available')
+  @ApiOperation({
+    summary: "A hotel's rooms free for the whole stay (HTL-15)",
+    description:
+      'Every room that is free on each night from checkInDate up to checkOutDate (not blocked, booked or held by an unexpired hold; active and not deleted), with type, beds, maximum occupancy, price per night and total stay price, paged (GEN-05). The same rooms GET /api/hotels/:id?checkInDate&checkOutDate lists as availableRooms. Select one or more to book with POST /api/hotel-bookings (HTL-16).',
+  })
+  @ApiOkResponse({
+    description:
+      'Returns { hotelId, checkInDate, checkOutDate, nightCount, items: [{ id, roomNumber, roomType, bedCount, maxOccupancy, bedConfiguration, amenities, images, currency, pricePerNightMinor, nightCount, totalMinor, nights: [{ localDate, priceMinor }] }], page, limit, total }. No free room: items [] and total 0.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: checkInDate or checkOutDate missing or not a real YYYY-MM-DD date, check-out not after check-in, check-in before today in the hotel's time zone, invalid page or limit, or an unknown parameter.",
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: malformed or unknown id, or a deactivated hotel (ACC-15).',
+  })
+  listAvailableRooms(
+    @Param('id') id: string,
+    @Query() query: GetAvailableRoomsQueryDto,
+  ): Promise<AvailableRoomsPage> {
+    return this.hotelsService.listAvailableRooms(
+      id,
+      { checkInDate: query.checkInDate, checkOutDate: query.checkOutDate },
+      query.page,
+      query.limit,
+    );
   }
 
   @Patch(':id/rooms/:roomId')
