@@ -85,6 +85,16 @@ describe('FlightsService', () => {
     findOneAndUpdate: jest.fn(),
   };
 
+  // A time change writes the flight and the bookings' copies in one transaction (GEN-06).
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    endSession: jest.fn(),
+    inTransaction: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
+
   const flightModel = {
     create: jest.fn(),
     exists: jest.fn(),
@@ -93,6 +103,7 @@ describe('FlightsService', () => {
     findOneAndUpdate: jest.fn(),
     updateOne: jest.fn(),
     updateMany: jest.fn(),
+    db: connection,
   };
 
   const usersService = { findAssignedProviderId: jest.fn() };
@@ -104,7 +115,9 @@ describe('FlightsService', () => {
   };
 
   const notifyMock = jest.fn();
+  const applyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
+    applyScheduleChange: applyMock,
     notifyScheduleChange: notifyMock,
   };
 
@@ -116,6 +129,9 @@ describe('FlightsService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
+    applyMock.mockResolvedValue(undefined);
     storageService.save.mockResolvedValue({
       url: '/uploads/new-logo.png',
       storageKey: 'new-logo.png',
@@ -1056,6 +1072,12 @@ describe('FlightsService', () => {
         if (Array.isArray(args[1])) order.push('write');
         return write(...args);
       });
+      applyMock.mockImplementation(async () => {
+        order.push('apply');
+      });
+      session.commitTransaction.mockImplementation(async () => {
+        order.push('commit');
+      });
       notifyMock.mockImplementation(() => {
         order.push('notify');
       });
@@ -1078,7 +1100,18 @@ describe('FlightsService', () => {
         departureLocalDate: { $literal: '2030-11-20' },
         lastScheduleChangeAt: '$$NOW',
       });
-      expect(order).toEqual(['write', 'notify']);
+      // GEN-06: the bookings' copies move with the flight, in its transaction; the
+      // notification goes out once both are committed.
+      expect(order).toEqual(['write', 'apply', 'commit', 'notify']);
+      expect(writeCall()![2]).toMatchObject({ session });
+      expect(applyMock).toHaveBeenCalledWith(
+        {
+          flightId: current._id.toString(),
+          departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+          arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+        },
+        session,
+      );
       expect(notifyMock).toHaveBeenCalledWith({
         flightId: current._id.toString(),
         flightNumber: 'MS777',
@@ -1103,6 +1136,23 @@ describe('FlightsService', () => {
       const [, pipeline] = writeCall()!;
       expect(pipeline[0].$set).not.toHaveProperty('lastScheduleChangeAt');
       expect(notifyMock).not.toHaveBeenCalled();
+      expect(applyMock).not.toHaveBeenCalled();
+      expect(connection.startSession).not.toHaveBeenCalled();
+    });
+
+    it('undoes the time change when the bookings cannot be updated, and notifies nobody', async () => {
+      written = flightOf({
+        _id: current._id,
+        departureUtc: new Date('2030-11-20T09:00:00.000Z'),
+      });
+      applyMock.mockRejectedValue(new Error('bookings unavailable'));
+
+      await expect(
+        update({ departureLocal: '2030-11-20T11:00' }),
+      ).rejects.toThrow('bookings unavailable');
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(notifyMock).not.toHaveBeenCalled();
     });
 
     it('does not notify on a price-only change', async () => {
@@ -1117,6 +1167,7 @@ describe('FlightsService', () => {
       expect(pipeline).toHaveLength(1);
       expect(pipeline[0].$set).toHaveProperty('cabins');
       expect(notifyMock).not.toHaveBeenCalled();
+      expect(connection.startSession).not.toHaveBeenCalled();
     });
 
     it('keeps the saved change when notifying fails', async () => {

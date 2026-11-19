@@ -337,8 +337,46 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       service.onModuleInit();
 
       expect(registerBookingNotifier).toHaveBeenCalledWith({
+        applyScheduleChange: expect.any(Function),
         notifyScheduleChange: expect.any(Function),
       });
+    });
+  });
+
+  describe('applyScheduleChange (FLT-05, GEN-06)', () => {
+    it("moves the moved flight's segment on Pending and Confirmed bookings and pending changes, in the flight's session", async () => {
+      const flightId = new Types.ObjectId();
+      const update = {
+        flightId: flightId.toString(),
+        departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+        arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+      };
+      const updateMany = jest.fn().mockReturnValue(chain({}));
+      const moveFlightTimes = jest.fn().mockResolvedValue(undefined);
+      Object.assign(bookingModel, { updateMany });
+      Object.assign(changeHolds, { moveFlightTimes });
+      const txn = { id: 'session' } as never;
+
+      await service.applyScheduleChange(update, txn);
+
+      expect(updateMany).toHaveBeenCalledWith(
+        {
+          'segments.flightId': flightId,
+          status: {
+            $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+          },
+        },
+        {
+          $set: {
+            'segments.$[moved].flightSnapshot.departureUtc':
+              update.departureUtc,
+            'segments.$[moved].flightSnapshot.arrivalUtc': update.arrivalUtc,
+          },
+        },
+        // Only the segment on this flight: a round trip's other leg keeps its times.
+        { arrayFilters: [{ 'moved.flightId': flightId }], session: txn },
+      );
+      expect(moveFlightTimes).toHaveBeenCalledWith(update, txn);
     });
   });
 

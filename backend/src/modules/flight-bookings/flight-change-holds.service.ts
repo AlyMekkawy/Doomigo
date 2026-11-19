@@ -5,7 +5,10 @@ import { ClientSession, Connection, Model, QueryFilter, Types } from 'mongoose';
 
 import { withTransaction } from '../../common/database/with-transaction';
 import { HOLD_SWEEP_CRON } from '../../config/business.constants';
-import { FlightsService } from '../flights/flights.service';
+import {
+  FlightsService,
+  type FlightScheduleUpdate,
+} from '../flights/flights.service';
 import { NotificationType } from '../notifications/notifications.enums';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BookingType } from '../payments/payments.enums';
@@ -62,6 +65,27 @@ export class FlightChangeHolds {
     private readonly paymentsService: PaymentsService,
     private readonly notificationsService: NotificationsService,
   ) {}
+
+  // FLT-05 / GEN-06: a pending change to a flight whose times moved carries the new times, so
+  // applying it later never writes the old ones onto the booking. In the flight's transaction.
+  async moveFlightTimes(
+    update: FlightScheduleUpdate,
+    session: ClientSession,
+  ): Promise<void> {
+    const flightId = new Types.ObjectId(update.flightId);
+    await this.changeModel
+      .updateMany(
+        { 'to.flightId': flightId, status: FlightChangeStatus.PENDING_PAYMENT },
+        {
+          $set: {
+            'to.flightSnapshot.departureUtc': update.departureUtc,
+            'to.flightSnapshot.arrivalUtc': update.arrivalUtc,
+          },
+        },
+        { session },
+      )
+      .exec();
+  }
 
   // PENDING_PAYMENT -> EXPIRED for every pending change matching `filter`, each conditional on
   // still being pending, and only then its held seats on the new flight released (§4.2 Release

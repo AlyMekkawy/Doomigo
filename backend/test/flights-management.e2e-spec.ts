@@ -1842,5 +1842,165 @@ describe('Flights Management API (FLT-03, FLT-04, FLT-05, FLT-30, e2e)', () => {
 
       expect(await scheduleNotifications(flightId)).toEqual([]);
     });
+
+    // GEN-06: the booking shows the flight's times, so a schedule change must reach the times
+    // the booking copied (details, list, e-ticket all read them), not only the notification.
+    describe('the bookings show the new times (GEN-06)', () => {
+      const OLD_DEPARTURE = new Date('2030-11-20T08:00:00.000Z'); // 10:00 Cairo
+      const OLD_ARRIVAL = new Date('2030-11-20T14:30:00.000Z'); // 14:30 London
+      const RETURN_DEPARTURE = new Date('2030-11-27T09:00:00.000Z');
+
+      const leg = (
+        direction: 'OUTBOUND' | 'RETURN',
+        flightId: Types.ObjectId,
+        departureUtc: Date,
+        arrivalUtc: Date,
+      ) => ({
+        direction,
+        flightId,
+        cabinId: new Types.ObjectId(),
+        cabinClass: 'ECONOMY',
+        flightSnapshot: {
+          airlineId: new Types.ObjectId(airlineId),
+          airlineName: 'Air',
+          airlineCode: 'AR',
+          flightNumber: 'AR100',
+          originAirportId: direction === 'OUTBOUND' ? 'CAI' : 'LHR',
+          originTimeZone:
+            direction === 'OUTBOUND' ? 'Africa/Cairo' : 'Europe/London',
+          destinationAirportId: direction === 'OUTBOUND' ? 'LHR' : 'CAI',
+          destinationTimeZone:
+            direction === 'OUTBOUND' ? 'Europe/London' : 'Africa/Cairo',
+          departureUtc,
+          arrivalUtc,
+        },
+      });
+      // A booking as checkout stores it (what the details view reads).
+      const insertSnapshotted = async (
+        status: string,
+        segments: ReturnType<typeof leg>[],
+      ) => {
+        const _id = new Types.ObjectId();
+        const reference =
+          status === 'PENDING_PAYMENT'
+            ? null
+            : `GT${String(++refCounter).padStart(4, '0')}`;
+        await connection.collection('flight_bookings').insertOne({
+          _id,
+          userId: travelerId,
+          tripType: segments.length === 2 ? 'ROUND_TRIP' : 'ONE_WAY',
+          segments,
+          passengers: [
+            {
+              _id: new Types.ObjectId(),
+              fullName: 'Layla Hassan',
+              passengerType: 'ADULT',
+              dateOfBirth: '1990-05-17',
+              documentNumber: 'A1234567',
+              extraBags: [],
+              ticketNumber: reference ? `${reference}-1` : null,
+            },
+          ],
+          passengerCounts: { adults: 1, children: 0, infants: 0 },
+          priceSnapshot: { currency: 'USD', lines: [], totalMinor: 20000 },
+          status,
+          holdExpiresAt:
+            status === 'PENDING_PAYMENT'
+              ? new Date(Date.now() + 5 * 60_000)
+              : null,
+          bookingReference: reference,
+          confirmedAt: reference ? new Date() : null,
+          policySnapshots: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        return _id;
+      };
+      const storedTimes = async (bookingId: Types.ObjectId) => {
+        const booking = await connection
+          .collection('flight_bookings')
+          .findOne({ _id: bookingId });
+        return booking!.segments.map(
+          (segment: {
+            flightSnapshot: { departureUtc: Date; arrivalUtc: Date };
+          }) => [
+            segment.flightSnapshot.departureUtc.toISOString(),
+            segment.flightSnapshot.arrivalUtc.toISOString(),
+          ],
+        );
+      };
+
+      it("moves the moved flight's times on Pending and Confirmed bookings and pending changes only", async () => {
+        const flight = await newFlight();
+        const moved = new Types.ObjectId(flight.id);
+        const otherFlight = new Types.ObjectId();
+        const roundTrip = await insertSnapshotted('CONFIRMED', [
+          leg('OUTBOUND', moved, OLD_DEPARTURE, OLD_ARRIVAL),
+          leg(
+            'RETURN',
+            otherFlight,
+            RETURN_DEPARTURE,
+            new Date('2030-11-27T15:00:00.000Z'),
+          ),
+        ]);
+        const pending = await insertSnapshotted('PENDING_PAYMENT', [
+          leg('OUTBOUND', moved, OLD_DEPARTURE, OLD_ARRIVAL),
+        ]);
+        const cancelled = await insertSnapshotted('CANCELLED', [
+          leg('OUTBOUND', moved, OLD_DEPARTURE, OLD_ARRIVAL),
+        ]);
+        // FLT-27: a change waiting for payment that moves another booking onto this flight.
+        const changeTo = leg('OUTBOUND', moved, OLD_DEPARTURE, OLD_ARRIVAL);
+        const { insertedId: changeId } = await connection
+          .collection('flight_booking_changes')
+          .insertOne({
+            userId: travelerId,
+            bookingId: new Types.ObjectId(),
+            direction: 'OUTBOUND',
+            to: changeTo,
+            status: 'PENDING_PAYMENT',
+          });
+
+        const res = await patchFlight(flight.id, {
+          departureLocal: '2030-11-20T12:15',
+          arrivalLocal: '2030-11-20T16:45',
+        });
+        expect(res.status).toBe(200);
+
+        // The traveler's booking details: the new local times, and the other leg as it was.
+        const details = await http()
+          .get(`/api/flight-bookings/${roundTrip.toString()}`)
+          .set('Cookie', travelerCookie);
+        expect(details.status).toBe(200);
+        const [outbound, inbound] = details.body.segments;
+        expect(outbound.flight.departure).toMatchObject({
+          local: '2030-11-20T12:15',
+          timeZone: 'Africa/Cairo',
+          utcOffset: '+02:00',
+        });
+        expect(outbound.flight.arrival).toMatchObject({
+          local: '2030-11-20T16:45',
+          timeZone: 'Europe/London',
+        });
+        expect(new Date(inbound.flight.departure.utc)).toEqual(
+          RETURN_DEPARTURE,
+        );
+
+        // The pending booking moves too (it shows its times while waiting for payment);
+        // the cancelled one keeps the times it ended with.
+        const NEW = ['2030-11-20T10:15:00.000Z', '2030-11-20T16:45:00.000Z'];
+        expect(await storedTimes(pending)).toEqual([NEW]);
+        expect(await storedTimes(cancelled)).toEqual([
+          [OLD_DEPARTURE.toISOString(), OLD_ARRIVAL.toISOString()],
+        ]);
+        const change = await connection
+          .collection('flight_booking_changes')
+          .findOne({ _id: changeId });
+        expect([
+          change!.to.flightSnapshot.departureUtc.toISOString(),
+          change!.to.flightSnapshot.arrivalUtc.toISOString(),
+        ]).toEqual(NEW);
+      });
+    });
   });
 });

@@ -39,6 +39,7 @@ import type {
   FlightForBooking,
   FlightResponse,
   FlightScheduleChangeNotification,
+  FlightScheduleUpdate,
 } from '../flights/flights.service';
 import { FlightsService } from '../flights/flights.service';
 import { FlightStatus } from '../flights/flights.enums';
@@ -694,6 +695,8 @@ export class FlightCheckoutService
     // FLT-05 / GEN-01: flights reaches flight bookings through this notifier (this module
     // imports flights, never the other way round).
     this.flightsService.registerBookingNotifier({
+      applyScheduleChange: (update, session) =>
+        this.applyScheduleChange(update, session),
       notifyScheduleChange: async (change) => {
         await this.notifyScheduleChange(change);
       },
@@ -701,6 +704,37 @@ export class FlightCheckoutService
   }
 
   // ---------- FLT-05 / GEN-01: a booked flight's schedule changed ----------
+
+  // GEN-06: the details, the list (and its Upcoming / Past groups, FLT-25) and the e-ticket show
+  // the times the booking copied from its flights, so a time change moves them too: on every
+  // Pending Payment and Confirmed booking with a segment on the flight, and on every pending
+  // FLT-27 change to it. Cancelled, expired and completed bookings keep the times they ended
+  // with. Runs in the flight's own transaction (FlightsService.updateFlight).
+  async applyScheduleChange(
+    update: FlightScheduleUpdate,
+    session: ClientSession,
+  ): Promise<void> {
+    const flightId = new Types.ObjectId(update.flightId);
+    await this.bookingModel
+      .updateMany(
+        {
+          'segments.flightId': flightId,
+          status: {
+            $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+          },
+        },
+        {
+          $set: {
+            'segments.$[moved].flightSnapshot.departureUtc':
+              update.departureUtc,
+            'segments.$[moved].flightSnapshot.arrivalUtc': update.arrivalUtc,
+          },
+        },
+        { arrayFilters: [{ 'moved.flightId': flightId }], session },
+      )
+      .exec();
+    await this.changeHolds.moveFlightTimes(update, session);
+  }
 
   // "Any time change sends an in-app notification to passengers with Confirmed bookings":
   // one FLIGHT_SCHEDULE_CHANGED (also emailed, GEN-01b) per Confirmed booking with a segment on
