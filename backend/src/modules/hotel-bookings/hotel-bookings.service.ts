@@ -20,6 +20,10 @@ import type { LinkableBooking } from '../../common/booking/linkable-booking';
 import { withTransaction } from '../../common/database/with-transaction';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import {
+  hiddenItemsFilter,
+  type Viewer,
+} from '../../common/moderation/hidden-visibility';
 import type {
   ContentRemovedHandler,
   ModerationDeleteResult,
@@ -203,10 +207,12 @@ export interface HotelReviewResponse {
   editedAt: Date | null;
   // HTL-26: the hotel's replies, oldest first.
   replies: ReviewReplyView[];
+  // GEN-10: true only on a hidden review shown to its reviewer or an admin.
+  isHidden: boolean;
 }
 
 // Swagger text for HotelReviewResponse (the hotel page and HTL-24).
-export const HOTEL_REVIEW_DOC = `{ id, rating, text (null when only a rating was given), authorName ("Deleted user" for a deactivated reviewer, ACC-12), createdAt, editedAt, replies: [${REVIEW_REPLY_DOC}] (the hotel's replies, oldest first, HTL-26) }`;
+export const HOTEL_REVIEW_DOC = `{ id, rating, text (null when only a rating was given), authorName ("Deleted user" for a deactivated reviewer, ACC-12), createdAt, editedAt, replies: [${REVIEW_REPLY_DOC}] (the hotel's replies, oldest first, HTL-26), isHidden (GEN-10: true only on a hidden review shown to its reviewer or an admin) }`;
 
 export interface HotelDetailsWithReviews extends HotelDetails {
   reviews: Paginated<HotelReviewResponse>;
@@ -227,6 +233,7 @@ interface StoredReview {
   createdAt: Date;
   editedAt?: Date | null;
   replies?: StoredReply[];
+  moderation?: { isHidden?: boolean };
 }
 
 export interface AdminHotelBookingFilter {
@@ -314,16 +321,16 @@ export interface ViewedNight {
   blockedReason: string | null;
 }
 
-export interface HotelAvailabilityView {
+// HTL-08: one page of rooms (rows, GEN-05), each with every night of the range.
+export interface HotelAvailabilityView extends Paginated<{
+  roomId: string;
+  roomNumber: string;
+  roomType: string;
+  nights: ViewedNight[];
+}> {
   hotelId: string;
   startDate: string;
   endDate: string;
-  rooms: {
-    roomId: string;
-    roomNumber: string;
-    roomType: string;
-    nights: ViewedNight[];
-  }[];
 }
 
 @Injectable()
@@ -698,13 +705,19 @@ export class HotelBookingsService {
   async getHotelDetails(
     id: string,
     query: GetHotelDetailsQueryDto,
+    viewer?: Viewer,
   ): Promise<HotelDetailsWithReviews> {
-    const { checkInDate, checkOutDate, page, limit } = query;
+    const { checkInDate, checkOutDate, page, limit, roomsPage, roomsLimit } =
+      query;
     const stay =
       checkInDate && checkOutDate ? { checkInDate, checkOutDate } : undefined;
 
-    const hotel = await this.hotelsService.getDetails(id, stay);
-    const reviews = await this.listVisibleReviews(id, page, limit);
+    // page / limit page the reviews; roomsPage / roomsLimit the available rooms (GEN-05).
+    const hotel = await this.hotelsService.getDetails(id, stay, {
+      page: roomsPage,
+      limit: roomsLimit,
+    });
+    const reviews = await this.listVisibleReviews(id, page, limit, viewer);
 
     return { ...hotel, reviews };
   }
@@ -712,18 +725,20 @@ export class HotelBookingsService {
   // HTL-24: "view a hotel's average rating, number of ratings and reviews (newest first,
   // paginated)". Public. The rating and count are the hotel's stored stats, recomputed with
   // every review write (HTL-23; hidden reviews excluded), and the reviews are the visible ones,
-  // so total always equals reviewCount. An unknown, malformed or deactivated hotel is a 404, as
-  // on the hotel page (ACC-15).
+  // so for guests and other users total equals reviewCount (GEN-10: an admin also gets the
+  // hidden reviews, a reviewer their own, so their total can be higher). An unknown, malformed
+  // or deactivated hotel is a 404, as on the hotel page (ACC-15).
   async listHotelReviews(
     id: string,
     { page, limit }: { page: number; limit: number },
+    viewer?: Viewer,
   ): Promise<HotelReviewsPage> {
     const hotel = (await this.hotelsService.findActiveSummariesByIds([id])).get(
       id,
     );
     if (!hotel) throw hotelNotFound();
 
-    const reviews = await this.listVisibleReviews(id, page, limit);
+    const reviews = await this.listVisibleReviews(id, page, limit, viewer);
     return {
       hotelId: hotel.id,
       avgRating: hotel.avgRating,
@@ -732,17 +747,19 @@ export class HotelBookingsService {
     };
   }
 
-  // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms.
+  // HTL-08: HELD nights show as BOOKED; their reference is null until payment confirms. One
+  // page of rooms (rows) at a time (GEN-05), each with every night of the range.
   async viewAvailability(
     hotelId: string,
     moderatorUserId: string,
-    { startDate, endDate }: GetAvailabilityQueryDto,
+    { startDate, endDate, page, limit }: GetAvailabilityQueryDto,
   ): Promise<HotelAvailabilityView> {
-    const rooms = await this.hotelsService.listRoomNights(
+    const { rooms, total } = await this.hotelsService.listRoomNights(
       hotelId,
       moderatorUserId,
       startDate,
       endDate,
+      { page, limit },
     );
 
     const bookingIds = rooms.flatMap((room) =>
@@ -768,7 +785,10 @@ export class HotelBookingsService {
       hotelId,
       startDate,
       endDate,
-      rooms: rooms.map((room) => ({
+      page,
+      limit,
+      total,
+      items: rooms.map((room) => ({
         roomId: room.roomId,
         roomNumber: room.roomNumber,
         roomType: room.roomType,
@@ -811,12 +831,14 @@ export class HotelBookingsService {
     await this.hotelsService.softDeleteRoom(hotelId, room);
   }
 
+  // GEN-10: hidden reviews are left out, except for admins (all of them) and their own reviewer.
   private async listVisibleReviews(
     hotelId: string,
     page: number,
     limit: number,
+    viewer?: Viewer,
   ): Promise<Paginated<HotelReviewResponse>> {
-    const filter = { hotelId, 'moderation.isHidden': false };
+    const filter = { hotelId, ...hiddenItemsFilter(viewer, 'authorUserId') };
 
     const [rows, total] = await Promise.all([
       this.reviewModel
@@ -833,6 +855,7 @@ export class HotelBookingsService {
           'replies._id': 1,
           'replies.text': 1,
           'replies.createdAt': 1,
+          'moderation.isHidden': 1,
         })
         .lean<StoredReview[]>()
         .exec(),
@@ -859,6 +882,7 @@ export class HotelBookingsService {
         createdAt: row.createdAt,
         editedAt: row.editedAt ?? null,
         replies: toReplyViews(row.replies),
+        isHidden: row.moderation?.isHidden ?? false,
       })),
       page,
       limit,

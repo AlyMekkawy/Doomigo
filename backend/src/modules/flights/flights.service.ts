@@ -3,15 +3,13 @@ import {
   ConflictException,
   ForbiddenException,
   HttpStatus,
-  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
 
 import type {
   AuditActor,
@@ -60,8 +58,6 @@ import {
   utcOffset,
 } from './utils/flight-time.util';
 
-export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
-
 export interface FlightScheduleChangeNotification {
   flightId: string;
   flightNumber: string;
@@ -80,7 +76,21 @@ export interface FlightScheduleChangeNotification {
   destinationTimeZone: string;
 }
 
+// FLT-05 / GEN-06: the flight's new times, for the bookings that copied the old ones.
+export interface FlightScheduleUpdate {
+  flightId: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+}
+
 export interface FlightBookingNotifier {
+  // Runs in the flight's own transaction, so the bookings' copies of the times are updated with
+  // the flight or not at all (they never show a time the flight no longer has).
+  applyScheduleChange(
+    update: FlightScheduleUpdate,
+    session: ClientSession,
+  ): Promise<void>;
+  // After the commit; a failure is logged and does not undo the change.
   notifyScheduleChange(
     change: FlightScheduleChangeNotification,
   ): Promise<void> | void;
@@ -713,10 +723,17 @@ export class FlightsService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
-    @Optional()
-    @Inject(FLIGHT_BOOKING_NOTIFIER)
-    private readonly bookingNotifier?: FlightBookingNotifier,
   ) {}
+
+  // FLT-05 / GEN-01: who tells passengers about a schedule change. The flight-bookings module
+  // registers it on startup (it owns the bookings and imports this module; this module must not
+  // import it), the same pattern as PaymentsService.registerBookingHandler. Unset (no
+  // flight-bookings module), a change notifies nobody.
+  private bookingNotifier: FlightBookingNotifier | null = null;
+
+  registerBookingNotifier(notifier: FlightBookingNotifier): void {
+    this.bookingNotifier = notifier;
+  }
 
   // ==========================================
   // FLT-01: Airline Profile Management
@@ -1486,14 +1503,36 @@ export class FlightsService {
       pipeline.push({ $set: { cabins: applyCabinChanges(cabinChanges) } });
     }
 
-    let updated: FlightDocument | null;
-    try {
-      updated = await this.flightModel
+    const write = (session?: ClientSession) =>
+      this.flightModel
         .findOneAndUpdate(filter, pipeline, {
           returnDocument: 'after',
           updatePipeline: true,
+          session,
         })
         .exec();
+    // GEN-06 / FLT-05: a time change also moves the times the flight's bookings copied, in the
+    // same transaction. A booking being made at the same time writes this flight too (its seat
+    // reservation), so the two conflict and one retries: no booking keeps the old times.
+    const notifier = timesChanged ? this.bookingNotifier : null;
+    let updated: FlightDocument | null;
+    try {
+      updated = notifier
+        ? await withTransaction(this.flightModel.db, async (session) => {
+            const after = await write(session);
+            if (after) {
+              await notifier.applyScheduleChange(
+                {
+                  flightId: after._id.toString(),
+                  departureUtc: after.departureUtc,
+                  arrivalUtc: after.arrivalUtc,
+                },
+                session,
+              );
+            }
+            return after;
+          })
+        : await write();
     } catch (error) {
       if (isDuplicateKey(error) && schedule) {
         throw flightNumberTaken(

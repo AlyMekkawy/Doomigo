@@ -33,8 +33,13 @@ describe('HotelAvailabilityController', () => {
       role: Role.HOTEL_MODERATOR,
       sessionId: 'session-id',
     };
-    const query = { startDate: '2026-12-01', endDate: '2026-12-03' };
-    const view = { hotelId: 'hotel-id', ...query, rooms: [] };
+    const query = {
+      startDate: '2026-12-01',
+      endDate: '2026-12-03',
+      page: 1,
+      limit: 10,
+    };
+    const view = { hotelId: 'hotel-id', ...query, items: [], total: 0 };
     hotelBookingsService.viewAvailability.mockResolvedValue(view);
 
     await expect(

@@ -3,6 +3,7 @@ import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogPostStatus } from './blog.enums';
 import { BlogController } from './blog.controller';
@@ -119,6 +120,8 @@ describe('BlogController', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
+      .overrideGuard(OptionalJwtAuthGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = module.get<BlogController>(BlogController);
@@ -142,7 +145,11 @@ describe('BlogController', () => {
     blogService.getPublished.mockResolvedValue(result);
 
     await expect(controller.getOne('abc', query)).resolves.toBe(result);
-    expect(blogService.getPublished).toHaveBeenCalledWith('abc', query);
+    expect(blogService.getPublished).toHaveBeenCalledWith(
+      'abc',
+      query,
+      undefined,
+    );
   });
 
   it('creates a post for the authenticated user (BLG-01)', async () => {

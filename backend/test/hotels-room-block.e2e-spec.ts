@@ -325,8 +325,8 @@ describe('PATCH /api/hotels/:id/rooms/:roomId/availability block and unblock (e2
         `/api/hotels/${hotelId.toString()}?checkInDate=${day(5)}&checkOutDate=${day(7)}`,
       );
 
-      expect(blocked.body.availableRooms).toEqual([]);
-      expect(open.body.availableRooms).toHaveLength(1);
+      expect(blocked.body.availableRooms.items).toEqual([]);
+      expect(open.body.availableRooms.items).toHaveLength(1);
     });
   });
 

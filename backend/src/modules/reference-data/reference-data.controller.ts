@@ -8,6 +8,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { AirportResponseDto } from './dto/airport-response.dto';
 import { ListAirportsQueryDto } from './dto/list-airports-query.dto';
 import {
@@ -28,15 +29,16 @@ export class ReferenceDataController {
   })
   @ApiOkResponse({
     description:
-      'Array of airports sorted by name: [{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }]. Not paginated: the predefined list is shorter than one page (GEN-05).',
-    type: [AirportResponseDto],
+      'One page of airports sorted by name (page and limit, 10 by default, GEN-05): { items: [{ iataCode, name, city: { id, name }, country: { code, name }, timeZone }], page, limit, total }. No match: items [] and total 0.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: countryCode not 2 letters, q or cityId over 100 characters, or an unknown parameter.',
+      'VALIDATION_FAILED: countryCode not 2 letters, q or cityId over 100 characters, invalid page or limit, or an unknown parameter.',
   })
-  findAll(@Query() query: ListAirportsQueryDto): Promise<AirportReference[]> {
-    return this.referenceDataService.findAllAirports(query);
+  findAll(
+    @Query() query: ListAirportsQueryDto,
+  ): Promise<Paginated<AirportReference>> {
+    return this.referenceDataService.listAirports(query);
   }
 
   @Get(':iataCode')

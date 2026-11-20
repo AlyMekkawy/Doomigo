@@ -139,6 +139,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           createdAt: expect.any(String),
           editedAt: expect.any(String),
           replies: [],
+          isHidden: false,
         },
         {
           id: middle,
@@ -148,6 +149,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           createdAt: expect.any(String),
           editedAt: null,
           replies: [],
+          isHidden: false,
         },
         {
           id: oldest,
@@ -157,6 +159,7 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
           createdAt: expect.any(String),
           editedAt: null,
           replies: [],
+          isHidden: false,
         },
       ],
       page: 1,

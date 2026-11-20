@@ -353,7 +353,7 @@ describe('HTL-21 cancel your hotel reservation (e2e)', () => {
       `/api/hotels/${refundable.toString()}?checkInDate=${day(2)}&checkOutDate=${day(4)}`,
     );
     expect(
-      (details.body.availableRooms as { id: string }[])
+      (details.body.availableRooms.items as { id: string }[])
         .map((room) => room.id)
         .sort(),
     ).toEqual(roomIds.map(String).sort());

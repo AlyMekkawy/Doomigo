@@ -7,7 +7,7 @@ import { StorageService } from '../../common/media/storage.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersService } from '../users/users.service';
 import { FlightStatus } from './flights.enums';
-import { FLIGHT_BOOKING_NOTIFIER, FlightsService } from './flights.service';
+import { FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
 import { Flight } from './schemas/flight.schema';
 
@@ -34,7 +34,6 @@ describe('FlightsService seat inventory (FLT-22)', () => {
         { provide: ReferenceDataService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: StorageService, useValue: {} },
-        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: {} },
       ],
     }).compile();
 

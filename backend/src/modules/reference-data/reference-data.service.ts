@@ -7,6 +7,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter } from 'mongoose';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { getBookingCurrency } from '../../config/business.constants';
 import { Airport } from './schemas/airport.schema';
 import { City } from './schemas/city.schema';
@@ -33,6 +34,18 @@ export interface ListAirportsFilter {
   countryCode?: string;
   cityId?: string;
 }
+
+// FLT-02: the airports matching the filters (q: IATA code or name, literally, case-insensitive).
+const airportFilter = (query: ListAirportsFilter): QueryFilter<Airport> => {
+  const filter: QueryFilter<Airport> = {};
+  if (query.countryCode) filter.countryCode = query.countryCode;
+  if (query.cityId) filter.cityId = query.cityId;
+  if (query.q) {
+    const pattern = new RegExp(escapeRegex(query.q), 'i');
+    filter.$or = [{ _id: pattern }, { name: pattern }];
+  }
+  return filter;
+};
 
 interface StoredAirport {
   _id: string;
@@ -162,21 +175,38 @@ export class ReferenceDataService {
   async findAllAirports(
     query: ListAirportsFilter = {},
   ): Promise<AirportReference[]> {
-    const filter: QueryFilter<Airport> = {};
-    if (query.countryCode) filter.countryCode = query.countryCode;
-    if (query.cityId) filter.cityId = query.cityId;
-    if (query.q) {
-      const pattern = new RegExp(escapeRegex(query.q), 'i');
-      filter.$or = [{ _id: pattern }, { name: pattern }];
-    }
-
     const airports = await this.airportModel
-      .find(filter)
+      .find(airportFilter(query))
       .sort({ name: 1, _id: 1 })
       .select(AIRPORT_FIELDS)
       .lean<StoredAirport[]>()
       .exec();
     return this.withPlaceNames(airports);
+  }
+
+  // FLT-02 / GEN-05: GET /api/airports, one page of the filtered airports (sorted by name). The
+  // unpaged findAllAirports stays for internal use (ITN-26 needs every airport of a city).
+  async listAirports(
+    query: ListAirportsFilter & { page: number; limit: number },
+  ): Promise<Paginated<AirportReference>> {
+    const filter = airportFilter(query);
+    const [airports, total] = await Promise.all([
+      this.airportModel
+        .find(filter)
+        .sort({ name: 1, _id: 1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .select(AIRPORT_FIELDS)
+        .lean<StoredAirport[]>()
+        .exec(),
+      this.airportModel.countDocuments(filter).exec(),
+    ]);
+    return {
+      items: await this.withPlaceNames(airports),
+      page: query.page,
+      limit: query.limit,
+      total,
+    };
   }
 
   // FLT-02: one airport by IATA code (case-insensitive); unknown → 404.

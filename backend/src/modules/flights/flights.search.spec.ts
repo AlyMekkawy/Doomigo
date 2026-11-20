@@ -12,7 +12,6 @@ import { UsersService } from '../users/users.service';
 import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
 import {
-  FLIGHT_BOOKING_NOTIFIER,
   FlightSearchResult,
   FlightsService,
   RoundTripFlightSearchResult,
@@ -116,7 +115,6 @@ describe('FlightsService.searchFlights (FLT-11)', () => {
         { provide: ReferenceDataService, useValue: referenceDataService },
         { provide: UsersService, useValue: {} },
         { provide: StorageService, useValue: {} },
-        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: {} },
       ],
     }).compile();
     service = module.get(FlightsService);

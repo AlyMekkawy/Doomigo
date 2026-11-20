@@ -259,6 +259,127 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
     });
   });
 
+  describe('notifyScheduleChange (FLT-05, GEN-01)', () => {
+    const change = {
+      flightId: flightId.toString(),
+      flightNumber: 'NL100',
+      previousDepartureUtc: new Date('2027-03-01T06:00:00.000Z'),
+      newDepartureUtc: new Date('2027-03-01T08:30:00.000Z'),
+      previousArrivalUtc: new Date('2027-03-01T10:00:00.000Z'),
+      newArrivalUtc: new Date('2027-03-01T12:30:00.000Z'),
+      previousDepartureLocal: '2027-03-01T08:00',
+      newDepartureLocal: '2027-03-01T10:30',
+      previousArrivalLocal: '2027-03-01T14:00',
+      newArrivalLocal: '2027-03-01T16:30',
+      originTimeZone: 'Africa/Cairo',
+      destinationTimeZone: 'Asia/Dubai',
+    };
+    const owner = (n: number) =>
+      new Types.ObjectId(`00000000000000000000000${n}`);
+
+    it('tells the owner of every Confirmed booking on the flight, in local times', async () => {
+      const bookings = [
+        {
+          _id: new Types.ObjectId(),
+          userId: owner(1),
+          bookingReference: 'ABC123',
+        },
+        {
+          _id: new Types.ObjectId(),
+          userId: owner(2),
+          bookingReference: 'DEF456',
+        },
+      ];
+      bookingModel.find.mockReturnValue(chain(bookings));
+      notificationsService.notify.mockResolvedValue(undefined);
+
+      await expect(service.notifyScheduleChange(change)).resolves.toBe(2);
+
+      expect(bookingModel.find).toHaveBeenCalledWith({
+        'segments.flightId': new Types.ObjectId(flightId),
+        status: BookingStatus.CONFIRMED,
+      });
+      expect(notificationsService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationsService.notify).toHaveBeenCalledWith(owner(1), {
+        type: NotificationType.FLIGHT_SCHEDULE_CHANGED,
+        title: 'Flight NL100 schedule changed',
+        message: expect.stringMatching(
+          /ABC123.*departure 2027-03-01 08:00 → 2027-03-01 10:30 \(Africa\/Cairo\).*arrival 2027-03-01 14:00 → 2027-03-01 16:30 \(Asia\/Dubai\)/,
+        ),
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: bookings[0]._id.toString(),
+          flightId: flightId.toString(),
+        },
+      });
+    });
+
+    it('keeps going when one notification fails', async () => {
+      bookingModel.find.mockReturnValue(
+        chain([
+          { _id: new Types.ObjectId(), userId: owner(1) },
+          { _id: new Types.ObjectId(), userId: owner(2) },
+        ]),
+      );
+      notificationsService.notify
+        .mockRejectedValueOnce(new Error('down'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(service.notifyScheduleChange(change)).resolves.toBe(1);
+      expect(notificationsService.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('registers itself with FlightsService on startup', () => {
+      const registerBookingNotifier = jest.fn();
+      Object.assign(flightsService, { registerBookingNotifier });
+      Object.assign(paymentsService, { registerBookingHandler: jest.fn() });
+
+      service.onModuleInit();
+
+      expect(registerBookingNotifier).toHaveBeenCalledWith({
+        applyScheduleChange: expect.any(Function),
+        notifyScheduleChange: expect.any(Function),
+      });
+    });
+  });
+
+  describe('applyScheduleChange (FLT-05, GEN-06)', () => {
+    it("moves the moved flight's segment on Pending and Confirmed bookings and pending changes, in the flight's session", async () => {
+      const flightId = new Types.ObjectId();
+      const update = {
+        flightId: flightId.toString(),
+        departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+        arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+      };
+      const updateMany = jest.fn().mockReturnValue(chain({}));
+      const moveFlightTimes = jest.fn().mockResolvedValue(undefined);
+      Object.assign(bookingModel, { updateMany });
+      Object.assign(changeHolds, { moveFlightTimes });
+      const txn = { id: 'session' } as never;
+
+      await service.applyScheduleChange(update, txn);
+
+      expect(updateMany).toHaveBeenCalledWith(
+        {
+          'segments.flightId': flightId,
+          status: {
+            $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+          },
+        },
+        {
+          $set: {
+            'segments.$[moved].flightSnapshot.departureUtc':
+              update.departureUtc,
+            'segments.$[moved].flightSnapshot.arrivalUtc': update.arrivalUtc,
+          },
+        },
+        // Only the segment on this flight: a round trip's other leg keeps its times.
+        { arrayFilters: [{ 'moved.flightId': flightId }], session: txn },
+      );
+      expect(moveFlightTimes).toHaveBeenCalledWith(update, txn);
+    });
+  });
+
   describe('summary (FLT-21)', () => {
     it('writes nothing: no claim, no reservation, no booking, no transaction', async () => {
       const summary = await service.summary(request());

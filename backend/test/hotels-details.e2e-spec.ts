@@ -275,7 +275,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.images).toHaveLength(1);
-      expect(res.body.availableRooms[0].images).toHaveLength(1);
+      expect(res.body.availableRooms.items[0].images).toHaveLength(1);
       expect(JSON.stringify(res.body)).not.toContain('storageKey');
     });
 
@@ -329,6 +329,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
           createdAt: '2026-02-01T00:00:00.000Z',
           editedAt: null,
           replies: [],
+          isHidden: false,
         },
         {
           id: older.toString(),
@@ -338,6 +339,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
           createdAt: '2026-01-01T00:00:00.000Z',
           editedAt: null,
           replies: [],
+          isHidden: false,
         },
       ]);
       expect(JSON.stringify(res.body)).not.toContain('author@example.com');
@@ -448,7 +450,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
       const res = await details(id, STAY);
 
       expect(res.status).toBe(200);
-      expect(res.body.availableRooms).toEqual([
+      expect(res.body.availableRooms.items).toEqual([
         {
           id: roomId.toString(),
           roomNumber: '101',
@@ -500,7 +502,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       expect(res.status).toBe(200);
       expect(
-        res.body.availableRooms.map((room: { id: string }) => room.id),
+        res.body.availableRooms.items.map((room: { id: string }) => room.id),
       ).toEqual([ended.toString()]);
     });
 
@@ -511,9 +513,9 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       const res = await details(id, STAY);
 
-      expect(res.body.availableRooms).toHaveLength(1);
-      expect(res.body.availableRooms[0].nightCount).toBe(2);
-      expect(res.body.availableRooms[0].totalMinor).toBe(18000);
+      expect(res.body.availableRooms.items).toHaveLength(1);
+      expect(res.body.availableRooms.items[0].nightCount).toBe(2);
+      expect(res.body.availableRooms.items[0].totalMinor).toBe(18000);
     });
 
     it.each(['HELD', 'BOOKED', 'BLOCKED'])(
@@ -526,7 +528,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
         const res = await details(id, STAY);
 
-        expect(res.body.availableRooms).toEqual([]);
+        expect(res.body.availableRooms.items).toEqual([]);
       },
     );
 
@@ -537,7 +539,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       const res = await details(id, STAY);
 
-      expect(res.body.availableRooms).toEqual([]);
+      expect(res.body.availableRooms.items).toEqual([]);
     });
 
     it('excludes inactive and soft-deleted rooms', async () => {
@@ -547,7 +549,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       const res = await details(id, STAY);
 
-      expect(res.body.availableRooms).toEqual([]);
+      expect(res.body.availableRooms.items).toEqual([]);
     });
 
     it("excludes another hotel's rooms", async () => {
@@ -557,7 +559,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       const res = await details(id, STAY);
 
-      expect(res.body.availableRooms).toEqual([]);
+      expect(res.body.availableRooms.items).toEqual([]);
     });
 
     it('returns only the free rooms, ordered by room number', async () => {
@@ -570,10 +572,48 @@ describe('GET /api/hotels/:id (e2e)', () => {
 
       const res = await details(id, STAY);
 
-      expect(res.body.availableRooms.map((room: { id: string }) => room.id)).toEqual([
+      expect(res.body.availableRooms.items.map((room: { id: string }) => room.id)).toEqual([
         first.toString(),
         second.toString(),
       ]);
+    });
+
+    // GEN-05: availableRooms is one page (roomsPage / roomsLimit); page / limit page the reviews.
+    it('pages availableRooms with roomsPage and roomsLimit, apart from the reviews', async () => {
+      const id = await insertHotel();
+      for (const roomNumber of ['101', '102', '103']) {
+        await insertBookableRoom(id, { roomNumber });
+      }
+
+      const first = await details(id, STAY);
+      expect(first.body.availableRooms).toMatchObject({
+        page: 1,
+        limit: 10,
+        total: 3,
+      });
+      expect(first.body.availableRooms.items).toHaveLength(3);
+
+      const second = await details(id, {
+        ...STAY,
+        roomsPage: 2,
+        roomsLimit: 2,
+        page: 1,
+      });
+      expect(second.status).toBe(200);
+      expect(second.body.availableRooms).toMatchObject({
+        page: 2,
+        limit: 2,
+        total: 3,
+      });
+      expect(
+        second.body.availableRooms.items.map(
+          (room: { roomNumber: string }) => room.roomNumber,
+        ),
+      ).toEqual(['103']);
+      // The reviews keep their own paging.
+      expect(second.body.reviews).toMatchObject({ page: 1, limit: 10 });
+
+      expect((await details(id, { ...STAY, roomsLimit: 0 })).status).toBe(400);
     });
 
     it('does not expose booking or hold details', async () => {
@@ -584,7 +624,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
       const body = JSON.stringify(res.body);
 
       expect(res.status).toBe(200);
-      expect(res.body.availableRooms).toHaveLength(1);
+      expect(res.body.availableRooms.items).toHaveLength(1);
       expect(body).not.toContain('bookingId');
       expect(body).not.toContain('heldUntil');
       expect(body).not.toContain('blockedReason');
@@ -603,7 +643,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
       });
 
       expect(res.status).toBe(200);
-      expect(res.body.availableRooms).toEqual([]);
+      expect(res.body.availableRooms.items).toEqual([]);
     });
 
     it.each([
@@ -659,7 +699,7 @@ describe('GET /api/hotels/:id (e2e)', () => {
         checkInDate: CHECK_IN,
         checkOutDate: CHECK_OUT,
         nightCount: 2,
-        items: fromDetails.body.availableRooms,
+        items: fromDetails.body.availableRooms.items,
         page: 1,
         limit: 10,
         total: 2,
