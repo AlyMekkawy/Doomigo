@@ -2008,6 +2008,16 @@ export class HotelsService {
     return new Map(hotels.map((hotel) => [hotel._id.toString(), hotel.name]));
   }
 
+  // BON-01: summaries of all active hotels, for admin analytics overview.
+  async findAllSummaries(): Promise<{ id: string; name: string }[]> {
+    const hotels = await this.hotelModel
+      .find({ isActive: true })
+      .select({ name: 1 })
+      .lean<{ _id: Types.ObjectId; name: string }[]>()
+      .exec();
+    return hotels.map((h) => ({ id: h._id.toString(), name: h.name }));
+  }
+
   // ACC-15: an admin deactivates (active = false) or reactivates the hotel. One
   // conditional update on the expected current state, so of two requests at once only one
   // changes it; the other gets INVALID_STATE. `session`: the caller's transaction (GEN-07:

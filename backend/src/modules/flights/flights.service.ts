@@ -2211,6 +2211,29 @@ export class FlightsService {
     return result.matchedCount === 1;
   }
 
+  // BON-01 / ACC-17: airline display names by id (active or not), for admin listings and analytics.
+  async findNamesByIds(ids: string[]): Promise<Map<string, string>> {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (validIds.length === 0) return new Map();
+
+    const airlines = await this.airlineModel
+      .find({ _id: { $in: validIds } })
+      .select({ name: 1 })
+      .lean<{ _id: Types.ObjectId; name: string }[]>()
+      .exec();
+    return new Map(airlines.map((airline) => [airline._id.toString(), airline.name]));
+  }
+
+  // BON-01: summaries of all active airlines, for admin analytics overview.
+  async findAllSummaries(): Promise<{ id: string; name: string }[]> {
+    const airlines = await this.airlineModel
+      .find({ isActive: true })
+      .select({ name: 1 })
+      .lean<{ _id: Types.ObjectId; name: string }[]>()
+      .exec();
+    return airlines.map((a) => ({ id: a._id.toString(), name: a.name }));
+  }
+
   // ==========================================
   // GEN-07: audit entries
   // ==========================================

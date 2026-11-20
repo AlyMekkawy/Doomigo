@@ -10,6 +10,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { BlogModule } from '../blog/blog.module';
 import { ItinerariesModule } from '../itineraries/itineraries.module';
 import { AdminAccountsController } from './admin-accounts.controller';
+import { AdminAnalyticsController } from './admin-analytics.controller';
 import { AdminAuditLogsController } from './admin-audit-logs.controller';
 import { AdminReportsController } from './admin-reports.controller';
 import { ContentReportsService } from './content-reports.service';
@@ -49,6 +50,7 @@ import {
   controllers: [
     AdministrationController,
     AdminAccountsController,
+    AdminAnalyticsController,
     AdminBookingsController,
     AdminProvidersController,
     AdminReportsController,

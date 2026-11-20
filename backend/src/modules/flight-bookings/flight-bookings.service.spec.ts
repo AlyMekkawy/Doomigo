@@ -2,6 +2,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { keptRevenueExpr } from '../../common/booking/booking-analytics';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { FlightsService } from '../flights/flights.service';
 import { FlightBookingsService } from './flight-bookings.service';
@@ -38,7 +39,11 @@ const snapshot = (
 
 describe('FlightBookingsService', () => {
   let service: FlightBookingsService;
-  const model = { find: jest.fn(), countDocuments: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    aggregate: jest.fn(),
+  };
   const flightsService = { findFlightTimes: jest.fn() };
 
   beforeEach(async () => {
@@ -175,6 +180,89 @@ describe('FlightBookingsService', () => {
         travelStartLocal: { local: '2027-07-10T10:00', timeZone: 'Europe/Paris', utcOffset: '+02:00' },
         travelEndLocal: { local: '2027-07-21T08:00', timeZone: 'Europe/Paris', utcOffset: '+02:00' },
       });
+    });
+  });
+
+  // BON-01: the database does the counting (the arithmetic is covered by the e2e suite on a real
+  // MongoDB); these pin the filter it is given and how its result is read.
+  describe('getAnalytics (BON-01)', () => {
+    const facets = (byAirline: unknown[] = [], totals: unknown[] = []) => {
+      model.aggregate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue([{ byAirline, totals }]),
+      });
+    };
+    const pipeline = () =>
+      model.aggregate.mock.calls[0][0] as Record<string, any>[];
+
+    it('dates a booking by its payment, else its creation, and keeps the status filter a filter', async () => {
+      facets();
+      const from = new Date('2026-10-01T00:00:00.000Z');
+      const before = new Date('2026-11-01T00:00:00.000Z');
+
+      await service.getAnalytics({
+        periodFrom: from,
+        periodBefore: before,
+        status: BookingStatus.CANCELLED,
+      });
+
+      const range = { $gte: from, $lt: before };
+      expect(pipeline()[0]).toEqual({
+        $match: {
+          $or: [
+            { confirmedAt: range },
+            { confirmedAt: null, createdAt: range },
+          ],
+          status: BookingStatus.CANCELLED,
+        },
+      });
+      // Revenue is always "paid and kept", whatever status was asked for.
+      expect(pipeline()[1].$addFields.keptMinor).toEqual(keptRevenueExpr);
+    });
+
+    it('limits both the bookings and the airline rows to the provider asked for', async () => {
+      facets();
+      const airlineId = new Types.ObjectId();
+
+      await service.getAnalytics({ providerId: airlineId.toString() });
+
+      expect(pipeline()[0].$match).toEqual({
+        'segments.flightSnapshot.airlineId': airlineId,
+      });
+      const byAirline = pipeline()[2].$facet.byAirline as object[];
+      expect(byAirline).toContainEqual({
+        $match: { '_id.airline': airlineId },
+      });
+    });
+
+    it('answers an empty result for a malformed provider id, without querying', async () => {
+      const res = await service.getAnalytics({ providerId: 'nope' });
+
+      expect(model.aggregate).not.toHaveBeenCalled();
+      expect(res.byAirline.size).toBe(0);
+      expect(res.totals.totalBookings).toBe(0);
+    });
+
+    it('maps the per-airline rows and the distinct-booking totals', async () => {
+      const airlineId = new Types.ObjectId();
+      const counts = {
+        totalBookings: 2,
+        paidBookings: 1,
+        cancelledBookings: 1,
+        pendingBookings: 0,
+        revenueMinor: 15_000,
+      };
+      facets(
+        [{ _id: airlineId, airlineName: 'Nile Air', ...counts }],
+        [{ _id: null, ...counts }],
+      );
+
+      const res = await service.getAnalytics({});
+
+      expect(res.byAirline.get(airlineId.toString())).toEqual({
+        ...counts,
+        airlineName: 'Nile Air',
+      });
+      expect(res.totals).toEqual(counts);
     });
   });
 });

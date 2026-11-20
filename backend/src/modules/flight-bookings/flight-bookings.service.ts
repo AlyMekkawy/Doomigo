@@ -2,6 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types, isValidObjectId } from 'mongoose';
 
+import {
+  type BookingAnalyticsCounts,
+  type BookingAnalyticsFilter,
+  countersGroup,
+  emptyCounts,
+  keptRevenueExpr,
+  periodMatch,
+} from '../../common/booking/booking-analytics';
 import type { LinkableBooking } from '../../common/booking/linkable-booking';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import {
@@ -200,6 +208,155 @@ export class FlightBookingsService {
     ]);
 
     return { rows: rows.map(toAdminRow), total };
+  }
+
+  // BON-01: bookings and revenue per airline over a period, counted by the database (no booking
+  // is loaded). A booking whose flights belong to two airlines (a round trip) counts once for
+  // each, and each gets its part of the revenue: the price lines of its own directions (every
+  // line carries one), scaled by what was kept for a cancelled booking and rounded per airline.
+  // `totals` counts every matching booking once, with its whole revenue (keptRevenueExpr).
+  async getAnalytics(filter: BookingAnalyticsFilter): Promise<{
+    byAirline: Map<string, BookingAnalyticsCounts & { airlineName: string }>;
+    totals: BookingAnalyticsCounts;
+  }> {
+    const match: Record<string, unknown> = { ...periodMatch(filter) };
+    if (filter.status) match.status = filter.status;
+    let airlineId: Types.ObjectId | null = null;
+    if (filter.providerId) {
+      if (!isValidObjectId(filter.providerId)) {
+        return { byAirline: new Map(), totals: emptyCounts() };
+      }
+      airlineId = new Types.ObjectId(filter.providerId);
+      match['segments.flightSnapshot.airlineId'] = airlineId;
+    }
+
+    const [result] = await this.flightBookingModel
+      .aggregate<{
+        byAirline: (BookingAnalyticsCounts & {
+          _id: Types.ObjectId;
+          airlineName: string;
+        })[];
+        totals: BookingAnalyticsCounts[];
+      }>([
+        { $match: match },
+        {
+          $addFields: {
+            keptMinor: keptRevenueExpr,
+            airlineCount: {
+              $size: { $setUnion: ['$segments.flightSnapshot.airlineId', []] },
+            },
+          },
+        },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  ...countersGroup('$status', '$keptMinor'),
+                },
+              },
+            ],
+            byAirline: [
+              { $unwind: '$segments' },
+              // One row per (booking, airline), with the directions that airline flies.
+              {
+                $group: {
+                  _id: {
+                    booking: '$_id',
+                    airline: '$segments.flightSnapshot.airlineId',
+                  },
+                  airlineName: {
+                    $first: '$segments.flightSnapshot.airlineName',
+                  },
+                  directions: { $addToSet: '$segments.direction' },
+                  status: { $first: '$status' },
+                  totalMinor: { $first: '$priceSnapshot.totalMinor' },
+                  keptMinor: { $first: '$keptMinor' },
+                  lines: { $first: '$priceSnapshot.lines' },
+                  airlineCount: { $first: '$airlineCount' },
+                },
+              },
+              ...(airlineId ? [{ $match: { '_id.airline': airlineId } }] : []),
+              // The airline's part of the price: all of it when it flies the whole booking,
+              // otherwise the price lines of its own directions.
+              {
+                $addFields: {
+                  shareMinor: {
+                    $cond: [
+                      { $eq: ['$airlineCount', 1] },
+                      '$totalMinor',
+                      {
+                        $sum: {
+                          $map: {
+                            input: {
+                              $filter: {
+                                input: '$lines',
+                                cond: {
+                                  $in: ['$$this.direction', '$directions'],
+                                },
+                              },
+                            },
+                            in: '$$this.totalMinor',
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                $addFields: {
+                  revenueMinor: {
+                    $cond: [
+                      { $gt: ['$totalMinor', 0] },
+                      {
+                        $toLong: {
+                          $round: [
+                            {
+                              $divide: [
+                                { $multiply: ['$keptMinor', '$shareMinor'] },
+                                '$totalMinor',
+                              ],
+                            },
+                            0,
+                          ],
+                        },
+                      },
+                      0,
+                    ],
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: '$_id.airline',
+                  airlineName: { $last: '$airlineName' },
+                  ...countersGroup('$status', '$revenueMinor'),
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .exec();
+
+    const counts = (row: BookingAnalyticsCounts): BookingAnalyticsCounts => ({
+      totalBookings: row.totalBookings,
+      paidBookings: row.paidBookings,
+      cancelledBookings: row.cancelledBookings,
+      pendingBookings: row.pendingBookings,
+      revenueMinor: Number(row.revenueMinor),
+    });
+    return {
+      byAirline: new Map(
+        result.byAirline.map((row) => [
+          row._id.toString(),
+          { ...counts(row), airlineName: row.airlineName },
+        ]),
+      ),
+      totals: result.totals[0] ? counts(result.totals[0]) : emptyCounts(),
+    };
   }
 
   // ACC-15: travelers with a Confirmed booking on a flight of this airline that has not

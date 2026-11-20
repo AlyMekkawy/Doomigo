@@ -260,3 +260,6 @@ HotelBookingSchema.index({ userId: 1, createdAt: -1 });
 HotelBookingSchema.index({ hotelId: 1, checkInDate: 1 });
 HotelBookingSchema.index({ status: 1, holdExpiresAt: 1 });
 HotelBookingSchema.index({ status: 1, checkOutDate: 1 });
+// BON-01: the analytics period (a booking dated by confirmedAt, else createdAt).
+HotelBookingSchema.index({ confirmedAt: 1 });
+HotelBookingSchema.index({ createdAt: 1 });

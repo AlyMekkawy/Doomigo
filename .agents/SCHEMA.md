@@ -300,6 +300,14 @@ ACC-11: admins moderate only what other users can see. A **private itinerary** i
 
 Read via `GET /api/admin/audit-logs` (ADMIN only; filters `action`, `actorUserId`, `targetType`, `targetId`, inclusive UTC days `from`/`to`; newest first). No route edits or deletes entries, and the model rejects every update and delete (GEN-07). Flights and hotels, which the administration module imports, write theirs (`PROVIDER_CREATED` when an admin creates an airline or hotel; GEN-07 covers admin actions, so moderator edits such as FLT-05 schedule changes are not audited) through a recorder that module registers on their services, in the action's transaction.
 
+**Admin Analytics (BON-01):**
+`GET /api/admin/analytics` (ADMIN only; filters `from`, `to` (inclusive UTC days: a booking is dated by the day it was paid, `confirmedAt`, or, if it never was, the day it was made, `createdAt`), `type` (`AIRLINE` | `HOTEL`), `status` (`BookingStatus`), `providerId`, `page`, `limit`; sorted by revenue descending).
+Returns `{ period: { from, to }, summary: { totalBookings, paidBookings, cancelledBookings, pendingBookings, totalRevenue: { totalMinor, currency } }, items: [{ providerId, providerName, providerType, totalBookings, paidBookings, cancelledBookings, pendingBookings, revenue: { totalMinor, currency } }], page, limit, total }`.
+- Encapsulation: `AdministrationService` orchestrates `FlightBookingsService.getAnalytics` and `HotelBookingsService.getAnalytics` without direct model injection. Both count in the database (one `aggregate` with `$facet` each, `common/booking/booking-analytics.ts`); no booking is loaded into memory. Indexes `{ confirmedAt: 1 }` and `{ createdAt: 1 }` on both booking collections serve the period.
+- Revenue = the money paid and kept, the same rule as ITN-27's `countedAmount`: `CONFIRMED` / `COMPLETED` → `priceSnapshot.totalMinor`; `CANCELLED` → `totalMinor − refundDueMinor` (never below 0; 0 when the refund is unknown), so a FLT-26 tier, an FLT-06 full refund or an HTL-21 cancellation count what was kept; `PENDING_PAYMENT` / `EXPIRED` → 0. A `status` filter only narrows which bookings are counted, never how revenue is computed.
+- A flight booking on two airlines (a round trip) counts once for each airline, each with the price lines of its own directions (scaled by what was kept when cancelled, rounded per airline). The `summary` counts every matching booking once (with `providerId`, it is that provider's row), so per-airline rows may differ from it by a minor unit.
+- Provider inclusivity: Active providers with 0 bookings in the period are included with 0 revenue; inactive/historical providers with bookings are preserved and resolved.
+
 ### 2.4 `notifications` — model `Notification`
 | Field | Type | Req | Notes |
 |---|---|---|---|

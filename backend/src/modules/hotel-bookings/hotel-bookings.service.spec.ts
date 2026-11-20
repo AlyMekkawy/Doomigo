@@ -2,6 +2,7 @@ import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { keptRevenueExpr } from '../../common/booking/booking-analytics';
 import { BookingStatus } from '../../common/enums/shared.enums';
 import { HotelsService } from '../hotels/hotels.service';
 import { AccountStatus } from '../users/users.enums';
@@ -27,6 +28,7 @@ describe('HotelBookingsService', () => {
     find: jest.fn(),
     countDocuments: jest.fn(),
     exists: jest.fn(),
+    aggregate: jest.fn(),
   };
   const reviewModel = { find: jest.fn(), countDocuments: jest.fn() };
   const hotelsService = {
@@ -106,6 +108,72 @@ describe('HotelBookingsService', () => {
           },
         ],
         total: 7,
+      });
+    });
+  });
+
+  // BON-01: the database does the counting (the arithmetic is covered by the e2e suite on a real
+  // MongoDB); these pin the filter it is given and how its result is read.
+  describe('getAnalytics (BON-01)', () => {
+    const facets = (byHotel: unknown[] = [], totals: unknown[] = []) => {
+      model.aggregate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue([{ byHotel, totals }]),
+      });
+    };
+    const pipeline = () =>
+      model.aggregate.mock.calls[0][0] as Record<string, any>[];
+
+    it('dates a reservation by its payment, else its creation, and filters by hotel and status', async () => {
+      facets();
+      const hotelId = new Types.ObjectId();
+      const from = new Date('2026-10-01T00:00:00.000Z');
+
+      await service.getAnalytics({
+        periodFrom: from,
+        status: BookingStatus.COMPLETED,
+        providerId: hotelId.toString(),
+      });
+
+      expect(pipeline()[0]).toEqual({
+        $match: {
+          $or: [
+            { confirmedAt: { $gte: from } },
+            { confirmedAt: null, createdAt: { $gte: from } },
+          ],
+          status: BookingStatus.COMPLETED,
+          hotelId,
+        },
+      });
+      expect(pipeline()[1]).toEqual({
+        $addFields: { revenueMinor: keptRevenueExpr },
+      });
+    });
+
+    it('maps the per-hotel rows and the totals, and answers zeros when nothing matched', async () => {
+      const hotelId = new Types.ObjectId();
+      const counts = {
+        totalBookings: 3,
+        paidBookings: 2,
+        cancelledBookings: 1,
+        pendingBookings: 0,
+        revenueMinor: 52_000,
+      };
+      facets([{ _id: hotelId, ...counts }], [{ _id: null, ...counts }]);
+
+      const res = await service.getAnalytics({});
+      expect(res.byHotel.get(hotelId.toString())).toEqual(counts);
+      expect(res.totals).toEqual(counts);
+
+      model.aggregate.mockReset();
+      facets();
+      const empty = await service.getAnalytics({});
+      expect(empty.byHotel.size).toBe(0);
+      expect(empty.totals).toEqual({
+        totalBookings: 0,
+        paidBookings: 0,
+        cancelledBookings: 0,
+        pendingBookings: 0,
+        revenueMinor: 0,
       });
     });
   });

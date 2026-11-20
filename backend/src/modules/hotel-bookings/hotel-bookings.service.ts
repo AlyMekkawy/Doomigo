@@ -16,6 +16,14 @@ import {
   isValidObjectId,
 } from 'mongoose';
 
+import {
+  type BookingAnalyticsCounts,
+  type BookingAnalyticsFilter,
+  countersGroup,
+  emptyCounts,
+  keptRevenueExpr,
+  periodMatch,
+} from '../../common/booking/booking-analytics';
 import type { LinkableBooking } from '../../common/booking/linkable-booking';
 import { withTransaction } from '../../common/database/with-transaction';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
@@ -1021,6 +1029,74 @@ export class HotelBookingsService {
         createdAt: row.createdAt,
       })),
       total,
+    };
+  }
+
+  // BON-01: bookings and revenue per hotel over a period, counted by the database (no booking
+  // is loaded): `byHotel` per hotel, `totals` over every matching reservation. Revenue is what
+  // was paid and kept (keptRevenueExpr); the period dates a booking by when it was paid, else
+  // when it was made (periodMatch).
+  async getAnalytics(filter: BookingAnalyticsFilter): Promise<{
+    byHotel: Map<string, BookingAnalyticsCounts>;
+    totals: BookingAnalyticsCounts;
+  }> {
+    const match: Record<string, unknown> = { ...periodMatch(filter) };
+    if (filter.status) match.status = filter.status;
+    if (filter.providerId) {
+      if (!isValidObjectId(filter.providerId)) {
+        return { byHotel: new Map(), totals: emptyCounts() };
+      }
+      match.hotelId = new Types.ObjectId(filter.providerId);
+    }
+
+    const [result] = await this.hotelBookingModel
+      .aggregate<{
+        byHotel: (BookingAnalyticsCounts & { _id: Types.ObjectId })[];
+        totals: BookingAnalyticsCounts[];
+      }>([
+        { $match: match },
+        { $addFields: { revenueMinor: keptRevenueExpr } },
+        {
+          $facet: {
+            byHotel: [
+              {
+                $group: {
+                  _id: '$hotelId',
+                  ...countersGroup('$status', '$revenueMinor'),
+                },
+              },
+            ],
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  ...countersGroup('$status', '$revenueMinor'),
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .exec();
+
+    const strip = ({
+      totalBookings,
+      paidBookings,
+      cancelledBookings,
+      pendingBookings,
+      revenueMinor,
+    }: BookingAnalyticsCounts): BookingAnalyticsCounts => ({
+      totalBookings,
+      paidBookings,
+      cancelledBookings,
+      pendingBookings,
+      revenueMinor,
+    });
+    return {
+      byHotel: new Map(
+        result.byHotel.map((row) => [row._id.toString(), strip(row)]),
+      ),
+      totals: result.totals[0] ? strip(result.totals[0]) : emptyCounts(),
     };
   }
 
