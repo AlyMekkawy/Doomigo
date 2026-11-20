@@ -205,6 +205,7 @@ describe('HotelBookingsService', () => {
           authorName: 'Jane',
           editedAt: null,
           replies: [],
+          isHidden: false,
         },
         {
           ...base,
@@ -212,6 +213,7 @@ describe('HotelBookingsService', () => {
           authorName: 'Deleted user',
           editedAt: createdAt,
           replies: [],
+          isHidden: false,
         },
       ]);
     });

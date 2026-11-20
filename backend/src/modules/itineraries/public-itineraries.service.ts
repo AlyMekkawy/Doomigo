@@ -9,6 +9,10 @@ import { Model, Types, isValidObjectId } from 'mongoose';
 
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { StorageService } from '../../common/media/storage.service';
+import {
+  seesHidden,
+  type Viewer,
+} from '../../common/moderation/hidden-visibility';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AccountStatus } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
@@ -35,6 +39,8 @@ export interface PublicItinerarySummary {
 // ITN-21: the read-only public view. toDetail never includes ownerUserId or storageKey.
 export type PublicItineraryDetail = ItineraryDetail & {
   author: { id: string; name: string };
+  // GEN-10: true only for the owner or an admin opening a hidden itinerary.
+  isHidden: boolean;
 };
 
 // ITN-20 / ITN-21 search options; all filters are optional and combined with AND.
@@ -233,12 +239,17 @@ export class PublicItinerariesService {
     };
   }
 
-  // ITN-21: read-only view with author, days, activities and budget entries.
-  async getPublic(id: string): Promise<PublicItineraryDetail> {
-    const { itinerary, author } = await this.findPublicOrThrow(id);
+  // ITN-21: read-only view with author, days, activities and budget entries. GEN-10: a hidden
+  // itinerary opens for its owner and admins (`viewer`), flagged isHidden.
+  async getPublic(id: string, viewer?: Viewer): Promise<PublicItineraryDetail> {
+    const { itinerary, author, isHidden } = await this.findPublicOrThrow(
+      id,
+      viewer,
+    );
     return {
       ...toDetail(itinerary),
       author: { id: itinerary.ownerUserId.toString(), name: author.name },
+      isHidden,
     };
   }
 
@@ -356,20 +367,30 @@ export class PublicItinerariesService {
 
   // PUBLIC and owned by a user who is not deactivated (ACC-12); anything else is 404,
   // so a private itinerary's existence is not revealed.
-  private async findPublicOrThrow(id: string): Promise<{
+  // GEN-10: with a `viewer` (the public view only), a hidden itinerary also opens for its owner
+  // and admins; clone passes none, so a hidden itinerary can never be cloned.
+  private async findPublicOrThrow(
+    id: string,
+    viewer?: Viewer,
+  ): Promise<{
     itinerary: StoredDetail;
     author: { name: string };
+    isHidden: boolean;
   }> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const itinerary = await this.itineraryModel
       .findOne({
         _id: id,
         visibility: Visibility.PUBLIC,
-        'moderation.isHidden': { $ne: true },
+        ...(!viewer && { 'moderation.isHidden': { $ne: true } }),
       })
-      .lean<StoredDetail>()
+      .lean<StoredDetail & { moderation?: { isHidden?: boolean } }>()
       .exec();
     if (!itinerary) throw itineraryNotFound();
+    const isHidden = itinerary.moderation?.isHidden ?? false;
+    if (isHidden && !seesHidden(viewer, itinerary.ownerUserId)) {
+      throw itineraryNotFound();
+    }
 
     const ownerId = itinerary.ownerUserId.toString();
     const author = (
@@ -378,6 +399,6 @@ export class PublicItinerariesService {
     if (!author || author.status === AccountStatus.DEACTIVATED) {
       throw itineraryNotFound();
     }
-    return { itinerary, author };
+    return { itinerary, author, isHidden };
   }
 }

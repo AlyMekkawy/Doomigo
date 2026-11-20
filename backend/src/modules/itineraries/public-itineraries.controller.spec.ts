@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { PublicItinerariesController } from './public-itineraries.controller';
 import { PublicItinerariesService } from './public-itineraries.service';
 
@@ -28,6 +29,8 @@ describe('PublicItinerariesController', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
+      .overrideGuard(OptionalJwtAuthGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = module.get(PublicItinerariesController);
@@ -49,6 +52,7 @@ describe('PublicItinerariesController', () => {
     await expect(controller.getPublic('itinerary-id')).resolves.toBe(detail);
     expect(publicItinerariesService.getPublic).toHaveBeenCalledWith(
       'itinerary-id',
+      undefined,
     );
   });
 
@@ -69,9 +73,9 @@ describe('PublicItinerariesController', () => {
       Reflect.getMetadata(GUARDS_METADATA, PublicItinerariesController),
     ).toBeUndefined();
     expect(Reflect.getMetadata(GUARDS_METADATA, proto.search)).toBeUndefined();
-    expect(
-      Reflect.getMetadata(GUARDS_METADATA, proto.getPublic),
-    ).toBeUndefined();
+    expect(Reflect.getMetadata(GUARDS_METADATA, proto.getPublic)).toEqual([
+      OptionalJwtAuthGuard,
+    ]);
   });
 
   it('requires a login to clone', () => {

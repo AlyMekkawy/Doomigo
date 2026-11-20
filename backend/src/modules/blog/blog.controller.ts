@@ -37,6 +37,7 @@ import {
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
   BlogPostView,
@@ -154,27 +155,32 @@ export class BlogController {
   }
 
   // Public (BLG-02): the post page. Must stay below `mine` so that path is not read as an id.
+  // GEN-10: a session is optional; it lets the author and admins see hidden content.
   @Get(':id')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({
     summary:
       'Open a published post with its body, images, like count and comments (BLG-02)',
+    description:
+      'No login required. GEN-10: a hidden post opens only for its author and admins (isHidden: true); admins also see hidden comments, and a signed-in reader their own hidden comments (isHidden: true). Everyone else sees neither.',
   })
   @ApiOkResponse({
     description:
-      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, isHidden, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt, isHidden }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. commentCount counts visible comments only. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
   })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
+      'NOT_FOUND: unknown or malformed id, draft, deactivated author, or a hidden post opened by anyone but its author or an admin.',
   })
   getOne(
     @Param('id') id: string,
     @Query() query: PaginationQueryDto,
+    @CurrentUser() viewer?: AuthenticatedUser,
   ): Promise<PostDetail> {
-    return this.blogService.getPublished(id, query);
+    return this.blogService.getPublished(id, query, viewer);
   }
 
   @Patch(':id')

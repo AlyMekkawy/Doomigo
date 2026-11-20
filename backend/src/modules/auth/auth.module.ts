@@ -15,6 +15,7 @@ import { EmailVerificationService } from './email-verification.service';
 import { PasswordResetService } from './password-reset.service';
 import { EmailVerifiedGuard } from './guards/email-verified.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from './guards/optional-jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
 
@@ -45,6 +46,7 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
     EmailVerificationService,
     PasswordResetService,
     JwtAuthGuard,
+    OptionalJwtAuthGuard,
     RolesGuard,
     EmailVerifiedGuard,
   ],
@@ -54,6 +56,7 @@ import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
   exports: [
     AuthService,
     JwtAuthGuard,
+    OptionalJwtAuthGuard,
     RolesGuard,
     EmailVerifiedGuard,
     AuthSessionsService,

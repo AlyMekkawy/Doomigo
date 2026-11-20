@@ -22,6 +22,11 @@ import type {
 } from '../../common/dto/pagination-query.dto';
 import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
+import {
+  hiddenItemsFilter,
+  seesHidden,
+  type Viewer,
+} from '../../common/moderation/hidden-visibility';
 import type {
   ContentRemovedHandler,
   ModerationDeleteResult,
@@ -96,12 +101,20 @@ export interface PostDetail {
   tags: string[];
   images: { url: string }[];
   likeCount: number;
+  // Visible comments only (a hidden one is counted out when hidden, GEN-10).
   commentCount: number;
+  // GEN-10: true only for the author or an admin opening a hidden post.
+  isHidden: boolean;
   // BLG-13: the linked itinerary, only while it is PUBLIC (ITN-20) and its owner is not
   // deactivated (ACC-12); otherwise null.
   itinerary: { id: string; title: string } | null;
   // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
-  comments: Paginated<PostCommentItem>;
+  comments: Paginated<PostPageComment>;
+}
+
+// GEN-10: on the post page, a hidden comment appears (flagged) to its author and admins only.
+export interface PostPageComment extends PostCommentItem {
+  isHidden: boolean;
 }
 
 // BLG-10: an attached image as its author sees it; the id is what DELETE takes. The
@@ -237,6 +250,7 @@ interface StoredComment {
   body: string;
   createdAt: Date;
   editedAt: Date | null;
+  moderation?: { isHidden?: boolean };
 }
 
 export const postNotFound = () =>
@@ -586,12 +600,20 @@ export class BlogService {
   // BLG-02 public post page: same visibility as the list. Comments are paginated (GEN-05),
   // oldest first (BLG-05); hidden comments are left out, and a deactivated commenter is shown
   // as "Deleted user" with no id (ACC-12).
+  // GEN-10: a hidden post opens for its author and admins (`viewer`), flagged isHidden; admins
+  // also see every hidden comment, and any signed-in reader their own hidden comments.
   async getPublished(
     id: string,
     query: PaginationQueryDto,
+    viewer?: Viewer,
   ): Promise<PostDetail> {
-    const { post, author: postAuthor } =
-      await this.findVisiblePost<StoredPostDetail>(id, {
+    const {
+      post,
+      author: postAuthor,
+      isHidden,
+    } = await this.findVisiblePost<StoredPostDetail>(
+      id,
+      {
         authorUserId: 1,
         slug: 1,
         title: 1,
@@ -602,19 +624,31 @@ export class BlogService {
         likeCount: 1,
         commentCount: 1,
         itineraryId: 1,
-      });
+      },
+      undefined,
+      viewer,
+    );
     const authorId = post.authorUserId.toString();
 
     const page = query.page ?? 1;
     const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
-    const commentFilter = { postId: post._id, 'moderation.isHidden': false };
+    const commentFilter = {
+      postId: post._id,
+      ...hiddenItemsFilter(viewer, 'authorUserId'),
+    };
     const [comments, commentTotal, linked] = await Promise.all([
       this.commentModel
         .find(commentFilter)
         .sort({ createdAt: 1, _id: 1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .select({ authorUserId: 1, body: 1, createdAt: 1, editedAt: 1 })
+        .select({
+          authorUserId: 1,
+          body: 1,
+          createdAt: 1,
+          editedAt: 1,
+          'moderation.isHidden': 1,
+        })
         .lean<StoredComment[]>()
         .exec(),
       this.commentModel.countDocuments(commentFilter).exec(),
@@ -657,14 +691,16 @@ export class BlogService {
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      isHidden,
       itinerary,
       comments: {
-        items: comments.map((comment): PostCommentItem => ({
+        items: comments.map((comment): PostPageComment => ({
           id: comment._id.toString(),
           author: commentAuthor(comment.authorUserId.toString()),
           body: comment.body,
           createdAt: comment.createdAt,
           editedAt: comment.editedAt ?? null,
+          isHidden: comment.moderation?.isHidden ?? false,
         })),
         page,
         limit,
@@ -944,18 +980,42 @@ export class BlogService {
   // Public visibility, shared by the post page and likes (BLG-02, BLG-06): PUBLISHED, not
   // hidden, and an active author (ACC-12). A malformed or unknown id, or any other post, is
   // the same 404, so drafts and hidden posts are not revealed.
+  // GEN-10: with a `viewer` (the post page only), a hidden post also opens for its author and
+  // admins; every other caller (commenting, liking) leaves it out, so a hidden post stays closed
+  // to them whoever asks.
   private async findVisiblePost<T extends VisiblePostBase = VisiblePostBase>(
     id: string,
     projection: ProjectionType<BlogPost>,
     session?: ClientSession,
-  ): Promise<{ post: T; author: { name: string; status: AccountStatus } }> {
+    viewer?: Viewer,
+  ): Promise<{
+    post: T;
+    author: { name: string; status: AccountStatus };
+    isHidden: boolean;
+  }> {
     if (!isValidObjectId(id)) throw postNotFound();
 
-    const post = await this.postModel
-      .findOne(visiblePostFilter(id), projection, { session })
-      .lean<T>()
-      .exec();
+    const post = viewer
+      ? await this.postModel
+          .findOne(
+            { _id: id, status: BlogPostStatus.PUBLISHED },
+            {
+              ...(projection as Record<string, unknown>),
+              'moderation.isHidden': 1,
+            },
+            { session },
+          )
+          .lean<T & { moderation?: { isHidden?: boolean } }>()
+          .exec()
+      : await this.postModel
+          .findOne(visiblePostFilter(id), projection, { session })
+          .lean<T & { moderation?: { isHidden?: boolean } }>()
+          .exec();
     if (!post) throw postNotFound();
+    const isHidden = post.moderation?.isHidden ?? false;
+    if (isHidden && !seesHidden(viewer, post.authorUserId)) {
+      throw postNotFound();
+    }
 
     const authorId = post.authorUserId.toString();
     const author = (
@@ -964,7 +1024,7 @@ export class BlogService {
     if (!author || author.status === AccountStatus.DEACTIVATED) {
       throw postNotFound();
     }
-    return { post, author };
+    return { post, author, isHidden };
   }
 
   // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.

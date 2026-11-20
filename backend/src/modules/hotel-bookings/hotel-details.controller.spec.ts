@@ -1,6 +1,8 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { Role } from '../../common/enums/shared.enums';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
 import { HotelBookingsService } from './hotel-bookings.service';
 import { HotelDetailsController } from './hotel-details.controller';
@@ -19,7 +21,10 @@ describe('HotelDetailsController', () => {
       providers: [
         { provide: HotelBookingsService, useValue: hotelBookingsService },
       ],
-    }).compile();
+    })
+      .overrideGuard(OptionalJwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get(HotelDetailsController);
   });
@@ -35,6 +40,7 @@ describe('HotelDetailsController', () => {
     expect(hotelBookingsService.getHotelDetails).toHaveBeenCalledWith(
       'hotel-id',
       query,
+      undefined,
     );
   });
 
@@ -56,17 +62,40 @@ describe('HotelDetailsController', () => {
     expect(hotelBookingsService.listHotelReviews).toHaveBeenCalledWith(
       'hotel-id',
       { page: 2, limit: 5 },
+      undefined,
     );
   });
 
+  // GEN-10: the session is optional (it only lets admins and reviewers see hidden reviews).
   it.each(['getDetails', 'listReviews'] as const)(
-    '%s is public: no guards (guests and registered users)',
+    '%s is public: only the optional session guard (guests and registered users)',
     (name) => {
       const handler = Object.getOwnPropertyDescriptor(
         HotelDetailsController.prototype,
         name,
       )!.value as object;
-      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toBeUndefined();
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        OptionalJwtAuthGuard,
+      ]);
     },
   );
+
+  it('passes the signed-in viewer on, so hidden reviews reach only their reviewer and admins (GEN-10)', async () => {
+    const viewer = { id: 'u1', role: Role.ADMIN, sessionId: 's1' };
+    const query = { page: 1, limit: 10 } as GetHotelDetailsQueryDto;
+
+    await controller.getDetails('hotel-id', query, viewer);
+    await controller.listReviews('hotel-id', { page: 1, limit: 10 }, viewer);
+
+    expect(hotelBookingsService.getHotelDetails).toHaveBeenCalledWith(
+      'hotel-id',
+      query,
+      viewer,
+    );
+    expect(hotelBookingsService.listHotelReviews).toHaveBeenCalledWith(
+      'hotel-id',
+      { page: 1, limit: 10 },
+      viewer,
+    );
+  });
 });
