@@ -7,6 +7,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter } from 'mongoose';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { getBookingCurrency } from '../../config/business.constants';
 import { Airport } from './schemas/airport.schema';
 import { City } from './schemas/city.schema';
@@ -33,6 +34,18 @@ export interface ListAirportsFilter {
   countryCode?: string;
   cityId?: string;
 }
+
+// FLT-02: the airports matching the filters (q: IATA code or name, literally, case-insensitive).
+const airportFilter = (query: ListAirportsFilter): QueryFilter<Airport> => {
+  const filter: QueryFilter<Airport> = {};
+  if (query.countryCode) filter.countryCode = query.countryCode;
+  if (query.cityId) filter.cityId = query.cityId;
+  if (query.q) {
+    const pattern = new RegExp(escapeRegex(query.q), 'i');
+    filter.$or = [{ _id: pattern }, { name: pattern }];
+  }
+  return filter;
+};
 
 interface StoredAirport {
   _id: string;
@@ -115,6 +128,32 @@ export class ReferenceDataService {
     );
   }
 
+  // FLT-02 / ITN-28: city names by id, in one query; unknown ids are simply absent.
+  async findCityNamesByIds(ids: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+
+    const cities = await this.cityModel
+      .find({ _id: { $in: unique } })
+      .select({ name: 1 })
+      .lean<{ _id: string; name: string }[]>()
+      .exec();
+    return new Map(cities.map((city) => [city._id, city.name]));
+  }
+
+  // FLT-02 / ITN-28: country names by code, in one query; unknown codes are simply absent.
+  async findCountryNamesByIds(ids: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+
+    const countries = await this.countryModel
+      .find({ _id: { $in: unique } })
+      .select({ name: 1 })
+      .lean<{ _id: string; name: string }[]>()
+      .exec();
+    return new Map(countries.map((country) => [country._id, country.name]));
+  }
+
   async findCityById(id: string): Promise<CityReference | null> {
     const city = await this.cityModel
       .findById(id)
@@ -136,21 +175,38 @@ export class ReferenceDataService {
   async findAllAirports(
     query: ListAirportsFilter = {},
   ): Promise<AirportReference[]> {
-    const filter: QueryFilter<Airport> = {};
-    if (query.countryCode) filter.countryCode = query.countryCode;
-    if (query.cityId) filter.cityId = query.cityId;
-    if (query.q) {
-      const pattern = new RegExp(escapeRegex(query.q), 'i');
-      filter.$or = [{ _id: pattern }, { name: pattern }];
-    }
-
     const airports = await this.airportModel
-      .find(filter)
+      .find(airportFilter(query))
       .sort({ name: 1, _id: 1 })
       .select(AIRPORT_FIELDS)
       .lean<StoredAirport[]>()
       .exec();
     return this.withPlaceNames(airports);
+  }
+
+  // FLT-02 / GEN-05: GET /api/airports, one page of the filtered airports (sorted by name). The
+  // unpaged findAllAirports stays for internal use (ITN-26 needs every airport of a city).
+  async listAirports(
+    query: ListAirportsFilter & { page: number; limit: number },
+  ): Promise<Paginated<AirportReference>> {
+    const filter = airportFilter(query);
+    const [airports, total] = await Promise.all([
+      this.airportModel
+        .find(filter)
+        .sort({ name: 1, _id: 1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .select(AIRPORT_FIELDS)
+        .lean<StoredAirport[]>()
+        .exec(),
+      this.airportModel.countDocuments(filter).exec(),
+    ]);
+    return {
+      items: await this.withPlaceNames(airports),
+      page: query.page,
+      limit: query.limit,
+      total,
+    };
   }
 
   // FLT-02: one airport by IATA code (case-insensitive); unknown → 404.
@@ -216,32 +272,53 @@ export class ReferenceDataService {
     return result;
   }
 
+  // GEN-06: each airport's IANA time zone by IATA code, in one query; unknown codes are absent.
+  // Used to show stored flights' times in each airport's local time.
+  async findAirportTimeZones(codes: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(codes.map(normalizeIataCode))].filter((code) =>
+      IATA_CODE.test(code),
+    );
+    if (unique.length === 0) return new Map();
+
+    const airports = await this.airportModel
+      .find({ _id: { $in: unique } })
+      .select({ timeZone: 1 })
+      .lean<{ _id: string; timeZone: string }[]>()
+      .exec();
+    return new Map(airports.map((airport) => [airport._id, airport.timeZone]));
+  }
+
+  // FLT-17: airports by IATA code, with their city and country names and time zone, in one
+  // query (plus one each for the place names); unknown codes are absent.
+  async findAirportsByCodes(
+    codes: string[],
+  ): Promise<Map<string, AirportReference>> {
+    const unique = [...new Set(codes.map(normalizeIataCode))].filter((code) =>
+      IATA_CODE.test(code),
+    );
+    if (unique.length === 0) return new Map();
+
+    const airports = await this.airportModel
+      .find({ _id: { $in: unique } })
+      .select(AIRPORT_FIELDS)
+      .lean<StoredAirport[]>()
+      .exec();
+    const references = await this.withPlaceNames(airports);
+    return new Map(references.map((airport) => [airport.iataCode, airport]));
+  }
+
   // Resolves the city and country names with one query each.
   private async withPlaceNames(
     airports: StoredAirport[],
   ): Promise<AirportReference[]> {
     if (airports.length === 0) return [];
 
-    const cityIds = [...new Set(airports.map((airport) => airport.cityId))];
-    const countryCodes = [
-      ...new Set(airports.map((airport) => airport.countryCode)),
-    ];
-    const [cities, countries] = await Promise.all([
-      this.cityModel
-        .find({ _id: { $in: cityIds } })
-        .select({ name: 1 })
-        .lean<{ _id: string; name: string }[]>()
-        .exec(),
-      this.countryModel
-        .find({ _id: { $in: countryCodes } })
-        .select({ name: 1 })
-        .lean<{ _id: string; name: string }[]>()
-        .exec(),
+    const [cityNames, countryNames] = await Promise.all([
+      this.findCityNamesByIds(airports.map((airport) => airport.cityId)),
+      this.findCountryNamesByIds(
+        airports.map((airport) => airport.countryCode),
+      ),
     ]);
-    const cityNames = new Map(cities.map((city) => [city._id, city.name]));
-    const countryNames = new Map(
-      countries.map((country) => [country._id, country.name]),
-    );
 
     // The seed guarantees both rows exist; fall back to the id rather than fail.
     return airports.map((airport) => ({
@@ -257,5 +334,36 @@ export class ReferenceDataService {
       },
       timeZone: airport.timeZone,
     }));
+  }
+
+  // ITN-21: codes of the countries whose name contains the keyword (case-insensitive,
+  // matched as literal text), for the public itinerary keyword search.
+  async findCountryIdsByName(keyword: string): Promise<string[]> {
+    const countries = await this.countryModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return countries.map((country) => country._id);
+  }
+
+  // HTL-11: ids of the seeded cities in a country, for the hotel search by country.
+  async findCityIdsByCountry(countryCode: string): Promise<string[]> {
+    const cities = await this.cityModel
+      .find({ countryCode })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return cities.map((city) => city._id);
+  }
+
+  // ITN-21: ids of the cities whose name contains the keyword (case-insensitive, literal).
+  async findCityIdsByName(keyword: string): Promise<string[]> {
+    const cities = await this.cityModel
+      .find({ name: { $regex: escapeRegex(keyword), $options: 'i' } })
+      .select({ _id: 1 })
+      .lean<{ _id: string }[]>()
+      .exec();
+    return cities.map((city) => city._id);
   }
 }

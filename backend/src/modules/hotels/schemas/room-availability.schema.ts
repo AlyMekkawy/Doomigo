@@ -12,6 +12,7 @@ import { AvailabilityStatus } from '../hotels.enums';
 // SERVICE-RULE: a night is bookable only if a row exists with status AVAILABLE.
 // SERVICE-RULE: set bookingId when HELD or BOOKED, heldUntil when HELD, and blockedReason when BLOCKED; these rows change through updateMany, so the schema cannot enforce it.
 // SERVICE-RULE: availability PATCH must never modify HELD or BOOKED rows; filter on status $in [AVAILABLE, BLOCKED].
+// SERVICE-RULE: a hold (AVAILABLE -> HELD) re-reads the room inside its transaction and aborts unless it is ACTIVE and not deleted; deactivate, delete and block/remove write the room's AVAILABLE nights in a transaction so they conflict with such a hold (HTL-06, SCHEMA.md §7.1).
 // SERVICE-RULE: limit bulk availability inserts to MAX_AVAILABILITY_RANGE_DAYS and reject the whole range if a date already has a row (HTL-04).
 @Schema({
   timestamps: true,

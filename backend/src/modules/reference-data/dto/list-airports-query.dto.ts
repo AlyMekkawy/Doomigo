@@ -2,8 +2,11 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
-// FLT-02 filters; values are normalised here, so the service uses them as they are.
-export class ListAirportsQueryDto {
+import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+
+// FLT-02 filters; values are normalised here, so the service uses them as they are. Paged like
+// every list (GEN-05).
+export class ListAirportsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({
     description:
       'Search query to filter airports by IATA code or name (case-insensitive substring match)',

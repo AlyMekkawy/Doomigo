@@ -1,5 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, Min, ValidateIf } from 'class-validator';
+import { IsIn, IsInt, Min, ValidateIf } from 'class-validator';
+
+import { RoomStatus } from '../hotels.enums';
 
 const isProvided = (_dto: object, value: unknown) => value !== undefined;
 
@@ -34,4 +36,13 @@ export class UpdateRoomDto {
   @IsInt({ message: 'Price must be an integer in minor units' })
   @Min(1, { message: 'Price must be greater than 0' })
   basePriceMinor?: number;
+
+  @ApiPropertyOptional({
+    enum: [RoomStatus.INACTIVE],
+    description:
+      'INACTIVE deactivates the room (excluded from search, no longer editable); send it alone. Rejected with 409 if the room has held or booked nights from today onward.',
+  })
+  @ValidateIf(isProvided)
+  @IsIn([RoomStatus.INACTIVE], { message: 'status can only be INACTIVE' })
+  status?: RoomStatus.INACTIVE;
 }

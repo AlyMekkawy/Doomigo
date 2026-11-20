@@ -12,7 +12,8 @@ export interface LiveSession {
   tokenVersion: number;
 }
 
-const hashToken = (token: string) =>
+// Also hashes ACC-02 email verification tokens: only the hash is ever stored.
+export const hashToken = (token: string) =>
   createHash('sha256').update(token).digest('hex');
 
 const newRefreshToken = () => randomBytes(32).toString('base64url');

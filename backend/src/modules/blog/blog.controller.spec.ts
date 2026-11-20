@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogPostStatus } from './blog.enums';
 import { BlogController } from './blog.controller';
@@ -21,6 +23,8 @@ describe('BlogController', () => {
     addComment: jest.fn(),
     update: jest.fn(),
     remove: jest.fn(),
+    like: jest.fn(),
+    unlike: jest.fn(),
   };
 
   describe('edit and delete (BLG-04)', () => {
@@ -45,6 +49,41 @@ describe('BlogController', () => {
       expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
     });
 
+    // Project Description §8.9: PATCH /api/posts/:id/itinerary, the same update as itineraryId on
+    // PATCH /api/posts/:id.
+    it('PATCH :id/itinerary links or unlinks through the same update, with a session (BLG-13)', async () => {
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      for (const itineraryId of ['6650f1c2a1b2c3d4e5f60718', null]) {
+        await expect(
+          controller.linkItinerary('p1', { itineraryId }, user),
+        ).resolves.toEqual({ id: 'p1' });
+        expect(blogService.update).toHaveBeenLastCalledWith('u1', 'p1', {
+          itineraryId,
+        });
+      }
+      const handler = Object.getOwnPropertyDescriptor(
+        BlogController.prototype,
+        'linkItinerary',
+      )!.value as object;
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        JwtAuthGuard,
+      ]);
+      expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/itinerary');
+    });
+
+    it('accepts an edit that only links or unlinks an itinerary (BLG-13)', async () => {
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      for (const dto of [
+        { itineraryId: '6650f1c2a1b2c3d4e5f60718' },
+        { itineraryId: null },
+      ] as UpdatePostDto[]) {
+        await controller.update('p1', dto, user);
+        expect(blogService.update).toHaveBeenLastCalledWith('u1', 'p1', dto);
+      }
+    });
+
     it('rejects an edit with no fields', () => {
       let error: unknown;
       try {
@@ -57,7 +96,9 @@ describe('BlogController', () => {
       expect((error as BadRequestException).getResponse()).toMatchObject({
         code: 'VALIDATION_FAILED',
         details: {
-          body: ['Provide at least one of title, body, tags or status'],
+          body: [
+            'Provide at least one of title, body, tags, status or itineraryId',
+          ],
         },
       });
       expect(blogService.update).not.toHaveBeenCalled();
@@ -78,6 +119,8 @@ describe('BlogController', () => {
       providers: [{ provide: BlogService, useValue: blogService }],
     })
       .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(OptionalJwtAuthGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -102,7 +145,11 @@ describe('BlogController', () => {
     blogService.getPublished.mockResolvedValue(result);
 
     await expect(controller.getOne('abc', query)).resolves.toBe(result);
-    expect(blogService.getPublished).toHaveBeenCalledWith('abc', query);
+    expect(blogService.getPublished).toHaveBeenCalledWith(
+      'abc',
+      query,
+      undefined,
+    );
   });
 
   it('creates a post for the authenticated user (BLG-01)', async () => {
@@ -137,5 +184,25 @@ describe('BlogController', () => {
 
     await expect(controller.addComment('p1', dto, user)).resolves.toBe(comment);
     expect(blogService.addComment).toHaveBeenCalledWith('p1', 'u1', dto);
+  });
+
+  it('likes a post as the current user (BLG-06)', async () => {
+    const state = { postId: 'p1', liked: true, likeCount: 1 };
+    blogService.like.mockResolvedValue(state);
+
+    await expect(
+      controller.like('p1', { id: 'u1' } as AuthenticatedUser),
+    ).resolves.toBe(state);
+    expect(blogService.like).toHaveBeenCalledWith('p1', 'u1');
+  });
+
+  it('removes the current user like (BLG-06)', async () => {
+    const state = { postId: 'p1', liked: false, likeCount: 0 };
+    blogService.unlike.mockResolvedValue(state);
+
+    await expect(
+      controller.unlike('p1', { id: 'u1' } as AuthenticatedUser),
+    ).resolves.toBe(state);
+    expect(blogService.unlike).toHaveBeenCalledWith('p1', 'u1');
   });
 });

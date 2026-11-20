@@ -379,7 +379,7 @@ describe('PATCH /api/hotels/:id/rooms/:roomId (e2e)', () => {
       ['room number', { roomNumber: '999' }],
       ['room type', { roomType: 'SUITE' }],
       ['currency', { currency: 'EUR' }],
-      ['status', { status: 'INACTIVE' }],
+      ['an unsupported status', { status: 'ACTIVE' }],
     ])('rejects %s and changes nothing', async (_name, body) => {
       await insertNight(day(1));
       const before = await storedRoom();

@@ -5,134 +5,252 @@ import {
   Param,
   Patch,
   Post,
-  UploadedFiles,
+  Query,
   UseGuards,
-  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBody,
   ApiConflictResponse,
-  ApiConsumes,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiExtraModels,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
-  ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnauthorizedResponse,
+  getSchemaPath,
 } from '@nestjs/swagger';
 
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { Role } from '../../common/enums/shared.enums';
-import { ImageFilesInterceptor } from '../../common/media/image-file.interceptor';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AirlineResponseDto } from './dto/airline-response.dto';
+import { CreateCabinDto } from './dto/create-cabin.dto';
+import { CreateFlightDto } from './dto/create-flight.dto';
 import {
-  CreateAirlineDto,
-  CreateAirlineRequestBody,
-} from './dto/create-airline.dto';
-import {
-  UpdateAirlineDto,
-  UpdateAirlineRequestBody,
-} from './dto/update-airline.dto';
-import { FlightsService, LOGO_FIELD } from './flights.service';
-import type { AirlineResponse } from './flights.service';
+  FlightDetailsResponseDto,
+  FlightResponseDto,
+  FlightSearchPageDto,
+  RoundTripFlightSearchDto,
+} from './dto/flight-response.dto';
+import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
+import { UpdateCabinDto } from './dto/update-cabin.dto';
+import { UpdateFlightDto } from './dto/update-flight.dto';
+import { FlightsService } from './flights.service';
+import type {
+  FlightDetails,
+  FlightResponse,
+  FlightSearchResult,
+  RoundTripFlightSearchResult,
+} from './flights.service';
 
-const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo that is not a JPG/PNG image (details.${LOGO_FIELD}).`;
-
-@ApiTags('airlines')
-@Controller('airlines')
+@ApiTags('flights')
+@Controller('flights')
 export class FlightsController {
   constructor(private readonly flightsService: FlightsService) {}
 
   @Post()
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN)
-  @UseInterceptors(ImageFilesInterceptor(LOGO_FIELD, 1))
-  @ApiConsumes('multipart/form-data', 'application/json')
-  @ApiBody({ type: CreateAirlineRequestBody })
-  @ApiOperation({ summary: 'Create an airline profile (FLT-01)' })
+  @Roles(Role.AIRLINE_MODERATOR)
+  @ApiOperation({ summary: 'Create a new flight schedule (FLT-03, FLT-30)' })
   @ApiCreatedResponse({
-    description:
-      'Returns { id, name, code, description, logo: { id, url, mimeType, sizeBytes, uploadedAt } | null, createdAt, updatedAt }. The code is stored uppercase.',
-    type: AirlineResponseDto,
+    description: 'Flight created successfully with SCHEDULED status',
+    type: FlightResponseDto,
   })
-  @ApiBadRequestResponse({ description: LOGO_ERRORS })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
-  @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiConflictResponse({
-    description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
+    description:
+      'FLIGHT_NUMBER_TAKEN: the airline already flies this number on that local departure date',
   })
-  @ApiPayloadTooLargeResponse({
-    description: 'FILE_TOO_LARGE: the logo is over 5 MB.',
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not an airline moderator, or is not assigned to an airline',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid active session' })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: unknown or identical airports, a local time that does not exist, a past departure, or an arrival not after departure',
   })
   create(
-    @Body() dto: CreateAirlineDto,
-    @UploadedFiles() logos?: Express.Multer.File[],
-  ): Promise<AirlineResponse> {
-    return this.flightsService.createAirline(dto, logos?.[0]);
+    @Body() dto: CreateFlightDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<FlightResponse> {
+    return this.flightsService.createFlight(dto, user.id);
+  }
+
+  // Declared before GET :id so "search" is never read as a flight id.
+  @Get('search')
+  @ApiExtraModels(FlightSearchPageDto, RoundTripFlightSearchDto)
+  @ApiOperation({
+    summary:
+      'Search one-way or round-trip flights by route, local dates and passengers; filter by cabin class and price, and sort (FLT-11, FLT-12, FLT-15)',
+    description:
+      'Public (guests and registered users). Lists Scheduled flights of active airlines from the ' +
+      'departure airport to the arrival airport that depart on departureDate, a local date at ' +
+      'the departure airport, and still have a cabin whose available seats (total - booked - ' +
+      'held) cover the passengers. Adults and children take a seat; infants sit on a lap. Each ' +
+      'result lists only the cabins with enough seats; the user selects a flight and a cabin and ' +
+      'continues with the passenger details and summary (POST /api/flight-bookings/summary, ' +
+      'FLT-19/21) and then POST /api/flight-bookings (FLT-22). FLT-15: minPriceMinor / ' +
+      'maxPriceMinor are an optional inclusive range on the per-person cabin fare (priceMinor); ' +
+      'with a range, a flight needs a cabin with enough seats inside it, only those cabins are ' +
+      'listed, and every other criterion still applies. sortBy is DEPARTURE_TIME (default), ' +
+      'DURATION (arrival minus departure, in UTC) or PRICE (lowest listed per-person fare); ' +
+      'sortOrder is ASC (default) or DESC. Ties are ordered by departure time. FLT-12(c): ' +
+      'cabinClass (ECONOMY, PREMIUM_ECONOMY, BUSINESS or FIRST) is optional; with it, a flight ' +
+      'needs a cabin of that class with enough seats (and a fare in the price range, if one is ' +
+      'given), and only that cabin is listed. FLT-12(a): returnDate is optional; with it, the ' +
+      'search is a round trip and returns { outbound, return }, two pages searched with the same ' +
+      'criteria: outbound flights on departureDate, and return flights from the arrival airport ' +
+      'back to the departure airport on returnDate (the local date at the arrival airport). ' +
+      'Book one of each as one ROUND_TRIP booking (POST /api/flight-bookings), which checks that ' +
+      'the return departs after the outbound arrives. Passenger types (FLT-12(b)): adults (12+) ' +
+      'and children (2-11) pay the cabin fare and take a seat; infants (under 2) pay 10% of it ' +
+      '(fares.infantMinor) and take no seat; at least one adult and no more infants than adults.',
+  })
+  @ApiOkResponse({
+    description:
+      'One-way (no returnDate): a page of matching flights. Round trip (returnDate): ' +
+      '{ outbound, return }, one page each. An empty items list (total 0) means no flights found.',
+    schema: {
+      oneOf: [
+        { $ref: getSchemaPath(FlightSearchPageDto) },
+        { $ref: getSchemaPath(RoundTripFlightSearchDto) },
+      ],
+    },
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: a missing or malformed field, an impossible date, an airport not in ' +
+      'the list, identical airports, no adult, more infants than adults, too many passengers, ' +
+      'a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, minPriceMinor ' +
+      'greater than maxPriceMinor (reported on maxPriceMinor), an unknown sortBy / sortOrder, ' +
+      'an unknown cabinClass, or a returnDate that is not a real date or is before departureDate',
+  })
+  search(
+    @Query() query: SearchFlightsQueryDto,
+  ): Promise<Paginated<FlightSearchResult> | RoundTripFlightSearchResult> {
+    return this.flightsService.searchFlights(query);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get an airline profile (FLT-01)' })
-  @ApiParam({ name: 'id', description: 'Airline id' })
-  @ApiOkResponse({ type: AirlineResponseDto })
-  @ApiNotFoundResponse({
-    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  @ApiOperation({
+    summary: 'Flight details page (FLT-17; FLT-03, FLT-04, FLT-30, GEN-06)',
+    description:
+      "Public. The airline, flight number, both airports with their names, departure and arrival in each airport's local time (with zone and UTC offset), the duration, every cabin category with its price, seats remaining (seatsAvailable) and free baggage, and the airline's current cancellation policy. Any status: a Cancelled or Departed flight still opens and shows its status.",
   })
-  findOne(@Param('id') id: string): Promise<AirlineResponse> {
-    return this.flightsService.findAirlineById(id);
+  @ApiParam({ name: 'id', description: 'Flight ObjectId' })
+  @ApiOkResponse({
+    type: FlightDetailsResponseDto,
+    description:
+      'Returns the flight details (FLT-17): airline, flight number, airports, local departure and arrival times, duration, each cabin with price, seats remaining and baggage allowance, and the airline cancellation policy (see the schema below).',
+  })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, or the airline is deactivated (ACC-15).',
+  })
+  findOne(@Param('id') id: string): Promise<FlightDetails> {
+    return this.flightsService.getFlight(id);
+  }
+
+  @Post(':id/cabins')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.AIRLINE_MODERATOR)
+  @ApiOperation({
+    summary: 'Add a cabin category to an existing flight (FLT-04)',
+  })
+  @ApiParam({ name: 'id', description: 'Flight ObjectId' })
+  @ApiCreatedResponse({
+    description: 'Cabin category added to flight inventory',
+    type: FlightResponseDto,
+  })
+  @ApiConflictResponse({
+    description:
+      'CABIN_CLASS_TAKEN: the flight already has this cabin class; INVALID_STATE_TRANSITION: the flight is not Scheduled',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the flight belongs to another airline',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: invalid cabin values',
+  })
+  addCabin(
+    @Param('id') id: string,
+    @Body() dto: CreateCabinDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<FlightResponse> {
+    return this.flightsService.addCabin(id, dto, user.id);
+  }
+
+  @Patch(':id/cabins/:cabinId')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.AIRLINE_MODERATOR)
+  @ApiOperation({
+    summary: 'Edit a cabin price or seat count (FLT-05)',
+  })
+  @ApiParam({ name: 'id', description: 'Flight ObjectId' })
+  @ApiParam({ name: 'cabinId', description: 'Cabin ObjectId' })
+  @ApiOkResponse({
+    description: 'Cabin inventory updated successfully',
+    type: FlightResponseDto,
+  })
+  @ApiConflictResponse({
+    description:
+      'INSUFFICIENT_INVENTORY: seat count below seats booked or held; INVALID_STATE_TRANSITION: the flight is not Scheduled',
+  })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the flight belongs to another airline',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight or cabin not found' })
+  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  updateCabin(
+    @Param('id') id: string,
+    @Param('cabinId') cabinId: string,
+    @Body() dto: UpdateCabinDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<FlightResponse> {
+    return this.flightsService.updateCabin(id, cabinId, dto, user.id);
   }
 
   @Patch(':id')
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.AIRLINE_MODERATOR)
-  @UseInterceptors(ImageFilesInterceptor(LOGO_FIELD, 1))
-  @ApiConsumes('multipart/form-data', 'application/json')
-  @ApiBody({ type: UpdateAirlineRequestBody })
+  @ApiBody({ type: UpdateFlightDto })
   @ApiOperation({
     summary:
-      "Edit your airline's profile: name, code, description, logo (FLT-01)",
+      'Edit times, airports (only without bookings), cabin prices and seat counts (FLT-05, FLT-30)',
   })
-  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiOkResponse({
-    description:
-      'Returns the updated profile (same shape as create). A new logo replaces the old one.',
-    type: AirlineResponseDto,
-  })
-  @ApiBadRequestResponse({
-    description: `${LOGO_ERRORS} Also when nothing to change is sent.`,
-  })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
-  @ApiForbiddenResponse({
-    description:
-      'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
-  })
-  @ApiNotFoundResponse({
-    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+    description: 'Flight updated successfully',
+    type: FlightResponseDto,
   })
   @ApiConflictResponse({
-    description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
+    description:
+      'FLIGHT_HAS_BOOKINGS, FLIGHT_NUMBER_TAKEN, INSUFFICIENT_INVENTORY, or INVALID_STATE_TRANSITION',
   })
-  @ApiPayloadTooLargeResponse({
-    description: 'FILE_TOO_LARGE: the logo is over 5 MB.',
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: the flight belongs to another airline',
   })
-  update(
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
+  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  updateFlight(
     @Param('id') id: string,
-    @Body() dto: UpdateAirlineDto,
+    @Body() dto: UpdateFlightDto,
     @CurrentUser() user: AuthenticatedUser,
-    @UploadedFiles() logos?: Express.Multer.File[],
-  ): Promise<AirlineResponse> {
-    return this.flightsService.updateAirline(id, user.id, dto, logos?.[0]);
+  ): Promise<FlightResponse> {
+    return this.flightsService.updateFlight(id, dto, user.id);
   }
 }

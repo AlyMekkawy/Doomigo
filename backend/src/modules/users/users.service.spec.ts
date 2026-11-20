@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import { AccountStatus, ProviderType } from './users.enums';
@@ -14,6 +14,7 @@ describe('UsersService', () => {
   const userModel = {
     create: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    findOne: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
     find: jest.fn(),
@@ -58,6 +59,159 @@ describe('UsersService', () => {
       email: input.email,
       passwordHash: input.passwordHash,
       termsConsent: { acceptedAt: input.termsAcceptedAt, revokedAt: null },
+      emailVerification: null,
+    });
+  });
+
+  describe('forgotten-password reset link (ACC-07)', () => {
+    const id = new Types.ObjectId();
+    const record = {
+      tokenHash: 'h',
+      expiresAt: new Date('2030-01-01T00:30:00Z'),
+      sentAt: new Date('2030-01-01T00:00:00Z'),
+    };
+
+    it('looks up only an active account, by normalised email', async () => {
+      userModel.findOne.mockReturnValue(query(null));
+
+      await expect(
+        service.findForPasswordResetRequest('  Jane@Example.COM '),
+      ).resolves.toBeNull();
+
+      expect(userModel.findOne).toHaveBeenCalledWith({
+        email: 'jane@example.com',
+        status: AccountStatus.ACTIVE,
+      });
+    });
+
+    it('overwrites any earlier link of an active account', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.replacePasswordReset(id, record)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        { _id: id, status: AccountStatus.ACTIVE },
+        { $set: { passwordReset: record } },
+      );
+    });
+
+    it('consumes a live link in one update: new hash, lockout lifted, link cleared, tokenVersion bumped', async () => {
+      const now = new Date('2030-01-01T00:10:00Z');
+      userModel.findOneAndUpdate.mockReturnValue(query({ _id: id }));
+
+      await expect(
+        service.consumePasswordReset('h', 'new-hash', now),
+      ).resolves.toBe(id);
+
+      expect(userModel.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          'passwordReset.tokenHash': 'h',
+          'passwordReset.expiresAt': { $gt: now },
+          status: AccountStatus.ACTIVE,
+        },
+        {
+          $set: {
+            passwordHash: 'new-hash',
+            passwordChangedAt: now,
+            mustChangePassword: false,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            passwordReset: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+        { projection: { _id: 1 } },
+      );
+    });
+
+    it('reports a link that matched nothing', async () => {
+      userModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(
+        service.consumePasswordReset('h', 'new-hash', new Date()),
+      ).resolves.toBeNull();
+    });
+  });
+
+  describe('email verification (ACC-02)', () => {
+    const id = new Types.ObjectId();
+    const record = {
+      tokenHash: 'h',
+      expiresAt: new Date('2030-01-02T00:00:00Z'),
+      sentAt: new Date('2030-01-01T00:00:00Z'),
+    };
+
+    it('stores the first link with the new account', async () => {
+      userModel.create.mockResolvedValue({ _id: 'x' });
+
+      await service.createTraveler({ ...input, emailVerification: record });
+
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerification: record }),
+      );
+    });
+
+    it('verifies only an active, unverified account with a live matching link', async () => {
+      const now = new Date('2030-01-01T12:00:00Z');
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(service.verifyEmail('h', now)).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        {
+          'emailVerification.tokenHash': 'h',
+          'emailVerification.expiresAt': { $gt: now },
+          emailVerifiedAt: null,
+          status: AccountStatus.ACTIVE,
+        },
+        { $set: { emailVerifiedAt: now, emailVerification: null } },
+      );
+    });
+
+    it('reports a link that matched nothing', async () => {
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+
+      await expect(service.verifyEmail('h', new Date())).resolves.toBe(false);
+    });
+
+    it('replaces the link only after the cooldown, on an active unverified account', async () => {
+      const resendAfter = new Date('2030-01-01T00:59:00Z');
+      userModel.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+      await expect(
+        service.replaceEmailVerification(id, record, resendAfter),
+      ).resolves.toBe(true);
+
+      expect(userModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: id,
+          status: AccountStatus.ACTIVE,
+          emailVerifiedAt: null,
+          $or: [
+            { emailVerification: null },
+            { 'emailVerification.sentAt': { $lte: resendAfter } },
+          ],
+        },
+        { $set: { emailVerification: record } },
+      );
+    });
+
+    it('loads emailVerifiedAt for the auth guard', async () => {
+      const select = jest.fn();
+      const chain = query(null);
+      userModel.findById.mockReturnValue({
+        ...chain,
+        select: (...args: unknown[]) => {
+          select(...args);
+          return chain;
+        },
+      });
+
+      await service.findForAuth(id);
+
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerifiedAt: 1 }),
+      );
     });
   });
 
@@ -82,6 +236,141 @@ describe('UsersService', () => {
     userModel.create.mockRejectedValue(boom);
 
     await expect(service.createTraveler(input)).rejects.toBe(boom);
+  });
+
+  describe('findProfile (GET /api/users/me, ACC-11 / ACC-09)', () => {
+    it("returns the active account's profile, unset values as null", async () => {
+      const id = new Types.ObjectId();
+      userModel.findOne.mockReturnValue(
+        query({
+          _id: id,
+          name: 'Jane',
+          email: 'jane@example.com',
+          role: Role.TRAVELER,
+          preferences: { displayCurrency: 'EGP' },
+        }),
+      );
+
+      await expect(service.findProfile(id.toString())).resolves.toEqual({
+        id: id.toString(),
+        name: 'Jane',
+        email: 'jane@example.com',
+        role: Role.TRAVELER,
+        phone: null,
+        displayCurrency: 'EGP',
+      });
+      expect(userModel.findOne).toHaveBeenCalledWith({
+        _id: id.toString(),
+        status: AccountStatus.ACTIVE,
+      });
+    });
+
+    it('returns null for a malformed id or an account that is gone or not active', async () => {
+      await expect(service.findProfile('nope')).resolves.toBeNull();
+      expect(userModel.findOne).not.toHaveBeenCalled();
+
+      userModel.findOne.mockReturnValue(query(null));
+      await expect(
+        service.findProfile(new Types.ObjectId().toString()),
+      ).resolves.toBeNull();
+    });
+  });
+
+  describe('findModeratorIdsByProvider (ACC-15)', () => {
+    it("returns the provider's moderators that are not deactivated", async () => {
+      const providerId = new Types.ObjectId();
+      const ids = [new Types.ObjectId(), new Types.ObjectId()];
+      userModel.find.mockReturnValue(query(ids.map((_id) => ({ _id }))));
+
+      await expect(
+        service.findModeratorIdsByProvider(
+          ProviderType.HOTEL,
+          providerId.toString(),
+        ),
+      ).resolves.toEqual(ids);
+      expect(userModel.find).toHaveBeenCalledWith({
+        'moderatorAssignment.providerType': ProviderType.HOTEL,
+        'moderatorAssignment.providerId': providerId,
+        status: { $ne: AccountStatus.DEACTIVATED },
+      });
+    });
+
+    it('returns nothing for a malformed id, without querying', async () => {
+      await expect(
+        service.findModeratorIdsByProvider(ProviderType.AIRLINE, 'bad'),
+      ).resolves.toEqual([]);
+      expect(userModel.find).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createModerator (ACC-13)', () => {
+    const providerId = new Types.ObjectId().toString();
+    const adminId = new Types.ObjectId().toString();
+    const moderator = {
+      name: 'Hana Hotel',
+      email: 'hana@example.com',
+      passwordHash: 'hashed-temp',
+      role: Role.HOTEL_MODERATOR as const,
+      providerType: ProviderType.HOTEL,
+      providerId,
+      assignedBy: adminId,
+    };
+    const session = {} as ClientSession;
+
+    it('creates the account in the forced-password-change state, linked to its provider', async () => {
+      const created = { _id: new Types.ObjectId() };
+      userModel.create.mockResolvedValue([created]);
+
+      await expect(service.createModerator(moderator, session)).resolves.toBe(
+        created,
+      );
+
+      const [[doc], options] = userModel.create.mock.calls[0] as [
+        [Record<string, unknown>],
+        unknown,
+      ];
+      expect(options).toEqual({ session });
+      expect(doc).toEqual({
+        name: 'Hana Hotel',
+        email: 'hana@example.com',
+        passwordHash: 'hashed-temp',
+        role: Role.HOTEL_MODERATOR,
+        mustChangePassword: true,
+        moderatorAssignment: {
+          providerType: ProviderType.HOTEL,
+          providerId: new Types.ObjectId(providerId),
+          assignedAt: expect.any(Date),
+          assignedBy: new Types.ObjectId(adminId),
+        },
+      });
+    });
+
+    it('maps a duplicate email to the same 409 as registration', async () => {
+      const duplicate = Object.assign(new Error('E11000'), { code: 11000 });
+      userModel.create.mockRejectedValue(duplicate);
+      const fromModerator = (await service
+        .createModerator(moderator)
+        .catch((e: unknown) => e)) as ConflictException;
+      const fromTraveler = (await service
+        .createTraveler(input)
+        .catch((e: unknown) => e)) as ConflictException;
+
+      expect(fromModerator).toBeInstanceOf(ConflictException);
+      expect(fromModerator.getResponse()).toEqual({
+        statusCode: 409,
+        code: 'EMAIL_TAKEN',
+        message: 'Email is already registered',
+        details: { email: ['Email is already registered'] },
+      });
+      expect(fromModerator.getResponse()).toEqual(fromTraveler.getResponse());
+    });
+
+    it('rethrows unrelated errors', async () => {
+      const boom = new Error('boom');
+      userModel.create.mockRejectedValue(boom);
+
+      await expect(service.createModerator(moderator)).rejects.toBe(boom);
+    });
   });
 
   describe('login attempts (ACC-05)', () => {
@@ -242,6 +531,7 @@ describe('UsersService', () => {
           mustChangePassword: true,
           failedLoginAttempts: 0,
           lockedUntil: null,
+          passwordReset: null,
         },
         $inc: { tokenVersion: 1 },
       });
@@ -300,6 +590,7 @@ describe('UsersService', () => {
             passwordHash: 'new-hash',
             mustChangePassword: false,
             passwordChangedAt: now,
+            passwordReset: null,
           },
           $inc: { tokenVersion: 1 },
         },
@@ -336,6 +627,7 @@ describe('UsersService', () => {
             passwordHash: 'new-hash',
             passwordChangedAt: now,
             failedLoginAttempts: 0,
+            passwordReset: null,
           },
           $inc: { tokenVersion: 1 },
         },

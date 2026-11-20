@@ -5,23 +5,32 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { InjectConnection } from '@nestjs/mongoose';
 import { compare, hash } from 'bcryptjs';
-import { ClientSession, Types } from 'mongoose';
+import { ClientSession, Connection, Types } from 'mongoose';
 
+import { withTransaction } from '../../common/database/with-transaction';
 import { Role } from '../../common/enums/shared.enums';
 import {
   LOCKOUT_MINUTES,
   PASSWORD_HASH_ROUNDS,
 } from '../../config/business.constants';
 import { AccountStatus } from '../users/users.enums';
+import type { UserDocument } from '../users/schemas/user.schema';
 import {
   AccountStatusChangeResult,
   AuthUser,
+  CreateModeratorInput,
   UsersService,
+} from '../users/users.service';
+import type {
+  AccountDeactivationHandler,
+  PasswordChangeUser,
 } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { passwordChangeExpired, sessionExpired } from './auth.errors';
@@ -32,6 +41,7 @@ import {
   signPasswordChangeToken,
 } from './auth.tokens';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { EmailVerificationService } from './email-verification.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import type { AuthenticatedUser } from './guards/jwt-auth.guard';
@@ -46,6 +56,7 @@ export interface RegisteredUser {
   role: Role;
   termsAcceptedAt: Date;
   createdAt: Date;
+  emailVerified: boolean; // ACC-02: always false; the verification link is emailed
 }
 
 export interface LoggedInUser {
@@ -53,6 +64,7 @@ export interface LoggedInUser {
   name: string;
   email: string;
   role: Role;
+  emailVerified: boolean; // ACC-02: booking requires a verified email
 }
 
 export interface SessionTokens {
@@ -70,6 +82,15 @@ export interface AdminPasswordReset {
   targetRole: Role;
   temporaryPassword: string;
 }
+
+// ACC-13: what the admin sends for a new moderator; the password is hashed here and
+// never stored, returned or logged in plain text.
+export type ModeratorAccountInput = Omit<
+  CreateModeratorInput,
+  'passwordHash'
+> & {
+  temporaryPassword: string;
+};
 
 // ACC-16 / ACC-15: result of an admin suspension or reactivation.
 export interface AccountStatusChange {
@@ -141,6 +162,25 @@ const fieldError = (field: string, message: string) =>
     details: { [field]: [message] },
   });
 
+// ACC-12: admin accounts are created by seeding (ACC-18) and are not deleted this way.
+const adminCannotDeactivate = () =>
+  new ForbiddenException({
+    statusCode: HttpStatus.FORBIDDEN,
+    code: 'FORBIDDEN',
+    message: 'Administrator accounts cannot be deactivated',
+  });
+
+// ACC-12: "Deactivation is blocked while the user has upcoming Confirmed bookings". details
+// counts them per kind (flightBookings, hotelReservations).
+const hasUpcomingBookings = (counts: Record<string, number>) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'ACCOUNT_HAS_UPCOMING_BOOKINGS',
+    message:
+      'You have upcoming confirmed bookings; cancel them or wait until they are over before deactivating your account',
+    details: counts,
+  });
+
 const sameAsTemporaryPassword = () =>
   fieldError(
     'newPassword',
@@ -155,21 +195,31 @@ export class AuthService {
     PASSWORD_HASH_ROUNDS,
   );
 
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly sessions: AuthSessionsService,
+    private readonly emailVerification: EmailVerificationService,
+    // ACC-12: deactivation runs the booking checks and the status change in one transaction.
+    @InjectConnection() private readonly connection: Connection,
   ) {}
 
   // ACC-01. RegisterDto guarantees acceptedTerms === true; the acceptance time is stored per user.
+  // ACC-02: the account starts unverified and a verification link is emailed.
   async register(dto: RegisterDto): Promise<RegisteredUser> {
     const passwordHash = await hash(dto.password, PASSWORD_HASH_ROUNDS);
+    const now = new Date();
+    const verification = this.emailVerification.create(now);
     const user = await this.usersService.createTraveler({
       name: dto.name,
       email: dto.email,
       passwordHash,
-      termsAcceptedAt: new Date(),
+      termsAcceptedAt: now,
+      emailVerification: verification.record,
     });
+    await this.emailVerification.sendAfterRegistration(user, verification.token);
 
     return {
       id: user._id.toString(),
@@ -178,6 +228,7 @@ export class AuthService {
       role: user.role,
       termsAcceptedAt: user.termsConsent!.acceptedAt,
       createdAt: (user as unknown as { createdAt: Date }).createdAt,
+      emailVerified: false,
     };
   }
 
@@ -280,16 +331,16 @@ export class AuthService {
     return this.startSession({ ...user, tokenVersion: claims.tv + 1 }, now);
   }
 
-  // ACC-08: a logged-in user changes their password after re-entering the current one.
-  // Wrong current passwords share the ACC-06 lockout counter with login; the lock logs
-  // the user out everywhere. On success the current session continues on the new
-  // tokenVersion and every other session ends. Returns the new access token.
-  async changePassword(
-    current: AuthenticatedUser,
-    dto: ChangePasswordDto,
-  ): Promise<{ accessToken: string }> {
-    const now = new Date();
-    const user = await this.usersService.findForPasswordChange(current.id);
+  // ACC-08 / ACC-12: the signed-in user re-enters their current password. Wrong passwords share
+  // the ACC-05 lockout counter with login; the lock logs the user out everywhere. A wrong
+  // password -> 400 on `field`. Returns the account (with its hash) once the password matched.
+  private async verifyCurrentPassword(
+    userId: string,
+    password: string,
+    field: string,
+    now: Date,
+  ): Promise<PasswordChangeUser> {
+    const user = await this.usersService.findForPasswordChange(userId);
     if (!user || user.status !== AccountStatus.ACTIVE) throw sessionExpired();
 
     if (user.lockedUntil && user.lockedUntil > now) {
@@ -306,7 +357,7 @@ export class AuthService {
       throw accountLocked(reservation.lockedUntil);
     }
 
-    if (!(await compare(dto.currentPassword, user.passwordHash))) {
+    if (!(await compare(password, user.passwordHash))) {
       const result = await this.usersService.recordFailedLogin(
         user._id,
         reservation.attempt,
@@ -316,7 +367,7 @@ export class AuthService {
         await this.sessions.revokeAllForUser(user._id, now);
         throw accountLocked(result.lockedUntil);
       }
-      throw fieldError('currentPassword', 'Current password is incorrect');
+      throw fieldError(field, 'Current password is incorrect');
     }
 
     // The correct password releases the reserved attempt, unless a parallel wrong guess
@@ -329,6 +380,94 @@ export class AuthService {
       await this.sessions.revokeAllForUser(user._id, now);
       throw accountLocked(await this.usersService.findLockEnd(user._id, now));
     }
+    return user;
+  }
+
+  // ACC-12: "deactivate their own account after confirmation. Deactivation is blocked while
+  // the user has upcoming Confirmed bookings." The confirmation is the current password (as
+  // ACC-08). Travelers and moderators only (an admin -> 403). Then one transaction: count the
+  // upcoming Confirmed bookings through each booking module's handler (any -> 409, nothing
+  // changed); expire the user's Pending Payment bookings, so a payment still in progress
+  // cannot confirm a booking for a deleted account (a confirmation racing this writes the same
+  // booking, so the two are serialized: it either commits first and this sees it Confirmed, or
+  // it finds the booking Expired and the payment is refunded in full, SCHEMA §7.4 step 6); and
+  // set the account DEACTIVATED with tokenVersion + 1, which ends every access token. After
+  // the commit: cancel those PaymentIntents and revoke every session. The caller clears the
+  // cookies. A deactivated account cannot log in (login treats it as unknown).
+  async deactivateOwnAccount(
+    current: AuthenticatedUser,
+    password: string,
+    now = new Date(),
+  ): Promise<void> {
+    if (current.role === Role.ADMIN) throw adminCannotDeactivate();
+    const user = await this.verifyCurrentPassword(
+      current.id,
+      password,
+      'password',
+      now,
+    );
+    if (user.role === Role.ADMIN) throw adminCannotDeactivate();
+
+    const handlers = this.usersService.getDeactivationHandlers();
+    const expired = await withTransaction(this.connection, async (session) => {
+      const upcoming: Record<string, number> = {};
+      for (const [kind, handler] of handlers) {
+        upcoming[kind] = await handler.countUpcomingConfirmed(
+          user._id,
+          now,
+          session,
+        );
+      }
+      if (Object.values(upcoming).some((count) => count > 0)) {
+        throw hasUpcomingBookings(upcoming);
+      }
+
+      const expiredByKind: [AccountDeactivationHandler, string[]][] = [];
+      for (const [, handler] of handlers) {
+        expiredByKind.push([
+          handler,
+          await handler.expirePending(user._id, now, session),
+        ]);
+      }
+      if (
+        !(await this.usersService.deactivateOwnAccount(user._id, now, session))
+      ) {
+        // Deactivated, suspended or reset by a request that committed first.
+        throw sessionExpired();
+      }
+      return expiredByKind;
+    });
+
+    for (const [handler, ids] of expired) {
+      if (ids.length === 0) continue;
+      try {
+        await handler.afterExpired(ids);
+      } catch (error) {
+        // The bookings are Expired: a payment that still succeeds is refunded in full.
+        this.logger.error(
+          `Account ${current.id} was deactivated, but cancelling its payments failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    await this.sessions.revokeAllForUser(user._id, now);
+  }
+
+  // ACC-08: a logged-in user changes their password after re-entering the current one.
+  // Wrong current passwords share the ACC-06 lockout counter with login; the lock logs
+  // the user out everywhere. On success the current session continues on the new
+  // tokenVersion and every other session ends. Returns the new access token.
+  async changePassword(
+    current: AuthenticatedUser,
+    dto: ChangePasswordDto,
+  ): Promise<{ accessToken: string }> {
+    const now = new Date();
+    const user = await this.verifyCurrentPassword(
+      current.id,
+      dto.currentPassword,
+      'currentPassword',
+      now,
+    );
 
     if (await compare(dto.newPassword, user.passwordHash)) {
       throw fieldError(
@@ -385,6 +524,23 @@ export class AuthService {
       targetRole: result.role,
       temporaryPassword,
     };
+  }
+
+  // ACC-13: creates a moderator account with the admin's temporary password, hashed the
+  // same way as every other password. The caller (administration) records the audit entry.
+  // `session`: the caller's transaction, so the account and its audit entry commit together.
+  async adminCreateModerator(
+    input: ModeratorAccountInput,
+    session?: ClientSession,
+  ): Promise<UserDocument> {
+    const { temporaryPassword, ...account } = input;
+    return this.usersService.createModerator(
+      {
+        ...account,
+        passwordHash: await hash(temporaryPassword, PASSWORD_HASH_ROUNDS),
+      },
+      session,
+    );
   }
 
   // ACC-16 / ACC-15: suspends a traveler or moderator and logs them out everywhere.
@@ -446,7 +602,10 @@ export class AuthService {
   }
 
   private async startSession(
-    user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'tokenVersion'>,
+    user: Pick<
+      AuthUser,
+      '_id' | 'name' | 'email' | 'role' | 'tokenVersion' | 'emailVerifiedAt'
+    >,
     now: Date,
   ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
     const { sessionId, refreshToken } = await this.sessions.create(
@@ -491,11 +650,12 @@ export class AuthService {
   }
 }
 
-const toLoggedInUser = (
-  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role'>,
+export const toLoggedInUser = (
+  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'emailVerifiedAt'>,
 ): LoggedInUser => ({
   id: user._id.toString(),
   name: user.name,
   email: user.email,
   role: user.role,
+  emailVerified: Boolean(user.emailVerifiedAt),
 });

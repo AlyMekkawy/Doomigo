@@ -1,16 +1,18 @@
 import { ConflictException, HttpStatus } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { getConnectionToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { compare, hash } from 'bcryptjs';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 import { Role } from '../../common/enums/shared.enums';
 import { PASSWORD_RULE } from '../../config/business.constants';
-import { AccountStatus } from '../users/users.enums';
+import { AccountStatus, ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
+import { EmailVerificationService } from './email-verification.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -24,11 +26,23 @@ describe('AuthService', () => {
     findForAuth: jest.fn(),
     findForPasswordChange: jest.fn(),
     adminResetPassword: jest.fn(),
+    createModerator: jest.fn(),
     suspendAccount: jest.fn(),
     reactivateAccount: jest.fn(),
     completePasswordChange: jest.fn(),
     changePassword: jest.fn(),
+    getDeactivationHandlers: jest.fn(),
+    deactivateOwnAccount: jest.fn(),
   };
+  // ACC-12: the deactivation transaction.
+  const txSession = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    inTransaction: jest.fn(),
+    endSession: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
   const jwtService = {
     signAsync: jest.fn(),
     verify: jest.fn(),
@@ -40,6 +54,15 @@ describe('AuthService', () => {
     revokeByRefreshToken: jest.fn(),
     revokeAllForUser: jest.fn(),
     rebindAfterPasswordChange: jest.fn(),
+  };
+  const emailVerification = {
+    create: jest.fn(),
+    sendAfterRegistration: jest.fn(),
+  };
+  const verificationRecord = {
+    tokenHash: 'hash-of-token',
+    expiresAt: new Date('2030-01-02T00:00:00Z'),
+    sentAt: new Date('2030-01-01T00:00:00Z'),
   };
 
   const dto: RegisterDto = {
@@ -57,12 +80,18 @@ describe('AuthService', () => {
       attempt: 1,
     });
     usersService.recordSuccessfulLogin.mockResolvedValue(true);
+    emailVerification.create.mockReturnValue({
+      token: 'plain-token',
+      record: verificationRecord,
+    });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: UsersService, useValue: usersService },
         { provide: JwtService, useValue: jwtService },
         { provide: AuthSessionsService, useValue: sessions },
+        { provide: EmailVerificationService, useValue: emailVerification },
+        { provide: getConnectionToken(), useValue: connection },
       ],
     }).compile();
 
@@ -88,10 +117,17 @@ describe('AuthService', () => {
     const input = usersService.createTraveler.mock.calls[0][0];
     expect(Object.keys(input).sort()).toEqual([
       'email',
+      'emailVerification',
       'name',
       'passwordHash',
       'termsAcceptedAt',
     ]);
+    // ACC-02: the account stores only the token's hash; the plain token is only emailed.
+    expect(input.emailVerification).toBe(verificationRecord);
+    expect(emailVerification.sendAfterRegistration).toHaveBeenCalledWith(
+      expect.objectContaining({ email: dto.email, name: dto.name }),
+      'plain-token',
+    );
     expect(input.termsAcceptedAt).toBeInstanceOf(Date);
     expect(input.termsAcceptedAt.getTime()).toBeGreaterThanOrEqual(
       before.getTime(),
@@ -106,10 +142,11 @@ describe('AuthService', () => {
       role: Role.TRAVELER,
       termsAcceptedAt: input.termsAcceptedAt,
       createdAt,
+      emailVerified: false,
     });
   });
 
-  it('propagates EMAIL_TAKEN conflicts', async () => {
+  it('propagates EMAIL_TAKEN conflicts without sending a verification email', async () => {
     usersService.createTraveler.mockRejectedValue(
       new ConflictException({ code: 'EMAIL_TAKEN' }),
     );
@@ -117,6 +154,7 @@ describe('AuthService', () => {
     await expect(service.register(dto)).rejects.toBeInstanceOf(
       ConflictException,
     );
+    expect(emailVerification.sendAfterRegistration).not.toHaveBeenCalled();
   });
 
   describe('login', () => {
@@ -188,8 +226,28 @@ describe('AuthService', () => {
           name: 'Jane',
           email: user.email,
           role: Role.ADMIN,
+          emailVerified: false,
         },
       });
+    });
+
+    it('reports a verified email in the login response (ACC-02)', async () => {
+      const user = account({ emailVerifiedAt: new Date() });
+      usersService.findByEmailForLogin.mockResolvedValue(user);
+      sessions.create.mockResolvedValue({
+        sessionId: 'sid',
+        refreshToken: 'refresh-raw',
+      });
+      jwtService.signAsync.mockResolvedValue('jwt');
+
+      const result = await service.login({ email: user.email, password });
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          kind: 'SESSION',
+          user: expect.objectContaining({ emailVerified: true }),
+        }),
+      );
     });
 
     it.each([
@@ -341,6 +399,38 @@ describe('AuthService', () => {
         { audience: 'password-change', expiresIn: 600 },
       );
       expect(sessions.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('adminCreateModerator (ACC-13)', () => {
+    it('passes a hash of the temporary password, never the password itself', async () => {
+      const created = { _id: new Types.ObjectId() };
+      usersService.createModerator.mockResolvedValue(created);
+      const session = {} as ClientSession;
+      const account = {
+        name: 'Ali Air',
+        email: 'ali@example.com',
+        role: Role.AIRLINE_MODERATOR as const,
+        providerType: ProviderType.AIRLINE,
+        providerId: new Types.ObjectId().toString(),
+        assignedBy: new Types.ObjectId().toString(),
+      };
+
+      await expect(
+        service.adminCreateModerator(
+          { ...account, temporaryPassword: 'Temp1234' },
+          session,
+        ),
+      ).resolves.toBe(created);
+
+      const [input, passedSession] = usersService.createModerator.mock
+        .calls[0] as [Record<string, unknown>, unknown];
+      expect(passedSession).toBe(session);
+      expect(input).toEqual({ ...account, passwordHash: expect.any(String) });
+      expect(JSON.stringify(input)).not.toContain('Temp1234');
+      await expect(
+        compare('Temp1234', input.passwordHash as string),
+      ).resolves.toBe(true);
     });
   });
 
@@ -871,5 +961,176 @@ describe('AuthService', () => {
         expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
       },
     );
+  });
+
+  // ACC-12: "deactivate their own account after confirmation. Deactivation is blocked while the
+  // user has upcoming Confirmed bookings."
+  describe('deactivateOwnAccount (ACC-12)', () => {
+    const userId = new Types.ObjectId();
+    const current = {
+      id: userId.toString(),
+      role: Role.TRAVELER,
+      sessionId: 'sid-1',
+    };
+    const password = 'secret123';
+    let passwordHash: string;
+    const now = new Date('2026-11-18T10:00:00Z');
+
+    beforeAll(async () => {
+      passwordHash = await hash(password, 4);
+    });
+
+    const account = (overrides: Record<string, unknown> = {}) => ({
+      _id: userId,
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: Role.TRAVELER,
+      status: AccountStatus.ACTIVE,
+      tokenVersion: 5,
+      mustChangePassword: false,
+      lockedUntil: null,
+      passwordHash,
+      ...overrides,
+    });
+    const handler = (upcoming: number, expired: string[] = []) => ({
+      countUpcomingConfirmed: jest.fn().mockResolvedValue(upcoming),
+      expirePending: jest.fn().mockResolvedValue(expired),
+      afterExpired: jest.fn().mockResolvedValue(undefined),
+    });
+    const outcome = (promise: Promise<unknown>) =>
+      promise.then(
+        () => ({ status: 204 }),
+        (e: {
+          getStatus: () => number;
+          getResponse: () => { code?: string; details?: object };
+        }) => ({
+          status: e.getStatus(),
+          code: e.getResponse().code,
+          details: e.getResponse().details,
+        }),
+      );
+
+    beforeEach(() => {
+      connection.startSession.mockResolvedValue(txSession);
+      txSession.inTransaction.mockReturnValue(true);
+      usersService.findForPasswordChange.mockResolvedValue(account());
+      usersService.deactivateOwnAccount.mockResolvedValue(true);
+    });
+
+    it('expires pending bookings, deactivates in one transaction, then cancels their payments and ends every session', async () => {
+      const flights = handler(0, ['f1']);
+      const hotels = handler(0, ['h1', 'h2']);
+      usersService.getDeactivationHandlers.mockReturnValue([
+        ['flightBookings', flights],
+        ['hotelReservations', hotels],
+      ]);
+
+      await service.deactivateOwnAccount(current, password, now);
+
+      // All inside the one transaction, with its session.
+      expect(flights.countUpcomingConfirmed).toHaveBeenCalledWith(
+        userId,
+        now,
+        txSession,
+      );
+      expect(hotels.expirePending).toHaveBeenCalledWith(userId, now, txSession);
+      expect(usersService.deactivateOwnAccount).toHaveBeenCalledWith(
+        userId,
+        now,
+        txSession,
+      );
+      expect(txSession.commitTransaction).toHaveBeenCalled();
+      // After the commit.
+      expect(flights.afterExpired).toHaveBeenCalledWith(['f1']);
+      expect(hotels.afterExpired).toHaveBeenCalledWith(['h1', 'h2']);
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(userId, now);
+    });
+
+    it('is blocked by upcoming Confirmed bookings (409 with counts) and changes nothing', async () => {
+      const flights = handler(2);
+      const hotels = handler(0);
+      usersService.getDeactivationHandlers.mockReturnValue([
+        ['flightBookings', flights],
+        ['hotelReservations', hotels],
+      ]);
+
+      expect(
+        await outcome(service.deactivateOwnAccount(current, password, now)),
+      ).toEqual({
+        status: HttpStatus.CONFLICT,
+        code: 'ACCOUNT_HAS_UPCOMING_BOOKINGS',
+        details: { flightBookings: 2, hotelReservations: 0 },
+      });
+      expect(flights.expirePending).not.toHaveBeenCalled();
+      expect(hotels.expirePending).not.toHaveBeenCalled();
+      expect(usersService.deactivateOwnAccount).not.toHaveBeenCalled();
+      expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+    });
+
+    it('needs the current password: a wrong one is a 400 on password and counts toward the lockout', async () => {
+      usersService.getDeactivationHandlers.mockReturnValue([]);
+      usersService.recordFailedLogin.mockResolvedValue({ locked: false });
+
+      expect(
+        await outcome(service.deactivateOwnAccount(current, 'wrong', now)),
+      ).toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        details: { password: ['Current password is incorrect'] },
+      });
+      expect(usersService.recordFailedLogin).toHaveBeenCalled();
+      expect(connection.startSession).not.toHaveBeenCalled();
+      expect(usersService.deactivateOwnAccount).not.toHaveBeenCalled();
+    });
+
+    it('locks the account after too many wrong passwords and ends every session', async () => {
+      const lockedUntil = new Date('2026-11-18T10:15:00Z');
+      usersService.recordFailedLogin.mockResolvedValue({
+        locked: true,
+        lockedUntil,
+      });
+
+      expect(
+        await outcome(service.deactivateOwnAccount(current, 'wrong', now)),
+      ).toMatchObject({ status: HttpStatus.LOCKED, code: 'ACCOUNT_LOCKED' });
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(userId, now);
+      expect(usersService.deactivateOwnAccount).not.toHaveBeenCalled();
+    });
+
+    it('refuses an admin (403) before checking the password', async () => {
+      expect(
+        await outcome(
+          service.deactivateOwnAccount(
+            { ...current, role: Role.ADMIN },
+            password,
+            now,
+          ),
+        ),
+      ).toMatchObject({ status: HttpStatus.FORBIDDEN, code: 'FORBIDDEN' });
+      expect(usersService.findForPasswordChange).not.toHaveBeenCalled();
+    });
+
+    it('is a 401 when another request deactivated, suspended or reset the account first', async () => {
+      usersService.getDeactivationHandlers.mockReturnValue([]);
+      usersService.deactivateOwnAccount.mockResolvedValue(false);
+
+      expect(
+        await outcome(service.deactivateOwnAccount(current, password, now)),
+      ).toMatchObject({ status: HttpStatus.UNAUTHORIZED });
+      expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
+    });
+
+    it('keeps the deactivation when cancelling the payments fails', async () => {
+      const hotels = handler(0, ['h1']);
+      hotels.afterExpired.mockRejectedValue(new Error('Stripe down'));
+      usersService.getDeactivationHandlers.mockReturnValue([
+        ['hotelReservations', hotels],
+      ]);
+
+      await expect(
+        service.deactivateOwnAccount(current, password, now),
+      ).resolves.toBeUndefined();
+      expect(sessions.revokeAllForUser).toHaveBeenCalledWith(userId, now);
+    });
   });
 });

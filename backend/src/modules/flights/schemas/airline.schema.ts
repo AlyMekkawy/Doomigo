@@ -12,7 +12,7 @@ import {
 import { Image, ImageSchema } from '../../../common/schemas/image.schema';
 import { baseToJSON } from '../../../common/schemas/schema.transforms';
 
-// SERVICE-RULE: a flight whose airline lacks policies is not bookable. SCHEMA.md §4.1 says "no baggagePolicy and no cancellationPolicy"; confirm whether one missing policy also blocks booking.
+// SERVICE-RULE: an airline without policies stays bookable (no requirement blocks it): no baggagePolicy allows no extra bags (FLT-19), no cancellationPolicy is non-refundable (FLT-09: "if no tier applies, the refund is 0%"), and PAY-02 shows exactly that before payment.
 // SERVICE-RULE: airlines are never hard-deleted while flights or bookings exist; use isActive: false.
 @Schema({ timestamps: true, collection: 'airlines', toJSON: baseToJSON })
 export class Airline {

@@ -6,6 +6,7 @@ import { FlightBookingsService } from '../flight-bookings/flight-bookings.servic
 import type { AdminHotelBookingRow } from '../hotel-bookings/hotel-bookings.service';
 import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
 import { HotelsService } from '../hotels/hotels.service';
+import { FlightsService } from '../flights/flights.service';
 import { UsersService } from '../users/users.service';
 import { AdminBookingType } from './administration.enums';
 import { AdministrationService } from './administration.service';
@@ -19,6 +20,9 @@ const flight = (id: string, createdAt: string, userId = 'u1'): AdminFlightBookin
   airlines: [{ id: 'a1', name: 'Sky Air' }],
   travelStart: new Date('2026-11-10T08:00:00Z'),
   travelEnd: new Date('2026-11-10T13:00:00Z'),
+  // Cairo (UTC+2) to London (UTC+0) in November.
+  travelStartLocal: { local: '2026-11-10T10:00', timeZone: 'Africa/Cairo', utcOffset: '+02:00' },
+  travelEndLocal: { local: '2026-11-10T13:00', timeZone: 'Europe/London', utcOffset: '+00:00' },
   amount,
   status: BookingStatus.CONFIRMED,
   createdAt: new Date(createdAt),
@@ -40,7 +44,8 @@ describe('AdministrationService', () => {
   let service: AdministrationService;
   const flightBookingsService = { listForAdmin: jest.fn() };
   const hotelBookingsService = { listForAdmin: jest.fn() };
-  const hotelsService = { findNamesByIds: jest.fn() };
+  const hotelsService = { findNamesByIds: jest.fn(), findAllSummaries: jest.fn() };
+  const flightsService = { findNamesByIds: jest.fn(), findAllSummaries: jest.fn() };
   const usersService = { findSummariesByIds: jest.fn() };
 
   beforeEach(async () => {
@@ -52,6 +57,9 @@ describe('AdministrationService', () => {
       ]),
     );
     hotelsService.findNamesByIds.mockResolvedValue(new Map([['h1', 'Nile Palace']]));
+    flightsService.findNamesByIds.mockResolvedValue(new Map());
+    flightsService.findAllSummaries.mockResolvedValue([]);
+    hotelsService.findAllSummaries.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -59,6 +67,7 @@ describe('AdministrationService', () => {
         { provide: FlightBookingsService, useValue: flightBookingsService },
         { provide: HotelBookingsService, useValue: hotelBookingsService },
         { provide: HotelsService, useValue: hotelsService },
+        { provide: FlightsService, useValue: flightsService },
         { provide: UsersService, useValue: usersService },
       ],
     }).compile();
@@ -182,6 +191,13 @@ describe('AdministrationService', () => {
           providers: [{ id: 'a1', name: 'Sky Air' }],
           travelStart: '2026-11-10T08:00:00.000Z',
           travelEnd: '2026-11-10T13:00:00.000Z',
+          // GEN-06: flight rows also show the times in each airport's local time zone.
+          travelStartLocal: '2026-11-10T10:00',
+          travelStartTimeZone: 'Africa/Cairo',
+          travelStartUtcOffset: '+02:00',
+          travelEndLocal: '2026-11-10T13:00',
+          travelEndTimeZone: 'Europe/London',
+          travelEndUtcOffset: '+00:00',
           amount,
           status: BookingStatus.CONFIRMED,
           bookedAt: new Date('2026-10-03T00:00:00Z'),

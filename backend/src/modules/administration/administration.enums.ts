@@ -3,6 +3,7 @@ export enum ReportTargetType {
   BLOG_POST = 'BLOG_POST',
   COMMENT = 'COMMENT',
   REVIEW = 'REVIEW',
+  ITINERARY = 'ITINERARY',
 }
 
 export enum ReportReason {
@@ -40,6 +41,9 @@ export enum AuditAction {
   MODERATOR_CREATED = 'MODERATOR_CREATED',
   ACCOUNT_SUSPENDED = 'ACCOUNT_SUSPENDED',
   ACCOUNT_REACTIVATED = 'ACCOUNT_REACTIVATED',
+  // ACC-15: an admin deactivated or reactivated a hotel or airline.
+  PROVIDER_DEACTIVATED = 'PROVIDER_DEACTIVATED',
+  PROVIDER_REACTIVATED = 'PROVIDER_REACTIVATED',
   ADMIN_PASSWORD_RESET = 'ADMIN_PASSWORD_RESET',
   REPORT_RESOLVED = 'REPORT_RESOLVED',
   CONTENT_HIDDEN = 'CONTENT_HIDDEN',
@@ -51,6 +55,8 @@ export enum AuditAction {
   POLICY_UPDATED = 'POLICY_UPDATED',
   REFUND_ISSUED = 'REFUND_ISSUED',
   LATE_PAYMENT_AUTO_REFUND = 'LATE_PAYMENT_AUTO_REFUND',
+  // GEN-07: an admin created a hotel or airline (targetType HOTEL or AIRLINE).
+  PROVIDER_CREATED = 'PROVIDER_CREATED',
 }
 
 // ACC-17: booking types shown in the admin booking list.

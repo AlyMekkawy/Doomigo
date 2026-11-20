@@ -38,10 +38,13 @@ import {
   PassengerCountsSchema,
 } from './passenger-counts.schema';
 
-// COMPLETED belongs to the hotel booking state machine.
+// GEN-11: "Flight bookings and hotel reservations shall follow the lifecycle Pending Payment ->
+// Confirmed -> Completed, with Pending Payment -> Expired ... and Confirmed -> Cancelled", so a
+// flight booking can be COMPLETED too. Allowed transitions: ../booking-lifecycle.ts.
 const FLIGHT_BOOKING_STATUSES = [
   BookingStatus.PENDING_PAYMENT,
   BookingStatus.CONFIRMED,
+  BookingStatus.COMPLETED,
   BookingStatus.EXPIRED,
   BookingStatus.CANCELLED,
 ];
@@ -129,26 +132,30 @@ export class Segment {
 export const SegmentSchema = SchemaFactory.createForClass(Segment);
 
 @Schema({ _id: false })
+// FLT-19: "extra baggage (bags and weight) per passenger up to the airline's maximum". The
+// service checks count <= the airline's maxExtraBagsPerPassenger (FLT-08) and weightKgPerBag <=
+// the cabin's maxWeightKgPerBag (FLT-04, FLT-08) at booking time.
+@Schema({ _id: false })
 export class ExtraBag {
   @Prop({ type: String, enum: Object.values(TripDirection), required: true })
   direction: TripDirection;
 
-  // SERVICE-RULE: count must be <= the snapshotted extraBag.maxExtraBagsPerPassenger.
-  @Prop({ type: Number, required: true, validate: integerValidator })
+  @Prop({ type: Number, required: true, min: 1, validate: integerValidator })
   count: number;
+
+  @Prop({ type: Number, required: true, min: 0.1 })
+  weightKgPerBag: number;
 }
 
 export const ExtraBagSchema = SchemaFactory.createForClass(ExtraBag);
 
+// FLT-19: "each passenger's full name, date of birth and passport/ID number".
 @Schema()
 export class Passenger {
   _id: Types.ObjectId;
 
-  @Prop({ type: String, required: true })
-  firstName: string;
-
-  @Prop({ type: String, required: true })
-  lastName: string;
+  @Prop({ type: String, required: true, trim: true })
+  fullName: string;
 
   @Prop({ type: String, enum: Object.values(PassengerType), required: true })
   passengerType: PassengerType;
@@ -156,11 +163,8 @@ export class Passenger {
   @Prop({ type: String, required: true, validate: calendarDateValidator })
   dateOfBirth: string;
 
-  @Prop({ type: String }) // TODO(VERIFY-21)
-  documentNumber?: string;
-
-  @Prop({ type: String, ref: 'Country' }) // TODO(VERIFY-21)
-  nationality?: string;
+  @Prop({ type: String, required: true })
+  documentNumber: string;
 
   @Prop({ type: [ExtraBagSchema], required: true, default: [] })
   extraBags: ExtraBag[];
@@ -235,22 +239,23 @@ export const AirlinePolicySnapshotSchema = SchemaFactory.createForClass(
   AirlinePolicySnapshot,
 );
 
-// SERVICE-RULE: holdId must reference an ACTIVE hold owned by the user and not already linked; passengerCounts and tripType are copied from it.
-// SERVICE-RULE: every status change is a conditional update on the current status; other transitions return 409 INVALID_STATE_TRANSITION.
-// SERVICE-RULE: confirmation and cancellation run in one transaction per SCHEMA.md §5.3 and §10.1.
-// SERVICE-RULE: bookingReference and ticket numbers are assigned only at confirmation.
+// FLT-22: "When a user proceeds to payment, the system shall atomically reserve the requested
+// seats only if enough remain, creating a booking in Pending Payment status held for 10 minutes.
+// If payment does not succeed within the hold, the booking becomes Expired and the seats are
+// released." The booking is created together with its seat reservation, in one transaction.
+// SERVICE-RULE: every status change is a conditional update on the current status, allowed only
+// if booking-lifecycle.ts (GEN-11) lists it.
+// SERVICE-RULE: bookingReference and ticket numbers are assigned only at confirmation (FLT-23).
 // SERVICE-RULE: bookings are never deleted.
 @Schema({ timestamps: true, collection: 'flight_bookings', toJSON: baseToJSON })
 export class FlightBooking {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   userId: Types.ObjectId;
 
-  @Prop({
-    type: MongooseSchema.Types.ObjectId,
-    ref: 'FlightHold',
-    required: true,
-  })
-  holdId: Types.ObjectId;
+  // FLT-22: the end of the 10-minute hold (never after the first departure). Set while the booking
+  // is PENDING_PAYMENT; once it has passed, the booking can only become EXPIRED.
+  @Prop({ type: Date, default: null })
+  holdExpiresAt: Date | null;
 
   @Prop({ type: String, enum: Object.values(TripType), required: true })
   tripType: TripType;
@@ -286,6 +291,10 @@ export class FlightBooking {
 
   @Prop({ type: Date, default: null })
   confirmedAt: Date | null;
+
+  // GEN-11: set when the booking becomes Completed (its last flight has landed).
+  @Prop({ type: Date, default: null })
+  completedAt: Date | null;
 
   @Prop({ type: String, enum: Object.values(PaymentStatus), default: null })
   paymentStatus: PaymentStatus | null;
@@ -348,6 +357,13 @@ const firstDepartureDate = (segments: Segment[]) => {
 };
 
 FlightBookingSchema.pre('validate', function () {
+  if (this.status === BookingStatus.PENDING_PAYMENT && !this.holdExpiresAt) {
+    this.invalidate(
+      'holdExpiresAt',
+      'holdExpiresAt is required while the booking is PENDING_PAYMENT',
+    );
+  }
+
   const expectedSegments = this.tripType === TripType.ROUND_TRIP ? 2 : 1;
   if (this.segments.length !== expectedSegments) {
     this.invalidate(
@@ -409,5 +425,14 @@ FlightBookingSchema.index(
 );
 FlightBookingSchema.index({ userId: 1, createdAt: -1 });
 FlightBookingSchema.index({ 'segments.flightId': 1, status: 1 });
-FlightBookingSchema.index({ holdId: 1 }, { unique: true });
+// FLT-22: the expiry sweep finds PENDING_PAYMENT bookings whose hold has passed.
+FlightBookingSchema.index({ status: 1, holdExpiresAt: 1 });
 FlightBookingSchema.index({ status: 1, createdAt: -1 });
+// BON-01: the analytics period (a booking dated by confirmedAt, else createdAt).
+FlightBookingSchema.index({ confirmedAt: 1 });
+FlightBookingSchema.index({ createdAt: 1 });
+// GEN-11: the completion sweep finds CONFIRMED bookings whose flights have landed.
+FlightBookingSchema.index({
+  status: 1,
+  'segments.flightSnapshot.arrivalUtc': 1,
+});

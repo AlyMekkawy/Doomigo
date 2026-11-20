@@ -2,8 +2,15 @@ import {
   BadRequestException,
   HttpException,
   HttpStatus,
+  RequestMethod,
   UnauthorizedException,
 } from '@nestjs/common';
+import {
+  GUARDS_METADATA,
+  HTTP_CODE_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
+} from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -15,6 +22,8 @@ import {
 } from './auth.cookies';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 describe('AuthController', () => {
@@ -27,6 +36,8 @@ describe('AuthController', () => {
     logout: jest.fn(),
   };
   const usersService = { findForAuth: jest.fn() };
+  const emailVerification = { verify: jest.fn(), resend: jest.fn() };
+  const passwordReset = { request: jest.fn(), reset: jest.fn() };
   const tokens = { accessToken: 'access-jwt', refreshToken: 'refresh-raw' };
   const user = { id: '1', name: 'Jane', email: 'jane@example.com', role: 'TRAVELER' };
   const response = () => ({ cookie: jest.fn(), clearCookie: jest.fn() });
@@ -50,6 +61,8 @@ describe('AuthController', () => {
       providers: [
         { provide: AuthService, useValue: authService },
         { provide: UsersService, useValue: usersService },
+        { provide: EmailVerificationService, useValue: emailVerification },
+        { provide: PasswordResetService, useValue: passwordReset },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -174,7 +187,92 @@ describe('AuthController', () => {
 
     await expect(
       controller.me({ id: id.toString(), role: 'ADMIN' as never, sessionId: 's' }),
-    ).resolves.toEqual({ id: id.toString(), name: 'Jane', email: 'jane@example.com', role: 'ADMIN' });
+    ).resolves.toEqual({
+      id: id.toString(),
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: 'ADMIN',
+      emailVerified: false,
+    });
+  });
+
+  it('me reports a verified email (ACC-02)', async () => {
+    const id = new Types.ObjectId();
+    usersService.findForAuth.mockResolvedValue({
+      _id: id,
+      name: 'Jane',
+      email: 'jane@example.com',
+      role: 'TRAVELER',
+      emailVerifiedAt: new Date(),
+    });
+
+    await expect(
+      controller.me({ id: id.toString(), role: 'TRAVELER' as never, sessionId: 's' }),
+    ).resolves.toEqual(expect.objectContaining({ emailVerified: true }));
+  });
+
+  it('forgot-password always gives the same answer (ACC-07)', async () => {
+    passwordReset.request.mockResolvedValue(undefined);
+
+    await expect(
+      controller.forgotPassword({ email: 'jane@example.com' }),
+    ).resolves.toEqual({
+      message:
+        'If an account exists for that email, a password reset link has been sent.',
+    });
+    expect(passwordReset.request).toHaveBeenCalledWith('jane@example.com');
+  });
+
+  it('password-reset sets the new password, starts no session and clears the cookies (ACC-07)', async () => {
+    passwordReset.reset.mockResolvedValue(undefined);
+    const res = response();
+
+    const body = await controller.completePasswordResetByEmail(
+      { token: 'tok', newPassword: 'brandnew42' },
+      res as never,
+    );
+
+    expect(passwordReset.reset).toHaveBeenCalledWith('tok', 'brandnew42');
+    expect(body.message).toMatch(/log in/i);
+    expect(res.cookie).not.toHaveBeenCalled();
+    expectCleared(res);
+  });
+
+  it('verify-email passes the token to EmailVerificationService (ACC-02)', async () => {
+    emailVerification.verify.mockResolvedValue(undefined);
+
+    await expect(controller.verifyEmail({ token: 'abc_DEF-123' })).resolves.toBeUndefined();
+    expect(emailVerification.verify).toHaveBeenCalledWith('abc_DEF-123');
+  });
+
+  // Project Description §8.1: GET /api/auth/verify-email, the same operation as the POST.
+  it('GET verify-email is the same call as the POST, public and 204 (ACC-02)', async () => {
+    emailVerification.verify.mockResolvedValue(undefined);
+
+    await expect(
+      controller.verifyEmailByLink({ token: 'abc_DEF-123' }),
+    ).resolves.toBeUndefined();
+    expect(emailVerification.verify).toHaveBeenCalledWith('abc_DEF-123');
+    const handler = (name: 'verifyEmail' | 'verifyEmailByLink') =>
+      Object.getOwnPropertyDescriptor(AuthController.prototype, name)!
+        .value as object;
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('verifyEmailByLink'))).toBeUndefined();
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler('verifyEmailByLink'))).toBe(
+      Reflect.getMetadata(HTTP_CODE_METADATA, handler('verifyEmail')),
+    );
+    expect(Reflect.getMetadata(METHOD_METADATA, handler('verifyEmailByLink'))).toBe(
+      RequestMethod.GET,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('verifyEmailByLink'))).toBe(
+      'verify-email',
+    );
+  });
+
+  it('verify-email/resend sends a new link for the logged-in user (ACC-02)', async () => {
+    emailVerification.resend.mockResolvedValue(undefined);
+
+    await controller.resendVerification({ id: 'u1', role: 'TRAVELER' as never, sessionId: 's' });
+    expect(emailVerification.resend).toHaveBeenCalledWith('u1');
   });
 
   describe('changePassword (ACC-08)', () => {
