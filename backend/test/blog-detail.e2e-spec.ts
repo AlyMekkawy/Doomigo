@@ -128,6 +128,7 @@ describe('GET /api/posts/:id (e2e)', () => {
       images: [{ url: 'https://cdn/a.jpg' }],
       likeCount: 3,
       commentCount: 2,
+      isHidden: false,
       comments: {
         items: [
           {
@@ -136,6 +137,7 @@ describe('GET /api/posts/:id (e2e)', () => {
             body: 'first',
             createdAt: at(3).toISOString(),
             editedAt: at(5).toISOString(),
+            isHidden: false,
           },
           {
             id: expect.any(String),
@@ -143,6 +145,7 @@ describe('GET /api/posts/:id (e2e)', () => {
             body: 'second',
             createdAt: at(4).toISOString(),
             editedAt: null,
+            isHidden: false,
           },
         ],
         page: 1,

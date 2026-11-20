@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogPostStatus } from './blog.enums';
 import { BlogController } from './blog.controller';
@@ -45,6 +47,29 @@ describe('BlogController', () => {
 
       await controller.update('p1', dto, user);
       expect(blogService.update).toHaveBeenCalledWith('u1', 'p1', dto);
+    });
+
+    // Project Description §8.9: PATCH /api/posts/:id/itinerary, the same update as itineraryId on
+    // PATCH /api/posts/:id.
+    it('PATCH :id/itinerary links or unlinks through the same update, with a session (BLG-13)', async () => {
+      blogService.update.mockResolvedValue({ id: 'p1' });
+
+      for (const itineraryId of ['6650f1c2a1b2c3d4e5f60718', null]) {
+        await expect(
+          controller.linkItinerary('p1', { itineraryId }, user),
+        ).resolves.toEqual({ id: 'p1' });
+        expect(blogService.update).toHaveBeenLastCalledWith('u1', 'p1', {
+          itineraryId,
+        });
+      }
+      const handler = Object.getOwnPropertyDescriptor(
+        BlogController.prototype,
+        'linkItinerary',
+      )!.value as object;
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        JwtAuthGuard,
+      ]);
+      expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/itinerary');
     });
 
     it('accepts an edit that only links or unlinks an itinerary (BLG-13)', async () => {
@@ -95,6 +120,8 @@ describe('BlogController', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: () => true })
+      .overrideGuard(OptionalJwtAuthGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = module.get<BlogController>(BlogController);
@@ -118,7 +145,11 @@ describe('BlogController', () => {
     blogService.getPublished.mockResolvedValue(result);
 
     await expect(controller.getOne('abc', query)).resolves.toBe(result);
-    expect(blogService.getPublished).toHaveBeenCalledWith('abc', query);
+    expect(blogService.getPublished).toHaveBeenCalledWith(
+      'abc',
+      query,
+      undefined,
+    );
   });
 
   it('creates a post for the authenticated user (BLG-01)', async () => {

@@ -9,8 +9,11 @@ import { NotificationType } from '../notifications/notifications.enums';
 import { BookingType } from '../payments/payments.enums';
 import {
   FlightCheckoutService,
+  flightGroupQuery,
   pendingAndUnexpired,
+  quoteCancellation,
 } from './flight-checkout.service';
+import { FlightBookingGroup, TripDirection } from './flight-bookings.enums';
 
 const MINUTE = 60_000;
 const flightId = new Types.ObjectId().toString();
@@ -89,7 +92,14 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
   };
   const notificationsService = { notify: jest.fn() };
   const paymentsService = { onBookingExpired: jest.fn() };
+  const refundsService = { listForBooking: jest.fn() };
   const seatAssignmentModel = { deleteMany: jest.fn() };
+  // FLT-27: no flight change is waiting for payment in these tests.
+  const changeHolds = {
+    expireDue: jest.fn(),
+    findPending: jest.fn(),
+    expireForCancelledFlights: jest.fn(),
+  };
   let service: FlightCheckoutService;
 
   const chain = (value: unknown) => ({
@@ -128,7 +138,14 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       notificationsService as never,
       paymentsService as never,
       seatAssignmentModel as never,
+      refundsService as never,
+      { registerDeactivationHandler: jest.fn() } as never,
+      changeHolds as never,
     );
+    refundsService.listForBooking.mockResolvedValue([]);
+    changeHolds.expireDue.mockResolvedValue(0);
+    changeHolds.findPending.mockResolvedValue(null);
+    changeHolds.expireForCancelledFlights.mockResolvedValue(0);
   });
 
   describe('book (FLT-22)', () => {
@@ -239,6 +256,127 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       expect(error).toBeInstanceOf(ConflictException);
       expect(error.getResponse()).toMatchObject({ code: 'CONFLICT' });
       expect(bookingModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyScheduleChange (FLT-05, GEN-01)', () => {
+    const change = {
+      flightId: flightId.toString(),
+      flightNumber: 'NL100',
+      previousDepartureUtc: new Date('2027-03-01T06:00:00.000Z'),
+      newDepartureUtc: new Date('2027-03-01T08:30:00.000Z'),
+      previousArrivalUtc: new Date('2027-03-01T10:00:00.000Z'),
+      newArrivalUtc: new Date('2027-03-01T12:30:00.000Z'),
+      previousDepartureLocal: '2027-03-01T08:00',
+      newDepartureLocal: '2027-03-01T10:30',
+      previousArrivalLocal: '2027-03-01T14:00',
+      newArrivalLocal: '2027-03-01T16:30',
+      originTimeZone: 'Africa/Cairo',
+      destinationTimeZone: 'Asia/Dubai',
+    };
+    const owner = (n: number) =>
+      new Types.ObjectId(`00000000000000000000000${n}`);
+
+    it('tells the owner of every Confirmed booking on the flight, in local times', async () => {
+      const bookings = [
+        {
+          _id: new Types.ObjectId(),
+          userId: owner(1),
+          bookingReference: 'ABC123',
+        },
+        {
+          _id: new Types.ObjectId(),
+          userId: owner(2),
+          bookingReference: 'DEF456',
+        },
+      ];
+      bookingModel.find.mockReturnValue(chain(bookings));
+      notificationsService.notify.mockResolvedValue(undefined);
+
+      await expect(service.notifyScheduleChange(change)).resolves.toBe(2);
+
+      expect(bookingModel.find).toHaveBeenCalledWith({
+        'segments.flightId': new Types.ObjectId(flightId),
+        status: BookingStatus.CONFIRMED,
+      });
+      expect(notificationsService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationsService.notify).toHaveBeenCalledWith(owner(1), {
+        type: NotificationType.FLIGHT_SCHEDULE_CHANGED,
+        title: 'Flight NL100 schedule changed',
+        message: expect.stringMatching(
+          /ABC123.*departure 2027-03-01 08:00 → 2027-03-01 10:30 \(Africa\/Cairo\).*arrival 2027-03-01 14:00 → 2027-03-01 16:30 \(Asia\/Dubai\)/,
+        ),
+        payload: {
+          bookingType: BookingType.FLIGHT,
+          bookingId: bookings[0]._id.toString(),
+          flightId: flightId.toString(),
+        },
+      });
+    });
+
+    it('keeps going when one notification fails', async () => {
+      bookingModel.find.mockReturnValue(
+        chain([
+          { _id: new Types.ObjectId(), userId: owner(1) },
+          { _id: new Types.ObjectId(), userId: owner(2) },
+        ]),
+      );
+      notificationsService.notify
+        .mockRejectedValueOnce(new Error('down'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(service.notifyScheduleChange(change)).resolves.toBe(1);
+      expect(notificationsService.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('registers itself with FlightsService on startup', () => {
+      const registerBookingNotifier = jest.fn();
+      Object.assign(flightsService, { registerBookingNotifier });
+      Object.assign(paymentsService, { registerBookingHandler: jest.fn() });
+
+      service.onModuleInit();
+
+      expect(registerBookingNotifier).toHaveBeenCalledWith({
+        applyScheduleChange: expect.any(Function),
+        notifyScheduleChange: expect.any(Function),
+      });
+    });
+  });
+
+  describe('applyScheduleChange (FLT-05, GEN-06)', () => {
+    it("moves the moved flight's segment on Pending and Confirmed bookings and pending changes, in the flight's session", async () => {
+      const flightId = new Types.ObjectId();
+      const update = {
+        flightId: flightId.toString(),
+        departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+        arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+      };
+      const updateMany = jest.fn().mockReturnValue(chain({}));
+      const moveFlightTimes = jest.fn().mockResolvedValue(undefined);
+      Object.assign(bookingModel, { updateMany });
+      Object.assign(changeHolds, { moveFlightTimes });
+      const txn = { id: 'session' } as never;
+
+      await service.applyScheduleChange(update, txn);
+
+      expect(updateMany).toHaveBeenCalledWith(
+        {
+          'segments.flightId': flightId,
+          status: {
+            $in: [BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED],
+          },
+        },
+        {
+          $set: {
+            'segments.$[moved].flightSnapshot.departureUtc':
+              update.departureUtc,
+            'segments.$[moved].flightSnapshot.arrivalUtc': update.arrivalUtc,
+          },
+        },
+        // Only the segment on this flight: a round trip's other leg keeps its times.
+        { arrayFilters: [{ 'moved.flightId': flightId }], session: txn },
+      );
+      expect(moveFlightTimes).toHaveBeenCalledWith(update, txn);
     });
   });
 
@@ -381,6 +519,209 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
     expect(pendingAndUnexpired(now)).toEqual({
       status: BookingStatus.PENDING_PAYMENT,
       holdExpiresAt: { $gt: now },
+    });
+  });
+
+  describe('flightGroupQuery (FLT-25)', () => {
+    const now = new Date('2026-11-17T10:00:00.000Z');
+    const departures = 'segments.flightSnapshot.departureUtc';
+
+    it('Upcoming: Confirmed with some flight still to depart, first departure first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.UPCOMING, now)).toEqual({
+        filter: {
+          status: BookingStatus.CONFIRMED,
+          [departures]: { $gt: now },
+        },
+        sort: { [departures]: 1, _id: 1 },
+      });
+    });
+
+    it('Past: Completed, or Confirmed with every flight departed, last departure first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.PAST, now)).toEqual({
+        filter: {
+          $or: [
+            { status: BookingStatus.COMPLETED },
+            {
+              status: BookingStatus.CONFIRMED,
+              [departures]: { $not: { $gt: now } },
+            },
+          ],
+        },
+        sort: { [departures]: -1, _id: -1 },
+      });
+    });
+
+    it('Cancelled: most recently cancelled first', () => {
+      expect(flightGroupQuery(FlightBookingGroup.CANCELLED, now)).toEqual({
+        filter: { status: BookingStatus.CANCELLED },
+        sort: { cancelledAt: -1, _id: -1 },
+      });
+    });
+
+    it('never lists Pending Payment or Expired bookings', () => {
+      for (const group of Object.values(FlightBookingGroup)) {
+        const text = JSON.stringify(flightGroupQuery(group, now).filter);
+        expect(text).not.toContain(BookingStatus.PENDING_PAYMENT);
+        expect(text).not.toContain(BookingStatus.EXPIRED);
+      }
+    });
+  });
+
+  describe('quoteCancellation (FLT-26)', () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const inHours = (hours: number) =>
+      new Date(now.getTime() + hours * 3_600_000);
+    const airlineId = new Types.ObjectId();
+    const outboundId = new Types.ObjectId();
+    const returnId = new Types.ObjectId();
+    const booking = (fields: Record<string, unknown> = {}) =>
+      ({
+        _id: new Types.ObjectId(),
+        status: BookingStatus.CONFIRMED,
+        segments: [
+          {
+            direction: TripDirection.OUTBOUND,
+            flightId: outboundId,
+            cabinId: new Types.ObjectId(),
+            flightSnapshot: {
+              airlineId,
+              airlineName: 'Nile Air',
+              departureUtc: inHours(100),
+            },
+          },
+          {
+            direction: TripDirection.RETURN,
+            flightId: returnId,
+            cabinId: new Types.ObjectId(),
+            flightSnapshot: {
+              airlineId,
+              airlineName: 'Nile Air',
+              departureUtc: inHours(300),
+            },
+          },
+        ],
+        policySnapshots: [
+          {
+            airlineId,
+            airlineName: 'Nile Air',
+            cancellationPolicy: {
+              refundable: true,
+              version: 3,
+              tiers: [
+                { minHoursBefore: 72, refundPercent: 100, flatFeeMinor: 0 },
+                { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 0 },
+              ],
+            },
+          },
+        ],
+        priceSnapshot: { currency: 'USD', totalMinor: 20000 },
+        ...fields,
+      }) as never;
+    const live = (
+      outbound: { departureUtc: Date; status?: FlightStatus },
+      returnStatus = FlightStatus.SCHEDULED,
+    ) =>
+      new Map([
+        [
+          outboundId.toString(),
+          {
+            status: FlightStatus.SCHEDULED,
+            ...outbound,
+          } as unknown as FlightForBooking,
+        ],
+        [
+          returnId.toString(),
+          {
+            status: returnStatus,
+            departureUtc: inHours(300),
+          } as unknown as FlightForBooking,
+        ],
+      ]);
+
+    it("quotes the outbound airline's tier on the whole amount paid", () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(100) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: true,
+        reason: null,
+        paidMinor: 20000,
+        refundMinor: 20000,
+        refundPercent: 100,
+        hoursBeforeDeparture: 100,
+        policy: {
+          airlineName: 'Nile Air',
+          refundable: true,
+          tiers: [
+            { daysBeforeDeparture: 3, refundPercent: 100 },
+            { daysBeforeDeparture: 1, refundPercent: 50 },
+          ],
+        },
+      });
+    });
+
+    it("uses the flight's current departure, not the booking's snapshot (FLT-05 moved it)", () => {
+      // The snapshot says 100 h away (100% tier); the flight now leaves in 30 h (50% tier).
+      const { quote, refund } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(30) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({ refundMinor: 10000, refundPercent: 50 });
+      expect(refund).toMatchObject({
+        matchedTierMinHours: 24,
+        policyVersion: 3,
+      });
+    });
+
+    it('blocks a departed outbound, even if the snapshot says it is ahead', () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(-1) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'DEPARTED',
+        refundMinor: 0,
+      });
+    });
+
+    it('blocks a booking with a flight the airline cancelled (FLT-06 refunds it in full)', () => {
+      const { quote } = quoteCancellation(
+        booking(),
+        live({ departureUtc: inHours(100) }, FlightStatus.CANCELLED),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'FLIGHT_CANCELLED',
+      });
+    });
+
+    it.each([
+      BookingStatus.PENDING_PAYMENT,
+      BookingStatus.CANCELLED,
+      BookingStatus.EXPIRED,
+      BookingStatus.COMPLETED,
+    ])('blocks a %s booking (GEN-11)', (status) => {
+      const { quote } = quoteCancellation(
+        booking({ status }),
+        live({ departureUtc: inHours(100) }),
+        now,
+      );
+
+      expect(quote).toMatchObject({
+        cancellable: false,
+        reason: 'NOT_CONFIRMED',
+        refundMinor: 0,
+      });
     });
   });
 });

@@ -24,6 +24,7 @@ import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { SearchPublicItinerariesQueryDto } from './dto/search-public-itineraries-query.dto';
 import type { ItineraryDetail } from './itineraries.service';
@@ -38,8 +39,10 @@ const PUBLIC_NOT_FOUND =
 
 // Public routes: guests and registered users. Deliberately no class-level JwtAuthGuard
 // (the project has no @Public() decorator; public routes such as the blog list simply
-// have no guard). Only clone needs a login, so it carries its own guard.
-// ItinerariesController keeps its class-level guard for the owner-only routes.
+// have no guard). Only clone needs a login, so it carries its own guard; the public view
+// carries OptionalJwtAuthGuard, which never requires one (GEN-10: it lets the owner and admins
+// open a hidden itinerary). ItinerariesController keeps its class-level guard for the
+// owner-only routes.
 @ApiTags('itineraries')
 @Controller('itineraries')
 export class PublicItinerariesController {
@@ -70,17 +73,22 @@ export class PublicItinerariesController {
   }
 
   @Get('public/:id')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({
     summary: 'View a public itinerary, read-only (ITN-21)',
-    description: 'No login required.',
+    description:
+      'No login required. GEN-10: a hidden itinerary opens only for its owner and admins (isHidden: true); it is a 404 for everyone else.',
   })
   @ApiOkResponse({
     description:
-      'Returns the itinerary as GET /api/itineraries/:id does (days with dayNumber, date, activities and budgetEntries; cityGroups; transportCosts; clonedFrom) plus author: { id, name }.',
+      'Returns the itinerary as GET /api/itineraries/:id does (days with dayNumber, date, activities and budgetEntries; cityGroups; transportCosts; clonedFrom) plus author: { id, name } and isHidden.',
   })
   @ApiNotFoundResponse({ description: PUBLIC_NOT_FOUND })
-  getPublic(@Param('id') id: string): Promise<PublicItineraryDetail> {
-    return this.publicItinerariesService.getPublic(id);
+  getPublic(
+    @Param('id') id: string,
+    @CurrentUser() viewer?: AuthenticatedUser,
+  ): Promise<PublicItineraryDetail> {
+    return this.publicItinerariesService.getPublic(id, viewer);
   }
 
   @Post(':id/clone')

@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Patch,
   Post,
+  Query,
   Req,
   Res,
   UseGuards,
@@ -298,6 +299,27 @@ export class AuthController {
       'INVALID_VERIFICATION_TOKEN: the link is unknown, expired, replaced by a newer one or already used; request a new one. VALIDATION_FAILED: token missing or malformed (details.token).',
   })
   verifyEmail(@Body() dto: VerifyEmailDto): Promise<void> {
+    return this.emailVerification.verify(dto.token);
+  }
+
+  // Project Description §8.1: GET /api/auth/verify-email (ACC-02). The same operation as the POST
+  // above: the same token rules (VerifyEmailDto, from the query string) and the same call.
+  @Get('verify-email')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      'Verify the email address with the token from the emailed link (ACC-02)',
+    description:
+      'The same operation as POST /api/auth/verify-email, with the token in the query string (?token=...). No login is needed. Each link works once; requesting a new link makes older ones invalid. The emailed link still opens the frontend page (<APP_URL>/verify-email?token=...), not this route, so a mail scanner that prefetches links cannot use the token up.',
+  })
+  @ApiNoContentResponse({
+    description: 'Email verified; booking is now allowed.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'INVALID_VERIFICATION_TOKEN: the link is unknown, expired, replaced by a newer one or already used; request a new one. VALIDATION_FAILED: token missing or malformed (details.token), or an unknown parameter.',
+  })
+  verifyEmailByLink(@Query() dto: VerifyEmailDto): Promise<void> {
     return this.emailVerification.verify(dto.token);
   }
 

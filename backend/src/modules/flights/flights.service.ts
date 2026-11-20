@@ -3,15 +3,13 @@ import {
   ConflictException,
   ForbiddenException,
   HttpStatus,
-  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, isValidObjectId } from 'mongoose';
+import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
 
 import type {
   AuditActor,
@@ -35,6 +33,7 @@ import {
   getBookingCurrency,
 } from '../../config/business.constants';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
+import type { AirportReference } from '../reference-data/reference-data.service';
 import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { CreateAirlineDto } from './dto/create-airline.dto';
@@ -43,6 +42,7 @@ import { CreateFlightDto } from './dto/create-flight.dto';
 import { SearchFlightsQueryDto } from './dto/search-flights-query.dto';
 import { UpdateAirlineDto } from './dto/update-airline.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightSearchSortBy, FlightStatus, SortOrder } from './flights.enums';
@@ -57,8 +57,6 @@ import {
   localDateTimeToUtc,
   utcOffset,
 } from './utils/flight-time.util';
-
-export const FLIGHT_BOOKING_NOTIFIER = 'FLIGHT_BOOKING_NOTIFIER';
 
 export interface FlightScheduleChangeNotification {
   flightId: string;
@@ -78,7 +76,21 @@ export interface FlightScheduleChangeNotification {
   destinationTimeZone: string;
 }
 
+// FLT-05 / GEN-06: the flight's new times, for the bookings that copied the old ones.
+export interface FlightScheduleUpdate {
+  flightId: string;
+  departureUtc: Date;
+  arrivalUtc: Date;
+}
+
 export interface FlightBookingNotifier {
+  // Runs in the flight's own transaction, so the bookings' copies of the times are updated with
+  // the flight or not at all (they never show a time the flight no longer has).
+  applyScheduleChange(
+    update: FlightScheduleUpdate,
+    session: ClientSession,
+  ): Promise<void>;
+  // After the commit; a failure is logged and does not undo the change.
   notifyScheduleChange(
     change: FlightScheduleChangeNotification,
   ): Promise<void> | void;
@@ -105,6 +117,29 @@ export interface BaggagePolicyResponse {
   extraBagPriceMinor: number;
   maxExtraBagsPerPassenger: number;
 }
+
+// FLT-09: the cancellation tiers as clients see them, in days before departure.
+export interface CancellationPolicyResponse {
+  version: number;
+  updatedAt: Date;
+  cancellationTiers: { daysBeforeDeparture: number; refundPercent: number }[];
+}
+
+const HOURS_PER_DAY = 24;
+
+export const toCancellationPolicyResponse = (
+  policy: CancellationPolicy | null,
+): CancellationPolicyResponse | null =>
+  policy
+    ? {
+        version: policy.version,
+        updatedAt: policy.updatedAt,
+        cancellationTiers: policy.tiers.map((tier) => ({
+          daysBeforeDeparture: tier.minHoursBefore / HOURS_PER_DAY,
+          refundPercent: tier.refundPercent,
+        })),
+      }
+    : null;
 
 export const toBaggagePolicyResponse = (
   policy: BaggagePolicy | null,
@@ -284,6 +319,17 @@ const BOOKED_CABIN = {
 
 const hasBookings = (flight: { cabins: CabinInventory[] }): boolean =>
   flight.cabins.some((cabin) => cabin.heldCount + cabin.confirmedCount > 0);
+
+// FLT-06: only a Scheduled flight that has not departed can be cancelled.
+const flightNotCancellable = (status: FlightStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'INVALID_STATE_TRANSITION',
+    message:
+      status === FlightStatus.DEPARTED
+        ? 'This flight has departed and can no longer be cancelled'
+        : `Only Scheduled flights can be cancelled; this flight is ${status}`,
+  });
 
 // FLT-30: only a Scheduled flight that has not departed yet can be written to.
 const editableFilter = (id: Types.ObjectId) => ({
@@ -483,6 +529,41 @@ export interface FlightSearchResult extends FlightResponse {
   airline: FlightSearchAirline;
 }
 
+// FLT-17: an airport as the flight details page names it, from the airport list (FLT-02).
+export interface FlightDetailsAirport {
+  code: string;
+  name: string;
+  city: { id: string; name: string };
+  country: { code: string; name: string };
+}
+
+// FLT-17: "a flight details page showing airline, flight number, airports, local departure and
+// arrival times, duration, each cabin category with price, seats remaining and baggage allowance,
+// and the airline's cancellation policy". The flight response (local times and zones, GEN-06;
+// every cabin with priceMinor, seatsAvailable and its free baggage) plus:
+export interface FlightDetails extends FlightResponse {
+  airline: FlightSearchAirline;
+  originAirport: FlightDetailsAirport;
+  destinationAirport: FlightDetailsAirport;
+  // From the UTC instants, so it is right across time zones and DST changes.
+  durationMinutes: number;
+  // The airline's current policy (FLT-09), highest threshold first. No policy, or one without
+  // tiers, is non-refundable ("if no tier applies, the refund is 0%"), as PAY-02 shows it.
+  cancellationPolicy: {
+    refundable: boolean;
+    tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+  };
+}
+
+const MS_PER_MINUTE = 60_000;
+
+const toDetailsAirport = (airport: AirportReference): FlightDetailsAirport => ({
+  code: airport.iataCode,
+  name: airport.name,
+  city: { id: airport.city.id, name: airport.city.name },
+  country: { code: airport.country.code, name: airport.country.name },
+});
+
 // A flight as the search aggregation returns it, with its active airline joined in.
 export type SearchedFlight = FlightDocument & {
   airline: {
@@ -642,10 +723,17 @@ export class FlightsService {
     private readonly referenceDataService: ReferenceDataService,
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
-    @Optional()
-    @Inject(FLIGHT_BOOKING_NOTIFIER)
-    private readonly bookingNotifier?: FlightBookingNotifier,
   ) {}
+
+  // FLT-05 / GEN-01: who tells passengers about a schedule change. The flight-bookings module
+  // registers it on startup (it owns the bookings and imports this module; this module must not
+  // import it), the same pattern as PaymentsService.registerBookingHandler. Unset (no
+  // flight-bookings module), a change notifies nobody.
+  private bookingNotifier: FlightBookingNotifier | null = null;
+
+  registerBookingNotifier(notifier: FlightBookingNotifier): void {
+    this.bookingNotifier = notifier;
+  }
 
   // ==========================================
   // FLT-01: Airline Profile Management
@@ -817,6 +905,82 @@ export class FlightsService {
   }
 
   // ==========================================
+  // FLT-09: cancellation tiers
+  // ==========================================
+
+  // FLT-09: the moderator of this airline replaces its cancellation tiers. Stored in the shared
+  // CancellationPolicy shape exactly as hotels store theirs (HTL-10): hours before departure
+  // (days x 24), sorted descending, so the shared refund rule (SCHEMA.md §0.4, bookingRefund)
+  // applies to both. The version is incremented inside the update, so parallel PUTs never reuse
+  // one; $mergeObjects replaces the old policy as a whole and $literal keeps the moderator's
+  // values from being read as expressions. New bookings snapshot it (FLT-22).
+  async setCancellationPolicy(
+    id: string,
+    moderatorUserId: string,
+    dto: UpdateCancellationPolicyDto,
+  ): Promise<CancellationPolicyResponse> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const assignedAirlineId = await this.usersService.findAssignedProviderId(
+      moderatorUserId,
+      ProviderType.AIRLINE,
+    );
+    if (assignedAirlineId !== id) throw notAssignedAirline();
+
+    const tiers = [...dto.cancellationTiers]
+      .sort((a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture)
+      .map((tier) => ({
+        minHoursBefore: tier.daysBeforeDeparture * HOURS_PER_DAY,
+        refundPercent: tier.refundPercent,
+        flatFeeMinor: 0,
+      }));
+    const updated = await this.airlineModel
+      .findOneAndUpdate(
+        { _id: id, isActive: true },
+        [
+          {
+            $set: {
+              cancellationPolicy: {
+                $mergeObjects: [
+                  { $literal: { refundable: tiers.length > 0, tiers } },
+                  {
+                    version: {
+                      $add: [
+                        { $ifNull: ['$cancellationPolicy.version', 0] },
+                        1,
+                      ],
+                    },
+                    updatedAt: '$$NOW',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { returnDocument: 'after', updatePipeline: true },
+      )
+      .select({ cancellationPolicy: 1 })
+      .lean<{ cancellationPolicy: CancellationPolicy }>()
+      .exec();
+    if (!updated) throw airlineNotFound();
+    return toCancellationPolicyResponse(updated.cancellationPolicy)!;
+  }
+
+  // FLT-09: an active airline's cancellation tiers, or null when it has not set any (then its
+  // bookings are non-refundable: "if no tier applies, the refund is 0%").
+  async getCancellationPolicy(
+    id: string,
+  ): Promise<CancellationPolicyResponse | null> {
+    if (!isValidObjectId(id)) throw airlineNotFound();
+    const airline = await this.airlineModel
+      .findOne({ _id: id, isActive: true })
+      .select({ cancellationPolicy: 1 })
+      .lean<{ cancellationPolicy?: CancellationPolicy | null }>()
+      .exec();
+    if (!airline) throw airlineNotFound();
+    return toCancellationPolicyResponse(airline.cancellationPolicy ?? null);
+  }
+
+  // ==========================================
   // FLT-03: create a flight
   // ==========================================
 
@@ -881,8 +1045,73 @@ export class FlightsService {
 
   // Public flight details. A Scheduled flight whose departure time has passed is Departed (FLT-30).
   // Times are shown in each airport's local time zone (GEN-06).
-  async getFlight(id: string): Promise<FlightResponse> {
-    return this.respond(await this.findFlightById(id));
+  // FLT-17: the public flight details page (guests included). Any flight status is shown, so a
+  // Cancelled or Departed flight still opens with its status (FLT-30: a Scheduled flight past its
+  // departure is recorded as Departed on the way). A flight whose airline is deactivated (ACC-15:
+  // its listings are hidden) is a 404, like a missing one.
+  async getFlight(id: string): Promise<FlightDetails> {
+    const flight = await this.findFlightById(id);
+    const [airline, airports] = await Promise.all([
+      this.airlineModel
+        .findOne({ _id: flight.airlineId, isActive: true })
+        .select({ name: 1, code: 1, logo: 1, cancellationPolicy: 1 })
+        .lean<{
+          _id: Types.ObjectId;
+          name: string;
+          code: string;
+          logo?: { url?: string } | null;
+          cancellationPolicy?: CancellationPolicy | null;
+        }>()
+        .exec(),
+      this.referenceDataService.findAirportsByCodes([
+        flight.originAirportId,
+        flight.destinationAirportId,
+      ]),
+    ]);
+    if (!airline) throw flightNotFound();
+    const origin = airports.get(flight.originAirportId);
+    const destination = airports.get(flight.destinationAirportId);
+    if (!origin || !destination) {
+      // Flights only use listed airports (FLT-02): a missing one is a data error, reported and
+      // never guessed (GEN-06), as airportZonesOf does.
+      this.logger.error(
+        `Flight ${flight._id.toString()} uses an airport missing from the airport list`,
+      );
+      throw new InternalServerErrorException({
+        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+        code: 'INTERNAL_ERROR',
+        message: "The flight's airports could not be found",
+      });
+    }
+
+    const tiers =
+      toCancellationPolicyResponse(airline.cancellationPolicy ?? null)
+        ?.cancellationTiers ?? [];
+    return {
+      ...toFlightResponse(flight, {
+        originTimeZone: origin.timeZone,
+        destinationTimeZone: destination.timeZone,
+      }),
+      airline: {
+        id: airline._id.toString(),
+        name: airline.name,
+        code: airline.code,
+        logoUrl: airline.logo?.url ?? null,
+      },
+      originAirport: toDetailsAirport(origin),
+      destinationAirport: toDetailsAirport(destination),
+      durationMinutes: Math.round(
+        (flight.arrivalUtc.getTime() - flight.departureUtc.getTime()) /
+          MS_PER_MINUTE,
+      ),
+      cancellationPolicy: {
+        refundable:
+          (airline.cancellationPolicy?.refundable ?? false) && tiers.length > 0,
+        tiers: [...tiers].sort(
+          (a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture,
+        ),
+      },
+    };
   }
 
   // ==========================================
@@ -1274,14 +1503,36 @@ export class FlightsService {
       pipeline.push({ $set: { cabins: applyCabinChanges(cabinChanges) } });
     }
 
-    let updated: FlightDocument | null;
-    try {
-      updated = await this.flightModel
+    const write = (session?: ClientSession) =>
+      this.flightModel
         .findOneAndUpdate(filter, pipeline, {
           returnDocument: 'after',
           updatePipeline: true,
+          session,
         })
         .exec();
+    // GEN-06 / FLT-05: a time change also moves the times the flight's bookings copied, in the
+    // same transaction. A booking being made at the same time writes this flight too (its seat
+    // reservation), so the two conflict and one retries: no booking keeps the old times.
+    const notifier = timesChanged ? this.bookingNotifier : null;
+    let updated: FlightDocument | null;
+    try {
+      updated = notifier
+        ? await withTransaction(this.flightModel.db, async (session) => {
+            const after = await write(session);
+            if (after) {
+              await notifier.applyScheduleChange(
+                {
+                  flightId: after._id.toString(),
+                  departureUtc: after.departureUtc,
+                  arrivalUtc: after.arrivalUtc,
+                },
+                session,
+              );
+            }
+            return after;
+          })
+        : await write();
     } catch (error) {
       if (isDuplicateKey(error) && schedule) {
         throw flightNumberTaken(
@@ -1729,6 +1980,181 @@ export class FlightsService {
         `Cannot release ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
       );
     }
+  }
+
+  // FLT-23: "convert the held seats into booked seats" (SCHEMA.md §4.2 "Confirm n":
+  // heldCount -= n, confirmedCount += n), inside the confirmation transaction. Conditional on
+  // heldCount >= n; otherwise it throws and the confirmation aborts.
+  async confirmSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    if (seatCount === 0) return;
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              heldCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.heldCount': -seatCount,
+            'cabins.$.confirmedCount': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot confirm ${seatCount} held seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+
+  // ==========================================
+  // FLT-06: an airline cancels a flight
+  // ==========================================
+
+  // FLT-29: a flight of the moderator's own airline, any status, as GET /api/flights/:id returns
+  // it (its cabins carry the seats remaining). Another airline's flight -> 403; unknown -> 404.
+  async getOwnedFlight(
+    flightId: string,
+    moderatorUserId: string,
+  ): Promise<FlightResponse> {
+    return this.respond(await this.findOwnedFlight(flightId, moderatorUserId));
+  }
+
+  // FLT-06: the airline's moderator cancels a Scheduled flight that has not departed. One
+  // conditional update (FLT-30's editable filter), so of two requests at once only one cancels
+  // it and the other gets 409. Once Cancelled, the flight is out of search and reserveSeats
+  // (both require Scheduled). Its bookings are handled by flight-bookings
+  // (FlightCancellationService), which owns them.
+  async cancelFlight(
+    flightId: string,
+    moderatorUserId: string,
+    reason: string | null,
+  ): Promise<FlightResponse> {
+    const flight = await this.findOwnedFlight(flightId, moderatorUserId);
+    const cancelled = await this.flightModel
+      .findOneAndUpdate(
+        editableFilter(flight._id),
+        {
+          $set: {
+            status: FlightStatus.CANCELLED,
+            cancelledAt: new Date(),
+            cancellationReason: reason,
+          },
+        },
+        { returnDocument: 'after' },
+      )
+      .exec();
+    if (!cancelled) {
+      // Explained from the flight as it is now (findFlightById records a Scheduled flight past
+      // its departure as Departed, FLT-30): departed, or no longer Scheduled.
+      const current = await this.findFlightById(flightId);
+      throw flightNotCancellable(current.status);
+    }
+    return this.respond(cancelled);
+  }
+
+  // FLT-06 (and FLT-26 later): SCHEMA.md §4.2 "Cancel confirmed n": confirmedCount -= n,
+  // seatsAvailable += n, inside the booking's cancellation transaction. The seats always go back
+  // to seatsAvailable, so capacity = available + held + confirmed keeps holding; on a Cancelled
+  // or departed flight they can't be booked anyway (reserveSeats requires Scheduled and a future
+  // departure). Conditional on confirmedCount >= n; otherwise it throws and the cancellation
+  // aborts.
+  async cancelConfirmedSeats(
+    flightId: string,
+    cabinId: string,
+    seatCount: number,
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    if (seatCount === 0) return;
+    const result = await this.flightModel
+      .updateOne(
+        {
+          _id: flightId,
+          cabins: {
+            $elemMatch: {
+              _id: new Types.ObjectId(cabinId),
+              confirmedCount: { $gte: seatCount },
+            },
+          },
+        },
+        {
+          $inc: {
+            'cabins.$.confirmedCount': -seatCount,
+            'cabins.$.seatsAvailable': seatCount,
+          },
+        },
+        { session },
+      )
+      .exec();
+    if (result.modifiedCount === 0) {
+      throw new Error(
+        `Cannot cancel ${seatCount} confirmed seat(s) on flight ${flightId}, cabin ${cabinId}`,
+      );
+    }
+  }
+
+  // GEN-11: the current arrival time and status of these flights, so a booking completes on its
+  // flights as they are now (FLT-05 may have moved them since the booking snapshotted them). One
+  // query, no airline or airport lookups; unknown ids are absent. ITN-27 reads the departure to
+  // place a linked booking on its itinerary day.
+  async findFlightTimes(ids: string[]): Promise<
+    Map<
+      string,
+      { departureUtc: Date; arrivalUtc: Date; status: FlightStatus }
+    >
+  > {
+    const valid = [...new Set(ids)].filter((id) => isValidObjectId(id));
+    if (valid.length === 0) return new Map();
+    const flights = await this.flightModel
+      .find({ _id: { $in: valid } })
+      .select({ departureUtc: 1, arrivalUtc: 1, status: 1 })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          departureUtc: Date;
+          arrivalUtc: Date;
+          status: FlightStatus;
+        }[]
+      >()
+      .exec();
+    return new Map(
+      flights.map((flight) => [
+        flight._id.toString(),
+        {
+          departureUtc: flight.departureUtc,
+          arrivalUtc: flight.arrivalUtc,
+          status: flight.status,
+        },
+      ]),
+    );
+  }
+
+  // FLT-06: the Cancelled flights (id and the moderator's reason), so the booking sweep can
+  // finish a cancellation that was interrupted (bookings still Pending Payment or Confirmed).
+  async findCancelledFlights(): Promise<
+    { id: string; cancellationReason: string | null }[]
+  > {
+    const flights = await this.flightModel
+      .find({ status: FlightStatus.CANCELLED })
+      .select({ _id: 1, cancellationReason: 1 })
+      .lean<{ _id: Types.ObjectId; cancellationReason?: string | null }[]>()
+      .exec();
+    return flights.map((flight) => ({
+      id: flight._id.toString(),
+      cancellationReason: flight.cancellationReason ?? null,
+    }));
   }
 
   // ACC-15: an admin deactivates (active = false) or reactivates the airline. One

@@ -47,8 +47,13 @@ import {
   UpdateAirlineRequestBody,
 } from './dto/update-airline.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
+import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { FlightsService, LOGO_FIELD } from './flights.service';
-import type { AirlineResponse, BaggagePolicyResponse } from './flights.service';
+import type {
+  AirlineResponse,
+  BaggagePolicyResponse,
+  CancellationPolicyResponse,
+} from './flights.service';
 
 const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo that is not a JPG/PNG image (details.${LOGO_FIELD}).`;
 
@@ -95,7 +100,11 @@ export class AirlinesController {
   @Get(':id')
   @ApiOperation({ summary: 'Get an airline profile (FLT-01)' })
   @ApiParam({ name: 'id', description: 'Airline id' })
-  @ApiOkResponse({ type: AirlineResponseDto })
+  @ApiOkResponse({
+    type: AirlineResponseDto,
+    description:
+      'Returns the airline profile (FLT-01): the AirlineResponseDto schema below.',
+  })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: unknown, malformed or inactive airline.',
   })
@@ -198,5 +207,58 @@ export class AirlinesController {
     @Param('id') id: string,
   ): Promise<BaggagePolicyResponse | null> {
     return this.flightsService.getBaggagePolicy(id);
+  }
+
+  @Put(':id/cancellation-policy')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.AIRLINE_MODERATOR)
+  @ApiOperation({
+    summary: "Set your airline's cancellation tiers (FLT-09)",
+    description:
+      'Replaces the whole policy and increments its version. Each tier has a unique whole number of days before departure (>= 0) and a refund percentage (0-100). A cancellation refunds the percentage of the tier with the highest threshold not above the days remaining; if none applies, nothing is refunded. An empty list means no refunds. New bookings keep the policy they were made under.',
+  })
+  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiOkResponse({
+    description:
+      'Returns { version, updatedAt, cancellationTiers: [{ daysBeforeDeparture, refundPercent }] } sorted by days, highest first.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: cancellationTiers missing or not a list, a threshold that is not a whole number from 0 or repeats, a refund percentage that is not a whole number from 0 to 100, too many tiers, or an unknown field.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  })
+  setCancellationPolicy(
+    @Param('id') id: string,
+    @Body() dto: UpdateCancellationPolicyDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<CancellationPolicyResponse> {
+    return this.flightsService.setCancellationPolicy(id, user.id, dto);
+  }
+
+  @Get(':id/cancellation-policy')
+  @ApiOperation({
+    summary:
+      "An airline's cancellation tiers (FLT-09); an empty body when none is set",
+  })
+  @ApiParam({ name: 'id', description: 'Airline id' })
+  @ApiOkResponse({
+    description:
+      'Returns { version, updatedAt, cancellationTiers: [{ daysBeforeDeparture, refundPercent }] }. An empty body (200) means the airline has not set tiers, so its bookings are non-refundable.',
+  })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown, malformed or inactive airline.',
+  })
+  getCancellationPolicy(
+    @Param('id') id: string,
+  ): Promise<CancellationPolicyResponse | null> {
+    return this.flightsService.getCancellationPolicy(id);
   }
 }

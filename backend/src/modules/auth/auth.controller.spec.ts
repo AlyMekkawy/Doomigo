@@ -2,8 +2,15 @@ import {
   BadRequestException,
   HttpException,
   HttpStatus,
+  RequestMethod,
   UnauthorizedException,
 } from '@nestjs/common';
+import {
+  GUARDS_METADATA,
+  HTTP_CODE_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
+} from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
@@ -236,6 +243,29 @@ describe('AuthController', () => {
 
     await expect(controller.verifyEmail({ token: 'abc_DEF-123' })).resolves.toBeUndefined();
     expect(emailVerification.verify).toHaveBeenCalledWith('abc_DEF-123');
+  });
+
+  // Project Description §8.1: GET /api/auth/verify-email, the same operation as the POST.
+  it('GET verify-email is the same call as the POST, public and 204 (ACC-02)', async () => {
+    emailVerification.verify.mockResolvedValue(undefined);
+
+    await expect(
+      controller.verifyEmailByLink({ token: 'abc_DEF-123' }),
+    ).resolves.toBeUndefined();
+    expect(emailVerification.verify).toHaveBeenCalledWith('abc_DEF-123');
+    const handler = (name: 'verifyEmail' | 'verifyEmailByLink') =>
+      Object.getOwnPropertyDescriptor(AuthController.prototype, name)!
+        .value as object;
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler('verifyEmailByLink'))).toBeUndefined();
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler('verifyEmailByLink'))).toBe(
+      Reflect.getMetadata(HTTP_CODE_METADATA, handler('verifyEmail')),
+    );
+    expect(Reflect.getMetadata(METHOD_METADATA, handler('verifyEmailByLink'))).toBe(
+      RequestMethod.GET,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, handler('verifyEmailByLink'))).toBe(
+      'verify-email',
+    );
   });
 
   it('verify-email/resend sends a new link for the logged-in user (ACC-02)', async () => {

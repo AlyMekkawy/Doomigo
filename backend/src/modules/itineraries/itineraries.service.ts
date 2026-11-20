@@ -1,12 +1,18 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types, isValidObjectId } from 'mongoose';
+import {
+  LINKABLE_BOOKING_STATUSES,
+  LinkableBooking,
+} from '../../common/booking/linkable-booking';
 import { withTransaction } from '../../common/database/with-transaction';
+import { BookingStatus } from '../../common/enums/shared.enums';
 import type {
   ContentRemovedHandler,
   ModerationDeleteResult,
@@ -24,24 +30,44 @@ import { imageLimitReached } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
   MAX_ACTIVITIES_PER_DAY,
+  MAX_BUDGET_ENTRIES_PER_DAY,
   MAX_IMAGES_PER_ENTITY,
   MAX_ITINERARY_DAYS,
+  MAX_LINKED_BOOKINGS,
   MAX_TRANSPORT_COSTS,
 } from '../../config/business.constants';
+import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
+import { HotelBookingsService } from '../hotel-bookings/hotel-bookings.service';
+import { FlightSearchSortBy, SortOrder } from '../flights/flights.enums';
+import { FlightsService } from '../flights/flights.service';
+import type {
+  FlightSearchResult,
+  RoundTripFlightSearchResult,
+} from '../flights/flights.service';
 import { HotelsService } from '../hotels/hotels.service';
 import type { HotelSearchResult } from '../hotels/hotels.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
+import { CreateBudgetEntryDto } from './dto/create-budget-entry.dto';
 import { CreateItineraryDto } from './dto/create-itinerary.dto';
 import { CreateTransportCostDto } from './dto/create-transport-cost.dto';
+import { SearchItineraryFlightsQueryDto } from './dto/search-itinerary-flights-query.dto';
 import { SearchItineraryHotelsQueryDto } from './dto/search-itinerary-hotels-query.dto';
 import { ReorderItineraryDaysDto } from './dto/reorder-itinerary-days.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
+import { UpdateBudgetEntryDto } from './dto/update-budget-entry.dto';
 import { UpdateTransportCostDto } from './dto/update-transport-cost.dto';
 import { UpdateItineraryDayDto } from './dto/update-itinerary-day.dto';
 import { UpdateItineraryDto } from './dto/update-itinerary.dto';
-import { BudgetCategory, TransportMode, Visibility } from './itineraries.enums';
+import { LinkItineraryBookingDto } from './dto/link-itinerary-booking.dto';
+import {
+  BudgetCategory,
+  ItineraryFlightTripType,
+  LinkedBookingType,
+  TransportMode,
+  Visibility,
+} from './itineraries.enums';
 import {
   buildItineraryPdfContent,
   pdfFileName,
@@ -53,6 +79,7 @@ import {
   ClonedFrom,
   Itinerary,
   ItineraryDay,
+  LinkedBooking,
   TransportCost,
 } from './schemas/itinerary.schema';
 
@@ -122,6 +149,48 @@ const activityNotFound = () =>
     statusCode: HttpStatus.NOT_FOUND,
     code: 'NOT_FOUND',
     message: 'Activity not found',
+  });
+
+const budgetEntryNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Budget entry not found',
+  });
+
+// ITN-27: unknown, malformed or someone else's booking, said the same way (ACC-11).
+const bookingNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Booking not found',
+  });
+
+const linkedBookingNotFound = () =>
+  new NotFoundException({
+    statusCode: HttpStatus.NOT_FOUND,
+    code: 'NOT_FOUND',
+    message: 'Linked booking not found',
+  });
+
+const bookingNotLinkable = (status: BookingStatus) =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'BOOKING_NOT_LINKABLE',
+    message: `Only a Confirmed or Completed booking can be linked; this one is ${status}`,
+  });
+
+const linkLimitReached = () =>
+  fieldError(
+    'linkedBookings',
+    `An itinerary can have at most ${MAX_LINKED_BOOKINGS} linked bookings`,
+  );
+
+const bookingAlreadyLinked = () =>
+  new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'ALREADY_LINKED',
+    message: 'This booking is already linked to the itinerary',
   });
 
 const fieldError = (field: string, message: string) =>
@@ -306,6 +375,18 @@ export interface ItineraryGroupHotels extends Paginated<HotelSearchResult> {
   checkOutDate: string;
 }
 
+// ITN-26: the search that was run, then FLT-11's own result unchanged (a page for ONE_WAY,
+// { outbound, return } for ROUND_TRIP).
+export interface ItineraryFlightSearch {
+  tripType: ItineraryFlightTripType;
+  cityId: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureDate: string;
+  returnDate: string | null;
+  results: Paginated<FlightSearchResult> | RoundTripFlightSearchResult;
+}
+
 export interface TransportCostView {
   id: string;
   fromCityId: string;
@@ -461,6 +542,134 @@ const toClonedFromView = (source: ClonedFrom): ClonedFromView => ({
   clonedAt: source.clonedAt,
 });
 
+// ITN-27: the budget line a linked booking feeds. A hotel is accommodation; a flight is the trip
+// to or between cities (not LOCAL_TRANSPORT, which is getting around inside one).
+export type LinkedBookingCategory = 'ACCOMMODATION' | 'TRANSPORT';
+
+// ITN-27: a booking linked to the itinerary, as its owner sees it (status and refund live).
+export interface LinkedBookingView {
+  id: string; // the link's id (DELETE /api/itineraries/:id/bookings/:linkId)
+  bookingType: LinkedBookingType;
+  bookingId: string;
+  bookingReference: string | null;
+  status: BookingStatus;
+  label: string;
+  date: string;
+  // The itinerary day on that date; null once the days no longer cover it (then not counted).
+  dayId: string | null;
+  category: LinkedBookingCategory;
+  totalMinor: number;
+  refundDueMinor: number | null;
+  // What the booking adds to its day's city-group budget (see countedAmount).
+  countedMinor: number;
+  currency: string;
+  linkedAt: Date;
+}
+
+// ITN-03 + ITN-27: what the owner gets; the public view (ITN-21) never has linkedBookings.
+export interface OwnerItineraryDetail extends ItineraryDetail {
+  linkedBookings: LinkedBookingView[];
+}
+
+/**
+ * ITN-27: how much a linked booking adds to the budget: what the traveler actually spent on it,
+ * net of refunds (in minor units of booking.currency): Confirmed / Completed → the full total;
+ * Cancelled → what was kept (totalMinor - refundDueMinor), never below 0, and 0 when the refund
+ * is unknown (refundDueMinor null); any other status (only reachable if the data changed under
+ * us, since only Confirmed / Completed bookings can be linked) → 0.
+ */
+export const countedAmount = (booking: LinkableBooking): number => {
+  switch (booking.status) {
+    case BookingStatus.CONFIRMED:
+    case BookingStatus.COMPLETED:
+      return booking.totalMinor;
+    case BookingStatus.CANCELLED:
+      return booking.refundDueMinor === null
+        ? 0
+        : Math.max(0, booking.totalMinor - booking.refundDueMinor);
+    default:
+      return 0;
+  }
+};
+
+// Adds amounts into per-currency totals, currencies listed alphabetically (as sumByCurrency).
+const addAmounts = (
+  base: CurrencyAmount[],
+  more: CurrencyAmount[],
+): CurrencyAmount[] => {
+  const totals = new Map<string, number>();
+  for (const amount of [...base, ...more]) {
+    totals.set(
+      amount.currency,
+      (totals.get(amount.currency) ?? 0) + amount.amountMinor,
+    );
+  }
+  return [...totals.keys()]
+    .sort()
+    .map((currency) => ({ currency, amountMinor: totals.get(currency)! }));
+};
+
+const toLinkedBookingView = (
+  link: LinkedBooking,
+  booking: LinkableBooking,
+  dayIdByDate: Map<string, string>,
+): LinkedBookingView => ({
+  id: link._id.toString(),
+  bookingType: link.bookingType,
+  bookingId: booking.id,
+  bookingReference: booking.bookingReference,
+  status: booking.status,
+  label: booking.label,
+  date: booking.date,
+  dayId: dayIdByDate.get(booking.date) ?? null,
+  category:
+    link.bookingType === LinkedBookingType.HOTEL
+      ? 'ACCOMMODATION'
+      : 'TRANSPORT',
+  totalMinor: booking.totalMinor,
+  refundDueMinor: booking.refundDueMinor,
+  countedMinor: countedAmount(booking),
+  currency: booking.currency,
+  linkedAt: link.linkedAt,
+});
+
+// ITN-27: the linked bookings join the owner's view; each placed one adds to the budget subtotal
+// of the city group its day is in (ITN-09/14), beside that group's entries and activity costs.
+export const withLinkedBookings = (
+  detail: ItineraryDetail,
+  links: LinkedBookingView[],
+): OwnerItineraryDetail => {
+  const dayNumberById = new Map(
+    detail.days.map((day) => [day.id, day.dayNumber]),
+  );
+  return {
+    ...detail,
+    cityGroups: detail.cityGroups.map((group) => {
+      const inGroup = links.filter((link) => {
+        const dayNumber = link.dayId ? dayNumberById.get(link.dayId) : null;
+        return (
+          dayNumber != null &&
+          dayNumber >= group.fromDay &&
+          dayNumber <= group.toDay
+        );
+      });
+      return inGroup.length === 0
+        ? group
+        : {
+            ...group,
+            budgetSubtotals: addAmounts(
+              group.budgetSubtotals,
+              inGroup.map((link) => ({
+                currency: link.currency,
+                amountMinor: link.countedMinor,
+              })),
+            ),
+          };
+    }),
+    linkedBookings: links,
+  };
+};
+
 export const toDetail = (itinerary: StoredDetail): ItineraryDetail => {
   const days = (itinerary.days ?? []).map((day, index) =>
     toDayView(day, index, itinerary.startDate),
@@ -494,7 +703,176 @@ export class ItinerariesService {
     private readonly imageUploadService: ImageUploadService,
     private readonly storageService: StorageService,
     private readonly hotelsService: HotelsService,
+    // ITN-27: the owner's bookings linked to an itinerary, read live.
+    private readonly flightBookingsService: FlightBookingsService,
+    private readonly hotelBookingsService: HotelBookingsService,
+    // ITN-26: the flight search (FLT-11/FLT-12) from an itinerary.
+    private readonly flightsService: FlightsService,
   ) {}
+
+  // ITN-27: every owner response goes through here, so all of them show the linked bookings
+  // with their current status and refund. The public view and the clone use toDetail alone.
+  private async ownerView(
+    itinerary: StoredDetail,
+  ): Promise<OwnerItineraryDetail> {
+    const detail = toDetail(itinerary);
+    const links = itinerary.linkedBookings ?? [];
+    if (links.length === 0) return { ...detail, linkedBookings: [] };
+
+    const owner = itinerary.ownerUserId.toString();
+    const idsOf = (type: LinkedBookingType) =>
+      links
+        .filter((link) => link.bookingType === type)
+        .map((link) => link.bookingId.toString());
+    const [flights, hotels] = await Promise.all([
+      this.flightBookingsService.findForItinerary(
+        owner,
+        idsOf(LinkedBookingType.FLIGHT),
+      ),
+      this.hotelBookingsService.findForItinerary(
+        owner,
+        idsOf(LinkedBookingType.HOTEL),
+      ),
+    ]);
+    const found = new Map<string, LinkableBooking>([
+      ...flights.map((b) => [`FLIGHT:${b.id}`, b] as const),
+      ...hotels.map((b) => [`HOTEL:${b.id}`, b] as const),
+    ]);
+    const dayIdByDate = new Map(detail.days.map((day) => [day.date, day.id]));
+
+    // A booking that no longer exists is left out.
+    const views = links.flatMap((link) => {
+      const booking = found.get(`${link.bookingType}:${link.bookingId}`);
+      return booking ? [toLinkedBookingView(link, booking, dayIdByDate)] : [];
+    });
+    return withLinkedBookings(detail, views);
+  }
+
+  private findLinkableBooking(
+    ownerUserId: string,
+    dto: LinkItineraryBookingDto,
+  ): Promise<LinkableBooking[]> {
+    return dto.bookingType === LinkedBookingType.FLIGHT
+      ? this.flightBookingsService.findForItinerary(ownerUserId, [
+          dto.bookingId,
+        ])
+      : this.hotelBookingsService.findForItinerary(ownerUserId, [
+          dto.bookingId,
+        ]);
+  }
+
+  /**
+   * ITN-27: links one of the owner's Confirmed or Completed bookings to the itinerary, on the day
+   * whose date is the booking's (flight: outbound local departure date; hotel: check-in date).
+   * One conditional $push: the day must still be at that date, the booking not yet linked and the
+   * list not full, so two requests at once link it once.
+   */
+  async linkBooking(
+    ownerUserId: string,
+    id: string,
+    dto: LinkItineraryBookingDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ startDate: 1, 'days._id': 1, linkedBookings: 1 })
+      .lean<{
+        startDate: string;
+        days: { _id: Types.ObjectId }[];
+        linkedBookings?: LinkedBooking[];
+      }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+
+    const [booking] = await this.findLinkableBooking(ownerUserId, dto);
+    if (!booking) throw bookingNotFound();
+    if (!LINKABLE_BOOKING_STATUSES.includes(booking.status)) {
+      throw bookingNotLinkable(booking.status);
+    }
+    const bookingId = new Types.ObjectId(dto.bookingId);
+    const links = itinerary.linkedBookings ?? [];
+    if (links.some((link) => link.bookingId.equals(bookingId))) {
+      throw bookingAlreadyLinked();
+    }
+    if (links.length >= MAX_LINKED_BOOKINGS) throw linkLimitReached();
+
+    const dayIndex = itinerary.days.findIndex(
+      (_, index) => addDaysToDate(itinerary.startDate, index) === booking.date,
+    );
+    if (dayIndex === -1) {
+      throw fieldError(
+        'bookingId',
+        `This booking's date, ${booking.date}, is not a day of the itinerary`,
+      );
+    }
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          startDate: itinerary.startDate,
+          [`days.${dayIndex}._id`]: itinerary.days[dayIndex]._id,
+          'linkedBookings.bookingId': { $ne: bookingId },
+          [`linkedBookings.${MAX_LINKED_BOOKINGS - 1}`]: { $exists: false },
+        },
+        {
+          $push: {
+            linkedBookings: {
+              _id: new Types.ObjectId(),
+              bookingType: dto.bookingType,
+              bookingId,
+              linkedAt: new Date(),
+            },
+          },
+        },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return this.ownerView(updated);
+
+    // Nothing matched: the itinerary is gone, the booking was just linked, the list filled up,
+    // or the days moved meanwhile.
+    const now = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ linkedBookings: 1 })
+      .lean<{ linkedBookings?: LinkedBooking[] }>()
+      .exec();
+    if (!now) throw itineraryNotFound();
+    const nowLinks = now.linkedBookings ?? [];
+    if (nowLinks.some((link) => link.bookingId.equals(bookingId))) {
+      throw bookingAlreadyLinked();
+    }
+    if (nowLinks.length >= MAX_LINKED_BOOKINGS) throw linkLimitReached();
+    throw fieldError(
+      'bookingId',
+      'The itinerary days changed; please try again',
+    );
+  }
+
+  // ITN-27: removes a link (the booking itself is untouched). Returns the itinerary.
+  async unlinkBooking(
+    ownerUserId: string,
+    id: string,
+    linkId: string,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    if (!isValidObjectId(linkId)) throw linkedBookingNotFound();
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { _id: id, ownerUserId, 'linkedBookings._id': linkId },
+        { $pull: { linkedBookings: { _id: new Types.ObjectId(linkId) } } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return this.ownerView(updated);
+    const exists = await this.itineraryModel
+      .exists({ _id: id, ownerUserId })
+      .exec();
+    throw exists ? linkedBookingNotFound() : itineraryNotFound();
+  }
 
   // GEN-10 / SCHEMA §9: set by the administration module, which closes the OPEN reports on
   // itineraries deleted by their owner. Unset (no administration module), nothing to close.
@@ -622,14 +1000,14 @@ export class ItinerariesService {
   }
 
   // ITN-03: owner only. Other users' public itineraries are opened through ITN-21.
-  async getById(ownerUserId: string, id: string): Promise<ItineraryDetail> {
+  async getById(ownerUserId: string, id: string): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const itinerary = await this.itineraryModel
       .findOne({ _id: id, ownerUserId })
       .lean<StoredDetail>()
       .exec();
     if (!itinerary) throw itineraryNotFound();
-    return toDetail(itinerary);
+    return this.ownerView(itinerary);
   }
 
   // ITN-25: owner only. Reuses the hotel search (HTL-11) for the picked city group:
@@ -666,6 +1044,119 @@ export class ItinerariesService {
       checkOutDate,
       ...results,
     };
+  }
+
+  // ITN-26: owner only. Reuses the flight search (FLT-11/FLT-12) from the user's origin to an
+  // airport of the first day's city. The return leg reverses that route. Outbound and return
+  // dates default to the first and last days respectively. Results are sorted by departure time.
+  async searchFlights(
+    ownerUserId: string,
+    id: string,
+    query: SearchItineraryFlightsQueryDto,
+  ): Promise<ItineraryFlightSearch> {
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ _id: 0, startDate: 1, 'days.cityId': 1 })
+      .lean<{ startDate: string; days?: { cityId: string }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+
+    const days = itinerary.days ?? [];
+    const [firstDay] = days;
+    if (!firstDay) {
+      throw fieldError(
+        'days',
+        "Add a day first: the destination comes from the first day's city.",
+      );
+    }
+    const roundTrip = query.tripType === ItineraryFlightTripType.ROUND_TRIP;
+    if (!roundTrip && query.returnDate !== undefined) {
+      throw fieldError('returnDate', 'returnDate is only for a ROUND_TRIP search');
+    }
+
+    const { cityId } = firstDay;
+    const destinationAirportId = await this.destinationAirportFor(
+      cityId,
+      query.destinationAirportId,
+    );
+    const departureDate = query.departureDate ?? itinerary.startDate;
+    const returnDate = roundTrip
+      ? (query.returnDate ?? addDaysToDate(itinerary.startDate, days.length - 1))
+      : undefined;
+    // FLT-12(a); the FLT-11 query DTO checks this for /api/flights/search, but its service does not.
+    if (returnDate !== undefined && returnDate < departureDate) {
+      if (query.returnDate === undefined) {
+        throw fieldError(
+          'departureDate',
+          `departureDate is after the default return date (${returnDate}). Supply a returnDate on or after departureDate.`,
+        );
+      }
+      throw fieldError('returnDate', 'returnDate must be on or after departureDate');
+    }
+    if (
+      query.destinationAirportId === undefined &&
+      query.originAirportId === destinationAirportId
+    ) {
+      throw fieldError(
+        'originAirportId',
+        `${destinationAirportId} is the only airport in ${cityId}, the itinerary's first city. Choose a different origin airport.`,
+      );
+    }
+
+    const results = await this.flightsService.searchFlights({
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      ...(returnDate !== undefined && { returnDate }),
+      ...(query.cabinClass !== undefined && { cabinClass: query.cabinClass }),
+      adults: query.adults,
+      children: query.children,
+      infants: query.infants,
+      page: query.page,
+      limit: query.limit,
+      sortBy: FlightSearchSortBy.DEPARTURE_TIME,
+      sortOrder: SortOrder.ASC,
+    });
+    return {
+      tripType: query.tripType,
+      cityId,
+      originAirportId: query.originAirportId,
+      destinationAirportId,
+      departureDate,
+      returnDate: returnDate ?? null,
+      results,
+    };
+  }
+
+  // ITN-26: "any airport in the city": the one the user chose, which must be in that city, or
+  // the city's only airport. Several airports and none chosen, or no airport, is a 400.
+  private async destinationAirportFor(
+    cityId: string,
+    chosen: string | undefined,
+  ): Promise<string> {
+    const codes = (await this.referenceDataService.findAllAirports({ cityId })).map(
+      (airport) => airport.iataCode,
+    );
+    if (codes.length === 0) {
+      throw fieldError('destinationAirportId', `${cityId} has no airport in the airport list`);
+    }
+    if (chosen !== undefined) {
+      if (!codes.includes(chosen)) {
+        throw fieldError(
+          'destinationAirportId',
+          `${chosen} is not an airport of ${cityId}; choose one of ${codes.join(', ')}`,
+        );
+      }
+      return chosen;
+    }
+    if (codes.length > 1) {
+      throw fieldError(
+        'destinationAirportId',
+        `${cityId} has several airports; choose one of ${codes.join(', ')}`,
+      );
+    }
+    return codes[0];
   }
 
   // ITN-28: the owner's itinerary as a PDF, with city and country names resolved. It goes
@@ -755,6 +1246,8 @@ export class ItinerariesService {
       isHidden,
       // Only a PUBLIC itinerary can be seen by other users, so only that one can be reported.
       isReportable: !isHidden && itinerary.visibility === Visibility.PUBLIC,
+      // ACC-11: a private itinerary is its owner's alone; admins may not act on it.
+      isPrivate: itinerary.visibility === Visibility.PRIVATE,
     };
   }
 
@@ -765,7 +1258,12 @@ export class ItinerariesService {
   ): Promise<boolean> {
     const result = await this.itineraryModel
       .updateOne(
-        { _id: id, 'moderation.isHidden': { $ne: true } },
+        // ACC-11: never a private itinerary, even if it turned private after it was looked up.
+        {
+          _id: id,
+          visibility: Visibility.PUBLIC,
+          'moderation.isHidden': { $ne: true },
+        },
         {
           $set: {
             'moderation.isHidden': true,
@@ -780,13 +1278,14 @@ export class ItinerariesService {
     return result.modifiedCount > 0;
   }
 
-  // Same hard delete as remove(); the activity image files go after the commit.
+  // Same hard delete as remove(); the activity image files go after the commit. ACC-11: never a
+  // private itinerary, even if it turned private after it was looked up.
   async removeForModeration(
     id: string,
     session: ClientSession,
   ): Promise<ModerationDeleteResult | null> {
     const deleted = await this.itineraryModel
-      .findOneAndDelete({ _id: id }, { session })
+      .findOneAndDelete({ _id: id, visibility: Visibility.PUBLIC }, { session })
       .select({ 'days.activities.images.storageKey': 1 })
       .lean<{ days?: { activities?: StoredActivityImages[] }[] }>()
       .exec();
@@ -837,7 +1336,7 @@ export class ItinerariesService {
     ownerUserId: string,
     id: string,
     dto: AddItineraryDayDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     const itinerary = await this.findDayContext(ownerUserId, id);
     await this.assertCityAllowed(dto.cityId, itinerary.countryIds);
     if (itinerary.days.length >= MAX_ITINERARY_DAYS) throw dayLimitReached();
@@ -871,7 +1370,7 @@ export class ItinerariesService {
         .exec();
       throw stillThere ? dayLimitReached() : itineraryNotFound();
     }
-    return toDetail(updated);
+    return this.ownerView(updated);
   }
 
   // ITN-05: changes a day's city and/or notes; an empty notes string clears them. A pipeline
@@ -883,7 +1382,7 @@ export class ItinerariesService {
     id: string,
     dayId: string,
     dto: UpdateItineraryDayDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(dayId)) throw dayNotFound();
     const itinerary = await this.findDayContext(ownerUserId, id);
     if (!itinerary.days.some((day) => day._id.toString() === dayId)) {
@@ -930,7 +1429,7 @@ export class ItinerariesService {
       .exec();
     // The day or itinerary was removed between the check and the write.
     if (!updated) throw dayNotFound();
-    return toDetail(updated);
+    return this.ownerView(updated);
   }
 
   // ITN-07: numbers, dates and budget totals are derived from the remaining days, so
@@ -942,7 +1441,7 @@ export class ItinerariesService {
     ownerUserId: string,
     id: string,
     dayId: string,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(dayId)) throw dayNotFound();
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const dayObjectId = new Types.ObjectId(dayId);
@@ -989,7 +1488,7 @@ export class ItinerariesService {
     ownerUserId: string,
     id: string,
     dto: ReorderItineraryDaysDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const dayIds = dto.dayIds.map((dayId) => new Types.ObjectId(dayId));
 
@@ -1033,7 +1532,7 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (updated) return toDetail(updated);
+    if (updated) return this.ownerView(updated);
 
     const owned = await this.itineraryModel
       .exists({ _id: id, ownerUserId })
@@ -1053,7 +1552,7 @@ export class ItinerariesService {
     id: string,
     dayId: string,
     dto: CreateActivityDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(dayId)) throw dayNotFound();
     if (!isValidObjectId(id)) throw itineraryNotFound();
     await this.assertSupportedCostCurrency(dto.cost);
@@ -1093,7 +1592,7 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (updated) return toDetail(updated);
+    if (updated) return this.ownerView(updated);
 
     // Nothing matched: work out whether the itinerary, the day or the limit was the reason.
     const itinerary = await this.itineraryModel
@@ -1116,7 +1615,7 @@ export class ItinerariesService {
     ownerUserId: string,
     activityId: string,
     dto: UpdateActivityDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     await this.assertSupportedCostCurrency(dto.cost);
     const objectId = new Types.ObjectId(activityId);
@@ -1149,7 +1648,7 @@ export class ItinerariesService {
       .lean<StoredDetail>()
       .exec();
     if (!updated) throw activityNotFound();
-    return toDetail(updated);
+    return this.ownerView(updated);
   }
 
   // ITN-10; ITN-12 also deletes the activity's image files. The pull returns the document
@@ -1158,7 +1657,7 @@ export class ItinerariesService {
   async removeActivity(
     ownerUserId: string,
     activityId: string,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     const objectId = new Types.ObjectId(activityId);
 
@@ -1192,7 +1691,7 @@ export class ItinerariesService {
     ownerUserId: string,
     activityId: string,
     file: UploadedImageFile | undefined,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     const objectId = new Types.ObjectId(activityId);
     const owned = await this.findOwnedActivityImages(ownerUserId, objectId);
@@ -1241,7 +1740,7 @@ export class ItinerariesService {
       if (!stillThere) throw activityNotFound();
       throw imageLimitReached(MAX_IMAGES_PER_ENTITY);
     }
-    return toDetail(updated);
+    return this.ownerView(updated);
   }
 
   // ITN-12: detaches one image from that activity and deletes its file.
@@ -1249,7 +1748,7 @@ export class ItinerariesService {
     ownerUserId: string,
     activityId: string,
     imageId: string,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(activityId)) throw activityNotFound();
     if (!isValidObjectId(imageId)) throw imageNotFound();
     const objectId = new Types.ObjectId(activityId);
@@ -1285,7 +1784,7 @@ export class ItinerariesService {
     // Another request removed it first, and that request deletes the file.
     if (!updated) throw imageNotFound();
     await this.deleteStoredFiles([image.storageKey]);
-    return toDetail(updated);
+    return this.ownerView(updated);
   }
 
   // The caller's activity with its images' ids and storage keys; 404 otherwise.
@@ -1308,6 +1807,133 @@ export class ItinerariesService {
     return activity;
   }
 
+  // ITN-14: appends a budget entry to a day. As for activities, the filter only matches
+  // while the day has fewer than MAX_BUDGET_ENTRIES_PER_DAY entries, so the limit holds
+  // under concurrent requests. The budget summary (budget-summary.ts) reads the entries
+  // straight from the days, so nothing else has to change.
+  async addBudgetEntry(
+    ownerUserId: string,
+    id: string,
+    dayId: string,
+    dto: CreateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(dayId)) throw dayNotFound();
+    if (!isValidObjectId(id)) throw itineraryNotFound();
+    await this.assertSupportedCurrency('currency', dto.currency);
+    const dayObjectId = new Types.ObjectId(dayId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          ownerUserId,
+          days: {
+            $elemMatch: {
+              _id: dayObjectId,
+              [`budgetEntries.${MAX_BUDGET_ENTRIES_PER_DAY - 1}`]: { $exists: false },
+            },
+          },
+        },
+        {
+          $push: {
+            'days.$.budgetEntries': {
+              _id: new Types.ObjectId(),
+              category: dto.category,
+              description: dto.description || null,
+              amountMinor: dto.amountMinor,
+              currency: dto.currency,
+            },
+          },
+        },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (updated) return this.ownerView(updated);
+
+    // Nothing matched: work out whether the itinerary, the day or the limit was the reason.
+    const itinerary = await this.itineraryModel
+      .findOne({ _id: id, ownerUserId })
+      .select({ 'days._id': 1 })
+      .lean<{ days: { _id: Types.ObjectId }[] }>()
+      .exec();
+    if (!itinerary) throw itineraryNotFound();
+    if (!itinerary.days.some((day) => day._id.toString() === dayId))
+      throw dayNotFound();
+    throw fieldError(
+      'budgetEntries',
+      `A day can have at most ${MAX_BUDGET_ENTRIES_PER_DAY} budget entries`,
+    );
+  }
+
+  // ITN-14: edits a budget entry wherever it is; another user's entry is simply not found.
+  async updateBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+    dto: UpdateBudgetEntryDto,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    if (dto.currency !== undefined) {
+      await this.assertSupportedCurrency('currency', dto.currency);
+    }
+    const objectId = new Types.ObjectId(entryId);
+
+    const path = (field: string) => `days.$[d].budgetEntries.$[b].${field}`;
+    const fields: Record<string, unknown> = {};
+    if (dto.category !== undefined) fields[path('category')] = dto.category;
+    if (dto.amountMinor !== undefined) fields[path('amountMinor')] = dto.amountMinor;
+    if (dto.currency !== undefined) fields[path('currency')] = dto.currency;
+    if (dto.description !== undefined) {
+      fields[path('description')] = dto.description || null;
+    }
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $set: fields },
+        {
+          arrayFilters: [
+            { 'd.budgetEntries._id': objectId },
+            { 'b._id': objectId },
+          ],
+          returnDocument: 'after',
+          runValidators: true,
+        },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // ITN-14: deletes a budget entry (the frontend asks for confirmation first, GEN-03).
+  async removeBudgetEntry(
+    ownerUserId: string,
+    entryId: string,
+  ): Promise<OwnerItineraryDetail> {
+    if (!isValidObjectId(entryId)) throw budgetEntryNotFound();
+    const objectId = new Types.ObjectId(entryId);
+
+    const updated = await this.itineraryModel
+      .findOneAndUpdate(
+        { ownerUserId, 'days.budgetEntries._id': objectId },
+        { $pull: { 'days.$.budgetEntries': { _id: objectId } } },
+        { returnDocument: 'after' },
+      )
+      .lean<StoredDetail>()
+      .exec();
+    if (!updated) throw budgetEntryNotFound();
+    return this.ownerView(updated);
+  }
+
+  // GEN-12: amounts must use a supported currency, so budget totals and the conversion to
+  // the display currency (ITN-18) can always handle them.
+  private async assertSupportedCurrency(field: string, currency: string): Promise<void> {
+    if (!(await this.referenceDataService.isSupportedCurrency(currency))) {
+      throw fieldError(field, `Unsupported currency: ${currency}`);
+    }
+  }
+
   // ITN-16: adds a transport cost on one of the itinerary's days. $push skips the
   // document-level validators, so the cross-field rules are checked here; the write repeats
   // the day in its filter, so a day deleted meanwhile cannot leave the cost dangling.
@@ -1315,7 +1941,7 @@ export class ItinerariesService {
     ownerUserId: string,
     id: string,
     dto: CreateTransportCostDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(id)) throw itineraryNotFound();
     const itinerary = await this.findTransportContext({ _id: id, ownerUserId });
     if (!itinerary) throw itineraryNotFound();
@@ -1347,7 +1973,7 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (updated) return toDetail(updated);
+    if (updated) return this.ownerView(updated);
     // Nothing matched: the itinerary is gone, it is full, or its days changed meanwhile.
     const now = await this.findTransportContext({ _id: id, ownerUserId });
     if (!now) throw itineraryNotFound();
@@ -1365,7 +1991,7 @@ export class ItinerariesService {
     ownerUserId: string,
     id: string,
     dto: UpdateTransportCostDto,
-  ): Promise<ItineraryDetail> {
+  ): Promise<OwnerItineraryDetail> {
     if (!isValidObjectId(id)) throw transportCostNotFound();
     const filter = { 'transportCosts._id': id, ownerUserId };
     const itinerary = await this.findTransportContext(filter);
@@ -1408,7 +2034,7 @@ export class ItinerariesService {
       )
       .lean<StoredDetail>()
       .exec();
-    if (updated) return toDetail(updated);
+    if (updated) return this.ownerView(updated);
     // The cost or itinerary was removed, or the days changed, between the check and the write.
     const stillThere = await this.itineraryModel.exists(filter).exec();
     if (!stillThere) throw transportCostNotFound();

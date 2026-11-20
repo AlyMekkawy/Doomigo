@@ -327,6 +327,7 @@ describe('Post tags (e2e, BLG-08)', () => {
         thumbnail: null,
         likeCount: 3,
         commentCount: 1,
+        excerpt: 'Body',
       });
     });
 

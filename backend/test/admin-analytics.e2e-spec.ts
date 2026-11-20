@@ -85,6 +85,8 @@ const flightBooking = (fields: {
   totalMinor: number;
   lines?: { direction: 'OUTBOUND' | 'RETURN'; totalMinor: number }[];
   createdAt: string;
+  confirmedAt?: string;
+  refundDueMinor?: number;
 }) => ({
   _id: fields._id,
   userId: fields.userId,
@@ -101,6 +103,8 @@ const flightBooking = (fields: {
   },
   policySnapshots: [],
   status: fields.status,
+  confirmedAt: fields.confirmedAt ? new Date(fields.confirmedAt) : null,
+  refundDueMinor: fields.refundDueMinor ?? null,
   createdAt: new Date(fields.createdAt),
   updatedAt: new Date(fields.createdAt),
 });
@@ -112,6 +116,8 @@ const hotelBooking = (fields: {
   status: string;
   totalMinor: number;
   createdAt: string;
+  confirmedAt?: string;
+  refundDueMinor?: number;
 }) => ({
   _id: fields._id,
   userId: fields.userId,
@@ -125,6 +131,8 @@ const hotelBooking = (fields: {
   holdExpiresAt: new Date(fields.createdAt),
   priceSnapshot: { currency: 'USD', totalMinor: fields.totalMinor },
   status: fields.status,
+  confirmedAt: fields.confirmedAt ? new Date(fields.confirmedAt) : null,
+  refundDueMinor: fields.refundDueMinor ?? null,
   createdAt: new Date(fields.createdAt),
   updatedAt: new Date(fields.createdAt),
 });
@@ -172,7 +180,7 @@ const FLIGHT_BOOKINGS = [
     ],
     createdAt: '2026-10-05T12:00:00Z',
   }),
-  // F3: Blue Wings, CANCELLED, 15_000, 2026-10-10
+  // F3: Blue Wings, CANCELLED, 15_000 (7_500 refunded, 7_500 kept), 2026-10-10
   flightBooking({
     _id: new Types.ObjectId(),
     userId: USER_ID,
@@ -187,6 +195,9 @@ const FLIGHT_BOOKINGS = [
     status: 'CANCELLED',
     totalMinor: 15_000,
     createdAt: '2026-10-10T14:00:00Z',
+    confirmedAt: '2026-10-10T14:05:00Z',
+    // FLT-26: cancelled under a 50% tier, so half was refunded and half kept.
+    refundDueMinor: 7_500,
   }),
   // F4: Sky Air, PENDING_PAYMENT, 10_000, 2026-10-15
   flightBooking({
@@ -232,7 +243,7 @@ const HOTEL_BOOKINGS = [
     totalMinor: 40_000,
     createdAt: '2026-10-02T08:00:00Z',
   }),
-  // H2: Nile Palace, CANCELLED, 15_000, 2026-10-04
+  // H2: Nile Palace, CANCELLED, 15_000 (all refunded), 2026-10-04
   hotelBooking({
     _id: new Types.ObjectId(),
     userId: USER_ID,
@@ -240,6 +251,9 @@ const HOTEL_BOOKINGS = [
     status: 'CANCELLED',
     totalMinor: 15_000,
     createdAt: '2026-10-04T11:00:00Z',
+    confirmedAt: '2026-10-04T11:05:00Z',
+    // Refunded in full (e.g. a free cancellation, HTL-21): nothing kept.
+    refundDueMinor: 15_000,
   }),
   // H3: Marina Suites, CONFIRMED, 60_000, 2026-10-08
   hotelBooking({
@@ -406,7 +420,7 @@ describe('GET /api/admin/analytics (BON-01, e2e)', () => {
       period: { from: null, to: null },
       summary: {
         totalBookings: expect.any(Number),
-        confirmedBookings: expect.any(Number),
+        paidBookings: expect.any(Number),
         cancelledBookings: expect.any(Number),
         pendingBookings: expect.any(Number),
         totalRevenue: { totalMinor: expect.any(Number), currency: 'USD' },
@@ -465,7 +479,7 @@ describe('GET /api/admin/analytics (BON-01, e2e)', () => {
       providerName: 'Sky Air',
       providerType: 'AIRLINE',
       totalBookings: 3,
-      confirmedBookings: 2,
+      paidBookings: 2,
       cancelledBookings: 0,
       pendingBookings: 1,
       revenue: { totalMinor: 55_000, currency: 'USD' },
@@ -481,14 +495,22 @@ describe('GET /api/admin/analytics (BON-01, e2e)', () => {
     expect(marina).toMatchObject({
       providerId: HOTEL_MARINA.id.toString(),
       totalBookings: 1,
-      confirmedBookings: 1,
+      paidBookings: 1,
       revenue: { totalMinor: 60_000, currency: 'USD' },
     });
 
-    // Summary in October:
-    // Confirmed revenues:
-    // Sky: 55k, Blue: 20k, Nile: 40k, Marina: 60k, DeactHotel: 30k = 205_000
-    expect(res.body.summary.totalRevenue.totalMinor).toBe(205_000);
+    // Summary in October, money paid and kept:
+    // Sky: 55k, Blue: 20k + 7.5k kept of the cancelled F3, Nile: 40k (H2 fully refunded),
+    // Marina: 60k, DeactHotel: 30k = 212_500
+    expect(res.body.summary.totalRevenue.totalMinor).toBe(212_500);
+    // F1-F4 and H1-H4, each counted once: the two-airline round trip F2 has a row under
+    // Sky Air and one under Blue Wings, but is one booking.
+    expect(res.body.summary.totalBookings).toBe(8);
+    const rowBookings = (res.body.items as { totalBookings: number }[]).reduce(
+      (sum, item) => sum + item.totalBookings,
+      0,
+    );
+    expect(rowBookings).toBe(9);
   });
 
   it('filters by provider type = AIRLINE and excludes hotels', async () => {
@@ -534,9 +556,11 @@ describe('GET /api/admin/analytics (BON-01, e2e)', () => {
     });
 
     expect(res.status).toBe(200);
-    // Only Blue Wings (F3: 15k) and Nile Palace (H2: 15k) had cancelled bookings in October
+    // Only Blue Wings (F3) and Nile Palace (H2) had cancelled bookings in October. Revenue is
+    // what they kept: half of F3 (7.5k), nothing of the fully refunded H2. The status filter only
+    // picks the bookings; it never turns refunded money into revenue.
     expect(res.body.summary.cancelledBookings).toBe(2);
-    expect(res.body.summary.totalRevenue.totalMinor).toBe(30_000);
+    expect(res.body.summary.totalRevenue.totalMinor).toBe(7_500);
   });
 
   it('paginates results per GEN-05', async () => {
@@ -571,6 +595,64 @@ describe('GET /api/admin/analytics (BON-01, e2e)', () => {
     expect((await analytics({ providerId: 'not-an-id' })).status).toBe(400);
     expect((await analytics({ page: 0 })).status).toBe(400);
     expect((await analytics({ limit: 101 })).status).toBe(400);
+  });
+
+  it('dates a paid booking by its payment, so revenue lands in the month the money came in', async () => {
+    // Held on Dec 31, paid on Jan 1 (UTC).
+    const late = hotelBooking({
+      _id: new Types.ObjectId(),
+      userId: USER_ID,
+      hotelId: HOTEL_ZERO.id,
+      status: 'CONFIRMED',
+      totalMinor: 9_000,
+      createdAt: '2026-12-31T22:00:00Z',
+      confirmedAt: '2027-01-01T01:00:00Z',
+    });
+    await connection.collection('hotel_bookings').insertOne(late);
+    try {
+      const zeroIn = async (from: string, to: string) => {
+        const res = await analytics({
+          from,
+          to,
+          providerId: HOTEL_ZERO.id.toString(),
+        });
+        expect(res.status).toBe(200);
+        return res.body.items[0];
+      };
+
+      expect(await zeroIn('2026-12-01', '2026-12-31')).toMatchObject({
+        totalBookings: 0,
+        revenue: { totalMinor: 0 },
+      });
+      expect(await zeroIn('2027-01-01', '2027-01-31')).toMatchObject({
+        totalBookings: 1,
+        paidBookings: 1,
+        revenue: { totalMinor: 9_000 },
+      });
+    } finally {
+      await connection
+        .collection('hotel_bookings')
+        .deleteOne({ _id: late._id });
+    }
+  });
+
+  it('labels every amount with the configured booking currency (PAY-04)', async () => {
+    const before = process.env.BOOKING_CURRENCY;
+    process.env.BOOKING_CURRENCY = 'EGP';
+    try {
+      const res = await analytics({ from: '2026-10-01', to: '2026-10-31' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.summary.totalRevenue.currency).toBe('EGP');
+      for (const item of res.body.items as {
+        revenue: { currency: string };
+      }[]) {
+        expect(item.revenue.currency).toBe('EGP');
+      }
+    } finally {
+      if (before === undefined) delete process.env.BOOKING_CURRENCY;
+      else process.env.BOOKING_CURRENCY = before;
+    }
   });
 
   it('rejects unauthenticated requests with 401', async () => {

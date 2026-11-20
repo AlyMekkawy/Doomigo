@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
+import { Test, TestingModuleBuilder } from '@nestjs/testing';
 import { hash } from 'bcryptjs';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { Connection, Types } from 'mongoose';
@@ -18,9 +18,22 @@ export interface TestApp {
   close: () => Promise<void>;
 }
 
+export interface TestAppOptions {
+  // Extra environment, applied after the safe defaults below (e.g. a test-only Stripe
+  // webhook secret).
+  env?: Record<string, string>;
+  // Replaces providers before compiling, e.g. a fake Stripe client (PAY-01).
+  override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
+  // Runs after configureApp and before app.init(), as main.ts does, e.g. to mount the Swagger
+  // UI (routes added after init are not reachable).
+  beforeInit?: (app: INestApplication<App>) => void;
+}
+
 // Boots the real AppModule against a throwaway in-memory MongoDB
 // (never the shared Atlas database) with the production HTTP configuration.
-export const createTestApp = async (): Promise<TestApp> => {
+export const createTestApp = async (
+  options: TestAppOptions = {},
+): Promise<TestApp> => {
   // Single-node replica set: transactions (SCHEMA §10.1) need one.
   const mongo = await MongoMemoryReplSet.create({
     replSet: { count: 1, storageEngine: 'wiredTiger' },
@@ -29,6 +42,12 @@ export const createTestApp = async (): Promise<TestApp> => {
   process.env.JWT_SECRET = TEST_JWT_SECRET;
   // ACC-02: never send real mail from tests, even if .env configures SMTP.
   process.env.SMTP_HOST = '';
+  // PAY-01: never call Stripe from tests, even if .env configures it. A test that needs
+  // payments passes test-only values in options.env and overrides STRIPE_CLIENT with a fake.
+  process.env.STRIPE_SECRET_KEY = '';
+  process.env.STRIPE_WEBHOOK_SECRET = '';
+  process.env.STRIPE_PUBLISHABLE_KEY = '';
+  Object.assign(process.env, options.env ?? {});
 
   try {
     // Imported only now: ConfigModule.forRoot validates the env when AppModule loads.
@@ -36,12 +55,15 @@ export const createTestApp = async (): Promise<TestApp> => {
       typeof import('../../src/app.module')
     >('../../src/app.module');
 
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+    const builder = Test.createTestingModule({ imports: [AppModule] });
+    const moduleRef = await (options.override?.(builder) ?? builder).compile();
 
-    const app = moduleRef.createNestApplication<NestExpressApplication>();
+    // PAY-01: the Stripe webhook checks its signature on the raw body, as in main.ts.
+    const app = moduleRef.createNestApplication<NestExpressApplication>({
+      rawBody: true,
+    });
     configureApp(app);
+    options.beforeInit?.(app);
     await app.init();
 
     const connection = app.get<Connection>(getConnectionToken());

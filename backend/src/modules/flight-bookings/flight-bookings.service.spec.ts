@@ -2,7 +2,9 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { keptRevenueExpr } from '../../common/booking/booking-analytics';
 import { BookingStatus } from '../../common/enums/shared.enums';
+import { FlightsService } from '../flights/flights.service';
 import { FlightBookingsService } from './flight-bookings.service';
 import { FlightBooking } from './schemas/flight-booking.schema';
 
@@ -37,7 +39,12 @@ const snapshot = (
 
 describe('FlightBookingsService', () => {
   let service: FlightBookingsService;
-  const model = { find: jest.fn(), countDocuments: jest.fn() };
+  const model = {
+    find: jest.fn(),
+    countDocuments: jest.fn(),
+    aggregate: jest.fn(),
+  };
+  const flightsService = { findFlightTimes: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -45,6 +52,7 @@ describe('FlightBookingsService', () => {
       providers: [
         FlightBookingsService,
         { provide: getModelToken(FlightBooking.name), useValue: model },
+        { provide: FlightsService, useValue: flightsService },
       ],
     }).compile();
 
@@ -175,109 +183,86 @@ describe('FlightBookingsService', () => {
     });
   });
 
+  // BON-01: the database does the counting (the arithmetic is covered by the e2e suite on a real
+  // MongoDB); these pin the filter it is given and how its result is read.
   describe('getAnalytics (BON-01)', () => {
-    it('aggregates bookings and revenue per airline correctly', async () => {
-      const sky = new Types.ObjectId();
-      const blue = new Types.ObjectId();
+    const facets = (byAirline: unknown[] = [], totals: unknown[] = []) => {
+      model.aggregate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue([{ byAirline, totals }]),
+      });
+    };
+    const pipeline = () =>
+      model.aggregate.mock.calls[0][0] as Record<string, any>[];
 
-      const bookings = [
-        // Confirmed single airline
-        {
-          _id: new Types.ObjectId(),
-          status: BookingStatus.CONFIRMED,
-          priceSnapshot: { totalMinor: 25_000, lines: [] },
-          segments: [
-            {
-              direction: 'OUTBOUND',
-              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
-            },
+    it('dates a booking by its payment, else its creation, and keeps the status filter a filter', async () => {
+      facets();
+      const from = new Date('2026-10-01T00:00:00.000Z');
+      const before = new Date('2026-11-01T00:00:00.000Z');
+
+      await service.getAnalytics({
+        periodFrom: from,
+        periodBefore: before,
+        status: BookingStatus.CANCELLED,
+      });
+
+      const range = { $gte: from, $lt: before };
+      expect(pipeline()[0]).toEqual({
+        $match: {
+          $or: [
+            { confirmedAt: range },
+            { confirmedAt: null, createdAt: range },
           ],
-        },
-        // Completed single airline
-        {
-          _id: new Types.ObjectId(),
-          status: BookingStatus.COMPLETED,
-          priceSnapshot: { totalMinor: 15_000, lines: [] },
-          segments: [
-            {
-              direction: 'OUTBOUND',
-              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
-            },
-          ],
-        },
-        // Cancelled booking
-        {
-          _id: new Types.ObjectId(),
           status: BookingStatus.CANCELLED,
-          priceSnapshot: { totalMinor: 10_000, lines: [] },
-          segments: [
-            {
-              direction: 'OUTBOUND',
-              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
-            },
-          ],
         },
-        // Multi-airline round trip with price lines
-        {
-          _id: new Types.ObjectId(),
-          status: BookingStatus.CONFIRMED,
-          priceSnapshot: {
-            totalMinor: 50_000,
-            lines: [
-              { direction: 'OUTBOUND', totalMinor: 30_000 },
-              { direction: 'RETURN', totalMinor: 20_000 },
-            ],
-          },
-          segments: [
-            {
-              direction: 'OUTBOUND',
-              flightSnapshot: { airlineId: sky, airlineName: 'Sky Air' },
-            },
-            {
-              direction: 'RETURN',
-              flightSnapshot: { airlineId: blue, airlineName: 'Blue Wings' },
-            },
-          ],
-        },
-      ];
+      });
+      // Revenue is always "paid and kept", whatever status was asked for.
+      expect(pipeline()[1].$addFields.keptMinor).toEqual(keptRevenueExpr);
+    });
 
-      model.find.mockReturnValue(chain(bookings));
+    it('limits both the bookings and the airline rows to the provider asked for', async () => {
+      facets();
+      const airlineId = new Types.ObjectId();
+
+      await service.getAnalytics({ providerId: airlineId.toString() });
+
+      expect(pipeline()[0].$match).toEqual({
+        'segments.flightSnapshot.airlineId': airlineId,
+      });
+      const byAirline = pipeline()[2].$facet.byAirline as object[];
+      expect(byAirline).toContainEqual({
+        $match: { '_id.airline': airlineId },
+      });
+    });
+
+    it('answers an empty result for a malformed provider id, without querying', async () => {
+      const res = await service.getAnalytics({ providerId: 'nope' });
+
+      expect(model.aggregate).not.toHaveBeenCalled();
+      expect(res.byAirline.size).toBe(0);
+      expect(res.totals.totalBookings).toBe(0);
+    });
+
+    it('maps the per-airline rows and the distinct-booking totals', async () => {
+      const airlineId = new Types.ObjectId();
+      const counts = {
+        totalBookings: 2,
+        paidBookings: 1,
+        cancelledBookings: 1,
+        pendingBookings: 0,
+        revenueMinor: 15_000,
+      };
+      facets(
+        [{ _id: airlineId, airlineName: 'Nile Air', ...counts }],
+        [{ _id: null, ...counts }],
+      );
 
       const res = await service.getAnalytics({});
 
-      const skyRow = res.get(sky.toString());
-      expect(skyRow).toBeDefined();
-      expect(skyRow?.totalBookings).toBe(4);
-      expect(skyRow?.confirmedBookings).toBe(3);
-      expect(skyRow?.cancelledBookings).toBe(1);
-      expect(skyRow?.revenueMinor).toBe(25_000 + 15_000 + 30_000); // 70_000
-
-      const blueRow = res.get(blue.toString());
-      expect(blueRow).toBeDefined();
-      expect(blueRow?.totalBookings).toBe(1);
-      expect(blueRow?.confirmedBookings).toBe(1);
-      expect(blueRow?.revenueMinor).toBe(20_000);
-    });
-
-    it('passes date range and providerId filters to query', async () => {
-      const from = new Date('2026-10-01T00:00:00.000Z');
-      const before = new Date('2026-11-01T00:00:00.000Z');
-      const providerId = new Types.ObjectId().toString();
-
-      model.find.mockReturnValue(chain([]));
-
-      await service.getAnalytics({
-        createdFrom: from,
-        createdBefore: before,
-        status: BookingStatus.CONFIRMED,
-        providerId,
+      expect(res.byAirline.get(airlineId.toString())).toEqual({
+        ...counts,
+        airlineName: 'Nile Air',
       });
-
-      expect(model.find).toHaveBeenCalledWith({
-        status: BookingStatus.CONFIRMED,
-        createdAt: { $gte: from, $lt: before },
-        'segments.flightSnapshot.airlineId': new Types.ObjectId(providerId),
-      });
+      expect(res.totals).toEqual(counts);
     });
   });
 });

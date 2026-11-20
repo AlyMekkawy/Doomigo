@@ -18,11 +18,7 @@ import { UsersService } from '../users/users.service';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightStatus } from './flights.enums';
-import {
-  FLIGHT_BOOKING_NOTIFIER,
-  FlightBookingNotifier,
-  FlightsService,
-} from './flights.service';
+import { FlightBookingNotifier, FlightsService } from './flights.service';
 import { Airline } from './schemas/airline.schema';
 import { Flight } from './schemas/flight.schema';
 
@@ -32,10 +28,11 @@ const PNG = Buffer.concat([
 ]);
 const at = new Date('2026-11-01T00:00:00.000Z');
 
-type Query = { select: jest.Mock; exec: jest.Mock };
+type Query = { select: jest.Mock; lean: jest.Mock; exec: jest.Mock };
 const query = (result: unknown): Query => {
-  const chain: Query = { select: jest.fn(), exec: jest.fn() };
+  const chain: Query = { select: jest.fn(), lean: jest.fn(), exec: jest.fn() };
   chain.select.mockReturnValue(chain);
+  chain.lean.mockReturnValue(chain);
   chain.exec.mockResolvedValue(result);
   return chain;
 };
@@ -88,6 +85,16 @@ describe('FlightsService', () => {
     findOneAndUpdate: jest.fn(),
   };
 
+  // A time change writes the flight and the bookings' copies in one transaction (GEN-06).
+  const session = {
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    abortTransaction: jest.fn(),
+    endSession: jest.fn(),
+    inTransaction: jest.fn(),
+  };
+  const connection = { startSession: jest.fn() };
+
   const flightModel = {
     create: jest.fn(),
     exists: jest.fn(),
@@ -96,6 +103,7 @@ describe('FlightsService', () => {
     findOneAndUpdate: jest.fn(),
     updateOne: jest.fn(),
     updateMany: jest.fn(),
+    db: connection,
   };
 
   const usersService = { findAssignedProviderId: jest.fn() };
@@ -103,10 +111,13 @@ describe('FlightsService', () => {
   const referenceDataService = {
     validateAirportsExist: jest.fn(),
     findAirportTimeZones: jest.fn(),
+    findAirportsByCodes: jest.fn(),
   };
 
   const notifyMock = jest.fn();
+  const applyMock = jest.fn();
   const mockNotifier: FlightBookingNotifier = {
+    applyScheduleChange: applyMock,
     notifyScheduleChange: notifyMock,
   };
 
@@ -118,6 +129,9 @@ describe('FlightsService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    connection.startSession.mockResolvedValue(session);
+    session.inTransaction.mockReturnValue(true);
+    applyMock.mockResolvedValue(undefined);
     storageService.save.mockResolvedValue({
       url: '/uploads/new-logo.png',
       storageKey: 'new-logo.png',
@@ -140,11 +154,12 @@ describe('FlightsService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: StorageService, useValue: storageService },
         { provide: ReferenceDataService, useValue: referenceDataService },
-        { provide: FLIGHT_BOOKING_NOTIFIER, useValue: mockNotifier },
       ],
     }).compile();
 
     service = module.get<FlightsService>(FlightsService);
+    // FLT-05: the flight-bookings module registers the notifier on startup.
+    service.registerBookingNotifier(mockNotifier);
   });
 
   // ==========================================
@@ -416,6 +431,34 @@ describe('FlightsService', () => {
               .map((code) => [code, AIRPORTS[code].timeZone]),
           ),
         ),
+    );
+    // FLT-17: the details page names the airports and shows the airline (active, ACC-15).
+    referenceDataService.findAirportsByCodes.mockImplementation(
+      (codes: string[]) =>
+        Promise.resolve(
+          new Map(
+            codes
+              .filter((code) => AIRPORTS[code])
+              .map((code) => [
+                code,
+                {
+                  ...AIRPORTS[code],
+                  name: `${code} Airport`,
+                  city: { id: code.toLowerCase(), name: `${code} City` },
+                  country: { code: 'XX', name: 'Country' },
+                },
+              ]),
+          ),
+        ),
+    );
+    airlineModel.findOne.mockReturnValue(
+      query({
+        _id: airlineId,
+        name: 'EgyptAir',
+        code: 'MS',
+        logo: null,
+        cancellationPolicy: null,
+      }),
     );
   };
 
@@ -1029,6 +1072,12 @@ describe('FlightsService', () => {
         if (Array.isArray(args[1])) order.push('write');
         return write(...args);
       });
+      applyMock.mockImplementation(async () => {
+        order.push('apply');
+      });
+      session.commitTransaction.mockImplementation(async () => {
+        order.push('commit');
+      });
       notifyMock.mockImplementation(() => {
         order.push('notify');
       });
@@ -1051,7 +1100,18 @@ describe('FlightsService', () => {
         departureLocalDate: { $literal: '2030-11-20' },
         lastScheduleChangeAt: '$$NOW',
       });
-      expect(order).toEqual(['write', 'notify']);
+      // GEN-06: the bookings' copies move with the flight, in its transaction; the
+      // notification goes out once both are committed.
+      expect(order).toEqual(['write', 'apply', 'commit', 'notify']);
+      expect(writeCall()![2]).toMatchObject({ session });
+      expect(applyMock).toHaveBeenCalledWith(
+        {
+          flightId: current._id.toString(),
+          departureUtc: new Date('2030-11-20T10:00:00.000Z'),
+          arrivalUtc: new Date('2030-11-20T16:30:00.000Z'),
+        },
+        session,
+      );
       expect(notifyMock).toHaveBeenCalledWith({
         flightId: current._id.toString(),
         flightNumber: 'MS777',
@@ -1076,6 +1136,23 @@ describe('FlightsService', () => {
       const [, pipeline] = writeCall()!;
       expect(pipeline[0].$set).not.toHaveProperty('lastScheduleChangeAt');
       expect(notifyMock).not.toHaveBeenCalled();
+      expect(applyMock).not.toHaveBeenCalled();
+      expect(connection.startSession).not.toHaveBeenCalled();
+    });
+
+    it('undoes the time change when the bookings cannot be updated, and notifies nobody', async () => {
+      written = flightOf({
+        _id: current._id,
+        departureUtc: new Date('2030-11-20T09:00:00.000Z'),
+      });
+      applyMock.mockRejectedValue(new Error('bookings unavailable'));
+
+      await expect(
+        update({ departureLocal: '2030-11-20T11:00' }),
+      ).rejects.toThrow('bookings unavailable');
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(notifyMock).not.toHaveBeenCalled();
     });
 
     it('does not notify on a price-only change', async () => {
@@ -1090,6 +1167,7 @@ describe('FlightsService', () => {
       expect(pipeline).toHaveLength(1);
       expect(pipeline[0].$set).toHaveProperty('cabins');
       expect(notifyMock).not.toHaveBeenCalled();
+      expect(connection.startSession).not.toHaveBeenCalled();
     });
 
     it('keeps the saved change when notifying fails', async () => {
@@ -1292,10 +1370,12 @@ describe('FlightsService', () => {
       const flight = await service.getFlight(current._id.toString());
 
       expect(flight).toMatchObject(CAIRO_LONDON_TIMES);
-      expect(referenceDataService.findAirportTimeZones).toHaveBeenCalledWith([
+      // One airport lookup gives the details page both the names and the zones.
+      expect(referenceDataService.findAirportsByCodes).toHaveBeenCalledWith([
         'CAI',
         'LHR',
       ]);
+      expect(referenceDataService.findAirportTimeZones).not.toHaveBeenCalled();
     });
 
     it('gives the offset in force at each instant: summer time where the clocks change', async () => {
@@ -1419,6 +1499,182 @@ describe('FlightsService', () => {
           $set: { status: FlightStatus.DEPARTED },
         }),
       );
+    });
+  });
+
+  describe('cancelFlight (FLT-06)', () => {
+    beforeEach(arrangeFlights);
+
+    const cancel = (reason: string | null = 'Weather') =>
+      service.cancelFlight(current._id.toString(), moderatorId, reason);
+    const cancelWrites = () =>
+      flightModel.findOneAndUpdate.mock.calls.filter(
+        ([, update]: [unknown, { $set?: { status?: string } }]) =>
+          update?.$set?.status === FlightStatus.CANCELLED,
+      );
+
+    it('is one conditional update on a Scheduled flight that has not departed, storing when and why', async () => {
+      written = flightOf({
+        _id: current._id,
+        status: FlightStatus.CANCELLED,
+      });
+
+      const flight = await cancel();
+
+      expect(cancelWrites()).toEqual([
+        [
+          {
+            _id: current._id,
+            status: FlightStatus.SCHEDULED,
+            departureUtc: { $gt: expect.any(Date) },
+          },
+          {
+            $set: {
+              status: FlightStatus.CANCELLED,
+              cancelledAt: expect.any(Date),
+              cancellationReason: 'Weather',
+            },
+          },
+          { returnDocument: 'after' },
+        ],
+      ]);
+      expect(flight.status).toBe(FlightStatus.CANCELLED);
+    });
+
+    it("refuses another airline's flight (403) without writing", async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(
+        new Types.ObjectId().toString(),
+      );
+
+      await expect(cancel()).rejects.toThrow(ForbiddenException);
+      expect(cancelWrites()).toHaveLength(0);
+    });
+
+    it('explains a write that matched nothing from the flight as it is now (409)', async () => {
+      flightModel.findOneAndUpdate.mockImplementation(() => query(null));
+      current = flightOf({ status: FlightStatus.CANCELLED });
+
+      const error = await cancel().catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        code: 'INVALID_STATE_TRANSITION',
+        message:
+          'Only Scheduled flights can be cancelled; this flight is CANCELLED',
+      });
+    });
+  });
+
+  describe('getFlight: the flight details page (FLT-17)', () => {
+    beforeEach(arrangeFlights);
+
+    const details = () => service.getFlight(current._id.toString());
+
+    it('shows the airline, both airports by name and the duration from the UTC instants', async () => {
+      // CAI 10:00 (UTC+2) to LHR 14:30 (UTC+0): 6 h 30 min, not the 4 h 30 min the clocks suggest.
+      const flight = await details();
+
+      expect(flight).toMatchObject({
+        flightNumber: 'MS777',
+        airline: {
+          id: airlineId.toString(),
+          name: 'EgyptAir',
+          code: 'MS',
+          logoUrl: null,
+        },
+        originAirport: {
+          code: 'CAI',
+          name: 'CAI Airport',
+          city: { id: 'cai', name: 'CAI City' },
+          country: { code: 'XX', name: 'Country' },
+        },
+        destinationAirport: { code: 'LHR', name: 'LHR Airport' },
+        durationMinutes: 390,
+      });
+      expect(airlineModel.findOne).toHaveBeenCalledWith({
+        _id: airlineId,
+        isActive: true,
+      });
+    });
+
+    it("shows the airline's current cancellation policy in days, highest threshold first", async () => {
+      airlineModel.findOne.mockReturnValue(
+        query({
+          _id: airlineId,
+          name: 'EgyptAir',
+          code: 'MS',
+          logo: { url: 'https://cdn/logo.png' },
+          cancellationPolicy: {
+            refundable: true,
+            version: 2,
+            updatedAt: new Date(),
+            tiers: [
+              { minHoursBefore: 24, refundPercent: 25, flatFeeMinor: 0 },
+              { minHoursBefore: 168, refundPercent: 75, flatFeeMinor: 0 },
+            ],
+          },
+        }),
+      );
+
+      const flight = await details();
+
+      expect(flight.airline.logoUrl).toBe('https://cdn/logo.png');
+      expect(flight.cancellationPolicy).toEqual({
+        refundable: true,
+        tiers: [
+          { daysBeforeDeparture: 7, refundPercent: 75 },
+          { daysBeforeDeparture: 1, refundPercent: 25 },
+        ],
+      });
+    });
+
+    it('shows an airline without a policy, or without tiers, as non-refundable (FLT-09)', async () => {
+      expect((await details()).cancellationPolicy).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+
+      airlineModel.findOne.mockReturnValue(
+        query({
+          _id: airlineId,
+          name: 'EgyptAir',
+          code: 'MS',
+          cancellationPolicy: {
+            refundable: false,
+            version: 1,
+            updatedAt: new Date(),
+            tiers: [],
+          },
+        }),
+      );
+      expect((await details()).cancellationPolicy).toEqual({
+        refundable: false,
+        tiers: [],
+      });
+    });
+
+    it('lists every cabin category, a sold-out one included, with price, seats remaining and baggage', async () => {
+      current = flightOf({
+        cabins: [
+          cabinOf({ seatsAvailable: 0, heldCount: 10, confirmedCount: 140 }),
+        ],
+      });
+
+      const [cabin] = (await details()).cabins;
+
+      expect(cabin).toMatchObject({
+        cabinClass: CabinClass.ECONOMY,
+        priceMinor: 20000,
+        seatsAvailable: 0,
+        freeBagCount: 1,
+        maxWeightKgPerBag: 23,
+      });
+    });
+
+    it("is a 404 when the flight's airline is deactivated (ACC-15)", async () => {
+      airlineModel.findOne.mockReturnValue(query(null));
+
+      await expect(details()).rejects.toThrow(NotFoundException);
     });
   });
 });

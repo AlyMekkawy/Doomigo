@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { emptyCounts } from '../../common/booking/booking-analytics';
 
 import { FlightBookingsService } from '../flight-bookings/flight-bookings.service';
 import { FlightsService } from '../flights/flights.service';
@@ -29,8 +30,37 @@ describe('AdministrationService.getAnalytics (BON-01)', () => {
   };
   const usersService = { findSummariesByIds: jest.fn() };
 
+  const counts = (
+    totalBookings: number,
+    paidBookings: number,
+    cancelledBookings: number,
+    revenueMinor: number,
+    pendingBookings = 0,
+  ) => ({
+    totalBookings,
+    paidBookings,
+    cancelledBookings,
+    pendingBookings,
+    revenueMinor,
+  });
+  const query = (fields: Record<string, unknown> = {}) =>
+    ({ page: 1, limit: 10, ...fields }) as never;
+  const originalCurrency = process.env.BOOKING_CURRENCY;
+
   beforeEach(async () => {
     jest.resetAllMocks();
+    delete process.env.BOOKING_CURRENCY;
+    flightsService.findAllSummaries.mockResolvedValue([]);
+    hotelsService.findAllSummaries.mockResolvedValue([]);
+    hotelsService.findNamesByIds.mockResolvedValue(new Map());
+    flightBookingsService.getAnalytics.mockResolvedValue({
+      byAirline: new Map(),
+      totals: emptyCounts(),
+    });
+    hotelBookingsService.getAnalytics.mockResolvedValue({
+      byHotel: new Map(),
+      totals: emptyCounts(),
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -46,7 +76,12 @@ describe('AdministrationService.getAnalytics (BON-01)', () => {
     service = module.get(AdministrationService);
   });
 
-  it('aggregates both flights and hotels, sorts by revenue desc, and computes overall summary', async () => {
+  afterAll(() => {
+    if (originalCurrency === undefined) delete process.env.BOOKING_CURRENCY;
+    else process.env.BOOKING_CURRENCY = originalCurrency;
+  });
+
+  it('lists every active provider, sorted by revenue, with the period passed on as UTC bounds', async () => {
     flightsService.findAllSummaries.mockResolvedValue([
       { id: 'a1', name: 'Sky Air' },
       { id: 'a2', name: 'Desert Jet' },
@@ -54,271 +89,139 @@ describe('AdministrationService.getAnalytics (BON-01)', () => {
     hotelsService.findAllSummaries.mockResolvedValue([
       { id: 'h1', name: 'Nile Palace' },
     ]);
-
-    const flightRows = new Map([
-      [
-        'a1',
-        {
-          airlineId: 'a1',
-          airlineName: 'Sky Air',
-          totalBookings: 5,
-          confirmedBookings: 4,
-          cancelledBookings: 1,
-          pendingBookings: 0,
-          revenueMinor: 100_000,
-        },
-      ],
-    ]);
-    flightBookingsService.getAnalytics.mockResolvedValue(flightRows);
-
-    const hotelRows = new Map([
-      [
-        'h1',
-        {
-          hotelId: 'h1',
-          totalBookings: 10,
-          confirmedBookings: 8,
-          cancelledBookings: 2,
-          pendingBookings: 0,
-          revenueMinor: 250_000,
-        },
-      ],
-    ]);
-    hotelBookingsService.getAnalytics.mockResolvedValue(hotelRows);
-
-    const res = await service.getAnalytics({
-      from: '2026-10-01',
-      to: '2026-10-31',
-      page: 1,
-      limit: 10,
+    flightBookingsService.getAnalytics.mockResolvedValue({
+      byAirline: new Map([
+        ['a1', { ...counts(5, 4, 1, 100_000), airlineName: 'Sky Air' }],
+      ]),
+      totals: counts(5, 4, 1, 100_000),
+    });
+    hotelBookingsService.getAnalytics.mockResolvedValue({
+      byHotel: new Map([['h1', counts(10, 8, 2, 250_000)]]),
+      totals: counts(10, 8, 2, 250_000),
     });
 
+    const res = await service.getAnalytics(
+      query({ from: '2026-10-01', to: '2026-10-31' }),
+    );
+
+    expect(flightBookingsService.getAnalytics).toHaveBeenCalledWith({
+      status: undefined,
+      providerId: undefined,
+      periodFrom: new Date('2026-10-01T00:00:00.000Z'),
+      periodBefore: new Date('2026-11-01T00:00:00.000Z'),
+    });
     expect(res.period).toEqual({ from: '2026-10-01', to: '2026-10-31' });
-    expect(res.total).toBe(3); // a1, a2 (0 bookings), h1
-    expect(res.summary).toEqual({
-      totalBookings: 15,
-      confirmedBookings: 12,
-      cancelledBookings: 3,
-      pendingBookings: 0,
-      totalRevenue: { totalMinor: 350_000, currency: 'USD' },
-    });
-
-    // Highest revenue first: h1 (250_000), then a1 (100_000), then a2 (0)
     expect(res.items.map((i) => i.providerId)).toEqual(['h1', 'a1', 'a2']);
-    expect(res.items[0]).toMatchObject({
+    expect(res.items[0]).toEqual({
       providerId: 'h1',
       providerName: 'Nile Palace',
       providerType: ProviderType.HOTEL,
       totalBookings: 10,
-      confirmedBookings: 8,
+      paidBookings: 8,
+      cancelledBookings: 2,
+      pendingBookings: 0,
       revenue: { totalMinor: 250_000, currency: 'USD' },
     });
     expect(res.items[2]).toMatchObject({
       providerId: 'a2',
-      providerName: 'Desert Jet',
-      providerType: ProviderType.AIRLINE,
       totalBookings: 0,
       revenue: { totalMinor: 0, currency: 'USD' },
     });
+    expect(res.total).toBe(3);
   });
 
-  it('filters by provider type = AIRLINE and excludes hotels', async () => {
-    flightsService.findAllSummaries.mockResolvedValue([
-      { id: 'a1', name: 'Sky Air' },
-    ]);
-    flightBookingsService.getAnalytics.mockResolvedValue(
-      new Map([
-        [
-          'a1',
-          {
-            airlineId: 'a1',
-            airlineName: 'Sky Air',
-            totalBookings: 3,
-            confirmedBookings: 3,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 60_000,
-          },
-        ],
+  it('builds the summary from distinct bookings, not by adding up the provider rows', async () => {
+    // One round trip on two airlines: a row for each, but one booking in the summary.
+    flightBookingsService.getAnalytics.mockResolvedValue({
+      byAirline: new Map([
+        ['a1', { ...counts(1, 1, 0, 6_000), airlineName: 'Sky Air' }],
+        ['a2', { ...counts(1, 1, 0, 4_000), airlineName: 'Desert Jet' }],
       ]),
-    );
-
-    const res = await service.getAnalytics({
-      type: ProviderType.AIRLINE,
-      page: 1,
-      limit: 10,
+      totals: counts(1, 1, 0, 10_000),
     });
 
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0].providerType).toBe(ProviderType.AIRLINE);
-    expect(hotelsService.findAllSummaries).not.toHaveBeenCalled();
+    const res = await service.getAnalytics(
+      query({ type: ProviderType.AIRLINE }),
+    );
+
+    expect(res.items).toHaveLength(2);
+    expect(res.summary).toEqual({
+      totalBookings: 1,
+      paidBookings: 1,
+      cancelledBookings: 0,
+      pendingBookings: 0,
+      totalRevenue: { totalMinor: 10_000, currency: 'USD' },
+    });
     expect(hotelBookingsService.getAnalytics).not.toHaveBeenCalled();
   });
 
-  it('filters by provider type = HOTEL and excludes airlines', async () => {
-    hotelsService.findAllSummaries.mockResolvedValue([
-      { id: 'h1', name: 'Nile Palace' },
-    ]);
-    hotelBookingsService.getAnalytics.mockResolvedValue(
-      new Map([
-        [
-          'h1',
-          {
-            hotelId: 'h1',
-            totalBookings: 2,
-            confirmedBookings: 2,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 50_000,
-          },
-        ],
-      ]),
-    );
-
-    const res = await service.getAnalytics({
-      type: ProviderType.HOTEL,
-      page: 1,
-      limit: 10,
-    });
-
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0].providerType).toBe(ProviderType.HOTEL);
-    expect(flightsService.findAllSummaries).not.toHaveBeenCalled();
-    expect(flightBookingsService.getAnalytics).not.toHaveBeenCalled();
-  });
-
-  it('filters by specific providerId', async () => {
+  it("uses the provider's own row as the summary when one provider is asked for", async () => {
     flightsService.findAllSummaries.mockResolvedValue([
       { id: 'a1', name: 'Sky Air' },
       { id: 'a2', name: 'Desert Jet' },
     ]);
+    flightBookingsService.getAnalytics.mockResolvedValue({
+      byAirline: new Map([
+        ['a1', { ...counts(1, 1, 0, 6_000), airlineName: 'Sky Air' }],
+      ]),
+      totals: counts(1, 1, 0, 10_000),
+    });
+
+    const res = await service.getAnalytics(
+      query({ providerId: 'a1', type: ProviderType.AIRLINE }),
+    );
+
+    expect(res.items.map((i) => i.providerId)).toEqual(['a1']);
+    expect(res.summary.totalRevenue.totalMinor).toBe(6_000);
+    expect(res.summary.totalBookings).toBe(1);
+  });
+
+  it('labels every amount with the configured booking currency (PAY-04)', async () => {
+    process.env.BOOKING_CURRENCY = 'EGP';
     hotelsService.findAllSummaries.mockResolvedValue([
       { id: 'h1', name: 'Nile Palace' },
     ]);
 
-    flightBookingsService.getAnalytics.mockResolvedValue(
-      new Map([
-        [
-          'a1',
-          {
-            airlineId: 'a1',
-            airlineName: 'Sky Air',
-            totalBookings: 4,
-            confirmedBookings: 4,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 80_000,
-          },
-        ],
-      ]),
-    );
-    hotelBookingsService.getAnalytics.mockResolvedValue(new Map());
+    const res = await service.getAnalytics(query());
 
-    const res = await service.getAnalytics({
-      providerId: 'a1',
-      page: 1,
-      limit: 10,
-    });
-
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0].providerId).toBe('a1');
-    expect(res.total).toBe(1);
+    expect(res.summary.totalRevenue.currency).toBe('EGP');
+    expect(res.items[0].revenue.currency).toBe('EGP');
   });
 
-  it('includes inactive or unlisted providers that have bookings in the period and resolves missing names', async () => {
-    flightsService.findAllSummaries.mockResolvedValue([]);
-    hotelsService.findAllSummaries.mockResolvedValue([]);
-
+  it('names a deactivated provider that had bookings in the period', async () => {
+    hotelBookingsService.getAnalytics.mockResolvedValue({
+      byHotel: new Map([['h9', counts(2, 2, 0, 30_000)]]),
+      totals: counts(2, 2, 0, 30_000),
+    });
     hotelsService.findNamesByIds.mockResolvedValue(
-      new Map([['h-old', 'Old Closed Hotel']]),
+      new Map([['h9', 'Old Palace']]),
     );
-    hotelBookingsService.getAnalytics.mockResolvedValue(
-      new Map([
-        [
-          'h-old',
-          {
-            hotelId: 'h-old',
-            totalBookings: 1,
-            confirmedBookings: 1,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 20_000,
-          },
-        ],
+    flightBookingsService.getAnalytics.mockResolvedValue({
+      byAirline: new Map([
+        ['a9', { ...counts(1, 1, 0, 5_000), airlineName: 'Gone Air' }],
       ]),
-    );
-    flightBookingsService.getAnalytics.mockResolvedValue(new Map());
-
-    const res = await service.getAnalytics({
-      page: 1,
-      limit: 10,
+      totals: counts(1, 1, 0, 5_000),
     });
 
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0]).toMatchObject({
-      providerId: 'h-old',
-      providerName: 'Old Closed Hotel',
-      totalBookings: 1,
-      revenue: { totalMinor: 20_000, currency: 'USD' },
-    });
+    const res = await service.getAnalytics(query());
+
+    expect(hotelsService.findNamesByIds).toHaveBeenCalledWith(['h9']);
+    expect(res.items.map((i) => i.providerName)).toEqual([
+      'Old Palace',
+      'Gone Air',
+    ]);
   });
 
-  it('paginates per GEN-05 with page and limit slicing', async () => {
-    flightsService.findAllSummaries.mockResolvedValue([
-      { id: 'a1', name: 'Sky 1' },
-      { id: 'a2', name: 'Sky 2' },
-      { id: 'a3', name: 'Sky 3' },
-    ]);
-    hotelsService.findAllSummaries.mockResolvedValue([]);
-
-    flightBookingsService.getAnalytics.mockResolvedValue(
-      new Map([
-        [
-          'a1',
-          {
-            airlineId: 'a1',
-            airlineName: 'Sky 1',
-            totalBookings: 1,
-            confirmedBookings: 1,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 300,
-          },
-        ],
-        [
-          'a2',
-          {
-            airlineId: 'a2',
-            airlineName: 'Sky 2',
-            totalBookings: 1,
-            confirmedBookings: 1,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 200,
-          },
-        ],
-        [
-          'a3',
-          {
-            airlineId: 'a3',
-            airlineName: 'Sky 3',
-            totalBookings: 1,
-            confirmedBookings: 1,
-            cancelledBookings: 0,
-            pendingBookings: 0,
-            revenueMinor: 100,
-          },
-        ],
-      ]),
+  it('pages the providers (GEN-05)', async () => {
+    flightsService.findAllSummaries.mockResolvedValue(
+      ['A', 'B', 'C'].map((name, i) => ({ id: `a${i}`, name })),
     );
-    hotelBookingsService.getAnalytics.mockResolvedValue(new Map());
 
-    const page1 = await service.getAnalytics({ page: 1, limit: 2 });
-    expect(page1.total).toBe(3);
-    expect(page1.items.map((i) => i.providerId)).toEqual(['a1', 'a2']);
+    const res = await service.getAnalytics(
+      query({ page: 2, limit: 2, type: ProviderType.AIRLINE }),
+    );
 
-    const page2 = await service.getAnalytics({ page: 2, limit: 2 });
-    expect(page2.total).toBe(3);
-    expect(page2.items.map((i) => i.providerId)).toEqual(['a3']);
+    expect(res.items.map((i) => i.providerName)).toEqual(['C']);
+    expect(res).toMatchObject({ page: 2, limit: 2, total: 3 });
   });
 });

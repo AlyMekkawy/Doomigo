@@ -5,7 +5,12 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
-import { ApiOkResponse, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiOkResponse,
+  ApiOperation,
+  ApiServiceUnavailableResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Connection } from 'mongoose';
 
 // Liveness and readiness for the deployment: the API answers and MongoDB responds to a ping.
@@ -15,6 +20,10 @@ export class HealthController {
   constructor(@InjectConnection() private readonly connection: Connection) {}
 
   @Get()
+  @ApiOperation({
+    summary: 'Check that the API and its database are up',
+    description: 'Public. Used by the deployment for liveness and readiness.',
+  })
   @ApiOkResponse({
     description: 'Returns { status: "ok", service: "doomigo-api", database: "up" }.',
   })

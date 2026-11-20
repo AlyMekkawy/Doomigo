@@ -37,7 +37,9 @@ export class HotelRoomDeletionController {
 
   @Delete(':id/rooms/:roomId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete a room that has never been reserved (HTL-06)' })
+  @ApiOperation({
+    summary: 'Delete a room that has never been reserved (HTL-06)',
+  })
   @ApiNoContentResponse({ description: 'The room was deleted.' })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({

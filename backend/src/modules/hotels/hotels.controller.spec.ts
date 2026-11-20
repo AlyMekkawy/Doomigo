@@ -1,3 +1,4 @@
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
@@ -17,6 +18,7 @@ describe('HotelsController', () => {
     createRoomAvailability: jest.fn(),
     updateRoom: jest.fn(),
     updateRoomAvailability: jest.fn(),
+    listAvailableRooms: jest.fn(),
   };
   const dto = { name: 'Nile Palace' } as CreateHotelDto;
 
@@ -33,6 +35,34 @@ describe('HotelsController', () => {
       .compile();
 
     controller = module.get<HotelsController>(HotelsController);
+  });
+
+  it('lists the free rooms for the stay, publicly (HTL-15, GET /api/hotels/:id/rooms/available)', async () => {
+    const page = { items: [], total: 0 };
+    hotelsService.listAvailableRooms.mockResolvedValue(page);
+
+    await expect(
+      controller.listAvailableRooms('hotel-id', {
+        checkInDate: '2099-01-01',
+        checkOutDate: '2099-01-03',
+        page: 2,
+        limit: 5,
+      }),
+    ).resolves.toBe(page);
+    expect(hotelsService.listAvailableRooms).toHaveBeenCalledWith(
+      'hotel-id',
+      { checkInDate: '2099-01-01', checkOutDate: '2099-01-03' },
+      2,
+      5,
+    );
+    const handler = Object.getOwnPropertyDescriptor(
+      HotelsController.prototype,
+      'listAvailableRooms',
+    )!.value as object;
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toBeUndefined();
+    expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(
+      ':id/rooms/available',
+    );
   });
 
   it('delegates creation to the service and returns its result (HTL-01)', async () => {

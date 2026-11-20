@@ -1,7 +1,19 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { ValidateBy, ValidateIf } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsInt,
+  IsOptional,
+  Max,
+  Min,
+  ValidateBy,
+  ValidateIf,
+} from 'class-validator';
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+import {
+  DEFAULT_PAGE_LIMIT,
+  MAX_PAGE_LIMIT,
+} from '../../../config/business.constants';
 import { isCalendarDate } from '../../../common/schemas/schema.validators';
 
 export const IsCalendarDate = () =>
@@ -22,7 +34,8 @@ export const IsAfterCheckIn = () =>
       validate: (value: unknown, args) => {
         const checkIn = (args?.object as { checkInDate?: unknown } | undefined)
           ?.checkInDate;
-        if (typeof value !== 'string' || typeof checkIn !== 'string') return true;
+        if (typeof value !== 'string' || typeof checkIn !== 'string')
+          return true;
         if (!isCalendarDate(value) || !isCalendarDate(checkIn)) return true;
         return value > checkIn;
       },
@@ -54,4 +67,29 @@ export class GetHotelDetailsQueryDto extends PaginationQueryDto {
   @IsCalendarDate()
   @IsAfterCheckIn()
   checkOutDate?: string;
+
+  // GEN-05: page / limit page the reviews; these page availableRooms.
+  @ApiPropertyOptional({
+    minimum: 1,
+    default: 1,
+    description: 'Page of availableRooms (with checkInDate and checkOutDate)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  roomsPage: number = 1;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: MAX_PAGE_LIMIT,
+    default: DEFAULT_PAGE_LIMIT,
+    description: 'Rooms per page of availableRooms',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_PAGE_LIMIT)
+  roomsLimit: number = DEFAULT_PAGE_LIMIT;
 }

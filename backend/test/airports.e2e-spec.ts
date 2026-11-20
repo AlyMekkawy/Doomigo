@@ -57,16 +57,14 @@ describe('Airports API (FLT-02, e2e)', () => {
       const res = await http().get('/api/airports');
 
       expect(res.status).toBe(200);
-      expect(Array.isArray(res.body)).toBe(true);
-      expect(res.body).toHaveLength(3);
+      expect(res.body).toMatchObject({ page: 1, limit: 10, total: 3 });
+      expect(res.body.items).toHaveLength(3);
 
-      expect(res.body.map((a: { iataCode: string }) => a.iataCode)).toEqual([
-        'CAI',
-        'DXB',
-        'JFK',
-      ]);
+      expect(
+        res.body.items.map((a: { iataCode: string }) => a.iataCode),
+      ).toEqual(['CAI', 'DXB', 'JFK']);
       // FLT-02: IATA code, name, city, country and IANA time zone, nothing else.
-      expect(res.body[0]).toEqual({
+      expect(res.body.items[0]).toEqual({
         iataCode: 'CAI',
         name: 'Cairo International Airport',
         city: { id: 'cairo', name: 'Cairo' },
@@ -75,53 +73,73 @@ describe('Airports API (FLT-02, e2e)', () => {
       });
     });
 
+    // GEN-05: the list is paged like every other, 10 by default.
+    it('pages the airports with page and limit, keeping the filters', async () => {
+      const page2 = await http()
+        .get('/api/airports')
+        .query({ page: 2, limit: 2 });
+
+      expect(page2.status).toBe(200);
+      expect(page2.body).toMatchObject({ page: 2, limit: 2, total: 3 });
+      expect(
+        page2.body.items.map((a: { iataCode: string }) => a.iataCode),
+      ).toEqual(['JFK']);
+
+      const filtered = await http()
+        .get('/api/airports')
+        .query({ countryCode: 'EG', limit: 1 });
+      expect(filtered.body).toMatchObject({ total: 1, limit: 1 });
+      expect(filtered.body.items[0].iataCode).toBe('CAI');
+    });
+
     it('filters airports by q substring (case-insensitive on name or code)', async () => {
       const byName = await http().get('/api/airports?q=kennedy');
       const byCode = await http().get('/api/airports?q=dx');
 
       expect(byName.status).toBe(200);
-      expect(byName.body).toHaveLength(1);
-      expect(byName.body[0].iataCode).toBe('JFK');
-      expect(byCode.body.map((a: { iataCode: string }) => a.iataCode)).toEqual([
-        'DXB',
-      ]);
+      expect(byName.body.items).toHaveLength(1);
+      expect(byName.body.items[0].iataCode).toBe('JFK');
+      expect(
+        byCode.body.items.map((a: { iataCode: string }) => a.iataCode),
+      ).toEqual(['DXB']);
     });
 
     it('treats regex characters in q as plain text', async () => {
       const res = await http().get('/api/airports').query({ q: '.*' });
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual([]);
+      expect(res.body.items).toEqual([]);
     });
 
     it('filters airports by countryCode', async () => {
       const res = await http().get('/api/airports?countryCode=EG');
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveLength(1);
-      expect(res.body[0].iataCode).toBe('CAI');
+      expect(res.body.items).toHaveLength(1);
+      expect(res.body.items[0].iataCode).toBe('CAI');
     });
 
     it('filters airports by cityId', async () => {
       const res = await http().get('/api/airports?cityId=dubai');
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveLength(1);
-      expect(res.body[0].iataCode).toBe('DXB');
+      expect(res.body.items).toHaveLength(1);
+      expect(res.body.items[0].iataCode).toBe('DXB');
     });
 
     it('normalises the case of countryCode and cityId', async () => {
       const byCountry = await http().get('/api/airports?countryCode=eg');
       const byCity = await http().get('/api/airports?cityId=NEW_YORK');
 
-      expect(byCountry.body[0].iataCode).toBe('CAI');
-      expect(byCity.body[0].iataCode).toBe('JFK');
+      expect(byCountry.body.items[0].iataCode).toBe('CAI');
+      expect(byCity.body.items[0].iataCode).toBe('JFK');
     });
 
     it.each([
       ['a 3-letter countryCode', { countryCode: 'EGY' }, 'countryCode'],
       ['a q over 100 characters', { q: 'a'.repeat(101) }, 'q'],
-      ['an unknown parameter', { page: 1 }, 'page'],
+      ['an unknown parameter', { sort: 'name' }, 'sort'],
+      ['a limit over the maximum', { limit: 101 }, 'limit'],
     ])('returns 400 VALIDATION_FAILED for %s', async (_name, query, field) => {
       const res = await http().get('/api/airports').query(query);
 

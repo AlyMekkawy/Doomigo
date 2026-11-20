@@ -182,11 +182,100 @@ interface StoredUserProfile {
   preferences?: { displayCurrency?: string };
 }
 
+// ACC-09: the profile fields, read and written by GET and PATCH /api/users/me.
+const PROFILE_FIELDS = {
+  name: 1,
+  email: 1,
+  role: 1,
+  'profile.phone': 1,
+  'preferences.displayCurrency': 1,
+} as const;
+
+const toProfileView = (user: StoredUserProfile): UserProfileView => ({
+  id: user._id.toString(),
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  phone: user.profile?.phone ?? null,
+  displayCurrency: user.preferences?.displayCurrency ?? null,
+});
+
+// ACC-12: what a booking module answers when a user deactivates their own account. The
+// booking modules register one each (they import this module; it must not import them), the
+// same callback pattern as PaymentsService.registerBookingHandler.
+export interface AccountDeactivationHandler {
+  // "Deactivation is blocked while the user has upcoming Confirmed bookings": how many.
+  countUpcomingConfirmed(
+    userId: Types.ObjectId,
+    now: Date,
+    session: ClientSession,
+  ): Promise<number>;
+  // A payment still in progress is cancelled: every PENDING_PAYMENT booking of the user
+  // becomes EXPIRED and its inventory is released, in the deactivation's transaction.
+  // Returns the ids it expired.
+  expirePending(
+    userId: Types.ObjectId,
+    now: Date,
+    session: ClientSession,
+  ): Promise<string[]>;
+  // After the commit: cancel those bookings' PaymentIntents (best effort).
+  afterExpired(bookingIds: string[]): Promise<void>;
+}
+
+// ACC-12: the keys of the 409 details, one per booking module.
+export type DeactivationBookingKind = 'flightBookings' | 'hotelReservations';
+
 @Injectable()
 export class UsersService {
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<User>,
   ) {}
+
+  private readonly deactivationHandlers = new Map<
+    DeactivationBookingKind,
+    AccountDeactivationHandler
+  >();
+
+  // ACC-12: called by each booking module on startup.
+  registerDeactivationHandler(
+    kind: DeactivationBookingKind,
+    handler: AccountDeactivationHandler,
+  ): void {
+    this.deactivationHandlers.set(kind, handler);
+  }
+
+  getDeactivationHandlers(): [
+    DeactivationBookingKind,
+    AccountDeactivationHandler,
+  ][] {
+    return [...this.deactivationHandlers.entries()];
+  }
+
+  // ACC-12: the soft delete, one conditional update: only an ACTIVE account that is not an
+  // admin. tokenVersion is incremented, so every access token and session ends at once (the
+  // guard and refresh check it); a pending password-reset link stops working. The email stays
+  // reserved (VERIFY-13). Returns whether this call deactivated it.
+  async deactivateOwnAccount(
+    id: Types.ObjectId,
+    now: Date,
+    session?: ClientSession,
+  ): Promise<boolean> {
+    const result = await this.userModel
+      .updateOne(
+        { _id: id, status: AccountStatus.ACTIVE, role: { $ne: Role.ADMIN } },
+        {
+          $set: {
+            status: AccountStatus.DEACTIVATED,
+            deactivatedAt: now,
+            passwordReset: null,
+          },
+          $inc: { tokenVersion: 1 },
+        },
+        { session },
+      )
+      .exec();
+    return result.matchedCount === 1;
+  }
 
   // Role is never accepted from callers; the schema default (TRAVELER) applies.
   // The unique email index is the race-safe uniqueness guarantee.
@@ -263,25 +352,23 @@ export class UsersService {
         { $set: fields },
         { returnDocument: 'after', runValidators: true },
       )
-      .select({
-        name: 1,
-        email: 1,
-        role: 1,
-        'profile.phone': 1,
-        'preferences.displayCurrency': 1,
-      })
+      .select(PROFILE_FIELDS)
       .lean<StoredUserProfile>()
       .exec();
 
-    if (!user) return null;
-    return {
-      id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      phone: user.profile?.phone ?? null,
-      displayCurrency: user.preferences?.displayCurrency ?? null,
-    };
+    return user ? toProfileView(user) : null;
+  }
+
+  // ACC-11 / ACC-09: the session user's own profile (GET /api/users/me), the same view PATCH
+  // returns. Null when the account is gone or no longer active (the caller answers 401).
+  async findProfile(id: string): Promise<UserProfileView | null> {
+    if (!isValidObjectId(id)) return null;
+    const user = await this.userModel
+      .findOne({ _id: id, status: AccountStatus.ACTIVE })
+      .select(PROFILE_FIELDS)
+      .lean<StoredUserProfile>()
+      .exec();
+    return user ? toProfileView(user) : null;
   }
 
   // ACC-05: loads passwordHash (select: false elsewhere) to verify a login.
@@ -815,6 +902,31 @@ export class UsersService {
   async findDeactivatedUserIds(): Promise<Types.ObjectId[]> {
     const users = await this.userModel
       .find({ status: AccountStatus.DEACTIVATED })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    return users.map((user) => user._id);
+  }
+
+  // ITN-18 / ACC-09: the user's preferred currency, or null when they never chose one.
+  async findDisplayCurrency(id: string): Promise<string | null> {
+    if (!isValidObjectId(id)) return null;
+    const user = await this.userModel
+      .findById(id)
+      .select({ 'preferences.displayCurrency': 1 })
+      .lean<{ preferences?: { displayCurrency?: string } }>()
+      .exec();
+    return user?.preferences?.displayCurrency ?? null;
+  }
+
+  // BLG-09: ids of accounts that are not deactivated whose name contains `keyword` (literal,
+  // case-insensitive), so posts can be searched by author name.
+  async findIdsByName(keyword: string): Promise<Types.ObjectId[]> {
+    const users = await this.userModel
+      .find({
+        name: { $regex: escapeRegex(keyword), $options: 'i' },
+        status: { $ne: AccountStatus.DEACTIVATED },
+      })
       .select({ _id: 1 })
       .lean<{ _id: Types.ObjectId }[]>()
       .exec();

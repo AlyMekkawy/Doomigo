@@ -6,6 +6,7 @@ import {
   passengerTypeForAge,
   priceBooking,
   seatsNeeded,
+  tierRefund,
 } from './booking-rules';
 import {
   PassengerType,
@@ -210,6 +211,9 @@ describe('booking rules (FLT-12, FLT-19)', () => {
         refundPercent: 50,
         matchedTierMinHours: 24,
         policyAirlineId: OUTBOUND_AIRLINE,
+        hoursBefore: 30,
+        flatFeeMinor: 2500,
+        policyVersion: null,
       });
     });
 
@@ -257,6 +261,30 @@ describe('booking rules (FLT-12, FLT-19)', () => {
         refundPercent: 0,
         matchedTierMinHours: null,
         policyAirlineId: OUTBOUND_AIRLINE,
+        hoursBefore: 23,
+        flatFeeMinor: 0,
+        policyVersion: null,
+      });
+    });
+
+    it('reports the policy version and the hours left for the refund record (FLT-26, PAY-03)', () => {
+      const input = roundTrip(100, {
+        policySnapshots: [
+          {
+            airlineId: OUTBOUND_AIRLINE,
+            cancellationPolicy: { ...strictPolicy, version: 4 },
+          },
+        ],
+      });
+      expect(bookingRefund(input)).toMatchObject({
+        hoursBefore: 100,
+        policyVersion: 4,
+        flatFeeMinor: 0,
+      });
+      // A departed outbound: negative hours, no refund.
+      expect(bookingRefund(roundTrip(-2))).toMatchObject({
+        hoursBefore: -2,
+        refundMinor: 0,
       });
     });
 
@@ -305,5 +333,54 @@ describe('booking rules (FLT-12, FLT-19)', () => {
     it('refunds nothing once the outbound has departed, even if the return has not', () => {
       expect(bookingRefund(roundTrip(-1)).refundMinor).toBe(0);
     });
+  });
+});
+
+// SCHEMA.md §0.4, shared by FLT-26 and HTL-21.
+describe('tierRefund (SCHEMA.md §0.4)', () => {
+  // 100% from 72h, 50% from 24h (minus 5.00), nothing later.
+  const policy = {
+    refundable: true,
+    version: 3,
+    tiers: [
+      { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 500 },
+      { minHoursBefore: 72, refundPercent: 100, flatFeeMinor: 0 },
+    ],
+  };
+
+  it.each([
+    // [hours before, refund, matched tier]
+    [100, 30000, 72],
+    [72, 30000, 72],
+    [71.99, 14500, 24],
+    [24, 14500, 24],
+    [23.99, 0, null],
+    [0, 0, null],
+  ])('%sh before -> %i (tier %s)', (hours, refundMinor, matched) => {
+    expect(tierRefund(policy, hours, 30000)).toMatchObject({
+      refundMinor,
+      matchedTierMinHours: matched,
+      policyVersion: 3,
+    });
+  });
+
+  it('floors the percentage and never goes below 0 after the flat fee', () => {
+    expect(tierRefund(policy, 30, 999).refundMinor).toBe(0);
+    expect(tierRefund(policy, 30, 1001).refundMinor).toBe(0);
+    expect(tierRefund(policy, 30, 1003).refundMinor).toBe(1);
+  });
+
+  it('refunds nothing without a policy, for a non-refundable one, or once passed', () => {
+    expect(tierRefund(null, 100, 30000)).toEqual({
+      refundMinor: 0,
+      refundPercent: 0,
+      matchedTierMinHours: null,
+      flatFeeMinor: 0,
+      policyVersion: null,
+    });
+    expect(
+      tierRefund({ ...policy, refundable: false }, 100, 30000).refundMinor,
+    ).toBe(0);
+    expect(tierRefund(policy, -1, 30000).refundMinor).toBe(0);
   });
 });

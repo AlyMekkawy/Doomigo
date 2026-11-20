@@ -33,7 +33,7 @@ describe('AdminAnalyticsController (BON-01)', () => {
       period: { from: '2026-10-01', to: '2026-10-31' },
       summary: {
         totalBookings: 10,
-        confirmedBookings: 8,
+        paidBookings: 8,
         cancelledBookings: 2,
         pendingBookings: 0,
         totalRevenue: { totalMinor: 250000, currency: 'USD' },
@@ -44,7 +44,7 @@ describe('AdminAnalyticsController (BON-01)', () => {
           providerName: 'Sky Air',
           providerType: ProviderType.AIRLINE,
           totalBookings: 10,
-          confirmedBookings: 8,
+          paidBookings: 8,
           cancelledBookings: 2,
           pendingBookings: 0,
           revenue: { totalMinor: 250000, currency: 'USD' },

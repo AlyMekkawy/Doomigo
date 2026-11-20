@@ -124,12 +124,66 @@ const MS_PER_HOUR = 3_600_000;
 // The parts of a cancellation policy the refund rule reads (CancellationPolicy schema).
 export interface CancellationPolicyValue {
   refundable: boolean;
+  // FLT-09: incremented on every change; recorded with a refund (PAY-03 appliedPolicy).
+  version?: number;
   tiers: {
     minHoursBefore: number;
     refundPercent: number;
     flatFeeMinor: number;
   }[];
 }
+
+// What the SCHEMA.md §0.4 rule gives for a policy, the hours left and the amount paid.
+export interface TierRefundValue {
+  refundMinor: number;
+  refundPercent: number;
+  // The tier applied, or null when none applies (no policy, not refundable, too late).
+  matchedTierMinHours: number | null;
+  // The matched tier's flat fee (0 when none), and the policy's version (null: none).
+  flatFeeMinor: number;
+  policyVersion: number | null;
+}
+
+// SCHEMA.md §0.4, shared by flights (FLT-09, FLT-26) and hotels (HTL-10, HTL-21): the tier with
+// the largest minHoursBefore <= hoursBefore applies (none: no refund); refund =
+// max(0, floor(paid * refundPercent / 100) - flatFeeMinor). No policy, a non-refundable one, or
+// a negative hoursBefore (the departure or check-in has passed) refunds nothing.
+export const tierRefund = (
+  policy: CancellationPolicyValue | null | undefined,
+  hoursBefore: number,
+  paidMinor: number,
+): TierRefundValue => {
+  const none: TierRefundValue = {
+    refundMinor: 0,
+    refundPercent: 0,
+    matchedTierMinHours: null,
+    flatFeeMinor: 0,
+    policyVersion: policy?.version ?? null,
+  };
+  if (!policy || !policy.refundable || hoursBefore < 0) return none;
+
+  const tier = policy.tiers
+    .filter((each) => each.minHoursBefore <= hoursBefore)
+    .reduce<CancellationPolicyValue['tiers'][number] | undefined>(
+      (best, each) =>
+        best === undefined || each.minHoursBefore > best.minHoursBefore
+          ? each
+          : best,
+      undefined,
+    );
+  if (!tier) return none;
+
+  return {
+    refundMinor: Math.max(
+      0,
+      Math.floor((paidMinor * tier.refundPercent) / 100) - tier.flatFeeMinor,
+    ),
+    refundPercent: tier.refundPercent,
+    matchedTierMinHours: tier.minHoursBefore,
+    flatFeeMinor: tier.flatFeeMinor,
+    policyVersion: policy.version ?? null,
+  };
+};
 
 export interface RefundInput {
   segments: {
@@ -153,6 +207,11 @@ export interface RefundValue {
   matchedTierMinHours: number | null;
   // The airline whose tiers were used: always the outbound segment's.
   policyAirlineId: string;
+  // FLT-26 / PAY-03 appliedPolicy: the hours left before the outbound departure (negative once
+  // departed), the matched tier's flat fee (0 when none), and the policy's version (null: none).
+  hoursBefore: number;
+  flatFeeMinor: number;
+  policyVersion: number | null;
 }
 
 // FLT-12(a): a booking (one-way or round trip) is "cancelled as a whole using the outbound
@@ -170,40 +229,15 @@ export const bookingRefund = (input: RefundInput): RefundValue => {
     throw new Error('A flight booking always has an OUTBOUND segment');
   }
   const policyAirlineId = outbound.flightSnapshot.airlineId.toString();
-  const none: RefundValue = {
-    refundMinor: 0,
-    refundPercent: 0,
-    matchedTierMinHours: null,
-    policyAirlineId,
-  };
-
   const policy = input.policySnapshots.find(
     (snapshot) => snapshot.airlineId.toString() === policyAirlineId,
   )?.cancellationPolicy;
   const hoursBefore =
     (outbound.flightSnapshot.departureUtc.getTime() - input.now.getTime()) /
     MS_PER_HOUR;
-  if (!policy || !policy.refundable || hoursBefore < 0) return none;
-
-  const tier = policy.tiers
-    .filter((each) => each.minHoursBefore <= hoursBefore)
-    .reduce<CancellationPolicyValue['tiers'][number] | undefined>(
-      (best, each) =>
-        best === undefined || each.minHoursBefore > best.minHoursBefore
-          ? each
-          : best,
-      undefined,
-    );
-  if (!tier) return none;
-
   return {
-    refundMinor: Math.max(
-      0,
-      Math.floor((input.paidMinor * tier.refundPercent) / 100) -
-        tier.flatFeeMinor,
-    ),
-    refundPercent: tier.refundPercent,
-    matchedTierMinHours: tier.minHoursBefore,
+    ...tierRefund(policy, hoursBefore, input.paidMinor),
     policyAirlineId,
+    hoursBefore,
   };
 };

@@ -231,11 +231,11 @@ describe('PATCH /api/hotels/:id/rooms/:roomId deactivate (e2e)', () => {
         http().get(
           `/api/hotels/${hotelId.toString()}?checkInDate=${day(1)}&checkOutDate=${day(3)}`,
         );
-      expect((await search()).body.availableRooms).toHaveLength(1);
+      expect((await search()).body.availableRooms.items).toHaveLength(1);
 
       await deactivate();
 
-      expect((await search()).body.availableRooms).toEqual([]);
+      expect((await search()).body.availableRooms.items).toEqual([]);
     });
 
     it('can no longer be edited, given availability or blocked', async () => {

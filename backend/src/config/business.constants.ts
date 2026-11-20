@@ -27,7 +27,15 @@ export const MAX_REPORT_EXCERPT_LENGTH = 500;
 export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 150;
 export const MAX_NOTIFICATION_MESSAGE_LENGTH = 1000;
-export const MAX_REVIEW_TEXT_LENGTH = 2000;
+// HTL-23: "one rating (1-5) and an optional review (max 1000 characters)".
+export const MIN_REVIEW_RATING = 1;
+export const MAX_REVIEW_RATING = 5;
+export const MAX_REVIEW_TEXT_LENGTH = 1000;
+// HTL-26: a hotel moderator's reply to a review, bounded like the review itself. A review keeps
+// its replies inside its own document, so the thread is capped (an input bound, not a rule of
+// the requirement).
+export const MAX_REVIEW_REPLY_LENGTH = 1000;
+export const MAX_REPLIES_PER_REVIEW = 50;
 export const MAX_ITINERARY_TITLE_LENGTH = 100; // ITN-01
 export const MAX_ITINERARY_DESCRIPTION_LENGTH = 5000;
 // ITN-10: activity text is bounded like the rest of the itinerary, so 60 days of 30
@@ -41,6 +49,12 @@ export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
 export const MAX_TRANSPORT_COST_DESCRIPTION_LENGTH = 500;
 // ITN-16: transport costs per itinerary, so the document stays bounded.
 export const MAX_TRANSPORT_COSTS = 100;
+// ITN-14: budget entries per day, and the length of an entry's description; bounded like
+// activities and transport costs so a full itinerary stays far below 16 MB.
+export const MAX_BUDGET_ENTRIES_PER_DAY = 30;
+export const MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH = 500;
+// ITN-27: bookings linked to one itinerary.
+export const MAX_LINKED_BOOKINGS = 30;
 // ITN-05: free-text notes per day; bounded so 60 days stay far below MongoDB's 16 MB limit.
 export const MAX_ITINERARY_DAY_NOTES_LENGTH = 2000;
 // ITN-01: an itinerary may span several countries, not an unbounded list.
@@ -48,6 +62,10 @@ export const MAX_ITINERARY_COUNTRIES = 20;
 export const MAX_BLOG_TITLE_LENGTH = 200;
 export const MAX_BLOG_BODY_LENGTH = 50_000;
 export const MAX_TAG_LENGTH = 30;
+// BLG-09: the body excerpt on post list items, in characters (whitespace collapsed).
+export const BLOG_EXCERPT_LENGTH = 200;
+// BLG-09: the longest search keyword (as ITN-21).
+export const MAX_POST_SEARCH_LENGTH = 100;
 export const MAX_COMMENT_BODY_LENGTH = 500;
 
 // Min 8 characters with at least one letter and one digit (ACC-01).
@@ -117,6 +135,21 @@ export const MAX_GUESTS_PER_SEARCH = 36;
 export const MAX_CHILD_AGE = 17;
 // FLT-22 / HTL-18: how often expired holds are released (every minute; SCHEMA.md §0.5).
 export const HOLD_SWEEP_CRON = '* * * * *';
+// GEN-11: how often Confirmed bookings whose trip or stay has ended become Completed (every 15
+// minutes; SCHEMA.md §0.5).
+export const COMPLETION_SWEEP_CRON = '*/15 * * * *';
+// ITN-18: exchange rates are "fetched once per day" (00:05 UTC), all relative to one base.
+export const FX_FETCH_CRON = '5 0 * * *';
+export const FX_BASE_CURRENCY = 'USD';
+// ITN-18: rates older than this are fetched again on the next request (a daily run was missed,
+// e.g. the server was down), at most once per FX_RETRY_MINUTES while the API keeps failing.
+export const FX_REFRESH_AFTER_HOURS = 24;
+export const FX_RETRY_MINUTES = 60;
+// ITN-18: rates older than this are still used ("the last cached rates are used") but flagged
+// stale, so the page can say they are not today's.
+export const FX_STALE_AFTER_HOURS = 36;
+// GEN-11: the check-out time (in UTC) used for a reservation with no policy snapshot.
+export const DEFAULT_CHECK_OUT_TIME = '12:00';
 // SCHEMA.md §0.5 (VERIFY-10): lap infants, at most one per adult, do not take a seat.
 export const INFANTS_OCCUPY_SEAT = false;
 // FLT-28 (SCHEMA.md §5.8): the seat letters of every row, per cabin class. A cabin's seat map is

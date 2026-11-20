@@ -91,7 +91,8 @@ export class AdminReportsController {
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown report.' })
   @ApiConflictResponse({
-    description: 'INVALID_STATE_TRANSITION: the report is already resolved.',
+    description:
+      'INVALID_STATE_TRANSITION: the report is already resolved, or it hides or deletes an itinerary its owner has since made private (ACC-11: such a report can only be dismissed).',
   })
   resolve(
     @Param('id') id: string,
@@ -122,7 +123,10 @@ export class AdminReportsController {
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: no such item.' })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: no such item, or a private itinerary (ACC-11: admins never act on one).',
+  })
   @ApiConflictResponse({
     description: 'INVALID_STATE_TRANSITION: already hidden.',
   })
@@ -155,7 +159,10 @@ export class AdminReportsController {
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: unknown type.' })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: no such item.' })
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: no such item, or a private itinerary (ACC-11: admins never act on one).',
+  })
   async remove(
     @Param('type', new ParseEnumPipe(ReportTargetType)) type: ReportTargetType,
     @Param('id') id: string,

@@ -4,7 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Role } from '../../common/enums/shared.enums';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ItinerariesController } from './itineraries.controller';
-import { Visibility } from './itineraries.enums';
+import { ItineraryFlightTripType, Visibility } from './itineraries.enums';
 import { ItinerariesService } from './itineraries.service';
 
 describe('ItinerariesController', () => {
@@ -16,11 +16,13 @@ describe('ItinerariesController', () => {
     listMine: jest.fn(),
     getById: jest.fn(),
     searchGroupHotels: jest.fn(),
+    searchFlights: jest.fn(),
     addDay: jest.fn(),
     updateDay: jest.fn(),
     removeDay: jest.fn(),
     reorderDays: jest.fn(),
     addActivity: jest.fn(),
+    addBudgetEntry: jest.fn(),
     exportPdf: jest.fn(),
   };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
@@ -194,5 +196,36 @@ describe('ItinerariesController', () => {
       disposition: 'inline; filename="cairo-trip.pdf"',
       length: pdf.length,
     });
+  });
+
+  it("searches flights to the itinerary's first city for the signed-in user (ITN-26)", async () => {
+    const found = { tripType: 'ONE_WAY', results: { items: [], page: 1, limit: 10, total: 0 } };
+    const query = {
+      tripType: ItineraryFlightTripType.ONE_WAY,
+      originAirportId: 'LHR',
+      adults: 1,
+      children: 0,
+      infants: 0,
+      page: 1,
+      limit: 10,
+    };
+    itinerariesService.searchFlights.mockResolvedValue(found);
+
+    await expect(controller.searchFlights('itinerary-id', query, user)).resolves.toBe(found);
+    expect(itinerariesService.searchFlights).toHaveBeenCalledWith('user-id', 'itinerary-id', query);
+  });
+
+  it('adds a budget entry to a day for the signed-in user (ITN-14)', async () => {
+    const detail = { id: 'itinerary-id' };
+    const dto = { category: 'FOOD' as const, amountMinor: 30000, currency: 'EGP' };
+    itinerariesService.addBudgetEntry.mockResolvedValue(detail);
+
+    await expect(controller.addBudgetEntry('itinerary-id', 'day-id', dto, user)).resolves.toBe(detail);
+    expect(itinerariesService.addBudgetEntry).toHaveBeenCalledWith(
+      'user-id',
+      'itinerary-id',
+      'day-id',
+      dto,
+    );
   });
 });

@@ -7,7 +7,8 @@ import { ProviderType } from '../../users/users.enums';
 import { IsCalendarDate, IsNotBeforeFrom } from './date-range.validators';
 
 // BON-01: query parameters for the admin analytics dashboard.
-// `from` and `to` are inclusive UTC days matched against the booking creation date (createdAt).
+// `from` and `to` are inclusive UTC days matched against the day a booking was paid (confirmedAt), or,
+// if it never was, the day it was made (createdAt).
 export class AdminAnalyticsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({
     enum: ProviderType,
@@ -20,7 +21,7 @@ export class AdminAnalyticsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({
     enum: BookingStatus,
     description:
-      'Optional filter by booking status (e.g. CONFIRMED, CANCELLED). If omitted, totalBookings includes all bookings and revenue is calculated from confirmed/completed bookings.',
+      'Only bookings with this status are counted (e.g. CANCELLED). It never changes how revenue is computed: the money paid and kept.',
   })
   @IsOptional()
   @IsEnum(BookingStatus)
@@ -29,7 +30,8 @@ export class AdminAnalyticsQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({
     format: 'date',
     example: '2026-10-01',
-    description: 'Bookings created on or after this UTC day (YYYY-MM-DD).',
+    description:
+      'Bookings paid (or, if never paid, made) on or after this UTC day (YYYY-MM-DD).',
   })
   @IsOptional()
   @IsCalendarDate()
@@ -39,7 +41,7 @@ export class AdminAnalyticsQueryDto extends PaginationQueryDto {
     format: 'date',
     example: '2026-10-31',
     description:
-      'Bookings created on or before this UTC day (YYYY-MM-DD); not before `from`.',
+      'Bookings paid (or, if never paid, made) on or before this UTC day (YYYY-MM-DD); not before `from`.',
   })
   @IsOptional()
   @IsCalendarDate()

@@ -30,6 +30,7 @@ import {
 } from '../../common/media/media.errors';
 import { StorageService } from '../../common/media/storage.service';
 import {
+  DEFAULT_PAGE_LIMIT,
   MAX_AVAILABILITY_RANGE_DAYS,
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_ENTITY,
@@ -45,7 +46,12 @@ import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { UpdateHotelPoliciesDto } from './dto/update-hotel-policies.dto';
 import { UpdateHotelDto } from './dto/update-hotel.dto';
-import { AvailabilityStatus, RoomStatus } from './hotels.enums';
+import { SortOrder } from '../../common/enums/shared.enums';
+import {
+  AvailabilityStatus,
+  HotelSearchSortBy,
+  RoomStatus,
+} from './hotels.enums';
 import { Hotel, HotelDocument } from './schemas/hotel.schema';
 import { RoomAvailability } from './schemas/room-availability.schema';
 import { Room, RoomDocument } from './schemas/room.schema';
@@ -160,8 +166,7 @@ export interface HotelPoliciesResponse {
   checkInTime: string;
   checkOutTime: string;
   cancellationTiers:
-    | { daysBeforeCheckIn: number; refundPercent: number }[]
-    | null;
+    { daysBeforeCheckIn: number; refundPercent: number }[] | null;
   cancellationPolicyVersion: number | null;
   updatedAt: Date;
 }
@@ -189,6 +194,14 @@ export interface AvailableRoomResponse {
   nights: { localDate: string; priceMinor: number }[];
 }
 
+// HTL-15: GET /api/hotels/:id/rooms/available, the free rooms for the stay, one page at a time.
+export interface AvailableRoomsPage extends Paginated<AvailableRoomResponse> {
+  hotelId: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nightCount: number;
+}
+
 // HTL-11: the search request, already validated (SearchHotelsQueryDto).
 export interface HotelSearchCriteria {
   cityId?: string;
@@ -199,9 +212,25 @@ export interface HotelSearchCriteria {
   rooms: number;
   page: number;
   limit: number;
+  // HTL-12: inclusive bounds on the price per night of the cheapest qualifying room.
+  minPriceMinor?: number;
+  maxPriceMinor?: number;
+  // HTL-12: only rated hotels whose average rating is at least this.
+  minRating?: number;
+  sortBy?: HotelSearchSortBy;
+  sortOrder?: SortOrder;
+}
+
+// HTL-12: what a search result is ordered by.
+export interface SearchOrderKey {
+  id: string;
+  name: string;
+  avgRating: number;
+  pricePerNightMinor: number;
 }
 
 // HTL-11: one hotel in the results. freeRoomCount: its rooms free for the whole stay.
+// HTL-12: pricePerNightMinor: the current price per night of the cheapest of those rooms.
 export interface HotelSearchResult {
   id: string;
   name: string;
@@ -216,6 +245,8 @@ export interface HotelSearchResult {
   avgRating: number;
   reviewCount: number;
   freeRoomCount: number;
+  pricePerNightMinor: number;
+  currency: string;
 }
 
 // BON-02: a hotel as the favourites list shows it.
@@ -228,6 +259,18 @@ export interface HotelSummary {
   image: HotelImageResponse | null;
   avgRating: number;
   reviewCount: number;
+}
+
+// HTL-16 / HTL-18 / PAY-02: an active hotel as a new reservation reads it, with the policies the
+// reservation snapshots.
+export interface HotelForBooking {
+  id: Types.ObjectId;
+  name: string;
+  timeZone: string;
+  checkInTime: string;
+  checkOutTime: string;
+  houseRules: string | null;
+  cancellationPolicy: CancellationPolicy | null;
 }
 
 // HTL-16 / HTL-18: a room as the reservation reads it inside its transaction.
@@ -245,7 +288,8 @@ export interface RoomForBooking {
 export interface HotelDetails extends HotelResponse {
   houseRules?: string;
   cancellationPolicy: CancellationPolicy | null;
-  availableRooms: AvailableRoomResponse[] | null;
+  // HTL-02 / GEN-05: one page of the rooms free for the stay; null without a stay.
+  availableRooms: Paginated<AvailableRoomResponse> | null;
 }
 
 interface StoredNight {
@@ -370,6 +414,18 @@ export const todayInZone = (timeZone: string, now = new Date()): string =>
 export const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
   (Date.parse(checkOutDate) - Date.parse(checkInDate)) / MS_PER_DAY;
 
+// GEN-05: one page of an already ordered list.
+export const pageOf = <T>(
+  items: T[],
+  page: number,
+  limit: number,
+): Paginated<T> => ({
+  items: items.slice((page - 1) * limit, page * limit),
+  page,
+  limit,
+  total: items.length,
+});
+
 // The nights of a stay: checkInDate up to, not including, checkOutDate.
 export const stayNights = (stay: HotelStay): string[] =>
   Array.from({ length: countNights(stay) }, (_, index) =>
@@ -398,6 +454,40 @@ export const freeRoomsCoverGuests = (
     .sort((a, b) => b - a)
     .slice(0, rooms)
     .reduce((sum, occupancy) => sum + occupancy, 0) >= guests;
+
+// HTL-12: whether a price is within the inclusive bounds (either may be absent).
+export const priceWithinBounds = (
+  priceMinor: number,
+  {
+    minPriceMinor,
+    maxPriceMinor,
+  }: Pick<HotelSearchCriteria, 'minPriceMinor' | 'maxPriceMinor'>,
+): boolean =>
+  (minPriceMinor === undefined || priceMinor >= minPriceMinor) &&
+  (maxPriceMinor === undefined || priceMinor <= maxPriceMinor);
+
+const compareText = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
+
+// HTL-12: sorts by the chosen key and direction. Unrated hotels keep their stored average of 0.
+// Ties go by name, then id (both ascending), so the order, and therefore paging, is stable.
+export const orderSearchResults = <T extends SearchOrderKey>(
+  hotels: T[],
+  sortBy: HotelSearchSortBy = HotelSearchSortBy.NAME,
+  sortOrder: SortOrder = SortOrder.ASC,
+): T[] => {
+  const direction = sortOrder === SortOrder.DESC ? -1 : 1;
+  const byName = (a: T, b: T) =>
+    compareText(a.name, b.name) || compareText(a.id, b.id);
+  const key = (hotel: T): number =>
+    sortBy === HotelSearchSortBy.PRICE
+      ? hotel.pricePerNightMinor
+      : hotel.avgRating;
+  return [...hotels].sort((a, b) => {
+    if (sortBy === HotelSearchSortBy.NAME) return direction * byName(a, b);
+    return direction * (key(a) - key(b)) || byName(a, b);
+  });
+};
 
 // The earliest calendar date anywhere right now (UTC-12): a date before it is in the past in
 // every time zone.
@@ -447,7 +537,11 @@ export class HotelsService {
     session: ClientSession,
   ): Promise<void> {
     await this.hotelModel
-      .updateOne({ _id: hotelId }, { $set: { reviewCount, avgRating } }, { session })
+      .updateOne(
+        { _id: hotelId },
+        { $set: { reviewCount, avgRating } },
+        { session },
+      )
       .exec();
   }
 
@@ -466,7 +560,10 @@ export class HotelsService {
       checkOutTime === undefined &&
       cancellationTiers === undefined
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
     await this.findManagedHotel(hotelId, moderatorUserId);
 
@@ -645,7 +742,10 @@ export class HotelsService {
       basePriceMinor === undefined &&
       status === undefined
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
     if (
       status !== undefined &&
@@ -666,7 +766,9 @@ export class HotelsService {
       return this.deactivateRoom(hotelId, roomId, hotel.timeZone);
     }
 
-    const changes: Partial<Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>> = {};
+    const changes: Partial<
+      Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>
+    > = {};
     if (bedCount !== undefined) changes.bedCount = bedCount;
     if (maxOccupancy !== undefined) changes.maxOccupancy = maxOccupancy;
     if (basePriceMinor !== undefined) changes.basePriceMinor = basePriceMinor;
@@ -720,7 +822,12 @@ export class HotelsService {
       await this.assertNoReservations(roomObjectId, fromToday, session);
       const updated = await this.roomModel
         .findOneAndUpdate(
-          { _id: roomObjectId, hotelId, status: RoomStatus.ACTIVE, deletedAt: null },
+          {
+            _id: roomObjectId,
+            hotelId,
+            status: RoomStatus.ACTIVE,
+            deletedAt: null,
+          },
           { $set: { status: RoomStatus.INACTIVE } },
           { new: true, session },
         )
@@ -767,20 +874,40 @@ export class HotelsService {
       .exec();
   }
 
+  // HTL-22 / ACC-11: only the hotel assigned to this moderator, and only while it is active.
+  // Another hotel (or a malformed id) -> 403 FORBIDDEN; their deactivated hotel -> 404.
+  async assertManagedHotel(
+    hotelId: string,
+    moderatorUserId: string,
+  ): Promise<void> {
+    await this.findManagedHotel(hotelId, moderatorUserId);
+  }
+
   // HTL-08: every active room of the moderator's hotel with its stored nights in the range.
   async listRoomNights(
     hotelId: string,
     moderatorUserId: string,
     startDate: string,
     endDate: string,
-  ): Promise<ManagedRoomAvailability[]> {
+    { page, limit }: { page: number; limit: number },
+  ): Promise<{ rooms: ManagedRoomAvailability[]; total: number }> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
 
-    const rooms = await this.roomModel
+    // GEN-05: one page of rooms (rows), in natural room-number order ("2" before "10", which a
+    // database sort cannot do), so only that page's nights are read.
+    const allRooms = await this.roomModel
       .find({ hotelId: hotel._id, status: RoomStatus.ACTIVE, deletedAt: null })
       .select({ roomNumber: 1, roomType: 1 })
       .lean<{ _id: Types.ObjectId; roomNumber: string; roomType: string }[]>()
       .exec();
+    const rooms = allRooms
+      .sort(
+        (a, b) =>
+          a.roomNumber.localeCompare(b.roomNumber, undefined, {
+            numeric: true,
+          }) || a._id.toString().localeCompare(b._id.toString()),
+      )
+      .slice((page - 1) * limit, page * limit);
     const nights = await this.availabilityModel
       .find({
         hotelId: hotel._id,
@@ -800,7 +927,13 @@ export class HotelsService {
 
     // Grouped once, so the work grows with rooms + nights, not rooms × nights.
     const nightsByRoom = new Map<string, ManagedRoomNight[]>();
-    for (const { roomId, localDate, status, bookingId, blockedReason } of nights) {
+    for (const {
+      roomId,
+      localDate,
+      status,
+      bookingId,
+      blockedReason,
+    } of nights) {
       const key = roomId.toString();
       const list = nightsByRoom.get(key) ?? [];
       list.push({
@@ -812,16 +945,15 @@ export class HotelsService {
       nightsByRoom.set(key, list);
     }
 
-    return rooms
-      .sort((a, b) =>
-        a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }),
-      )
-      .map((room) => ({
+    return {
+      rooms: rooms.map((room) => ({
         roomId: room._id.toString(),
         roomNumber: room.roomNumber,
         roomType: room.roomType,
         nights: nightsByRoom.get(room._id.toString()) ?? [],
-      }));
+      })),
+      total: allRooms.length,
+    };
   }
 
   // HTL-06: the room's moderator checks, before the booking module looks for bookings.
@@ -928,7 +1060,11 @@ export class HotelsService {
       const updatedNights =
         status === 'BLOCKED'
           ? await withTransaction(this.connection, async (session) => {
-              await this.assertNoReservations(room._id, nights.localDate, session);
+              await this.assertNoReservations(
+                room._id,
+                nights.localDate,
+                session,
+              );
               const result = await this.availabilityModel
                 .updateMany(
                   { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
@@ -970,16 +1106,19 @@ export class HotelsService {
     let removedNights = 0;
     let repricedNights = 0;
     if (remove === true) {
-      removedNights = await withTransaction(this.connection, async (session) => {
-        await this.assertNoReservations(room._id, nights.localDate, session);
-        const result = await this.availabilityModel
-          .deleteMany(
-            { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
-            { session },
-          )
-          .exec();
-        return result.deletedCount;
-      });
+      removedNights = await withTransaction(
+        this.connection,
+        async (session) => {
+          await this.assertNoReservations(room._id, nights.localDate, session);
+          const result = await this.availabilityModel
+            .deleteMany(
+              { ...nights, status: { $in: EDITABLE_NIGHT_STATUSES } },
+              { session },
+            )
+            .exec();
+          return result.deletedCount;
+        },
+      );
     } else {
       const result = await this.availabilityModel
         .updateMany(
@@ -1112,7 +1251,10 @@ export class HotelsService {
       photos.length === 0 &&
       Object.values(dto).every((value) => value === undefined)
     ) {
-      throw validationFailed('body', 'At least one field to change is required');
+      throw validationFailed(
+        'body',
+        'At least one field to change is required',
+      );
     }
 
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
@@ -1140,7 +1282,9 @@ export class HotelsService {
 
     const removedIds = new Set(removePhotoIds);
     const currentImages = hotel.images ?? [];
-    const currentIds = new Set(currentImages.map((image) => image._id.toString()));
+    const currentIds = new Set(
+      currentImages.map((image) => image._id.toString()),
+    );
     if ([...removedIds].some((id) => !currentIds.has(id))) {
       throw validationFailed(
         'removePhotoIds',
@@ -1232,20 +1376,25 @@ export class HotelsService {
     );
   }
 
-  async getDetails(id: string, stay?: HotelStay): Promise<HotelDetails> {
-    if (!isValidObjectId(id)) throw hotelNotFound();
+  // HTL-02: with a stay, availableRooms is one page of the free rooms (GEN-05): `rooms` picks
+  // it (defaults: the first page of 10), the same list GET /api/hotels/:id/rooms/available pages.
+  async getDetails(
+    id: string,
+    stay?: HotelStay,
+    rooms: { page: number; limit: number } = {
+      page: 1,
+      limit: DEFAULT_PAGE_LIMIT,
+    },
+  ): Promise<HotelDetails> {
+    const hotel = await this.findActiveHotelForStay(id, stay);
 
-    const hotel = await this.hotelModel.findOne({ _id: id, isActive: true }).exec();
-    if (!hotel) throw hotelNotFound();
-
-    if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
-      throw validationFailed('checkInDate', 'Check-in date cannot be in the past');
-    }
-
-    const [city, availableRooms] = await Promise.all([
+    const [city, freeRooms] = await Promise.all([
       this.referenceDataService.findCityById(hotel.cityId),
       stay ? this.findAvailableRooms(hotel._id, stay) : null,
     ]);
+    const availableRooms = freeRooms
+      ? pageOf(freeRooms, rooms.page, rooms.limit)
+      : null;
 
     return {
       ...this.toResponse(hotel, city?.countryCode ?? null),
@@ -1254,6 +1403,48 @@ export class HotelsService {
         ? toCancellationPolicyResponse(hotel.cancellationPolicy)
         : null,
       availableRooms,
+    };
+  }
+
+  // HTL-02 / HTL-15: an active hotel (unknown, malformed or deactivated → 404, ACC-15) and, when
+  // a stay is given, a check-in that is not before today in the hotel's own zone (→ 400).
+  private async findActiveHotelForStay(
+    id: string,
+    stay?: HotelStay,
+  ): Promise<HotelDocument> {
+    if (!isValidObjectId(id)) throw hotelNotFound();
+
+    const hotel = await this.hotelModel
+      .findOne({ _id: id, isActive: true })
+      .exec();
+    if (!hotel) throw hotelNotFound();
+
+    if (stay && stay.checkInDate < todayInZone(hotel.timeZone)) {
+      throw validationFailed(
+        'checkInDate',
+        'Check-in date cannot be in the past',
+      );
+    }
+    return hotel;
+  }
+
+  // HTL-15 (Project Description §8.5): GET /api/hotels/:id/rooms/available. The same rooms as
+  // the details' availableRooms (findAvailableRooms), after the same hotel and date checks, one
+  // page at a time (GEN-05).
+  async listAvailableRooms(
+    id: string,
+    stay: HotelStay,
+    page: number,
+    limit: number,
+  ): Promise<AvailableRoomsPage> {
+    const hotel = await this.findActiveHotelForStay(id, stay);
+    const rooms = await this.findAvailableRooms(hotel._id, stay);
+    return {
+      hotelId: hotel._id.toString(),
+      checkInDate: stay.checkInDate,
+      checkOutDate: stay.checkOutDate,
+      nightCount: countNights(stay),
+      ...pageOf(rooms, page, limit),
     };
   }
 
@@ -1277,7 +1468,10 @@ export class HotelsService {
     const nightsByRoom = new Map<string, string[]>();
     for (const night of nights) {
       const key = night.roomId.toString();
-      nightsByRoom.set(key, [...(nightsByRoom.get(key) ?? []), night.localDate]);
+      nightsByRoom.set(key, [
+        ...(nightsByRoom.get(key) ?? []),
+        night.localDate,
+      ]);
     }
 
     const nightCount = countNights(stay);
@@ -1326,6 +1520,10 @@ export class HotelsService {
   // booked or held by an unexpired hold) and the room is active and not deleted (HTL-06).
   // Check-in is checked in each hotel's own time zone: a date already past everywhere is a 400;
   // a hotel where it has already passed locally is left out.
+  // HTL-12: "filter hotel results by an inclusive minimum and maximum price per night (price of
+  // the cheapest qualifying room) and by minimum average rating (1-5; unrated hotels are excluded
+  // when a rating filter is set), and sort the results by that price or by rating". A qualifying
+  // room is one of the free rooms above; its price is its current price per night (as HTL-15).
   async searchHotels(
     criteria: HotelSearchCriteria,
     now = new Date(),
@@ -1348,17 +1546,27 @@ export class HotelsService {
       .lean<{ _id: Types.ObjectId; timeZone: string }[]>()
       .exec();
     const hotelIds = hotels
-      .filter((hotel) => criteria.checkInDate >= todayInZone(hotel.timeZone, now))
+      .filter(
+        (hotel) => criteria.checkInDate >= todayInZone(hotel.timeZone, now),
+      )
       .map((hotel) => hotel._id);
     if (hotelIds.length === 0) return empty;
 
     const nightCount = countNights(criteria);
     const freeRooms = await this.availabilityModel
-      .aggregate<{ _id: Types.ObjectId; occupancies: number[] }>([
+      .aggregate<{
+        _id: Types.ObjectId;
+        occupancies: number[];
+        cheapestPriceMinor: number;
+        currency: string;
+      }>([
         {
           $match: {
             hotelId: { $in: hotelIds },
-            localDate: { $gte: criteria.checkInDate, $lt: criteria.checkOutDate },
+            localDate: {
+              $gte: criteria.checkInDate,
+              $lt: criteria.checkOutDate,
+            },
             ...freeNightCondition(now),
           },
         },
@@ -1378,7 +1586,9 @@ export class HotelsService {
             as: 'room',
             pipeline: [
               { $match: { status: RoomStatus.ACTIVE, deletedAt: null } },
-              { $project: { maxOccupancy: 1 } },
+              {
+                $project: { maxOccupancy: 1, basePriceMinor: 1, currency: 1 },
+              },
             ],
           },
         },
@@ -1387,30 +1597,73 @@ export class HotelsService {
           $group: {
             _id: '$hotelId',
             occupancies: { $push: '$room.maxOccupancy' },
+            // HTL-12: "price of the cheapest qualifying room".
+            cheapestPriceMinor: { $min: '$room.basePriceMinor' },
+            currency: { $first: '$room.currency' },
           },
         },
       ])
       .exec();
 
-    const freeRoomCount = new Map(
+    // HTL-11 guests and rooms, then the HTL-12 price bounds.
+    const qualifying = new Map(
       freeRooms
-        .filter((hotel) =>
-          freeRoomsCoverGuests(hotel.occupancies, criteria.rooms, criteria.guests),
+        .filter(
+          (hotel) =>
+            freeRoomsCoverGuests(
+              hotel.occupancies,
+              criteria.rooms,
+              criteria.guests,
+            ) && priceWithinBounds(hotel.cheapestPriceMinor, criteria),
         )
-        .map((hotel) => [hotel._id.toString(), hotel.occupancies.length]),
+        .map((hotel) => [hotel._id.toString(), hotel]),
     );
-    if (freeRoomCount.size === 0) return empty;
+    if (qualifying.size === 0) return empty;
 
-    const filter = { _id: { $in: [...freeRoomCount.keys()] }, isActive: true };
-    const [matches, total] = await Promise.all([
-      this.hotelModel
-        .find(filter)
-        .sort({ name: 1, _id: 1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .exec(),
-      this.hotelModel.countDocuments(filter).exec(),
-    ]);
+    // HTL-12: "unrated hotels are excluded when a rating filter is set".
+    const filter = {
+      _id: { $in: [...qualifying.keys()] },
+      isActive: true,
+      ...(criteria.minRating !== undefined && {
+        reviewCount: { $gt: 0 },
+        avgRating: { $gte: criteria.minRating },
+      }),
+    };
+    // The price is not stored on the hotel, so the candidates (already limited to the searched
+    // places and to hotels with free rooms) are ordered here and the page is cut from that order.
+    const candidates = await this.hotelModel
+      .find(filter)
+      .select({ name: 1, avgRating: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; avgRating: number }[]>()
+      .exec();
+    const ordered = orderSearchResults(
+      candidates.map((hotel) => ({
+        id: hotel._id.toString(),
+        name: hotel.name,
+        avgRating: hotel.avgRating,
+        pricePerNightMinor:
+          qualifying.get(hotel._id.toString())?.cheapestPriceMinor ?? 0,
+      })),
+      criteria.sortBy,
+      criteria.sortOrder,
+    );
+    const total = ordered.length;
+    const pageIds = ordered
+      .slice((page - 1) * limit, page * limit)
+      .map((hotel) => hotel.id);
+    const byId = new Map(
+      pageIds.length === 0
+        ? []
+        : (
+            await this.hotelModel
+              .find({ _id: { $in: pageIds }, isActive: true })
+              .exec()
+          ).map((hotel) => [hotel._id.toString(), hotel] as const),
+    );
+    const matches = pageIds.flatMap((id) => {
+      const hotel = byId.get(id);
+      return hotel ? [hotel] : [];
+    });
 
     return {
       items: matches.map((hotel) => ({
@@ -1426,7 +1679,11 @@ export class HotelsService {
         checkOutTime: hotel.checkOutTime,
         avgRating: hotel.avgRating,
         reviewCount: hotel.reviewCount,
-        freeRoomCount: freeRoomCount.get(hotel._id.toString()) ?? 0,
+        freeRoomCount:
+          qualifying.get(hotel._id.toString())?.occupancies.length ?? 0,
+        pricePerNightMinor:
+          qualifying.get(hotel._id.toString())?.cheapestPriceMinor ?? 0,
+        currency: qualifying.get(hotel._id.toString())?.currency ?? '',
       })),
       page,
       limit,
@@ -1439,7 +1696,9 @@ export class HotelsService {
     criteria: Pick<HotelSearchCriteria, 'cityId' | 'countryCode'>,
   ): Promise<Map<string, string>> {
     if (criteria.cityId !== undefined) {
-      const city = await this.referenceDataService.findCityById(criteria.cityId);
+      const city = await this.referenceDataService.findCityById(
+        criteria.cityId,
+      );
       if (!city) throw validationFailed('cityId', 'Unknown city');
       return new Map([[city.id, city.countryCode]]);
     }
@@ -1461,17 +1720,42 @@ export class HotelsService {
 
   // An active hotel's id, name and time zone; null for an unknown, malformed or inactive one
   // (ACC-15: a deactivated provider cannot be booked).
-  async findHotelForBooking(
-    id: string,
-  ): Promise<{ id: Types.ObjectId; name: string; timeZone: string } | null> {
+  // PAY-02: with its policies (HTL-09 times, HTL-10 cancellation tiers, house rules), which the
+  // reservation snapshots at the hold.
+  async findHotelForBooking(id: string): Promise<HotelForBooking | null> {
     if (!isValidObjectId(id)) return null;
     const hotel = await this.hotelModel
       .findOne({ _id: id, isActive: true })
-      .select({ name: 1, timeZone: 1 })
-      .lean<{ _id: Types.ObjectId; name: string; timeZone: string }>()
+      .select({
+        name: 1,
+        timeZone: 1,
+        checkInTime: 1,
+        checkOutTime: 1,
+        houseRules: 1,
+        cancellationPolicy: 1,
+      })
+      .lean<{
+        _id: Types.ObjectId;
+        name: string;
+        timeZone: string;
+        checkInTime: string;
+        checkOutTime: string;
+        houseRules?: string | null;
+        cancellationPolicy?: CancellationPolicy | null;
+      }>()
       .exec();
     return hotel
-      ? { id: hotel._id, name: hotel.name, timeZone: hotel.timeZone }
+      ? {
+          id: hotel._id,
+          name: hotel.name,
+          timeZone: hotel.timeZone,
+          checkInTime: hotel.checkInTime,
+          checkOutTime: hotel.checkOutTime,
+          houseRules: hotel.houseRules ?? null,
+          cancellationPolicy: hotel.cancellationPolicy
+            ? toCancellationPolicyResponse(hotel.cancellationPolicy)
+            : null,
+        }
       : null;
   }
 
@@ -1551,6 +1835,46 @@ export class HotelsService {
             heldUntil: null,
           },
         },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // HTL-21: "all its rooms are released for those dates": the reservation's BOOKED nights become
+  // AVAILABLE again, inside the cancellation transaction. A cancellation always happens before
+  // check-in, so every night is still ahead. Returns how many changed.
+  async releaseBookedNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.BOOKED },
+        {
+          $set: {
+            status: AvailabilityStatus.AVAILABLE,
+            bookingId: null,
+            heldUntil: null,
+          },
+        },
+        { session },
+      )
+      .exec();
+    return result.modifiedCount;
+  }
+
+  // HTL-17: "set the reservation (all its rooms) to Confirmed": the reservation's HELD nights
+  // become BOOKED, inside the confirmation transaction. Returns how many changed; the caller
+  // aborts unless that is every night of every room.
+  async bookHeldNights(
+    bookingId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<number> {
+    const result = await this.availabilityModel
+      .updateMany(
+        { bookingId, status: AvailabilityStatus.HELD },
+        { $set: { status: AvailabilityStatus.BOOKED, heldUntil: null } },
         { session },
       )
       .exec();

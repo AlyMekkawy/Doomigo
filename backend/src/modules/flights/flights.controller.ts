@@ -36,6 +36,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateCabinDto } from './dto/create-cabin.dto';
 import { CreateFlightDto } from './dto/create-flight.dto';
 import {
+  FlightDetailsResponseDto,
   FlightResponseDto,
   FlightSearchPageDto,
   RoundTripFlightSearchDto,
@@ -45,6 +46,7 @@ import { UpdateCabinDto } from './dto/update-cabin.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
 import { FlightsService } from './flights.service';
 import type {
+  FlightDetails,
   FlightResponse,
   FlightSearchResult,
   RoundTripFlightSearchResult,
@@ -141,16 +143,21 @@ export class FlightsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Get a flight with its cabins (FLT-03, FLT-04, FLT-30, GEN-06)',
+    summary: 'Flight details page (FLT-17; FLT-03, FLT-04, FLT-30, GEN-06)',
+    description:
+      "Public. The airline, flight number, both airports with their names, departure and arrival in each airport's local time (with zone and UTC offset), the duration, every cabin category with its price, seats remaining (seatsAvailable) and free baggage, and the airline's current cancellation policy. Any status: a Cancelled or Departed flight still opens and shows its status.",
   })
   @ApiParam({ name: 'id', description: 'Flight ObjectId' })
   @ApiOkResponse({
+    type: FlightDetailsResponseDto,
     description:
-      "Flight details with cabins and fares; departure and arrival in each airport's local time, with its IANA zone and UTC offset (GEN-06)",
-    type: FlightResponseDto,
+      'Returns the flight details (FLT-17): airline, flight number, airports, local departure and arrival times, duration, each cabin with price, seats remaining and baggage allowance, and the airline cancellation policy (see the schema below).',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
-  findOne(@Param('id') id: string): Promise<FlightResponse> {
+  @ApiNotFoundResponse({
+    description:
+      'NOT_FOUND: unknown or malformed id, or the airline is deactivated (ACC-15).',
+  })
+  findOne(@Param('id') id: string): Promise<FlightDetails> {
     return this.flightsService.getFlight(id);
   }
 

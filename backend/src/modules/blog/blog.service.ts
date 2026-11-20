@@ -22,13 +22,22 @@ import type {
 } from '../../common/dto/pagination-query.dto';
 import { withTransaction } from '../../common/database/with-transaction';
 import { StorageService } from '../../common/media/storage.service';
+import {
+  hiddenItemsFilter,
+  seesHidden,
+  type Viewer,
+} from '../../common/moderation/hidden-visibility';
 import type {
   ContentRemovedHandler,
   ModerationDeleteResult,
   ModerationHideInput,
   ModerationTarget,
 } from '../../common/moderation/moderation-target';
-import { DEFAULT_PAGE_LIMIT } from '../../config/business.constants';
+import { escapeRegex } from '../itineraries/public-itineraries.service';
+import {
+  BLOG_EXCERPT_LENGTH,
+  DEFAULT_PAGE_LIMIT,
+} from '../../config/business.constants';
 import { Visibility } from '../itineraries/itineraries.enums';
 import {
   ItinerariesService,
@@ -62,6 +71,8 @@ export interface PostListItem {
   thumbnail: string | null;
   likeCount: number;
   commentCount: number;
+  // BLG-09: the start of the body (excerptOf).
+  excerpt: string;
 }
 
 // BLG-06: the caller's like state and the post's like count after the request.
@@ -90,12 +101,20 @@ export interface PostDetail {
   tags: string[];
   images: { url: string }[];
   likeCount: number;
+  // Visible comments only (a hidden one is counted out when hidden, GEN-10).
   commentCount: number;
+  // GEN-10: true only for the author or an admin opening a hidden post.
+  isHidden: boolean;
   // BLG-13: the linked itinerary, only while it is PUBLIC (ITN-20) and its owner is not
   // deactivated (ACC-12); otherwise null.
   itinerary: { id: string; title: string } | null;
   // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
-  comments: Paginated<PostCommentItem>;
+  comments: Paginated<PostPageComment>;
+}
+
+// GEN-10: on the post page, a hidden comment appears (flagged) to its author and admins only.
+export interface PostPageComment extends PostCommentItem {
+  isHidden: boolean;
 }
 
 // BLG-10: an attached image as its author sees it; the id is what DELETE takes. The
@@ -177,6 +196,49 @@ interface StoredPost {
   commentCount: number;
 }
 
+// A post as the list aggregation returns it: the start of the body, for the excerpt, and
+// whether the body goes on past it.
+interface StoredListPost extends StoredPost {
+  excerptSource?: string;
+  bodyContinues?: boolean;
+}
+
+// BLG-02: newest first. BLG-09 search: interaction score (likes + comments) first, newest on a
+// tie. _id last, so pages never overlap.
+const NEWEST_FIRST = { publishedAt: -1, _id: -1 } as const;
+const BY_INTERACTION = {
+  interactionScore: -1,
+  publishedAt: -1,
+  _id: -1,
+} as const;
+
+// The start of the body read for an excerpt, in code points: more than BLOG_EXCERPT_LENGTH,
+// since collapsing whitespace shortens it. The aggregation also says whether the body goes on
+// past it, so a cut body always gets its "…".
+const EXCERPT_SOURCE_LENGTH = BLOG_EXCERPT_LENGTH * 4;
+
+// User-perceived characters (grapheme clusters): an emoji such as a flag or a family is one
+// character and is never split.
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export const charactersOf = (text: string): string[] =>
+  Array.from(graphemes.segment(text), ({ segment }) => segment);
+
+// BLG-09: the start of the body as plain running text: whitespace collapsed, at most
+// BLOG_EXCERPT_LENGTH characters, cut at a word when that keeps at least half, with "…" when
+// shortened. `continues`: the body goes on past `source` (only its start was read).
+export const excerptOf = (source: string, continues = false): string => {
+  // The read may have stopped inside a character: drop that last, possibly partial, one
+  // before anything else (it may also be whitespace, which is then simply gone).
+  const read = continues ? charactersOf(source).slice(0, -1).join('') : source;
+  const text = read.replace(/\s+/g, ' ').trim();
+  const chars = charactersOf(text);
+  if (!continues && chars.length <= BLOG_EXCERPT_LENGTH) return text;
+  const cut = chars.slice(0, BLOG_EXCERPT_LENGTH).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  const atWord = lastSpace >= cut.length / 2 ? cut.slice(0, lastSpace) : cut;
+  return `${atWord.trimEnd()}…`;
+};
+
 interface StoredPostDetail extends StoredPost {
   body: string;
   itineraryId?: Types.ObjectId | null;
@@ -188,6 +250,7 @@ interface StoredComment {
   body: string;
   createdAt: Date;
   editedAt: Date | null;
+  moderation?: { isHidden?: boolean };
 }
 
 export const postNotFound = () =>
@@ -424,7 +487,19 @@ export class BlogService {
       authorUserId: { $nin: deactivatedIds },
     };
     if (query.tag) filter.tags = query.tag;
-    return this.queryPostList(filter, page, limit);
+    if (!query.q) return this.queryPostList(filter, page, limit);
+
+    // BLG-09: the keyword in the title, a tag or the author's name (never the body), matched
+    // literally. Author names live on the users, so they are turned into ids first; the
+    // deactivated-author rule above still applies to them.
+    const keyword = { $regex: escapeRegex(query.q), $options: 'i' };
+    const authorIds = await this.usersService.findIdsByName(query.q);
+    filter.$or = [
+      { title: keyword },
+      { tags: keyword },
+      { authorUserId: { $in: authorIds } },
+    ];
+    return this.queryPostList(filter, page, limit, BY_INTERACTION);
   }
 
   // BLG-12: one author's published, not hidden posts, newest first. The caller has already
@@ -445,31 +520,56 @@ export class BlogService {
     );
   }
 
+  // One aggregation for the page and the total. aggregate does not cast, so filters use the
+  // stored types (ObjectIds, enum strings).
   private async queryPostList(
     filter: QueryFilter<BlogPost>,
     page: number,
     limit: number,
+    sort: Record<string, 1 | -1> = NEWEST_FIRST,
   ): Promise<Paginated<PostListItem>> {
-    const [posts, total] = await Promise.all([
-      this.postModel
-        .find(filter)
-        .sort({ publishedAt: -1, _id: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .select({
-          authorUserId: 1,
-          slug: 1,
-          title: 1,
-          publishedAt: 1,
-          tags: 1,
-          images: { $slice: 1 },
-          likeCount: 1,
-          commentCount: 1,
-        })
-        .lean<StoredPost[]>()
-        .exec(),
-      this.postModel.countDocuments(filter).exec(),
-    ]);
+    const [result] = await this.postModel
+      .aggregate<{ items: StoredListPost[]; total: { count: number }[] }>([
+        { $match: filter },
+        // BLG-09: the interaction score (likes + comments).
+        {
+          $addFields: {
+            interactionScore: { $add: ['$likeCount', '$commentCount'] },
+          },
+        },
+        { $sort: sort },
+        {
+          $facet: {
+            items: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              {
+                $project: {
+                  authorUserId: 1,
+                  slug: 1,
+                  title: 1,
+                  publishedAt: 1,
+                  tags: 1,
+                  images: { $slice: ['$images', 1] },
+                  likeCount: 1,
+                  commentCount: 1,
+                  // Enough of the body for the excerpt, without sending the whole body.
+                  excerptSource: {
+                    $substrCP: ['$body', 0, EXCERPT_SOURCE_LENGTH],
+                  },
+                  bodyContinues: {
+                    $gt: [{ $strLenCP: '$body' }, EXCERPT_SOURCE_LENGTH],
+                  },
+                },
+              },
+            ],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ])
+      .exec();
+    const posts = result?.items ?? [];
+    const total = result?.total[0]?.count ?? 0;
 
     const authors = await this.usersService.findPublicAuthorsByIds(
       posts.map((post) => post.authorUserId.toString()),
@@ -490,6 +590,7 @@ export class BlogService {
         thumbnail: post.images[0]?.url ?? null,
         likeCount: post.likeCount,
         commentCount: post.commentCount,
+        excerpt: excerptOf(post.excerptSource ?? '', post.bodyContinues),
       };
     });
 
@@ -499,12 +600,20 @@ export class BlogService {
   // BLG-02 public post page: same visibility as the list. Comments are paginated (GEN-05),
   // oldest first (BLG-05); hidden comments are left out, and a deactivated commenter is shown
   // as "Deleted user" with no id (ACC-12).
+  // GEN-10: a hidden post opens for its author and admins (`viewer`), flagged isHidden; admins
+  // also see every hidden comment, and any signed-in reader their own hidden comments.
   async getPublished(
     id: string,
     query: PaginationQueryDto,
+    viewer?: Viewer,
   ): Promise<PostDetail> {
-    const { post, author: postAuthor } =
-      await this.findVisiblePost<StoredPostDetail>(id, {
+    const {
+      post,
+      author: postAuthor,
+      isHidden,
+    } = await this.findVisiblePost<StoredPostDetail>(
+      id,
+      {
         authorUserId: 1,
         slug: 1,
         title: 1,
@@ -515,19 +624,31 @@ export class BlogService {
         likeCount: 1,
         commentCount: 1,
         itineraryId: 1,
-      });
+      },
+      undefined,
+      viewer,
+    );
     const authorId = post.authorUserId.toString();
 
     const page = query.page ?? 1;
     const limit = query.limit ?? DEFAULT_PAGE_LIMIT;
-    const commentFilter = { postId: post._id, 'moderation.isHidden': false };
+    const commentFilter = {
+      postId: post._id,
+      ...hiddenItemsFilter(viewer, 'authorUserId'),
+    };
     const [comments, commentTotal, linked] = await Promise.all([
       this.commentModel
         .find(commentFilter)
         .sort({ createdAt: 1, _id: 1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .select({ authorUserId: 1, body: 1, createdAt: 1, editedAt: 1 })
+        .select({
+          authorUserId: 1,
+          body: 1,
+          createdAt: 1,
+          editedAt: 1,
+          'moderation.isHidden': 1,
+        })
         .lean<StoredComment[]>()
         .exec(),
       this.commentModel.countDocuments(commentFilter).exec(),
@@ -570,14 +691,16 @@ export class BlogService {
       images: post.images.map((image) => ({ url: image.url })),
       likeCount: post.likeCount,
       commentCount: post.commentCount,
+      isHidden,
       itinerary,
       comments: {
-        items: comments.map((comment): PostCommentItem => ({
+        items: comments.map((comment): PostPageComment => ({
           id: comment._id.toString(),
           author: commentAuthor(comment.authorUserId.toString()),
           body: comment.body,
           createdAt: comment.createdAt,
           editedAt: comment.editedAt ?? null,
+          isHidden: comment.moderation?.isHidden ?? false,
         })),
         page,
         limit,
@@ -857,18 +980,42 @@ export class BlogService {
   // Public visibility, shared by the post page and likes (BLG-02, BLG-06): PUBLISHED, not
   // hidden, and an active author (ACC-12). A malformed or unknown id, or any other post, is
   // the same 404, so drafts and hidden posts are not revealed.
+  // GEN-10: with a `viewer` (the post page only), a hidden post also opens for its author and
+  // admins; every other caller (commenting, liking) leaves it out, so a hidden post stays closed
+  // to them whoever asks.
   private async findVisiblePost<T extends VisiblePostBase = VisiblePostBase>(
     id: string,
     projection: ProjectionType<BlogPost>,
     session?: ClientSession,
-  ): Promise<{ post: T; author: { name: string; status: AccountStatus } }> {
+    viewer?: Viewer,
+  ): Promise<{
+    post: T;
+    author: { name: string; status: AccountStatus };
+    isHidden: boolean;
+  }> {
     if (!isValidObjectId(id)) throw postNotFound();
 
-    const post = await this.postModel
-      .findOne(visiblePostFilter(id), projection, { session })
-      .lean<T>()
-      .exec();
+    const post = viewer
+      ? await this.postModel
+          .findOne(
+            { _id: id, status: BlogPostStatus.PUBLISHED },
+            {
+              ...(projection as Record<string, unknown>),
+              'moderation.isHidden': 1,
+            },
+            { session },
+          )
+          .lean<T & { moderation?: { isHidden?: boolean } }>()
+          .exec()
+      : await this.postModel
+          .findOne(visiblePostFilter(id), projection, { session })
+          .lean<T & { moderation?: { isHidden?: boolean } }>()
+          .exec();
     if (!post) throw postNotFound();
+    const isHidden = post.moderation?.isHidden ?? false;
+    if (isHidden && !seesHidden(viewer, post.authorUserId)) {
+      throw postNotFound();
+    }
 
     const authorId = post.authorUserId.toString();
     const author = (
@@ -877,7 +1024,7 @@ export class BlogService {
     if (!author || author.status === AccountStatus.DEACTIVATED) {
       throw postNotFound();
     }
-    return { post, author };
+    return { post, author, isHidden };
   }
 
   // BLG-04: unknown or malformed id -> 404; someone else's post -> 403.

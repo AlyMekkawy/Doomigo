@@ -1140,4 +1140,74 @@ describe('Flight bookings (e2e, FLT-19, FLT-21, FLT-22)', () => {
       ).toBe(401);
     });
   });
+
+  // Project Description §8.4: POST /api/flight-bookings/hold (FLT-22) is the same operation as
+  // POST /api/flight-bookings.
+  describe('POST /api/flight-bookings/hold (FLT-22)', () => {
+    const hold = (body: object, cookie = travelerCookie) =>
+      post('/api/flight-bookings/hold', body, cookie);
+
+    it('reserves the seats and creates a Pending Payment booking, exactly like POST /api/flight-bookings', async () => {
+      const viaHold = await insertFlight({ seats: 5 });
+      const viaBook = await insertFlight({ seats: 5 });
+      const people = [passenger(), child(), infant()];
+
+      const before = Date.now();
+      const held = await hold(oneWay(viaHold, people));
+      const booked = await book(oneWay(viaBook, people));
+
+      expect(held.status).toBe(201);
+      expect(held.body).toMatchObject({
+        id: expect.stringMatching(/^[0-9a-f]{24}$/),
+        status: 'PENDING_PAYMENT',
+        passengerCounts: { adults: 1, children: 1, infants: 1 },
+      });
+      // The same response shape and price as the other route.
+      expect(Object.keys(held.body as object).sort()).toEqual(
+        Object.keys(booked.body as object).sort(),
+      );
+      expect(held.body.price).toEqual(booked.body.price);
+      expect(
+        new Date(held.body.holdExpiresAt as string).getTime(),
+      ).toBeGreaterThanOrEqual(before + FLIGHT_HOLD_MINUTES * MINUTE);
+      // Infants take no seat: 1 adult + 1 child are held, on both routes alike.
+      const cabin = await cabinOf(viaHold.flightId);
+      expect(cabin).toMatchObject({ seatsAvailable: 3, heldCount: 2 });
+      expect(cabin).toMatchObject({
+        seatsAvailable: (await cabinOf(viaBook.flightId)).seatsAvailable,
+      });
+      expectInvariant(cabin);
+      expect(
+        await bookings().findOne({
+          _id: new Types.ObjectId(held.body.id as string),
+        }),
+      ).toMatchObject({ status: 'PENDING_PAYMENT', userId: travelerId });
+      // The booking is opened like any other.
+      expect((await getBooking(held.body.id as string)).status).toBe(200);
+    });
+
+    it('never holds more seats than remain (409), reserving nothing', async () => {
+      const flight = await insertFlight({ seats: 1 });
+
+      const res = await hold(oneWay(flight, [passenger(), passenger()]));
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('INSUFFICIENT_INVENTORY');
+      expect((await cabinOf(flight.flightId)).heldCount).toBe(0);
+    });
+
+    it('validates the body (400) and needs a session (401), a verified email and the traveler role (403)', async () => {
+      const flight = await insertFlight();
+
+      expect((await hold({ tripType: 'ONE_WAY' })).status).toBe(400);
+      expect((await hold(oneWay(flight), '')).status).toBe(401);
+      const unverified = await hold(oneWay(flight), unverifiedCookie);
+      expect(unverified.status).toBe(403);
+      expect(unverified.body.code).toBe('EMAIL_NOT_VERIFIED');
+      for (const cookie of [moderatorCookie, adminCookie]) {
+        expect((await hold(oneWay(flight), cookie)).status).toBe(403);
+      }
+      expect((await cabinOf(flight.flightId)).heldCount).toBe(0);
+    });
+  });
 });

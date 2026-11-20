@@ -31,10 +31,12 @@ export class AdminAnalyticsController {
   @ApiOperation({
     summary:
       'Admin analytics dashboard showing bookings and revenue per provider over a selected period (BON-01)',
+    description:
+      'Period: a booking falls in from..to (inclusive UTC days) by the day it was paid (confirmedAt), or, if it never was, the day it was made (createdAt). Revenue is the money paid and kept, in the platform booking currency (PAY-04): the full total for Confirmed and Completed bookings, total − refund for Cancelled ones (FLT-06, FLT-26, HTL-21), 0 for Pending Payment and Expired. A status filter only narrows which bookings are counted. paidBookings counts Confirmed and Completed. A round trip on two airlines appears under both, each with the price of its own flights; the summary counts every booking once (so per-airline rows may differ from it by a minor unit of rounding). Every active provider is listed, with zeros when it had no bookings; a deactivated one appears when it had bookings in the period.',
   })
   @ApiOkResponse({
     description:
-      'Returns { period: { from, to }, summary: { totalBookings, confirmedBookings, cancelledBookings, pendingBookings, totalRevenue: { totalMinor, currency } }, items: [{ providerId, providerName, providerType, totalBookings, confirmedBookings, cancelledBookings, pendingBookings, revenue: { totalMinor, currency } }], page, limit, total } sorted by revenue descending.',
+      'Returns { period: { from, to }, summary: { totalBookings, paidBookings, cancelledBookings, pendingBookings, totalRevenue: { totalMinor, currency } }, items: [{ providerId, providerName, providerType, totalBookings, paidBookings, cancelledBookings, pendingBookings, revenue: { totalMinor, currency } }], page, limit, total } sorted by revenue descending.',
   })
   @ApiBadRequestResponse({
     description:
