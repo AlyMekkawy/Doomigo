@@ -1,0 +1,11 @@
+.loader { display: flex; flex-direction: column; align-items: center; gap: var(--dg-space-4); }
+.orbit { position: relative; display: flex; align-items: center; justify-content: center; }
+.lg .orbit { width: 180px; height: 180px; }
+.md .orbit { width: 96px; height: 96px; }
+.ring { position: absolute; inset: 0; border-radius: 50%; border: 2px dashed var(--dg-ink-300); }
+.spinner { position: absolute; inset: 0; animation: dg-orbit 1.6s linear infinite; }
+.plane { position: absolute; left: 50%; top: -12px; margin-left: -12px; transform: rotate(90deg); color: var(--dg-midnight-800); background: var(--dg-color-bg); border-radius: 50%; }
+.center { position: relative; }
+.message { margin: 0; font-size: var(--dg-fs-body); color: var(--dg-text-primary); text-align: center; max-width: 32ch; }
+@keyframes dg-orbit { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 6s !important; animation-iteration-count: infinite !important; } }

@@ -842,3 +842,11 @@ Prompt: Implement BON-01: admin analytics dashboard showing bookings and revenue
 
 How the output was used: Implemented GET /api/admin/analytics (ADMIN only; JwtAuthGuard, RolesGuard; filters from/to inclusive UTC days, type AIRLINE|HOTEL, status, providerId, page/limit). Followed architecture persistence encapsulation: AdministrationModule does not directly inject booking models; FlightBookingsService.getAnalytics and HotelBookingsService.getAnalytics compute per-provider booking counts (total, confirmed, cancelled, pending) and revenue in their respective modules; AdministrationService orchestrates parallel execution, resolves provider names (via FlightsService.findNamesByIds/findAllSummaries and HotelsService.findNamesByIds/findAllSummaries), includes active providers with 0 bookings and historical inactive providers with bookings, aggregates platform summary, sorts providers by revenue descending, and paginates per GEN-05. Revenue calculation adheres to PAY-01, PAY-04, and GEN-11 (only CONFIRMED and COMPLETED bookings contribute to revenue unless an explicit status filter is passed; uncaptured holds and cancelled bookings contribute 0 revenue). Documented in SCHEMA.md §2.3 and requirements.md. Unit tests (DTO, controller, administration service, flight-bookings service, hotel-bookings service, provider lookup methods) and 10 black-box e2e tests (test/admin-analytics.e2e-spec.ts) covering dashboard response, date filtering, type filtering, providerId filtering, status filtering, pagination, validation errors, and role authorization. All passed.
 ================================================
+Date: 2026-11-26
+Tool: Codex
+Related Requirement: Milestone 2 frontend foundation (explicit user request)
+
+Prompt: in the frontend server, setup next.js and create a project that at least compiles with a hello world.
+
+How the output was used: Created a minimal local Next.js App Router TypeScript project in frontend with a Hello World home page, root layout, basic CSS, npm scripts for port 3001, TypeScript and ESLint configuration, dependency lockfile, and setup instructions. Kept the existing icons and backend intact. Validation results are reported in the task response.
+================================================

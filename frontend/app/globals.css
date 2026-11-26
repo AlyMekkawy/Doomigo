@@ -1,0 +1,9 @@
+/* Design tokens, fonts and base styles come from src/styles/tokens.css (imported in layout.tsx).
+   See .agents/design/GUIDELINES.md. Keep this file for app-wide resets only. */
+body {
+  margin: 0;
+}
+
+main {
+  min-height: 100svh;
+}

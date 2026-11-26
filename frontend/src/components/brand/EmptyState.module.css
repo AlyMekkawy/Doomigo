@@ -1,0 +1,7 @@
+.state { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--dg-space-3); padding: var(--dg-space-10) var(--dg-space-6); max-width: 520px; margin: 0 auto; }
+.title { margin: var(--dg-space-3) 0 0; font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); letter-spacing: -0.01em; line-height: 1.25; text-wrap: balance; }
+.description { margin: 0; font-size: 15px; line-height: 1.6; color: var(--dg-text-secondary); text-wrap: pretty; }
+.detail { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); border-top: 1px solid var(--dg-border-subtle); padding-top: var(--dg-space-3); width: 100%; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--dg-space-3); margin-top: var(--dg-space-3); }
+.compact { padding: var(--dg-space-8) var(--dg-space-4); }
+.compact .title { margin-top: 0; font-size: var(--dg-fs-h4); }

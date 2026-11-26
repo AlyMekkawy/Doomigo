@@ -1,0 +1,5 @@
+.scene { position: relative; overflow: hidden; border-radius: 20px; background: #FEF6EA var(--dg-grain-url); background-size: 360px; flex: none; max-width: 100%; }
+.strip { position: absolute; left: 0; bottom: 0; width: 100%; height: 27%; object-fit: cover; object-position: 30% 100%; }
+.wingo { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); }
+.card { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); width: 44%; aspect-ratio: 3 / 2; border-radius: 14px; border: 2px solid var(--dg-midnight-800); background: var(--dg-card); display: flex; align-items: center; justify-content: center; color: var(--dg-midnight-800); }
+.x { position: absolute; right: -14px; top: -14px; width: 32px; height: 32px; border-radius: 50%; background: var(--dg-danger-fg); color: #FFFFFF; display: flex; align-items: center; justify-content: center; }
