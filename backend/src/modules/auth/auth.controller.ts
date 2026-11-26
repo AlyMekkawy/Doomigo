@@ -180,25 +180,34 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(PASSWORD_CHANGE_COOKIE_NAME)
   @ApiOperation({
-    summary: 'Replace an admin-issued temporary password and start a session (ACC-07a)',
+    summary:
+      'Replace an admin-issued temporary password and start a session (ACC-07a), or reset a forgotten password with the emailed token (ACC-07)',
+    description:
+      'Without `token` (ACC-07a): uses the password_change_token cookie set by the login. With `token` (ACC-07, the Project Description route): the same operation as POST /api/auth/password-reset: every session is logged out and none is started; log in with the new password.',
   })
   @ApiOkResponse({
     description:
-      'Returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use).',
+      'ACC-07a: returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use). ACC-07 (with token): returns { message } and clears any auth cookies.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details.newPassword when it breaks the password rules or equals the temporary password.',
+      'VALIDATION_FAILED: details.newPassword when it breaks the password rules or equals the temporary password; details.token when a token is malformed. INVALID_PASSWORD_RESET_TOKEN (with token): the link is unknown, expired, replaced by a newer one or already used.',
   })
   @ApiUnauthorizedResponse({
     description:
-      'UNAUTHENTICATED: change token missing, invalid, expired, already used or superseded by a newer reset; log in again with the temporary password.',
+      'UNAUTHENTICATED (without token): change token missing, invalid, expired, already used or superseded by a newer reset; log in again with the temporary password.',
   })
   async resetPassword(
     @Body() dto: ResetPasswordDto,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<LoggedInUser> {
+  ): Promise<LoggedInUser | { message: string }> {
+    if (dto.token !== undefined) {
+      return this.completePasswordResetByEmail(
+        { token: dto.token, newPassword: dto.newPassword },
+        res,
+      );
+    }
     const { user, tokens } = await this.authService.completePasswordReset(
       cookie(req, PASSWORD_CHANGE_COOKIE_NAME),
       dto.newPassword,
