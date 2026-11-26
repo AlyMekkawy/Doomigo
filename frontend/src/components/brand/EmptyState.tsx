@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
+import { Icon, type IconName } from "@/src/components/ui/Icon";
 import { Scene, type SceneName } from "./Scene";
 import styles from "./EmptyState.module.css";
 
@@ -15,16 +16,18 @@ export type EmptyStateProps = {
   actions?: ReactNode;
   /** compact hides the illustration (admin tables, small panels). */
   compact?: boolean;
+  /** Icon shown instead of the illustration in compact mode (e.g. "inbox", "shield" for no access). */
+  icon?: IconName;
   headingLevel?: 2 | 3;
   className?: string;
 };
 
 /** Empty, error and success states (see the States component on the canvas). */
-export function EmptyState({ scene = "noResults", title, description, detail, actions, compact, headingLevel = 2, className }: EmptyStateProps) {
+export function EmptyState({ scene = "noResults", title, description, detail, actions, compact, icon, headingLevel = 2, className }: EmptyStateProps) {
   const H = headingLevel === 2 ? "h2" : "h3";
   return (
     <div className={cx(styles.state, compact && styles.compact, className)}>
-      {!compact ? <Scene scene={scene} width={280} /> : null}
+      {!compact ? <Scene scene={scene} width={280} /> : icon ? <Icon name={icon} size={32} className={styles.icon} /> : null}
       <H className={styles.title}>{title}</H>
       {description ? <p className={styles.description}>{description}</p> : null}
       {detail ? <p className={styles.detail}>{detail}</p> : null}

@@ -1,6 +1,8 @@
 # 12 · Review checklist (run before reporting done)
 
 Design
+- [ ] Page uses exactly one shell (by task mode) and one archetype (by interaction) — 13-shells-and-layouts.md.
+- [ ] Navigation comes from `src/config/navigation.ts`, not hard-coded in the page.
 - [ ] Only `var(--dg-*)` tokens; no raw hex/px font sizes/font names in feature code.
 - [ ] Shared components used; any new variant added to the shared component, not locally.
 - [ ] Exactly one `primary` button per view (money steps use `strong`).

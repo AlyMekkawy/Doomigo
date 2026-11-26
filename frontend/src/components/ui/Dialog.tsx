@@ -15,8 +15,8 @@ export type DialogProps = {
   children?: ReactNode;
   /** Buttons. Safe option first (left), commitment last. */
   footer?: ReactNode;
-  /** center = dialog (max 560px). bottom = sheet (filters, sort) — slides up on phones. */
-  placement?: "center" | "bottom";
+  /** center = dialog (max 560px) · bottom = sheet (filters, sort) · left/right = drawer (navigation, record details). */
+  placement?: "center" | "bottom" | "left" | "right";
   size?: "sm" | "md";
   /** Set false while a request is in flight. */
   dismissible?: boolean;

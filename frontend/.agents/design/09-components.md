@@ -76,7 +76,14 @@ Don't pass ad-hoc `style` to restyle shared components.
 - **`ScenicTransitionProvider` + `useScenicNavigation().navigate(href, { mood, caption })`** —
   public top-level section switches only (see `07-motion.md`). Mount the provider in the public layout.
 
+## Overlays
+- **`Dialog placement`** — `center` dialog · `bottom` sheet (filters, sort) · `left` drawer (S4 phone nav) ·
+  `right` drawer (A7 record details).
+- **`Popover` + `MenuList`** — account menu, notifications preview. Esc returns focus to the trigger.
+
+## Shells & page layouts
+See `13-shells-and-layouts.md`. Shells live in `src/components/shells`, archetypes in `src/components/layouts`.
+
 ## Not built yet (build them here, in this style, before using them in features)
-Data table (sticky header, 44px rows, 14px text, right-aligned numbers, horizontal-scroll box),
-date-range picker, airport autocomplete (combobox pattern), app/admin shells (`11-contexts.md`),
-pagination, tooltip, menu. Follow the rules in this folder; add them to the barrels and this file.
+Date-range picker, airport autocomplete (combobox pattern), command palette for Ctrl K, tooltip, map view region.
+Follow the rules in this folder; add them to the barrels and this file.

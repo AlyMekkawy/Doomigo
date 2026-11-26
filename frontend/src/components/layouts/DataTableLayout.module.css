@@ -1,0 +1,8 @@
+.layout { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-3); flex-wrap: wrap; }
+.group { display: flex; align-items: center; gap: var(--dg-space-2); flex-wrap: wrap; }
+.bulk { display: flex; align-items: center; gap: var(--dg-space-3); padding: var(--dg-space-2) var(--dg-space-2) var(--dg-space-2) var(--dg-space-4); border-radius: var(--dg-radius-md); background: var(--dg-info-bg); color: var(--dg-text-primary); border: 1px solid #BCDCF2; font-size: var(--dg-fs-body-sm); }
+.spacer { flex: 1; }
+.clear { border: 0; background: none; color: var(--dg-text-link); font: var(--dg-fw-semibold) var(--dg-fs-body-sm) var(--dg-font-sans); min-height: 36px; padding: 0 var(--dg-space-3); border-radius: var(--dg-radius-sm); cursor: pointer; }
+.clear:hover { background: rgba(37, 99, 168, .08); }
+.clear:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 1px; }

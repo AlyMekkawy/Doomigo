@@ -1,0 +1,79 @@
+# 13 · Shells & page archetypes
+
+Every page = **one shell** (navigation & chrome) + **one archetype** (page layout) + shared **components**.
+Visual reference: canvas page "Shells & archetypes" (boards L0, S1–S5, A1–A10).
+
+```
+src/config/navigation.ts      all nav: consumer nav/tabs/account menu/footer, management nav per Role
+src/components/shells/        ConsumerShell · AuthShell · TransactionShell (+TransactionSummary) · ManagementShell · WorkspaceShell
+src/components/layouts/       PageHeader · AuthCard · SettingsLayout · SearchLayout · CollectionLayout · DetailLayout ·
+                              StepLayout · DataTable(+Pagination) · DataTableLayout · ManagementFormLayout · InboxLayout
+```
+
+## 1. Pick the shell by task mode — never by module
+
+| Shell | Task mode | Who | Route group (put the shell in its `layout.tsx`) |
+|---|---|---|---|
+| **S1 ConsumerShell** | Browse, plan, revisit | Guests, travelers | `app/(consumer)/` — `/`, `/flights`, `/hotels`, `/itineraries`, `/stories`, `/trips`, `/favourites`, `/notifications`, `/bookings`, `/account/*` |
+| **S2 AuthShell** | Sign in / recover | Anyone | `app/(auth)/` — `/sign-in`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email` |
+| **S3 TransactionShell** | Commit money | Travelers | `app/(checkout)/` — `/book/flight/[id]/*`, `/book/hotel/[id]/*`, `/bookings/[id]/change/*`, `/pay/[bookingId]` |
+| **S4 ManagementShell** | Operate the platform | Admin, airline & hotel moderators | `app/(manage)/manage/*` |
+| **S5 WorkspaceShell** | Create long-form content | Travelers | `app/(workspace)/` — `/trips/[id]/edit`, `/stories/new`, `/stories/[id]/edit` |
+
+Route groups don't change URLs. Shells are client components; pass server-fetched data as props.
+Never mix shells on one page, and never build a sixth shell — propose it first.
+
+### Shell rules
+- **S1** — header on sky with horizon strip (`hero` prop only on home/section landings); 4 destinations;
+  search, saved, notifications (popover via `notificationsPreview`), account menu (adds "Open management" for
+  non-traveler roles); footer band; phones get the 5-item bottom tab bar when signed in.
+- **S2** — brand panel + one centred `AuthCard`. No nav, no footer columns. After sign-in, honour `?next=`.
+- **S3** — no global nav, footer, promos or Wingo. Stepper + persistent `TransactionSummary`; hold timer via
+  `status`; `guardExit` while seats are held; phones: collapsible summary line + sticky total/action bar.
+  `wide` for the seat map (rail hidden).
+- **S4** — sidebar built from `MANAGEMENT_NAV[role]` (≥1280 full, 1024–1279 icons, <1024 drawer), breadcrumbs in the
+  top bar, Ctrl/⌘ K via `onOpenSearch`, compact density. Hiding nav is UX only — the API decides access; render
+  A10 "no access" on 403.
+- **S5** — doc bar (back, kind, title, save status, actions) + outline | canvas | context; autosave always visible
+  (`saveStatus`); phones switch panels with segments.
+
+## 2. Pick the archetype by interaction
+
+| Archetype | Component | Primary shell | Also in | Used for |
+|---|---|---|---|---|
+| A1 Auth form | `AuthCard` | S2 | dialog re-auth | sign in, register, verify, forgot, reset |
+| A2 Settings | `SettingsLayout`, `SettingsSection`, `SettingsSectionList` | S1 | S4 | account settings; airline/hotel profile & policies |
+| A3 Search & results | `SearchLayout`, `FilterGroup` | S1 | S4 search | flights, hotels, stories, public itineraries |
+| A4 Collections | `CollectionLayout`, `CollectionGrid` | S1 | — | my trips, saved, my bookings, my stories |
+| A5 Entity details | `DetailLayout`, `DetailSection` | S1 | S4 record | hotel, flight, itinerary, story, admin record |
+| A6 Multistep form | `StepLayout`, `StepGroup`, `ReviewSection` | S3 | S2, S4 | booking, change booking, register, create flight |
+| A7 Data table | `DataTableLayout`, `DataTable`, `Pagination` | S4 | — | accounts, bookings, providers, flights, rooms, audit logs |
+| A8 Management form | `ManagementFormLayout`, `FormSection` | S4 | — | create/edit flight, hotel, room, policy, moderator |
+| A9 Inbox | `InboxLayout`, `InboxItem` | S4 | S1 | content reports, review replies, notifications |
+| A10 States | `EmptyState`, `Alert`, `PlaneLoader`, `Skeleton`, toasts | all | — | empty, error, success, processing |
+
+**Same task in two modules = same archetype.** Hotel settings and account settings are both A2; reports and
+notifications are both A9. A specialised layout is allowed only when the interaction model genuinely differs
+(seat map, itinerary planner canvas, availability calendar, analytics overview) — build it as a region inside an
+existing shell and document it here first.
+
+## 3. Shared page anatomy
+`PageHeader`: breadcrumb (depth ≥ 2; S4 shows it in the top bar instead) → h1 → meta → actions (max one primary)
+→ views (Tabs/segments). `density="compact"` in S4. States (A10) replace an archetype's content region, never the
+shell — navigation always stays.
+
+## 4. Archetype rules (short)
+- **A1** title → context → error summary → fields → one primary → secondary links. Max 440px. Paste allowed.
+- **A2** one Save per section; dirty state shown; danger (deactivate/suspend) last → ConfirmDialog. <1024: section list → section route.
+- **A3** editable summary; 4 visible filter groups + "More filters"; active filter chips; count in `role="status"`;
+  filters apply instantly on desktop, sheet on phones; query/filters/sort in the URL.
+- **A4** views on top; remove = instant + Undo toast; empty → `EmptyState` with the create action.
+- **A5** decision info first; anchors mirror sections; sticky action card; phones get `mobileBar`. No Wingo.
+- **A6** step types FORM · CHOOSE · REVIEW · PAY · DONE; one URL per step; Continue validates this step only;
+  error summary links to fields; PAY uses `strong` with the amount.
+- **A7** header → views → toolbar → bulk bar → table → pagination; row opens a right drawer
+  (`Dialog placement="right"`); destructive bulk → ConfirmDialog; phones render rows as cards.
+- **A8** section index with status; one 640px column; sticky bar with dirty/problem state; danger zone last.
+- **A9** master–detail; decision bar Dismiss · Hide · Delete (backend `ResolutionAction`); next item opens after a
+  decision; J/K navigation; consumer notifications use the single-pane variant.
+- **A10** see `07-motion.md` (loading) and `08-mascot.md` (where Wingo is allowed). Management uses compact states.

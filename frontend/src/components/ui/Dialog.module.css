@@ -11,6 +11,10 @@
 .md.center { max-width: 560px; }
 .bottom { margin: auto auto 0; width: 100%; max-width: 560px; border-radius: var(--dg-radius-xl) var(--dg-radius-xl) 0 0; }
 .bottom[open] { animation-name: dg-sheet-in; }
+.left, .right { margin: 0; height: 100dvh; max-height: 100dvh; width: min(360px, 100% - 48px); border-radius: 0; }
+.left { margin-right: auto; } .right { margin-left: auto; }
+.left[open] { animation-name: dg-drawer-left; } .right[open] { animation-name: dg-drawer-right; }
+.left .inner, .right .inner { padding: var(--dg-space-6); min-height: 100%; box-sizing: border-box; }
 .inner { padding: var(--dg-space-8); display: flex; flex-direction: column; gap: var(--dg-space-4); }
 .grabber { width: 40px; height: 4px; border-radius: 2px; background: var(--dg-ink-300); margin: -12px auto 4px; }
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--dg-space-4); }
@@ -21,9 +25,15 @@
 .footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--dg-space-3); margin-top: var(--dg-space-2); }
 @keyframes dg-dialog-in { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes dg-sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes dg-drawer-left { from { transform: translateX(-100%); } to { transform: none; } }
+@keyframes dg-drawer-right { from { transform: translateX(100%); } to { transform: none; } }
 @keyframes dg-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 639px) {
-  .inner { padding: var(--dg-space-6); }
+  .left, .right { margin: 0; height: 100dvh; max-height: 100dvh; width: min(360px, 100% - 48px); border-radius: 0; }
+.left { margin-right: auto; } .right { margin-left: auto; }
+.left[open] { animation-name: dg-drawer-left; } .right[open] { animation-name: dg-drawer-right; }
+.left .inner, .right .inner { padding: var(--dg-space-6); min-height: 100%; box-sizing: border-box; }
+.inner { padding: var(--dg-space-6); }
   .footer { flex-direction: column-reverse; }
   .footer > * { width: 100%; }
 }

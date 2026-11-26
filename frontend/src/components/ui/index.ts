@@ -7,6 +7,7 @@ export * from "./ConfirmDialog";
 export * from "./Dialog";
 export * from "./Field";
 export * from "./Icon";
+export * from "./Popover";
 export * from "./ProgressStepper";
 export * from "./RouteLine";
 export * from "./Skeleton";

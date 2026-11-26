@@ -13,22 +13,14 @@ landscape, Wingo, white space. Data density goes up.
 | Body text | 16–18 | 16 | 14 in tables |
 | Primary nav | Top nav on sky band | Slim sky header + horizon strip, page tabs | Midnight sidebar 248px (collapsible to 72) |
 
-## Shells (to build in `src/components/layout/`)
-- **PublicShell**: `LandscapeBand variant="hero"` header with `Wordmark onSky`, top nav links
-  (active = 2px scarf underline, `aria-current="page"`), Sign in (`ghost`) + Create account (`strong`);
-  `LandscapeBand variant="footer"`. Optional `ScenicTransitionProvider`.
-- **TravelerShell**: `LandscapeBand variant="strip"` header (wordmark, nav, notifications `IconButton`,
-  avatar menu); page title (h1) + tabs; main column + summary rail (sand, sticky) that becomes a sticky
-  bottom bar with total + primary/strong action under `lg`. No Wingo inside checkout.
-- **AdminShell**: midnight sidebar grouped by Oversight (Accounts, Bookings, Content reports) /
-  Inventory (moderators: Flights or Hotels) / Insight (Analytics, Audit logs); active item = paper text,
-  `#2C3A61` fill, 3px scarf inset bar; top toolbar with filters; tables full width; keyboard-first.
-  Sidebar labels/visibility follow backend `Role` — but **never** rely on the UI for authorization.
+## Shells
+The three contexts above are served by five shells — Consumer, Authentication, Transaction, Management, Workspace.
+They are built: see `13-shells-and-layouts.md` for which to use and their rules.
 
 ## Role → shell
 | Role | Shell |
 |---|---|
-| guest | PublicShell |
-| `TRAVELER` | TravelerShell (public pages still use PublicShell) |
-| `AIRLINE_MODERATOR`, `HOTEL_MODERATOR` | AdminShell (inventory sections for their provider) |
-| `ADMIN` | AdminShell (all sections) |
+| guest | ConsumerShell · AuthShell |
+| `TRAVELER` | ConsumerShell · TransactionShell (booking) · WorkspaceShell (editing) |
+| `AIRLINE_MODERATOR`, `HOTEL_MODERATOR` | ManagementShell (nav for their provider) |
+| `ADMIN` | ManagementShell (all sections) |

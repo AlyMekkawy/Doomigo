@@ -1,0 +1,17 @@
+.root { position: relative; display: inline-flex; }
+.panel {
+  position: absolute; top: calc(100% + 8px); z-index: var(--dg-z-dropdown);
+  max-width: calc(100vw - 24px); background: var(--dg-color-surface); color: var(--dg-text-primary);
+  border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); box-shadow: var(--dg-shadow-2);
+  overflow: hidden; animation: dg-pop-in var(--dg-dur-base) var(--dg-ease-out);
+}
+.end { right: 0; } .start { left: 0; }
+.menu { list-style: none; margin: 0; padding: var(--dg-space-2); display: flex; flex-direction: column; }
+.menu a, .menu button {
+  display: flex; align-items: center; gap: var(--dg-space-3); width: 100%; min-height: 40px; padding: 0 var(--dg-space-3);
+  border: 0; border-radius: var(--dg-radius-sm); background: none; color: var(--dg-text-primary); text-decoration: none;
+  font: var(--dg-fw-medium) var(--dg-fs-body-sm)/1 var(--dg-font-sans); cursor: pointer; text-align: left; box-sizing: border-box;
+}
+.menu a:hover, .menu button:hover { background: var(--dg-ink-100); }
+.menu a:focus-visible, .menu button:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: -3px; }
+@keyframes dg-pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }

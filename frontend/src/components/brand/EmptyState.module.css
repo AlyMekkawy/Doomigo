@@ -5,3 +5,4 @@
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--dg-space-3); margin-top: var(--dg-space-3); }
 .compact { padding: var(--dg-space-8) var(--dg-space-4); }
 .compact .title { margin-top: 0; font-size: var(--dg-fs-h4); }
+.icon { color: var(--dg-ink-500); }
