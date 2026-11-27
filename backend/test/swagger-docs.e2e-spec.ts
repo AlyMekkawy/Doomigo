@@ -37,6 +37,7 @@ type SchemaRef = {
 const NO_ERROR_RESPONSES = new Set([
   'POST /api/auth/logout',
   'GET /api/currencies',
+  'GET /api/countries', // a fixed list with no parameters, like the currencies
 ]);
 
 interface Route {

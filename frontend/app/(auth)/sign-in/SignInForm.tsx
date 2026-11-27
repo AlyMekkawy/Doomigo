@@ -15,7 +15,7 @@ const RULES: Record<Fields, (v: string) => string | undefined> = {
 };
 
 /** A-01 · Sign in (ACC-04, ACC-05, ACC-10). */
-export function SignInForm({ next }: { next?: string }) {
+export function SignInForm({ next, expired = false }: { next?: string; expired?: boolean }) {
   const router = useRouter();
   const [values, setValues] = useState<Record<Fields, string>>({ email: "", password: "" });
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
@@ -74,7 +74,11 @@ export function SignInForm({ next }: { next?: string }) {
   return (
     <AuthCard
       title="Sign in"
-      description="Welcome back. Pick up where you left off."
+      description={
+        expired
+          ? "You were signed out after 30 minutes without activity. Sign in again to pick up where you left off."
+          : "Welcome back. Pick up where you left off."
+      }
       error={formError}
       onSubmit={onSubmit}
       footer={

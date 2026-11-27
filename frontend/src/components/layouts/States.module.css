@@ -1,0 +1,21 @@
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--dg-space-20) var(--dg-space-4);
+  opacity: 0;
+  animation: appear var(--dg-dur-quick, 160ms) var(--dg-ease-out, ease-out) 300ms forwards;
+}
+
+@keyframes appear { to { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .loading { animation-duration: 1ms; }
+}
+
+.state { padding: var(--dg-space-12) var(--dg-space-4); }
+
+.banner {
+  max-width: var(--dg-container-public);
+  margin: var(--dg-space-4) auto 0;
+  padding-inline: clamp(16px, 4vw, 40px);
+}

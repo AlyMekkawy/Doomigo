@@ -11,8 +11,11 @@ import {
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { AirportResponseDto } from './dto/airport-response.dto';
 import { ListAirportsQueryDto } from './dto/list-airports-query.dto';
+import { ListCitiesQueryDto } from './dto/list-cities-query.dto';
 import {
   AirportReference,
+  CityOption,
+  CountryOption,
   ReferenceDataService,
 } from './reference-data.service';
 
@@ -80,5 +83,57 @@ export class CurrenciesController {
   })
   findAll(): Promise<string[]> {
     return this.referenceDataService.findSupportedCurrencies();
+  }
+}
+
+// ITN-01 / C-06: the predefined countries, for itinerary and filter country pickers.
+@ApiTags('Reference Data')
+@Controller('countries')
+export class CountriesController {
+  constructor(private readonly referenceDataService: ReferenceDataService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List the predefined countries (ITN-01)' })
+  @ApiOkResponse({
+    description:
+      'Every predefined country sorted by name: [{ code, name }], e.g. [{ "code": "EG", "name": "Egypt" }]. Not paginated (a short, fixed list).',
+    schema: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', example: 'EG' },
+          name: { type: 'string', example: 'Egypt' },
+        },
+      },
+    },
+  })
+  findAll(): Promise<CountryOption[]> {
+    return this.referenceDataService.listCountries();
+  }
+}
+
+// ITN-01 / HTL-11: the predefined cities, for itinerary city groups and hotel search.
+@ApiTags('Reference Data')
+@Controller('cities')
+export class CitiesController {
+  constructor(private readonly referenceDataService: ReferenceDataService) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'List the predefined cities (ITN-01, HTL-11)',
+    description:
+      'Optionally filtered by countryCode and by q (case-insensitive substring of the name).',
+  })
+  @ApiOkResponse({
+    description:
+      'One page of cities sorted by name (page and limit, 10 by default, GEN-05): { items: [{ id, name, countryCode }], page, limit, total }. No match: items [] and total 0.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: countryCode not 2 letters, q over 100 characters, invalid page or limit, or an unknown parameter.',
+  })
+  findAll(@Query() query: ListCitiesQueryDto): Promise<Paginated<CityOption>> {
+    return this.referenceDataService.listCities(query);
   }
 }

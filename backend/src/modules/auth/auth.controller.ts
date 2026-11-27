@@ -148,7 +148,7 @@ export class AuthController {
     summary: 'Log in as a traveler, admin or moderator (ACC-05, ACC-06)',
   })
   @ApiOkResponse({
-    description: `Returns { id, name, email, role, emailVerified } and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
+    description: `Returns { id, name, email, role, emailVerified, provider } (provider: { type: "HOTEL" | "AIRLINE", id } for moderators, else null) and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
   })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: email or password missing.' })
   @ApiUnauthorizedResponse({
@@ -281,7 +281,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Current user; counts as activity for the 30-minute idle timeout' })
   @ApiOkResponse({
     description:
-      'Returns { id, name, email, role, emailVerified }. emailVerified false means booking is blocked until the email is verified (ACC-02).',
+      'Returns { id, name, email, role, emailVerified, provider }. emailVerified false means booking is blocked until the email is verified (ACC-02). provider is { type: "HOTEL" | "AIRLINE", id } for a moderator (ACC-13), else null.',
   })
   @ApiUnauthorizedResponse({
     description:

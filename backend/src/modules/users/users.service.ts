@@ -40,6 +40,11 @@ export interface AuthUser {
   tokenVersion: number;
   // ACC-02: absent on accounts created before email verification existed (unverified).
   emailVerifiedAt?: Date | null;
+  // ACC-13: a moderator's single hotel or airline; null/absent for travelers and admins.
+  moderatorAssignment?: {
+    providerType: ProviderType;
+    providerId: Types.ObjectId;
+  } | null;
 }
 
 // ACC-02: a pending verification link (only the token's hash is stored).
@@ -414,6 +419,7 @@ export class UsersService {
         status: 1,
         tokenVersion: 1,
         emailVerifiedAt: 1,
+        moderatorAssignment: 1,
       })
       .lean<AuthUser>()
       .exec();
@@ -545,7 +551,7 @@ export class UsersService {
     return this.userModel
       .findById(id)
       .select(
-        'name email role status tokenVersion emailVerifiedAt mustChangePassword lockedUntil +passwordHash',
+        'name email role status tokenVersion emailVerifiedAt moderatorAssignment mustChangePassword lockedUntil +passwordHash',
       )
       .lean<PasswordChangeUser>()
       .exec();

@@ -10,22 +10,39 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Browser-side fetch to the backend through the same-origin /api rewrite (next.config.ts).
- * shortcut: client only, no cookie forwarding for Server Components; F-01 adds that.
- */
-export async function api<T = void>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`/api${path}`, {
-      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-      credentials: "include",
-      headers: init.body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    });
-  } catch {
-    throw new ApiError(0, "NETWORK_ERROR", "We couldn't reach Doomigo. Check your connection and try again.");
+export type ApiInit = {
+  method?: string;
+  /** JSON body, or FormData for uploads (multipart, the browser sets the boundary). */
+  body?: unknown;
+  /** Query string values; undefined and "" are left out. */
+  query?: Record<string, string | number | boolean | undefined | null>;
+  /** Don't send the user to sign in on SESSION_EXPIRED (public pages treat it as "guest"). */
+  noRedirect?: boolean;
+};
+
+/** "/flights/search" + { from: "CAI" } → "/flights/search?from=CAI". */
+export function withQuery(path: string, query?: ApiInit["query"]): string {
+  if (!query) return path;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
   }
+  const qs = params.toString();
+  return qs ? `${path}${path.includes("?") ? "&" : "?"}${qs}` : path;
+}
+
+/** Request options shared by the browser and server helpers. */
+export function requestInit(init: ApiInit): RequestInit {
+  const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
+  return {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers: init.body === undefined || isForm ? undefined : { "Content-Type": "application/json" },
+    body: init.body === undefined ? undefined : isForm ? (init.body as FormData) : JSON.stringify(init.body),
+  };
+}
+
+/** Parses a backend response: the JSON body on success (undefined for 204), an ApiError otherwise. */
+export async function readResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   const data = text ? safeJson(text) : undefined;
   if (!res.ok) {
@@ -34,6 +51,31 @@ export async function api<T = void>(path: string, init: { method?: string; body?
     throw new ApiError(res.status, body.code ?? "UNKNOWN_ERROR", message ?? "Something went wrong. Please try again.", body.details);
   }
   return data as T;
+}
+
+/**
+ * Browser-side fetch to the backend through the same-origin /api rewrite (next.config.ts), so the
+ * httpOnly session cookies travel with it. Server Components use serverApi() from api.server.ts.
+ * A 401 SESSION_EXPIRED sends the user to sign in again and back here afterwards (ACC-06, ACC-10).
+ */
+export async function api<T = void>(path: string, init: ApiInit = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${withQuery(path, init.query)}`, { ...requestInit(init), credentials: "include" });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "We couldn't reach Doomigo. Check your connection and try again.");
+  }
+  try {
+    return await readResponse<T>(res);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "SESSION_EXPIRED" && !init.noRedirect && typeof window !== "undefined") {
+      const here = window.location.pathname + window.location.search;
+      // A full load on purpose: it drops client state that belonged to the expired session.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign(`/sign-in?reason=expired&next=${encodeURIComponent(here)}`);
+    }
+    throw err;
+  }
 }
 
 function safeJson(text: string): unknown {

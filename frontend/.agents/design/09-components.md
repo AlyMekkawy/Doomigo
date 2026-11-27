@@ -84,6 +84,9 @@ Don't pass ad-hoc `style` to restyle shared components.
 ## Shells & page layouts
 See `13-shells-and-layouts.md`. Shells live in `src/components/shells`, archetypes in `src/components/layouts`.
 
+## Inputs added for page work (F-04)
+`DateRangePicker` (native date inputs, past dates and end-before-start blocked), `Combobox` (ARIA combobox, server search) with `AirportPicker` and `CityPicker` on top, `CountrySelect`, `CurrencySelect`, `ImageUploader` (JPG/PNG, 5 MB, previews and remove). All in `src/components/ui`.
+
 ## Not built yet (build them here, in this style, before using them in features)
-Date-range picker, airport autocomplete (combobox pattern), command palette for Ctrl K, tooltip, map view region.
+Command palette for Ctrl K, tooltip, map view region.
 Follow the rules in this folder; add them to the barrels and this file.

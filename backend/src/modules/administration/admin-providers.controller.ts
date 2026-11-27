@@ -2,11 +2,13 @@ import {
   Body,
   ConflictException,
   Controller,
+  Get,
   HttpStatus,
   Logger,
   NotFoundException,
   Param,
   Patch,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -44,7 +46,18 @@ import { ProviderType } from '../users/users.enums';
 import { UsersService } from '../users/users.service';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { AccountStatusChangeDto } from './dto/account-status-change.dto';
+import { ListProvidersQueryDto } from './dto/list-providers-query.dto';
+
+// ACC-15: one row of the admin providers list.
+export interface ProviderListItem {
+  id: string;
+  type: 'airline' | 'hotel';
+  name: string;
+  isActive: boolean;
+  createdAt: Date | null;
+}
 
 // The :type path values of spec 8.2.
 const PATH_TYPES: Record<string, ProviderType> = {
@@ -102,6 +115,53 @@ export class AdminProvidersController {
     private readonly notificationsService: NotificationsService,
     @InjectConnection() private readonly connection: Connection,
   ) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'List hotels and airlines, active or not (ACC-15)',
+    description:
+      'Sorted by name. Filter by type (airline, hotel), status (ACTIVE, INACTIVE) and q (case-insensitive substring of the name).',
+  })
+  @ApiOkResponse({
+    description:
+      'One page (page and limit, 10 by default, GEN-05): { items: [{ id, type, name, isActive, createdAt }], page, limit, total }. type is the path value used by deactivate and reactivate.',
+  })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: unknown type or status, q over 100 characters, invalid page or limit, or an unknown parameter.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
+  async list(
+    @Query() query: ListProvidersQueryDto,
+  ): Promise<Paginated<ProviderListItem>> {
+    // shortcut: merges and pages in memory; fine for the seeded provider counts, move to a
+    // per-module paged query if providers reach the thousands.
+    const [airlines, hotels] = await Promise.all([
+      query.type === 'hotel' ? [] : this.flightsService.findAllForAdmin(),
+      query.type === 'airline' ? [] : this.hotelsService.findAllForAdmin(),
+    ]);
+    const needle = query.q?.toLowerCase();
+    const items: ProviderListItem[] = [
+      ...airlines.map((p) => ({ ...p, type: 'airline' as const })),
+      ...hotels.map((p) => ({ ...p, type: 'hotel' as const })),
+    ]
+      .filter(
+        (p) =>
+          (!query.status || p.isActive === (query.status === 'ACTIVE')) &&
+          (!needle || p.name.toLowerCase().includes(needle)),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map(({ id, type, name, isActive, createdAt }) => ({ id, type, name, isActive, createdAt }));
+
+    const start = (query.page - 1) * query.limit;
+    return {
+      items: items.slice(start, start + query.limit),
+      page: query.page,
+      limit: query.limit,
+      total: items.length,
+    };
+  }
 
   @Patch(':type/:id/deactivate')
   @ApiOperation({

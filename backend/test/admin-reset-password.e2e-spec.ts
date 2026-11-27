@@ -255,6 +255,7 @@ describe('Admin password reset (e2e)', () => {
         email: TRAVELER_EMAIL,
         role: 'TRAVELER',
         emailVerified: true, // ACC-02: fixtures are verified by default
+        provider: null,
       });
       expect(findSetCookie(res, 'access_token')).toMatch(/;\s*HttpOnly/i);
       expect(findSetCookie(res, 'refresh_token')).toMatch(/;\s*HttpOnly/i);

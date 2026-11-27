@@ -1,0 +1,37 @@
+.wrap { position: relative; }
+
+.list,
+.message {
+  position: absolute;
+  z-index: var(--dg-z-dropdown);
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  background: var(--dg-color-surface);
+  border: 1px solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-md);
+  box-shadow: var(--dg-shadow-2);
+}
+
+.list { list-style: none; padding: var(--dg-space-1); max-height: 280px; overflow-y: auto; }
+.hidden { display: none; }
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-3);
+  min-height: var(--dg-tap-min);
+  padding: var(--dg-space-2) var(--dg-space-3);
+  border-radius: var(--dg-radius-sm);
+  cursor: pointer;
+}
+
+.active { background: var(--dg-color-bg-sunken); }
+
+/* Rich options (AirportPicker): code · name over place. */
+.code { flex: none; width: 3.25em; font-family: var(--dg-font-mono); font-weight: 600; }
+.text { display: flex; flex-direction: column; min-width: 0; }
+.meta { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.message { padding: var(--dg-space-3) var(--dg-space-4); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
