@@ -117,6 +117,9 @@
   --dg-ease-drift: cubic-bezier(.45, .05, .55, .95);   /* clouds, mascot idle */
 }
 
+/* DESIGN.md: Display XL steps down to 40px under 768px. */
+@media (max-width: 767px) { :root { --dg-fs-display-xl: 2.5rem; } }
+
 /* ==========================================================================
    Base
    ========================================================================== */

@@ -850,3 +850,11 @@ Prompt: in the frontend server, setup next.js and create a project that at least
 
 How the output was used: Created a minimal local Next.js App Router TypeScript project in frontend with a Hello World home page, root layout, basic CSS, npm scripts for port 3001, TypeScript and ESLint configuration, dependency lockfile, and setup instructions. Kept the existing icons and backend intact. Validation results are reported in the task response.
 ================================================
+Date: 2026-11-27
+Tool: Codex
+Related Requirement: Milestone 2 frontend landing page; FLT-11, HTL-11, ITN-20/21, BLG-02 capability descriptions
+
+Prompt: Implement the Doomigo landing page. Inspect documentation, backend contracts, approved design system, frontend components and official brand assets first. Please implement the plan.
+
+How the output was used: Built the approved landing-only plan with the existing consumer shell and collection layout, welcoming Wingo postcard, feature cards, planning overview, metadata, and local explore action. Added a responsive navigation drawer using the shared Dialog, corrected shared button-link color precedence and landscape texture placement, and documented the homepage and future-route limitations. No backend contract or dependency changes. Validation results are reported in the task response.
+================================================

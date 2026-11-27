@@ -5,8 +5,8 @@ import styles from "./LandscapeBand.module.css";
 
 export type LandscapeBandProps = {
   children?: ReactNode;
-  /** hero: public pages (full scene) · strip: traveler app header horizon · footer: closing band. */
-  variant?: "hero" | "strip" | "footer";
+  /** hero: public pages (full scene) · strip: traveler app header horizon. The footer band is SiteFooter. */
+  variant?: "hero" | "strip";
   /** Art pinned bottom-right, standing on the field (e.g. <WingoHero>). */
   art?: ReactNode;
   as?: "header" | "section" | "footer" | "div";

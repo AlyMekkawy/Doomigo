@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
-import { ACCOUNT_MENU, CONSUMER_FOOTER, CONSUMER_NAV, CONSUMER_TABS, isActive, ROLE_LABEL, type Role } from "@/src/config/navigation";
+import { SiteFooter } from "./SiteFooter";
+import { ACCOUNT_MENU, CONSUMER_NAV, CONSUMER_TABS, isActive, ROLE_LABEL, type Role } from "@/src/config/navigation";
 import { Icon } from "@/src/components/ui/Icon";
-import { ButtonLink } from "@/src/components/ui/Button";
+import { ButtonLink, IconButton } from "@/src/components/ui/Button";
+import { Dialog } from "@/src/components/ui/Dialog";
 import { MenuList, Popover } from "@/src/components/ui/Popover";
 import { LandscapeBand } from "@/src/components/brand/LandscapeBand";
 import { Wordmark } from "@/src/components/brand/Wordmark";
@@ -40,6 +42,8 @@ export type ConsumerShellProps = {
  */
 export function ConsumerShell({ children, user, unreadCount = 0, notificationsPreview, hero, heroArt, footer = true, onSignOut }: ConsumerShellProps) {
   const pathname = usePathname() ?? "/";
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const navigationId = useId();
   const bar = (
     <div className={styles.bar}>
       <div className={styles.left}>
@@ -56,6 +60,7 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
         </nav>
       </div>
       <div className={styles.actions}>
+        <IconButton icon="menu" label="Open navigation" className={styles.mobileMenu} aria-expanded={navigationOpen} aria-controls={navigationId} aria-haspopup="dialog" onClick={() => setNavigationOpen(true)} />
         <Link href="/search" className={styles.iconLink} aria-label="Search"><Icon name="search" /></Link>
         {user ? (
           <>
@@ -94,8 +99,8 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
           </>
         ) : (
           <>
-            <ButtonLink href={`/sign-in?next=${encodeURIComponent(pathname)}`} variant="ghost" size="sm">Sign in</ButtonLink>
-            <ButtonLink href="/register" variant="strong" size="sm" className={styles.hideSm}>Create account</ButtonLink>
+            <ButtonLink href={`/sign-in?next=${encodeURIComponent(pathname)}`} variant="ghost">Sign in</ButtonLink>
+            <ButtonLink href="/register" variant="secondary" className={styles.hideSm}>Create account</ButtonLink>
           </>
         )}
       </div>
@@ -116,17 +121,19 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
 
       <main id="main" tabIndex={-1} className={shell.main}>{children}</main>
 
+      <Dialog open={navigationOpen} onClose={() => setNavigationOpen(false)} title="Menu" placement="left">
+        <nav id={navigationId} aria-label="Mobile main" className={styles.mobileNav}>
+          {CONSUMER_NAV.map((item) => (
+            <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} onClick={() => setNavigationOpen(false)}>
+              <Icon name={item.icon} />{item.label}
+            </Link>
+          ))}
+          {!user ? <ButtonLink href="/register" variant="secondary" onClick={() => setNavigationOpen(false)}>Create account</ButtonLink> : null}
+        </nav>
+      </Dialog>
+
       {footer ? (
-        <LandscapeBand as="footer" variant="footer">
-          <div className={styles.footer}>
-            <div className={styles.footerBrand}><Wordmark onSky height={22} /><p>Your travel buddy for booking, planning and exploring.</p></div>
-            <nav aria-label="Footer" className={styles.footerCols}>
-              {CONSUMER_FOOTER.map((c) => (
-                <div key={c.label}><h2>{c.label}</h2><ul>{c.links.map((l) => <li key={l.href}><Link href={l.href}>{l.label}</Link></li>)}</ul></div>
-              ))}
-            </nav>
-          </div>
-        </LandscapeBand>
+        <SiteFooter />
       ) : null}
 
       {user ? (

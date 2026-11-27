@@ -47,12 +47,6 @@ export const ACCOUNT_MENU: NavItem[] = [
   { href: "/account/settings", label: "Settings", icon: "settings" },
 ];
 
-export const CONSUMER_FOOTER: { label: string; links: { href: string; label: string }[] }[] = [
-  { label: "Explore", links: [{ href: "/flights", label: "Flights" }, { href: "/hotels", label: "Hotels" }, { href: "/itineraries", label: "Itineraries" }] },
-  { label: "Community", links: [{ href: "/stories", label: "Stories" }, { href: "/stories/new", label: "Write a story" }] },
-  { label: "Help", links: [{ href: "/help/booking", label: "Booking help" }, { href: "/help/cancellations", label: "Cancellations" }, { href: "/accessibility", label: "Accessibility" }] },
-];
-
 /** S4 Management — sidebar per role. */
 export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
   ADMIN: [

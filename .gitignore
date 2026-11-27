@@ -3,6 +3,8 @@ node_modules/
 .pnp
 .pnp.js
 .claude
+.codex
+.impeccable
 
 # Build outputs (NestJS backend & Next.js frontend)
 dist/

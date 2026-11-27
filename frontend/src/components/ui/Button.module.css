@@ -8,6 +8,9 @@
               border-color var(--dg-dur-quick) var(--dg-ease-out), transform var(--dg-dur-instant) var(--dg-ease-out);
 }
 .button:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.button:any-link, .button:any-link:hover { color: var(--dg-text-primary); text-decoration: none; }
+.strong:any-link, .strong:any-link:hover { color: var(--dg-color-bg); }
+.danger:any-link, .danger:any-link:hover { color: var(--dg-color-surface); }
 .button:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.97); }
 .button[aria-disabled="true"] { cursor: progress; }
 

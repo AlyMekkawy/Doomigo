@@ -4,3 +4,4 @@ export * from "./ManagementShell";
 export * from "./TransactionShell";
 export * from "./WorkspaceShell";
 export * from "./SkipLink";
+export * from "./SiteFooter";

@@ -18,13 +18,14 @@ export type EmptyStateProps = {
   compact?: boolean;
   /** Icon shown instead of the illustration in compact mode (e.g. "inbox", "shield" for no access). */
   icon?: IconName;
-  headingLevel?: 2 | 3;
+  /** 1 only when the state is the whole page (e.g. not-found). */
+  headingLevel?: 1 | 2 | 3;
   className?: string;
 };
 
 /** Empty, error and success states (see the States component on the canvas). */
 export function EmptyState({ scene = "noResults", title, description, detail, actions, compact, icon, headingLevel = 2, className }: EmptyStateProps) {
-  const H = headingLevel === 2 ? "h2" : "h3";
+  const H = (["h1", "h2", "h3"] as const)[headingLevel - 1];
   return (
     <div className={cx(styles.state, compact && styles.compact, className)}>
       {!compact ? <Scene scene={scene} width={280} /> : icon ? <Icon name={icon} size={32} className={styles.icon} /> : null}

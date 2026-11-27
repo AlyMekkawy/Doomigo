@@ -17,15 +17,12 @@
 .seeAll { display: block; text-align: center; padding: var(--dg-space-3); border-top: 1px solid var(--dg-ink-100); font-weight: var(--dg-fw-semibold); font-size: var(--dg-fs-body-sm); }
 .heroContent { max-width: var(--dg-container-public); margin: 0 auto; padding: var(--dg-space-12) clamp(16px, 4vw, 40px) 0; }
 
-.footer { max-width: var(--dg-container-public); margin: 0 auto; padding: var(--dg-space-8) clamp(16px, 4vw, 40px); display: flex; justify-content: space-between; gap: var(--dg-space-10); flex-wrap: wrap; }
-.footerBrand p { margin: var(--dg-space-3) 0 0; max-width: 260px; font-size: var(--dg-fs-body-sm); }
-.footerCols { display: flex; gap: var(--dg-space-10); flex-wrap: wrap; }
-.footerCols h2 { margin: 0 0 var(--dg-space-2); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); }
-.footerCols ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--dg-fs-body-sm); }
-.footerCols a { color: var(--dg-text-on-brand); }
 
 .tabs { display: none; }
-@media (max-width: 1023px) { .nav { display: none; } }
+.mobileMenu { display: none; }
+.mobileNav { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.mobileNav > a { display: flex; align-items: center; gap: var(--dg-space-3); min-height: var(--dg-tap-min); padding-inline: var(--dg-space-4); }
+@media (max-width: 1023px) { .nav { display: none; } .mobileMenu { display: inline-flex; } }
 @media (max-width: 767px) {
   .hideSm { display: none !important; }
   .bar { min-height: 56px; gap: var(--dg-space-2); }

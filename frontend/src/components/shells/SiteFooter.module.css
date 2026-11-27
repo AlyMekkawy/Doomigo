@@ -1,0 +1,46 @@
+/* Footer sits on the page's own paper; only the meadow (bottom 20% of landscape.jpg) fades in below it. */
+.footer {
+  /* At least 780px wide so phones still get a readable strip; right-aligned, so the tree stays off-screen there. */
+  --field-w: max(100vw, 780px);
+  --field-h: calc(var(--field-w) / 2.77 * .2);
+  position: relative;
+  overflow: hidden;
+  background: var(--dg-color-bg);
+  border-top: 1px solid var(--dg-border-subtle);
+  padding: var(--dg-space-8) 0 var(--field-h);
+}
+
+/* The whole image at its own ratio; the mask keeps its bottom 20% and feathers the top of that into the paper. */
+.field {
+  position: absolute; bottom: 0; right: 0; pointer-events: none;
+  width: var(--field-w); height: calc(var(--field-w) / 2.77);
+  object-fit: cover; object-position: 100% 100%;
+  mask-image: linear-gradient(to top, #000 calc(var(--field-h) * .45), transparent var(--field-h));
+  -webkit-mask-image: linear-gradient(to top, #000 calc(var(--field-h) * .45), transparent var(--field-h));
+}
+
+.inner {
+  position: relative; z-index: 1;
+  max-width: var(--dg-container-public); margin: 0 auto; padding: 0 clamp(16px, 4vw, 40px);
+  display: grid; grid-template-columns: auto 1px minmax(0, 1fr); gap: var(--dg-space-10); align-items: start;
+}
+
+.brand p { margin: var(--dg-space-2) 0 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.divider { align-self: stretch; background: var(--dg-border-subtle); }
+
+.title { margin: 0 0 var(--dg-space-1); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); }
+.team { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 var(--dg-space-6); font-size: var(--dg-fs-body-sm); }
+.team a { color: var(--dg-text-primary); text-decoration: none; display: inline-flex; align-items: center; min-height: 32px; }
+.team a:hover { text-decoration: underline; }
+
+.copy { position: absolute; z-index: 1; right: clamp(16px, 4vw, 40px); bottom: var(--dg-space-4); margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-primary); }
+
+@media (max-width: 1023px) {
+  .inner { grid-template-columns: minmax(0, 1fr); gap: var(--dg-space-6); }
+  .divider { display: none; }
+}
+
+@media (max-width: 767px) {
+  .team { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .team a { min-height: var(--dg-tap-min); }
+}
