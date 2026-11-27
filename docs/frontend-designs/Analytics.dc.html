@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Analytics overview</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/c6ab83119b73d484842553951f6108c0">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wdth,wght@0,75..100,400..700;1,75..100,400..700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2563A8}a:hover{color:#1F2A4A}
+.an-nav{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:8px;text-decoration:none;color:#C9C8C4;font-size:14px;font-weight:500}
+.an-nav:hover{background:#2C3A61;color:#FAF3E7}
+.an-hatch{background-image:repeating-linear-gradient(135deg,#C9C8C4 0 3px,#F1ECE2 3px 7px)}
+</style>
+</helmet>
+<div class="dg-root" style="min-height: 100vh; background: #FAF3E7; color: #1F2A4A; font-family: 'Instrument Sans','Helvetica Neue',Arial,sans-serif; display: flex; flex-wrap: wrap; align-items: stretch">
+
+<nav aria-label="Management" style="flex: 1 1 232px; max-width: 260px; background: #1F2A4A; padding: 16px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px">
+<span style="display: inline-flex; align-self: flex-start; background: #FEF6EA; border-radius: 9px; padding: 2px 8px; margin: 2px 8px 14px"><img src="/_blob/53973ac057c76f725a6ff01187a02bbd" alt="Doomigo" style="height: 20px; width: auto; display: block"></span>
+<span class="dg-overline" style="color: #9AA3B8; padding: 10px 10px 6px">Oversight</span>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Overview</a>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0-3-3.85"></path></svg>Accounts</a>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2ZM13 5v2M13 17v2M13 11v2"></path></svg>Bookings</a>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12a2 2 0 0 1 2 2v18H4V4a2 2 0 0 1 2-2zM9 22v-4h6v4M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01"></path></svg>Providers</a>
+<span class="dg-overline" style="color: #9AA3B8; padding: 14px 10px 6px">Moderation</span>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4M4 4h12l-2 4 2 4H4"></path></svg>Content reports<span style="margin-left: auto; background: #F0784A; color: #1F2A4A; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px">4</span></a>
+<span class="dg-overline" style="color: #9AA3B8; padding: 14px 10px 6px">Insight</span>
+<a href="#" class="an-nav" aria-current="page" style="background: #2C3A61; color: #FAF3E7; box-shadow: inset 3px 0 0 #F0784A"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18M8 17v-5M13 17V8M18 17v-9"></path></svg>Analytics</a>
+<a href="#" class="an-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"></path></svg>Audit logs</a>
+</nav>
+
+<div style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column">
+<div style="min-height: 56px; background: #FFFDF8; border-bottom: 1px solid #E6E0D4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 6px 20px; gap: 8px 16px">
+<nav aria-label="Breadcrumb" style="font-size: 14px; color: #5B6478">Insight <span aria-hidden="true" style="color: #9AA3B8">/</span> <span style="color: #1F2A4A; font-weight: 600">Analytics</span></nav>
+<span style="display: flex; align-items: center; gap: 8px; height: 36px; width: 260px; max-width: 100%; padding: 0 10px; border: 1px solid #737C90; border-radius: 10px; font-size: 13px; color: #5B6478; box-sizing: border-box"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-4.35-4.35"></path></svg>Search bookings, users, refs…<span style="margin-left: auto; font: 500 11px/1 'JetBrains Mono',monospace; border: 1px solid #C9C8C4; border-radius: 4px; padding: 3px 5px">Ctrl K</span></span>
+</div>
+
+<main style="padding: 24px clamp(16px, 2.5vw, 28px) 40px; display: flex; flex-direction: column; gap: 20px; min-width: 0">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -0.02em">Analytics</h1>
+<span style="font-size: 14px; color: #5B6478">Bookings and revenue for 1–31 Oct 2026, counted by the day each booking was paid</span>
+</div>
+</div>
+
+<form aria-label="Filters" style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 14px; padding: 12px 14px">
+<label style="display: flex; flex-direction: column; gap: 4px"><span class="dg-label">From</span><input class="dg-input" value="1 Oct 2026" style="min-height: 40px; width: 130px"></label>
+<label style="display: flex; flex-direction: column; gap: 4px"><span class="dg-label">To</span><input class="dg-input" value="31 Oct 2026" style="min-height: 40px; width: 130px"></label>
+<label style="display: flex; flex-direction: column; gap: 4px"><span class="dg-label">Provider type</span><select class="dg-input" style="min-height: 40px"><option>Airlines and hotels</option><option>Airlines</option><option>Hotels</option></select></label>
+<label style="display: flex; flex-direction: column; gap: 4px"><span class="dg-label">Booking status</span><select class="dg-input" style="min-height: 40px"><option>Any status</option><option>Confirmed</option><option>Completed</option><option>Cancelled</option><option>Pending payment</option><option>Expired</option></select></label>
+<label style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 200px"><span class="dg-label">Provider</span><input class="dg-input" placeholder="All providers" style="min-height: 40px"></label>
+</form>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px">
+<sc-for list="{{ tiles }}" as="t" hint-placeholder-count="5">
+<div style="background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 13px; color: #5B6478">{{ t.label }}</span>
+<span class="dg-tnum" style="font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1">{{ t.value }}</span>
+<span style="font-size: 12px; color: #5B6478">{{ t.note }}</span>
+</div>
+</sc-for>
+</div>
+
+<section aria-labelledby="mix-h" style="background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<h2 id="mix-h" style="margin: 0; font-size: 16px; font-weight: 600">Where bookings ended up</h2>
+<div role="img" aria-label="{{ mixLabel }}" style="display: flex; height: 28px; border-radius: 8px; overflow: hidden; gap: 2px">
+<div style="width: {{ paidPct }}; background: #1F2A4A"></div>
+<div style="width: {{ pendPct }}; background: #F5A02A"></div>
+<div class="an-hatch" style="width: {{ cancPct }}"></div>
+</div>
+<ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 14px">
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="width: 12px; height: 12px; border-radius: 3px; background: #1F2A4A"></span>Paid <strong class="dg-tnum">{{ paid }}</strong><span style="color: #5B6478">· confirmed or completed</span></li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="width: 12px; height: 12px; border-radius: 3px; background: #F5A02A"></span>Pending payment <strong class="dg-tnum">{{ pending }}</strong></li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" class="an-hatch" style="width: 12px; height: 12px; border-radius: 3px"></span>Cancelled <strong class="dg-tnum">{{ cancelled }}</strong></li>
+</ul>
+</section>
+
+<section aria-labelledby="prov-h" style="display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap">
+<h2 id="prov-h" style="margin: 0; font-size: 18px; font-weight: 600">By provider</h2>
+<span style="font-size: 13px; color: #5B6478">Sorted by revenue kept · providers with no bookings show zeros</span>
+</div>
+<div style="overflow-x: auto; background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 14px">
+<table style="width: 100%; border-collapse: collapse; font-size: 14px; min-width: 820px">
+<thead>
+<tr class="dg-overline" style="background: #F2E8D5; text-align: left; color: #3B4563">
+<th scope="col" style="padding: 10px 14px">Provider</th>
+<th scope="col" style="padding: 10px 14px">Type</th>
+<th scope="col" style="padding: 10px 14px; text-align: right">Bookings</th>
+<th scope="col" style="padding: 10px 14px; text-align: right">Paid</th>
+<th scope="col" style="padding: 10px 14px; text-align: right">Pending</th>
+<th scope="col" style="padding: 10px 14px; text-align: right">Cancelled</th>
+<th scope="col" style="padding: 10px 14px; width: 300px">Revenue kept</th>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="8">
+<tr style="border-top: 1px solid #F1ECE2">
+<th scope="row" style="padding: 10px 14px; text-align: left; font-weight: 600"><a href="#" style="color: #1F2A4A; text-decoration: none">{{ r.name }}</a></th>
+<td style="padding: 10px 14px"><span style="display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 999px; background: #F1ECE2; color: #3B4563; font-weight: 600; font-size: 12px">{{ r.type }}</span></td>
+<td class="dg-tnum" style="padding: 10px 14px; text-align: right">{{ r.total }}</td>
+<td class="dg-tnum" style="padding: 10px 14px; text-align: right">{{ r.paid }}</td>
+<td class="dg-tnum" style="padding: 10px 14px; text-align: right">{{ r.pending }}</td>
+<td class="dg-tnum" style="padding: 10px 14px; text-align: right">{{ r.cancelled }}</td>
+<td style="padding: 10px 14px"><span style="display: flex; align-items: center; gap: 10px"><span aria-hidden="true" style="flex: 1; height: 10px; background: #F1ECE2; border-radius: 999px; overflow: hidden"><span style="display: block; height: 100%; width: {{ r.pct }}; background: #1F2A4A; border-radius: 999px"></span></span><span class="dg-tnum" style="width: 110px; text-align: right; font-weight: 600">{{ r.revenue }}</span></span></td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; color: #5B6478">
+<span>Providers 1–8 of 8 · a round trip on two airlines counts under both</span>
+<nav aria-label="Pagination" style="display: flex; gap: 4px"><button class="dg-btn dg-btn--ghost dg-btn--sm" disabled>Previous</button><button class="dg-btn dg-btn--strong dg-btn--sm" aria-current="page">1</button><button class="dg-btn dg-btn--ghost dg-btn--sm" disabled>Next</button></nav>
+</div>
+</section>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const egp = (n) => 'EGP ' + n.toLocaleString('en-US');
+    // [name, type, paid, pending, cancelled, revenue]
+    const raw = [
+      ['EgyptAir', 'Airline', 142, 6, 11, 1864200],
+      ['Nile Air', 'Airline', 63, 3, 4, 702450],
+      ['Nile-view hotel, Luxor', 'Hotel', 48, 2, 5, 389600],
+      ['Air Cairo', 'Airline', 37, 1, 6, 318900],
+      ['Garden City residence, Cairo', 'Hotel', 41, 4, 3, 287350],
+      ['Cataract view lodge, Aswan', 'Hotel', 19, 0, 2, 141800],
+      ['Red Sea dive hotel, Hurghada', 'Hotel', 9, 1, 1, 66300],
+      ['Siwa eco-lodge', 'Hotel', 0, 0, 0, 0],
+    ];
+    const max = raw[0][5];
+    const rows = raw.map(([name, type, paid, pending, cancelled, rev]) => ({ name, type, paid, pending, cancelled, total: paid + pending + cancelled, revenue: egp(rev), pct: Math.round(rev / max * 100) + '%' }));
+    const sum = (i) => raw.reduce((a, r) => a + r[i], 0);
+    const paid = sum(2), pending = sum(3), cancelled = sum(4), revenue = sum(5);
+    const total = paid + pending + cancelled;
+    const pct = (n) => (n / total * 100).toFixed(1) + '%';
+    return {
+      rows, paid, pending, cancelled,
+      paidPct: pct(paid), pendPct: pct(pending), cancPct: pct(cancelled),
+      mixLabel: 'Of ' + total + ' bookings: ' + paid + ' paid, ' + pending + ' pending payment, ' + cancelled + ' cancelled',
+      tiles: [
+        { label: 'Revenue kept', value: egp(revenue), note: 'Paid totals minus refunds' },
+        { label: 'Bookings', value: String(total), note: 'Flights and hotels' },
+        { label: 'Paid', value: String(paid), note: pct(paid) + ' of bookings' },
+        { label: 'Pending payment', value: String(pending), note: 'Inside a hold window' },
+        { label: 'Cancelled', value: String(cancelled), note: pct(cancelled) + ' of bookings' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

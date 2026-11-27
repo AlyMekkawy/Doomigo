@@ -1,18 +1,27 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { Wingo } from "@/src/components/brand";
 import { ConsumerShell } from "@/src/components/shells";
 import { ButtonLink } from "@/src/components/ui";
+import { useSession } from "@/src/lib/session";
 import styles from "./home.module.css";
+
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
 export default function ConsumerLayout({ children }: { children: ReactNode }) {
   const isHome = usePathname() === "/";
+  const router = useRouter();
+  const { user, signOut } = useSession();
 
   return (
     <ConsumerShell
-      user={null}
+      user={user ? { name: user.name, initials: initials(user.name), role: user.role } : null}
+      onSignOut={async () => {
+        await signOut();
+        router.replace("/");
+      }}
       hero={isHome ? (
         <div className={styles.hero}>
           <p className="dg-overline">A world of possibilities. One travel buddy.</p>
