@@ -143,6 +143,36 @@ describe('Auth sessions (e2e)', () => {
         email: EMAIL,
         role: 'TRAVELER',
         emailVerified: true, // ACC-02: fixtures are verified by default
+        provider: null,
+      });
+    });
+
+    // ACC-13: the console needs the moderator's hotel or airline id for every provider route.
+    it("returns a moderator's linked provider on login and /me", async () => {
+      const hotelId = new Types.ObjectId();
+      await insertUser(connection, {
+        email: 'desk@hotel.test',
+        password: PASSWORD,
+        name: 'Front Desk',
+        role: 'HOTEL_MODERATOR',
+        moderatorAssignment: {
+          providerType: 'HOTEL',
+          providerId: hotelId,
+          assignedAt: new Date(),
+          assignedBy: new Types.ObjectId(),
+        },
+      });
+      const res = await http()
+        .post('/api/auth/login')
+        .send({ email: 'desk@hotel.test', password: PASSWORD });
+      expect(res.status).toBe(200);
+      expect(res.body.provider).toEqual({ type: 'HOTEL', id: hotelId.toString() });
+
+      const current = await me(cookieHeader(res));
+      expect(current.status).toBe(200);
+      expect(current.body).toMatchObject({
+        role: 'HOTEL_MODERATOR',
+        provider: { type: 'HOTEL', id: hotelId.toString() },
       });
     });
 

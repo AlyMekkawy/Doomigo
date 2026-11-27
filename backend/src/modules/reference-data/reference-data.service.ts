@@ -19,6 +19,17 @@ export interface CityReference {
   timeZone: string | null;
 }
 
+// ITN-01 / HTL-11: what the country and city pickers show.
+export interface CountryOption {
+  code: string;
+  name: string;
+}
+export interface CityOption {
+  id: string;
+  name: string;
+  countryCode: string;
+}
+
 // FLT-02: what the airport list shows (IATA code, name, city, country, IANA time zone).
 export interface AirportReference {
   iataCode: string;
@@ -78,6 +89,56 @@ export class ReferenceDataService {
     @InjectModel(Country.name) private readonly countryModel: Model<Country>,
     @InjectModel(Airport.name) private readonly airportModel: Model<Airport>,
   ) {}
+
+  // ITN-01 / C-06: every predefined country for country pickers, sorted by name. Not paginated
+  // (a short, fixed list, like the currencies).
+  async listCountries(): Promise<CountryOption[]> {
+    const countries = await this.countryModel
+      .find()
+      .sort({ name: 1, _id: 1 })
+      .select({ name: 1 })
+      .lean<{ _id: string; name: string }[]>()
+      .exec();
+    return countries.map((country) => ({
+      code: country._id,
+      name: country.name,
+    }));
+  }
+
+  // ITN-01 / HTL-11 / GEN-05: one page of predefined cities sorted by name, optionally within a
+  // country and matching q (case-insensitive substring of the name, taken literally).
+  async listCities(
+    query: { q?: string; countryCode?: string } & {
+      page: number;
+      limit: number;
+    },
+  ): Promise<Paginated<CityOption>> {
+    const filter: QueryFilter<City> = {};
+    if (query.countryCode) filter.countryCode = query.countryCode;
+    if (query.q) filter.name = new RegExp(escapeRegex(query.q), 'i');
+
+    const [cities, total] = await Promise.all([
+      this.cityModel
+        .find(filter)
+        .sort({ name: 1, _id: 1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .select({ name: 1, countryCode: 1 })
+        .lean<{ _id: string; name: string; countryCode: string }[]>()
+        .exec(),
+      this.cityModel.countDocuments(filter).exec(),
+    ]);
+    return {
+      items: cities.map((city) => ({
+        id: city._id,
+        name: city.name,
+        countryCode: city.countryCode,
+      })),
+      page: query.page,
+      limit: query.limit,
+      total,
+    };
+  }
 
   // GEN-12 / ACC-09: the supported currencies are the seeded countries' currencies plus the
   // platform booking currency, sorted. Used for the display-currency choice.

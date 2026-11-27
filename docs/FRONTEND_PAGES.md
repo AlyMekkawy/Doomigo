@@ -64,34 +64,47 @@ When asked to "implement page `<ID>`", do this in order.
 
 ---
 
-## 3. Foundations (build these first, in this order)
+## 3. Foundations (done: use these, don't rebuild them)
 
-These unblock every page. Assign them to one or two people and merge them before page work starts.
+Every `F-xx` is merged, so no page waits on a foundation. This is what each page uses.
 
 ### F-01 · API client and proxy
-- `next.config.ts`: rewrite `/api/:path*` to `http://localhost:3000/api/:path*` (backend URL from an env var). The backend has no CORS, so the browser must call the same origin, which also keeps the httpOnly cookies working.
-- `src/lib/api.ts`: a typed `fetch` wrapper with `credentials: "include"`. On error, parse the backend envelope `{ statusCode, code, message, details }` and throw a typed `ApiError`. Add a helper that maps `details` to per-field messages for forms. For Server Components, forward the incoming request cookies.
-- Done when one page can call `GET /api/auth/me` from both server and client.
+- `next.config.ts` rewrites `/api/:path*` to `BACKEND_URL` (default `http://localhost:3000`). The backend has no CORS, so the browser always calls `/api` on the same origin and the httpOnly cookies travel with it.
+- **Client Components:** `api<T>(path, { method, body, query })` from `src/lib/api.ts`. `body` is JSON, or `FormData` for uploads. `query` builds the query string and leaves out empty values. Errors throw `ApiError { status, code, message, details }`. `fieldErrors(err)` maps `details` to `{ field: message }` for the form fields.
+- **Server Components:** `serverApi<T>(path, init)` from `src/lib/api.server.ts` forwards the visitor's cookies. It is server only.
+- `401 SESSION_EXPIRED` from `api()` sends the user to `/sign-in?reason=expired&next=<here>`. Pass `noRedirect: true` on public pages that only want to know whether someone is signed in.
 
 ### F-02 · Session, access and redirects
-- `getSession()` (server) and `useSession()` (client) built on `GET /api/auth/me` → `{ id, name, email, role, emailVerified }`.
-- Protected routes send guests to `/sign-in?next=<current url>` (ACC-10). `401 SESSION_EXPIRED` does the same, with a message.
-- A `NoAccess` state (A10) for `403`. A banner prompting email verification when `emailVerified` is false, because booking is blocked until then (ACC-02).
-- Feed the shells: `user`, role, notification unread count (`GET /api/notifications/unread-count`), logout (`POST /api/auth/logout`).
+- **Server:** `getSession()` from `src/lib/session.server.ts`. It returns the user or `null`, and is cached per request.
+- **Client:** `useSession()` from `src/lib/session.ts`. `user` is `undefined` while loading and `null` for guests. It also exposes `signOut()`. `useUnreadCount(signedIn)` gives the notification count.
+- **The user:** `{ id, name, email, role, emailVerified, provider }`. `provider` is `{ type: "HOTEL" | "AIRLINE", id }` for moderators and `null` otherwise. It's the id that `/api/hotels/:id/…` and `/api/airlines/:id/…` need.
+- **Guests:** `proxy.ts` sends guests from signed-in areas to `/sign-in?next=<url>`, and sign-in returns them there (ACC-10). The areas are `/trips`, `/bookings`, `/favourites`, `/notifications`, `/account`, `/stories/mine`, `/stories/new`, `/stories/:id/edit`, `/book`, `/pay` and `/manage`. To protect a new area, add it to the matcher.
+- **Role checks: layouts are not enough.** Next renders a page even when its layout hides it. A Server Component page that loads role-restricted data starts with `const user = await requireRole(["ADMIN"], "/manage/accounts"); if (!user) return <NoAccess />;`. Client pages rely on the API's `403` and show `<NoAccess />`.
+- **States** from `@/src/components/layouts`: `NoAccess`, `LoadingState`, `ErrorState` and `VerifyEmailBanner`. The consumer and checkout layouts already show the banner to unverified users (ACC-02).
 
 ### F-03 · Route groups and layouts
-- Create `app/(auth)/layout.tsx` (AuthShell), `app/(checkout)/layout.tsx` (TransactionShell), `app/(manage)/manage/layout.tsx` (ManagementShell, role from session; non-staff roles get NoAccess), `app/(workspace)/layout.tsx` (WorkspaceShell). `app/(consumer)` already exists.
-- Each gets a `loading.tsx` and `error.tsx` using A10 states.
+| Group | Layout does | The page renders |
+|---|---|---|
+| `app/(auth)` | AuthShell | `AuthCard` |
+| `app/(consumer)` | ConsumerShell with user, unread count, sign-out and the verify banner | content only |
+| `app/(manage)/manage` | Staff only. ManagementShell with role, provider name, badge counts, unread count and sign-out. Guests sign in; travelers get `NoAccess` | content only. In a client page, `useStaff()` from `@/app/(manage)/manage/ManageFrame` gives the user, including `provider.id`, with no extra request. Pass breadcrumbs inside the page with `PageHeader` |
+| `app/(checkout)` | Signed in only, plus the verify banner | **its own `<TransactionShell steps current summary …>`**, because the steps differ per page |
+| `app/(workspace)` | Signed in only | **its own `<WorkspaceShell title saveStatus actions …>`** |
 
-### F-04 · Missing shared components
-The design export lists these as not built yet. Pages that need them depend on F-04.
-- `DateRangePicker` (flight, hotel, analytics and availability dates)
-- `AirportPicker` (autocomplete over `GET /api/airports?q=`)
-- `ImageUploader` (JPG or PNG, max 5 MB, up to 5 images, preview and remove; GEN-08)
-- `CurrencySelect` (`GET /api/currencies`)
+Every group has a `loading.tsx` and an `error.tsx`. Wingo appears in the consumer and workspace areas, not in checkout or management.
 
-### F-05 · Formatting helpers
-- `src/lib/format.ts`: `formatMoney(minor, currency)`, local date and time for an airport time zone, date ranges, durations. Add one small test or assert-based self-check.
+### F-04 · Shared inputs (exported from `@/src/components/ui`)
+- `DateRangePicker`: `{ legend, value: {start, end}, onChange, single?, endOptional?, allowPast?, max?, errors? }`. It uses native date inputs. Past dates and an end before the start are blocked unless `allowPast` is set.
+- `AirportPicker`: an autocomplete over `/api/airports?q=`. The value is `Airport { iataCode, name, city, country, timeZone }`.
+- `CityPicker`: `{ countryCode? }`, an autocomplete over `/api/cities`. `CountrySelect` reads `/api/countries`.
+- `CurrencySelect`: reads `/api/currencies`.
+- `ImageUploader`: `{ value: File[], onChange, max }`. It accepts JPG or PNG up to 5 MB each and shows previews with a remove button. The page uploads the files with `FormData` to its own endpoint (GEN-08).
+- `Combobox<T>`: the generic autocomplete the pickers are built on, for any other server-backed search.
+
+### F-05 · Formatting (`src/lib/format.ts`, checked by `npm run check:lib`)
+- `formatMoney(minor, currency)` gives `EGP 4,250`.
+- `formatTime(instant, timeZone)` and `formatLocalTime("2026-03-12T07:30")` give `07:30`. Flights already return `departureLocal` and `arrivalLocal`, which `formatLocalTime` reads.
+- `formatDate`, `formatDateRange`, `formatDuration(275)` (gives `4h 35m`) and `minutesBetween`.
 
 ---
 
@@ -99,16 +112,16 @@ The design export lists these as not built yet. Pages that need them depend on F
 
 | ID | Page | Route | Shell · Layout | Depends on | Owner |
 |---|---|---|---|---|---|
-| F-01 | API client and proxy | — | — | — | |
-| F-02 | Session and access | — | — | F-01 | |
-| F-03 | Route groups and layouts | — | — | F-02 | |
-| F-04 | Missing shared components | — | — | — | |
-| F-05 | Formatting helpers | — | — | — | |
-| A-01 | Sign in | `/sign-in` | S2 · A1 | F-03 | |
-| A-02 | Create account | `/register` | S2 · A1 | F-03 | |
-| A-03 | Verify email | `/verify-email` | S2 · A1 | F-03 | |
-| A-04 | Forgot password | `/forgot-password` | S2 · A1 | F-03 | |
-| A-05 | Set a new password | `/reset-password` | S2 · A1 | F-03 | |
+| F-01 | API client and proxy | — | — | — | done |
+| F-02 | Session and access | — | — | F-01 | done |
+| F-03 | Route groups and layouts | — | — | F-02 | done |
+| F-04 | Missing shared components | — | — | — | done |
+| F-05 | Formatting helpers | — | — | — | done |
+| A-01 | Sign in | `/sign-in` | S2 · A1 | F-03 | done |
+| A-02 | Create account | `/register` | S2 · A1 | F-03 | done |
+| A-03 | Verify email | `/verify-email` | S2 · A1 | F-03 | done |
+| A-04 | Forgot password | `/forgot-password` | S2 · A1 | F-03 | done |
+| A-05 | Set a new password | `/reset-password` | S2 · A1 | F-03 | done |
 | C-01 | Home | `/` | S1 · built | — | done |
 | C-02 | Flight search and results | `/flights` | S1 · A3 | F-03, F-04, F-05 | |
 | C-03 | Flight details | `/flights/[id]` | S1 · A5 | F-03, F-05 | |
@@ -142,22 +155,22 @@ The design export lists these as not built yet. Pages that need them depend on F
 | M-07 | Content reports | `/manage/reports` | S4 · A9 | F-03 | |
 | M-08 | Audit logs | `/manage/audit-logs` | S4 · A7 | F-03 | |
 | M-09 | Staff settings | `/manage/settings` | S4 · A2 | F-03 | |
-| M-10 | Flights (airline) | `/manage/flights` | S4 · A7 | F-03, gap G-2 | |
+| M-10 | Flights (airline) | `/manage/flights` | S4 · A7 | F-03 | |
 | M-11 | Create or edit flight | `/manage/flights/new`, `/manage/flights/[id]` | S4 · A8 | F-03, F-04 | |
 | M-12 | Flight manifest | `/manage/flights/[id]/bookings` | S4 · A7 | M-10 | |
-| M-13 | Policies (airline and hotel) | `/manage/policies` | S4 · A2 | F-03, gap G-3 | |
-| M-14 | Provider profile (airline and hotel) | `/manage/profile` | S4 · A2 | F-03, F-04, gap G-3 | |
-| M-15 | Rooms and availability (**Specialised**) | `/manage/rooms` | S4 · availability calendar | F-03, F-04, gap G-3 | |
+| M-13 | Policies (airline and hotel) | `/manage/policies` | S4 · A2 | F-03 | |
+| M-14 | Provider profile (airline and hotel) | `/manage/profile` | S4 · A2 | F-03, F-04 | |
+| M-15 | Rooms and availability (**Specialised**) | `/manage/rooms` | S4 · availability calendar | F-03, F-04 | |
 | M-16 | Create or edit room | `/manage/rooms/new`, `/manage/rooms/[id]` | S4 · A8 | M-15 | |
-| M-17 | Reservations | `/manage/reservations` | S4 · A7 | F-03, gap G-3 | |
-| M-18 | Reviews (hotel) | `/manage/reviews` | S4 · A9 | F-03, gap G-3 | |
+| M-17 | Reservations | `/manage/reservations` | S4 · A7 | F-03 | |
+| M-18 | Reviews (hotel) | `/manage/reviews` | S4 · A9 | F-03 | |
 
-### Backend gaps (resolve before the blocked pages)
-These come from reading the backend controllers. Each needs a small backend endpoint or a lead decision. The AI must not work around them by guessing.
-- **G-1:** there is no endpoint that lists countries or cities. It's needed by the itinerary country and city pickers (C-11 create dialog, W-01, C-06 filters) and by hotel search by city. Airports can be filtered by `cityId`, but nothing lists cities.
-- **G-2:** there is no endpoint that lists an airline's own flights (`GET /api/flights` only has `search` and `:id`). Blocks M-10 and M-12.
-- **G-3:** `GET /api/auth/me` and `GET /api/users/me` don't return the moderator's linked hotel or airline id, and every moderator endpoint needs it (`/api/hotels/:id/...`, `/api/airlines/:id/...`).
-- **G-4:** there is no "list providers" endpoint for admins. Workaround: `GET /api/admin/analytics` lists every active provider. Confirm with the lead.
+### Backend gaps (all resolved)
+Each gap now has an endpoint with e2e tests. If a page finds a new gap, stop and tell the lead. Don't let the AI invent an endpoint or a field.
+- **G-1, resolved:** `GET /api/countries` returns `[{ code, name }]`. `GET /api/cities?countryCode=&q=&page=&limit=` returns `{ items: [{ id, name, countryCode }], page, limit, total }`. Frontend: `CountrySelect` and `CityPicker`.
+- **G-2, resolved:** `GET /api/airlines/:id/flights?status=&page=&limit=` lists the airline's flights, newest departure first, as `FlightResponse` items. It's for the airline's own moderator or an admin. `status` filters by the status as shown, so a Scheduled flight past its departure counts as `DEPARTED`.
+- **G-3, resolved:** `POST /api/auth/login` and `GET /api/auth/me` return `provider: { type: "HOTEL" | "AIRLINE", id } | null`. `GET /api/users/me` is unchanged.
+- **G-4, resolved:** `GET /api/admin/providers?type=airline|hotel&status=ACTIVE|INACTIVE&q=&page=&limit=` returns `{ items: [{ id, type, name, isActive, createdAt }], … }` sorted by name. `type` matches the deactivate and reactivate paths.
 
 ---
 

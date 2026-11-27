@@ -227,6 +227,7 @@ describe('AuthService', () => {
           email: user.email,
           role: Role.ADMIN,
           emailVerified: false,
+          provider: null,
         },
       });
     });

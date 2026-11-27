@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import {
+  CitiesController,
+  CountriesController,
   CurrenciesController,
   ReferenceDataController,
 } from './reference-data.controller';
@@ -20,7 +22,12 @@ import { Country, CountrySchema } from './schemas/country.schema';
       { name: Attraction.name, schema: AttractionSchema },
     ]),
   ],
-  controllers: [ReferenceDataController, CurrenciesController],
+  controllers: [
+    ReferenceDataController,
+    CurrenciesController,
+    CountriesController,
+    CitiesController,
+  ],
   providers: [ReferenceDataService],
   exports: [ReferenceDataService],
 })

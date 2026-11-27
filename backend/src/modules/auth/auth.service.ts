@@ -20,7 +20,7 @@ import {
   LOCKOUT_MINUTES,
   PASSWORD_HASH_ROUNDS,
 } from '../../config/business.constants';
-import { AccountStatus } from '../users/users.enums';
+import { AccountStatus, ProviderType } from '../users/users.enums';
 import type { UserDocument } from '../users/schemas/user.schema';
 import {
   AccountStatusChangeResult,
@@ -65,6 +65,9 @@ export interface LoggedInUser {
   email: string;
   role: Role;
   emailVerified: boolean; // ACC-02: booking requires a verified email
+  // ACC-13: the moderator's linked hotel or airline, so the console can call /hotels/:id/... or
+  // /airlines/:id/...; null for travelers and admins.
+  provider: { type: ProviderType; id: string } | null;
 }
 
 export interface SessionTokens {
@@ -604,7 +607,13 @@ export class AuthService {
   private async startSession(
     user: Pick<
       AuthUser,
-      '_id' | 'name' | 'email' | 'role' | 'tokenVersion' | 'emailVerifiedAt'
+      | '_id'
+      | 'name'
+      | 'email'
+      | 'role'
+      | 'tokenVersion'
+      | 'emailVerifiedAt'
+      | 'moderatorAssignment'
     >,
     now: Date,
   ): Promise<{ user: LoggedInUser; tokens: SessionTokens }> {
@@ -651,11 +660,20 @@ export class AuthService {
 }
 
 export const toLoggedInUser = (
-  user: Pick<AuthUser, '_id' | 'name' | 'email' | 'role' | 'emailVerifiedAt'>,
+  user: Pick<
+    AuthUser,
+    '_id' | 'name' | 'email' | 'role' | 'emailVerifiedAt' | 'moderatorAssignment'
+  >,
 ): LoggedInUser => ({
   id: user._id.toString(),
   name: user.name,
   email: user.email,
   role: user.role,
   emailVerified: Boolean(user.emailVerifiedAt),
+  provider: user.moderatorAssignment
+    ? {
+        type: user.moderatorAssignment.providerType,
+        id: user.moderatorAssignment.providerId.toString(),
+      }
+    : null,
 });

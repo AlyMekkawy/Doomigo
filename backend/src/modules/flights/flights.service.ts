@@ -16,7 +16,7 @@ import type {
   AuditRecorder,
 } from '../../common/audit/audit-recorder';
 import { withTransaction } from '../../common/database/with-transaction';
-import { CabinClass } from '../../common/enums/shared.enums';
+import { CabinClass, Role } from '../../common/enums/shared.enums';
 import type { BaggagePolicy } from '../../common/schemas/baggage-policy.schema';
 import type { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { detectImageType } from '../../common/media/detect-image-type';
@@ -1558,6 +1558,55 @@ export class FlightsService {
     return toFlightResponse(updated!, zones);
   }
 
+  // FLT-03 / FLT-30 / GEN-05: one page of an airline's own flights, newest departure first, for the
+  // airline console. Airline moderators see only their assigned airline; admins see any.
+  async listAirlineFlights(
+    airlineId: string,
+    query: { status?: FlightStatus; page: number; limit: number },
+    user: { id: string; role: Role },
+  ): Promise<Paginated<FlightResponse>> {
+    if (!isValidObjectId(airlineId)) throw airlineNotFound();
+    if (user.role === Role.AIRLINE_MODERATOR) {
+      const assigned = await this.assignedAirlineId(user.id);
+      if (!assigned.equals(airlineId)) throw moderatorForbidden();
+    }
+    if (!(await this.airlineModel.exists({ _id: airlineId }).exec())) {
+      throw airlineNotFound();
+    }
+
+    // Mirrors effectiveStatus: Scheduled flights past departure are shown as Departed.
+    const now = new Date();
+    const filter: Record<string, unknown> = {
+      airlineId: new Types.ObjectId(airlineId),
+    };
+    if (query.status === FlightStatus.SCHEDULED) {
+      Object.assign(filter, { status: FlightStatus.SCHEDULED, departureUtc: { $gt: now } });
+    } else if (query.status === FlightStatus.DEPARTED) {
+      filter.$or = [
+        { status: FlightStatus.DEPARTED },
+        { status: FlightStatus.SCHEDULED, departureUtc: { $lte: now } },
+      ];
+    } else if (query.status) {
+      filter.status = query.status;
+    }
+
+    const [flights, total] = await Promise.all([
+      this.flightModel
+        .find(filter)
+        .sort({ departureUtc: -1, _id: -1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .exec(),
+      this.flightModel.countDocuments(filter).exec(),
+    ]);
+    return {
+      items: await Promise.all(flights.map((flight) => this.respond(flight))),
+      page: query.page,
+      limit: query.limit,
+      total,
+    };
+  }
+
   // ==========================================
   // Flight helpers
   // ==========================================
@@ -2232,6 +2281,23 @@ export class FlightsService {
       .lean<{ _id: Types.ObjectId; name: string }[]>()
       .exec();
     return airlines.map((a) => ({ id: a._id.toString(), name: a.name }));
+  }
+
+  // ACC-15: every airline, active or not, for the admin providers list.
+  async findAllForAdmin(): Promise<
+    { id: string; name: string; isActive: boolean; createdAt: Date | null }[]
+  > {
+    const airlines = await this.airlineModel
+      .find()
+      .select({ name: 1, isActive: 1, createdAt: 1 })
+      .lean<{ _id: Types.ObjectId; name: string; isActive: boolean; createdAt?: Date }[]>()
+      .exec();
+    return airlines.map((a) => ({
+      id: a._id.toString(),
+      name: a.name,
+      isActive: a.isActive,
+      createdAt: a.createdAt ?? null,
+    }));
   }
 
   // ==========================================

@@ -1,0 +1,7 @@
+.group { border: 0; margin: 0; padding: 0; min-width: 0; }
+.legend { padding: 0; margin-bottom: var(--dg-space-2); font: var(--dg-fw-semibold) var(--dg-fs-body-sm)/1.3 var(--dg-font-sans); color: var(--dg-text-primary); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--dg-space-3); }
+
+@media (max-width: 479px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
+}

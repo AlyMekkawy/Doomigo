@@ -193,6 +193,7 @@ describe('AuthController', () => {
       email: 'jane@example.com',
       role: 'ADMIN',
       emailVerified: false,
+      provider: null,
     });
   });
 

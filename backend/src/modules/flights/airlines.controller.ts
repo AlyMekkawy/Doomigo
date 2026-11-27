@@ -6,6 +6,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
   UploadedFiles,
   UseGuards,
@@ -46,6 +47,8 @@ import {
   UpdateAirlineDto,
   UpdateAirlineRequestBody,
 } from './dto/update-airline.dto';
+import { FlightResponseDto } from './dto/flight-response.dto';
+import { ListAirlineFlightsQueryDto } from './dto/list-airline-flights-query.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
 import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
 import { FlightsService, LOGO_FIELD } from './flights.service';
@@ -53,7 +56,9 @@ import type {
   AirlineResponse,
   BaggagePolicyResponse,
   CancellationPolicyResponse,
+  FlightResponse,
 } from './flights.service';
+import type { Paginated } from '../../common/dto/pagination-query.dto';
 
 const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo that is not a JPG/PNG image (details.${LOGO_FIELD}).`;
 
@@ -61,6 +66,38 @@ const LOGO_ERRORS = `VALIDATION_FAILED: invalid field, unknown field, or a logo 
 @Controller('airlines')
 export class AirlinesController {
   constructor(private readonly flightsService: FlightsService) {}
+
+  @Get(':id/flights')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
+  @ApiOperation({
+    summary: "An airline's own flights for its console, newest departure first (FLT-03, FLT-30)",
+    description:
+      'Every flight of the airline, whatever its status, with times in each airport’s local time zone (GEN-06). Airline moderators may list only their assigned airline; admins any.',
+  })
+  @ApiParam({ name: 'id', description: 'Airline ObjectId' })
+  @ApiOkResponse({
+    description:
+      'One page (page and limit, 10 by default, GEN-05): { items: FlightResponse[], page, limit, total }.',
+    type: FlightResponseDto,
+    isArray: true,
+  })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: unknown status, invalid page or limit, or an unknown parameter.',
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid active session' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN: not an airline moderator or admin, or another airline’s moderator',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: Airline not found' })
+  listFlights(
+    @Param('id') id: string,
+    @Query() query: ListAirlineFlightsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<Paginated<FlightResponse>> {
+    return this.flightsService.listAirlineFlights(id, query, user);
+  }
 
   @Post()
   @ApiCookieAuth(ACCESS_COOKIE_NAME)

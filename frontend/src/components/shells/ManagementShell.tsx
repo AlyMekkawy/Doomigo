@@ -27,6 +27,8 @@ export type ManagementShellProps = {
   unreadCount?: number;
   /** Opens global search (Ctrl/⌘ K). Wire to your command palette. */
   onOpenSearch?: () => void;
+  /** Shows a sign-out button in the top bar (ACC-06). */
+  onSignOut?: () => void;
 };
 
 /**
@@ -34,7 +36,7 @@ export type ManagementShellProps = {
  * Role-based midnight sidebar (≥1280 full · 1024–1279 icons · <1024 drawer) · top bar (breadcrumbs, Ctrl K, notifications) · content.
  * Nav visibility is UX only; the API enforces access.
  */
-export function ManagementShell({ children, role, user, providerName, breadcrumbs = [], counts = {}, unreadCount = 0, onOpenSearch }: ManagementShellProps) {
+export function ManagementShell({ children, role, user, providerName, breadcrumbs = [], counts = {}, unreadCount = 0, onOpenSearch, onSignOut }: ManagementShellProps) {
   const pathname = usePathname() ?? "/manage";
   const [drawer, setDrawer] = useState(false);
 
@@ -106,6 +108,7 @@ export function ManagementShell({ children, role, user, providerName, breadcrumb
               <Icon name="bell" />{unreadCount ? <span className={shell.count}>{unreadCount > 9 ? "9+" : unreadCount}</span> : null}
             </Link>
             <Link href="/" className={styles.iconLink} aria-label="Back to the Doomigo site"><Icon name="globe" /></Link>
+            {onSignOut ? <IconButton icon="logout" label="Sign out" onClick={onSignOut} /> : null}
           </div>
         </header>
         <main id="main" tabIndex={-1} className={cx(shell.main, styles.main)}>{children}</main>
