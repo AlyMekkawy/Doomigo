@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rooms and availability</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/c6ab83119b73d484842553951f6108c0">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wdth,wght@0,75..100,400..700;1,75..100,400..700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2563A8}a:hover{color:#1F2A4A}
+.rc-nav{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:8px;text-decoration:none;color:#C9C8C4;font-size:14px;font-weight:500}
+.rc-nav:hover{background:#2C3A61;color:#FAF3E7}
+.rc-hatch{background-image:repeating-linear-gradient(135deg,#E6E0D4 0 4px,#F2E8D5 4px 9px)}
+.rc-held{background-image:repeating-linear-gradient(135deg,#FBEBCB 0 5px,#F6DDA6 5px 10px)}
+</style>
+</helmet>
+<div class="dg-root" style="min-height: 100vh; background: #FAF3E7; color: #1F2A4A; font-family: 'Instrument Sans','Helvetica Neue',Arial,sans-serif; display: flex; flex-wrap: wrap; align-items: stretch">
+
+<nav aria-label="Management" style="flex: 1 1 232px; max-width: 260px; background: #1F2A4A; padding: 16px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px">
+<span style="display: inline-flex; align-self: flex-start; background: #FEF6EA; border-radius: 9px; padding: 2px 8px; margin: 2px 8px 14px"><img src="/_blob/53973ac057c76f725a6ff01187a02bbd" alt="Doomigo" style="height: 20px; width: auto; display: block"></span>
+<span class="dg-overline" style="color: #9AA3B8; padding: 10px 10px 6px">Nile-view hotel</span>
+<a href="#" class="rc-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18M8 17v-5M13 17V8M18 17v-9"></path></svg>Overview</a>
+<a href="#" class="rc-nav" aria-current="page" style="background: #2C3A61; color: #FAF3E7; box-shadow: inset 3px 0 0 #F0784A"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"></path></svg>Rooms &amp; availability</a>
+<a href="#" class="rc-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2ZM13 5v2M13 17v2M13 11v2"></path></svg>Reservations</a>
+<a href="#" class="rc-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"></path></svg>Reviews<span style="margin-left: auto; background: #F0784A; color: #1F2A4A; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px">3</span></a>
+<span class="dg-overline" style="color: #9AA3B8; padding: 14px 10px 6px">Hotel</span>
+<a href="#" class="rc-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"></path></svg>Policies</a>
+<a href="#" class="rc-nav"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3"></path></svg>Hotel profile</a>
+</nav>
+
+<div style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column">
+<div style="min-height: 56px; background: #FFFDF8; border-bottom: 1px solid #E6E0D4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 6px 20px; gap: 8px 16px">
+<nav aria-label="Breadcrumb" style="font-size: 14px; color: #5B6478">Nile-view hotel <span aria-hidden="true" style="color: #9AA3B8">/</span> <span style="color: #1F2A4A; font-weight: 600">Rooms &amp; availability</span></nav>
+<span style="display: flex; align-items: center; gap: 8px; height: 36px; width: 260px; max-width: 100%; padding: 0 10px; border: 1px solid #737C90; border-radius: 10px; font-size: 13px; color: #5B6478; box-sizing: border-box"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-4.35-4.35"></path></svg>Search rooms, references…<span style="margin-left: auto; font: 500 11px/1 'JetBrains Mono',monospace; border: 1px solid #C9C8C4; border-radius: 4px; padding: 3px 5px">Ctrl K</span></span>
+</div>
+
+<main style="padding: 24px clamp(16px, 2.5vw, 28px) 40px; display: flex; flex-direction: column; gap: 18px; min-width: 0">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -0.02em">Rooms &amp; availability</h1>
+<span style="font-size: 14px; color: #5B6478">24 active rooms · nights from Mon 1 Mar to Sun 14 Mar 2027</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button class="dg-btn dg-btn--secondary dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M4.9 4.9l14.2 14.2"></path></svg>Block dates</button>
+<button class="dg-btn dg-btn--primary dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"></path></svg>Add room</button>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border-bottom: 1px solid #E6E0D4; padding-bottom: 12px">
+<div role="tablist" aria-label="View" style="display: flex; gap: 18px">
+<button role="tab" aria-selected="true" style="min-height: 40px; border: 0; background: transparent; font: 600 14px/1 'Instrument Sans',Arial,sans-serif; color: #1F2A4A; border-bottom: 2px solid #F0784A; cursor: pointer">Calendar</button>
+<button role="tab" aria-selected="false" style="min-height: 40px; border: 0; background: transparent; font: 500 14px/1 'Instrument Sans',Arial,sans-serif; color: #5B6478; border-bottom: 2px solid transparent; cursor: pointer">Room list</button>
+</div>
+<div style="margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<button class="dg-btn dg-btn--ghost dg-btn--sm" aria-label="Previous two weeks"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg></button>
+<label style="display: flex; align-items: center; gap: 8px; font-size: 14px"><span class="dg-label">From</span><input class="dg-input" value="1 Mar 2027" style="min-height: 36px; width: 120px"></label>
+<label style="display: flex; align-items: center; gap: 8px; font-size: 14px"><span class="dg-label">To</span><input class="dg-input" value="14 Mar 2027" style="min-height: 36px; width: 120px"></label>
+<button class="dg-btn dg-btn--ghost dg-btn--sm" aria-label="Next two weeks"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg></button>
+<label style="display: flex; align-items: center; gap: 8px"><span class="dg-label">Type</span><select class="dg-input" style="min-height: 36px"><option>All types</option><option>Double</option><option>Twin</option><option>Suite</option></select></label>
+</div>
+</div>
+
+<ul aria-label="Legend" style="list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: #3B4563">
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="width: 22px; height: 16px; border-radius: 4px; background: #FFFDF8; border: 1px solid #C9C8C4"></span>Available</li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="width: 22px; height: 16px; border-radius: 4px; background: #1F2A4A"></span>Booked · with reference</li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" class="rc-held" style="width: 22px; height: 16px; border-radius: 4px"></span>Held · payment pending</li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" class="rc-hatch" style="width: 22px; height: 16px; border-radius: 4px"></span>Blocked</li>
+<li style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="width: 22px; height: 16px; border-radius: 4px; border: 1px dashed #C9C8C4"></span>Not bookable</li>
+</ul>
+
+<div style="overflow-x: auto; background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 14px">
+<table style="border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 100%">
+<caption class="dg-sr-only">Room status per night, 1 to 14 March 2027</caption>
+<thead>
+<tr>
+<th scope="col" style="position: sticky; left: 0; z-index: 2; background: #F2E8D5; text-align: left; padding: 10px 14px; min-width: 170px; border-bottom: 1px solid #E6E0D4" class="dg-overline">Room</th>
+<sc-for list="{{ nights }}" as="n" hint-placeholder-count="14">
+<th scope="col" style="background: {{ n.bg }}; padding: 8px 0; width: 56px; min-width: 56px; border-bottom: 1px solid #E6E0D4; border-left: 1px solid #F1ECE2; font-weight: 500"><span style="display: flex; flex-direction: column; align-items: center; gap: 2px"><span style="font-size: 11px; color: #5B6478">{{ n.dow }}</span><span class="dg-tnum" style="font-size: 14px; font-weight: 600">{{ n.d }}</span></span></th>
+</sc-for>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{ rooms }}" as="r" hint-placeholder-count="10">
+<tr>
+<th scope="row" style="position: sticky; left: 0; z-index: 1; background: #FFFDF8; text-align: left; padding: 8px 14px; border-bottom: 1px solid #F1ECE2; font-weight: 400">
+<a href="#" style="display: flex; flex-direction: column; text-decoration: none; color: #1F2A4A"><span class="dg-mono" style="font-weight: 600; font-size: 13px">{{ r.num }}</span><span style="font-size: 12px; color: #5B6478">{{ r.type }}</span></a>
+</th>
+<sc-for list="{{ r.cells }}" as="c" hint-placeholder-count="14">
+<td style="padding: 4px 0; border-bottom: 1px solid #F1ECE2; height: 44px">
+<sc-if value="{{ c.avail }}" hint-placeholder-val="{{ true }}"><button aria-label="{{ c.label }}" style="display: block; width: 100%; height: 36px; border: 0; border-left: 1px solid #F1ECE2; background: transparent; cursor: pointer"></button></sc-if>
+<sc-if value="{{ c.booked }}" hint-placeholder-val="{{ false }}"><a href="#" aria-label="{{ c.label }}" style="display: flex; align-items: center; height: 36px; background: #1F2A4A; color: #FAF3E7; text-decoration: none; overflow: visible; white-space: nowrap; border-radius: {{ c.radius }}; margin: {{ c.margin }}"><span class="dg-mono" style="font-size: 11px; padding-left: 8px; position: relative; z-index: 1">{{ c.text }}</span></a></sc-if>
+<sc-if value="{{ c.held }}" hint-placeholder-val="{{ false }}"><span class="rc-held" role="img" aria-label="{{ c.label }}" style="display: flex; align-items: center; height: 36px; color: #9A5B00; white-space: nowrap; border-radius: {{ c.radius }}; margin: {{ c.margin }}"><span style="font-size: 11px; font-weight: 600; padding-left: 8px">{{ c.text }}</span></span></sc-if>
+<sc-if value="{{ c.blocked }}" hint-placeholder-val="{{ false }}"><span class="rc-hatch" role="img" aria-label="{{ c.label }}" style="display: flex; align-items: center; height: 36px; color: #3B4563; white-space: nowrap; border-radius: {{ c.radius }}; margin: {{ c.margin }}"><span style="font-size: 11px; font-weight: 600; padding-left: 8px">{{ c.text }}</span></span></sc-if>
+<sc-if value="{{ c.none }}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="{{ c.label }}" style="display: block; height: 34px; margin: 0 3px; border: 1px dashed #C9C8C4; border-radius: 6px"></span></sc-if>
+</td>
+</sc-for>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; color: #5B6478">
+<span>Rooms 1–10 of 24 · Select free nights to block them; select a booking to open it. Blocking is refused if it overlaps a booked or held night.</span>
+<nav aria-label="Pagination" style="display: flex; gap: 4px">
+<button class="dg-btn dg-btn--ghost dg-btn--sm" disabled>Previous</button>
+<button class="dg-btn dg-btn--strong dg-btn--sm" aria-current="page">1</button>
+<button class="dg-btn dg-btn--ghost dg-btn--sm">2</button>
+<button class="dg-btn dg-btn--ghost dg-btn--sm">3</button>
+<button class="dg-btn dg-btn--ghost dg-btn--sm">Next</button>
+</nav>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dows = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const N = 14;
+    const nights = Array.from({ length: N }, (_, i) => ({ d: i + 1, dow: dows[i % 7], bg: i % 7 >= 4 ? '#EFE4CF' : '#F2E8D5' }));
+    // [start night (1-based), length, kind, text]
+    const plan = [
+      ['101', 'Double · Nile view', [[2, 3, 'B', 'DGH-4F2K'], [8, 4, 'B', 'DGH-9TQ1']]],
+      ['102', 'Double · Nile view', [[1, 2, 'B', 'DGH-2M8C'], [5, 2, 'H', 'Held'], [10, 5, 'B', 'DGH-7RVA']]],
+      ['103', 'Twin', [[4, 6, 'B', 'DGH-K3P0']]],
+      ['104', 'Twin', [[1, 14, 'X', 'Blocked · repainting']]],
+      ['105', 'Double', [[3, 2, 'B', 'DGH-5LZE'], [6, 3, 'B', 'DGH-H2W9'], [12, 2, 'H', 'Held']]],
+      ['106', 'Double', []],
+      ['201', 'Suite · balcony', [[5, 5, 'B', 'DGH-Q8NB']]],
+      ['202', 'Suite · balcony', [[1, 3, 'X', 'Blocked'], [9, 6, 'N', '']]],
+      ['203', 'Family', [[2, 6, 'B', 'DGH-B4YD'], [11, 3, 'B', 'DGH-M1C6']]],
+      ['204', 'Family', [[7, 2, 'H', 'Held']]],
+    ];
+    const word = { B: 'booked', H: 'held, payment pending', X: 'blocked', N: 'not bookable' };
+    const rooms = plan.map(([num, type, spans]) => {
+      const cells = [];
+      for (let n = 1; n <= N; n++) {
+        const s = spans.find(([a, l]) => n >= a && n < a + l);
+        const label = 'Room ' + num + ', ' + dows[(n - 1) % 7] + ' ' + n + ' March, ' + (s ? word[s[2]] + (s[2] === 'B' ? ' ' + s[3] : '') : 'available');
+        if (!s) { cells.push({ avail: true, label }); continue; }
+        const first = n === s[0], last = n === s[0] + s[1] - 1;
+        cells.push({
+          booked: s[2] === 'B', held: s[2] === 'H', blocked: s[2] === 'X', none: s[2] === 'N', label,
+          text: first ? s[3] : '',
+          radius: (first ? '8px' : '0') + ' ' + (last ? '8px 8px' : '0 0') + ' ' + (first ? '8px' : '0'),
+          margin: '0 ' + (last ? '3px' : '0') + ' 0 ' + (first ? '3px' : '0'),
+        });
+      }
+      return { num, type, cells };
+    });
+    return { nights, rooms };
+  }
+}
+</script>
+</body>
+</html>

@@ -15,6 +15,12 @@ response fields, enums, or authorization rules.
 - Design system (load first for any UI work): .agents/design/GUIDELINES.md
 - Shared components: src/components/
 - Schema and Datatypes: docs/schema.md
+- Page plan (assigned page IDs, per-page spec, agent procedure): Doomigo/docs/FRONTEND_PAGES.md (repo root)
+
+## Implementing an assigned page
+When asked to implement a page by ID (e.g. "implement page C-03"), open
+Doomigo/docs/FRONTEND_PAGES.md (repo root), find that ID in section 5, and follow section 2
+("Procedure for the AI agent") exactly.
 
 When documentation and implementation disagree,
 identify the conflict rather than silently guessing.
