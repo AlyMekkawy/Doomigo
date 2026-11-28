@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
 import { Icon, type IconName } from "@/src/components/ui/Icon";
@@ -46,11 +47,16 @@ export type InboxItemProps = {
   time: string;
   unread?: boolean;
   selected?: boolean;
+  /** The row becomes a link. */
   href?: string;
+  /** Without href the row becomes a button. With href it also runs when the link is clicked. */
   onSelect?: () => void;
+  /** A separate control beside the row, e.g. "Mark as read". Never nested inside the link or button. */
+  action?: ReactNode;
 };
 
-export function InboxItem({ icon, title, meta, time, unread, selected, href, onSelect }: InboxItemProps) {
+/** With neither href nor onSelect the row is plain content, so nothing looks clickable that isn't. */
+export function InboxItem({ icon, title, meta, time, unread, selected, href, onSelect, action }: InboxItemProps) {
   const body = (
     <>
       <span className={styles.icon}><Icon name={icon} size={16} /></span>
@@ -58,13 +64,18 @@ export function InboxItem({ icon, title, meta, time, unread, selected, href, onS
       <span className={styles.side}><span>{time}</span>{unread ? <span className={styles.dot}><span className="dg-sr-only">Unread</span></span> : null}</span>
     </>
   );
+  const className = cx(styles.item, selected && styles.selected);
+  const current = selected ? "true" : undefined;
   return (
-    <li>
+    <li className={styles.row}>
       {href ? (
-        <a href={href} className={cx(styles.item, selected && styles.selected)} aria-current={selected ? "true" : undefined}>{body}</a>
+        <Link href={href} onClick={onSelect} className={className} aria-current={current}>{body}</Link>
+      ) : onSelect ? (
+        <button type="button" onClick={onSelect} className={className} aria-current={current}>{body}</button>
       ) : (
-        <button type="button" onClick={onSelect} className={cx(styles.item, selected && styles.selected)} aria-current={selected ? "true" : undefined}>{body}</button>
+        <div className={cx(className, styles.plain)} aria-current={current}>{body}</div>
       )}
+      {action ? <div className={styles.action}>{action}</div> : null}
     </li>
   );
 }
