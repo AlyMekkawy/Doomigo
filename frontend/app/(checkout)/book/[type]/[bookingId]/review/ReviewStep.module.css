@@ -1,0 +1,35 @@
+.timer {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dg-space-3);
+  padding: var(--dg-space-3) var(--dg-space-4);
+  border-radius: var(--dg-radius-md);
+  background: var(--dg-warning-bg);
+  color: var(--dg-text-primary);
+  font-size: var(--dg-fs-body-sm);
+}
+.timer svg { flex: none; color: var(--dg-warning-fg); }
+.timer p { margin: 0; }
+
+.block { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.block h2 { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.block h3 { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
+.block p { margin: 0; }
+
+.part { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.part + .part { padding-top: var(--dg-space-4); border-top: 1px solid var(--dg-border-subtle); }
+
+.rows { margin: 0; display: flex; flex-direction: column; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); }
+.rows div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--dg-space-1) var(--dg-space-4); }
+.rows dt { color: var(--dg-text-secondary); }
+.rows dd { margin: 0 0 0 auto; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.total { display: flex; justify-content: space-between; align-items: baseline; gap: var(--dg-space-4); padding-top: var(--dg-space-3); border-top: 1px solid var(--dg-border-strong); }
+.total strong { font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); }
+
+.list { margin: 0; padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.rules { white-space: pre-line; overflow-wrap: anywhere; }
+
+.accept { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.note { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.error { margin: 0; display: flex; align-items: center; gap: var(--dg-space-1); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-danger-fg); }

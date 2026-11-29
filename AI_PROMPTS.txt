@@ -878,3 +878,14 @@ Prompt: Implement F-01 to F-05 fully so that no pages are blocked. Then for 8 me
 
 How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and /api/cities, GET /api/airlines/:id/flights, provider on login and /auth/me, GET /api/admin/providers) with e2e tests; completed the frontend foundations (server API client, getSession/requireRole, proxy.ts guest redirect, A10 states and verify-email banner, (manage)/(checkout)/(workspace) layouts with loading and error, DateRangePicker, Combobox, AirportPicker, CityPicker, CountrySelect, CurrencySelect, ImageUploader, format.ts with an assert self-check); updated docs/FRONTEND_PAGES.md; the 8-member page split was planned in chat.
 ================================================
+
+================================================
+Date: 2026-11-29
+Student: [add your name]
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: PAY-02, FLT-21, HTL-16 (with FLT-09, HTL-10, GEN-02, GEN-06, GEN-16)
+
+Prompt: Travelers review the booking and accept its policies before paying. URL: /book/[type]/[bookingId]/review. File: frontend/app/(checkout)/book/[type]/[bookingId]/review/page.tsx. Shell: TransactionShell. (Follow-up decision: leave shared checkout code unchanged.)
+
+How the output was used: Built page T-03 (flight and hotel review, provider policies in plain sentences, required acceptance checkbox, hold countdown, expired, paid, cancelled and error states).
+================================================
