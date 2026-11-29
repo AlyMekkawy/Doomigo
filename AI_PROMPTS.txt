@@ -878,3 +878,14 @@ Prompt: Implement F-01 to F-05 fully so that no pages are blocked. Then for 8 me
 
 How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and /api/cities, GET /api/airlines/:id/flights, provider on login and /auth/me, GET /api/admin/providers) with e2e tests; completed the frontend foundations (server API client, getSession/requireRole, proxy.ts guest redirect, A10 states and verify-email banner, (manage)/(checkout)/(workspace) layouts with loading and error, DateRangePicker, Combobox, AirportPicker, CityPicker, CountrySelect, CurrencySelect, ImageUploader, format.ts with an assert self-check); updated docs/FRONTEND_PAGES.md; the 8-member page split was planned in chat.
 ================================================
+
+================================================
+Date: 2026-11-29
+Student: [add your name]
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: PAY-01, FLT-23, HTL-17 (with GEN-11, GEN-02, GEN-16)
+
+Prompt: Travelers pay for a pending flight or hotel booking. URL: /pay/[type]/[bookingId]. File: frontend/app/(checkout)/pay/[type]/[bookingId]/page.tsx. Shell: TransactionShell. (Follow-up decisions: the lead agreed to add the two Stripe packages; test with a simulated Stripe.)
+
+How the output was used: Built page T-04 (Stripe Payment Element, retry and error handling, hold countdown, and a confirmation page that waits for the webhook) and added @stripe/stripe-js and @stripe/react-stripe-js.
+================================================

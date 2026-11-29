@@ -1,0 +1,222 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { PlaneLoader } from "@/src/components/brand";
+import { ErrorState, LoadingState } from "@/src/components/layouts";
+import { TransactionShell } from "@/src/components/shells";
+import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } from "@/src/components/ui";
+import { api, ApiError } from "@/src/lib/api";
+import { formatMoney } from "@/src/lib/format";
+import {
+  FAILED_GRACE_MS, outcomeOf, POLL_FOR_MS, POLL_MS, SETTLED,
+  type BookingStatus, type Outcome, type PaymentView,
+} from "../payment";
+import { lastStep, NotFound, StateScreen, STEPS } from "../shared";
+import type { Target } from "../PayStep";
+import styles from "../Pay.module.css";
+
+type Snapshot = {
+  outcome: Outcome;
+  reference: string | null;
+  failureReason: string | null;
+  amount: string | null;
+};
+
+type BookingState = { status: BookingStatus; bookingReference: string | null };
+
+/** The server's current word on this payment; without a payment id, on the booking itself. */
+async function readState({ type, bookingId }: Target, paymentId: string | null): Promise<Snapshot | "not-found"> {
+  const readBooking = () => api<BookingState>(`/${type}-bookings/${bookingId}`);
+  if (!paymentId) {
+    const booking = await readBooking();
+    return { outcome: outcomeOf({ status: null, booking }), reference: booking.bookingReference, failureReason: null, amount: null };
+  }
+  const payment = await api<PaymentView>(`/payments/${paymentId}`);
+  // A payment for some other booking must never be shown as this one's.
+  if (payment.bookingId !== bookingId || payment.bookingType !== type.toUpperCase()) return "not-found";
+  // GET /payments reports the stored status. Reading the booking also expires an overdue hold, so a
+  // payment that arrived too late shows as such at once instead of "confirming" until the sweep runs.
+  const booking = payment.booking?.status === "PENDING_PAYMENT" ? await readBooking() : payment.booking;
+  return {
+    outcome: outcomeOf({ status: payment.status, booking }),
+    reference: booking?.bookingReference ?? null,
+    failureReason: payment.failureReason,
+    amount: formatMoney(payment.amountMinor, payment.currency.toUpperCase()),
+  };
+}
+
+/** T-04 · Done (PAY-01, FLT-23, HTL-17). `target` is null for a malformed URL. */
+export function DoneStep({ target, paymentId }: { target: Target | null; paymentId: string | null }) {
+  if (!target) return <NotFound type="flight" />;
+  return <Watch key={`${target.type}/${target.bookingId}/${paymentId}`} type={target.type} bookingId={target.bookingId} paymentId={paymentId} />;
+}
+
+function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | null }) {
+  const router = useRouter();
+  const [snapshot, setSnapshot] = useState<Snapshot | "not-found" | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [round, setRound] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [stopped, setStopped] = useState(false);
+  const here = `/pay/${type}/${bookingId}/done${paymentId ? `?payment=${paymentId}` : ""}`;
+
+  // Stripe adds its client secret to the address after a redirect. Nothing here reads it.
+  useEffect(() => {
+    if (window.location.pathname + window.location.search !== here) window.history.replaceState(null, "", here);
+  }, [here]);
+
+  useEffect(() => {
+    let live = true;
+    let timer: number | undefined;
+    const began = Date.now();
+
+    const poll = async () => {
+      let settled = false;
+      try {
+        const next = await readState({ type, bookingId }, paymentId);
+        if (!live) return;
+        setSnapshot(next);
+        setError(null);
+        // Without a payment there is nothing to wait for.
+        settled = next === "not-found" || !paymentId || SETTLED.has(next.outcome);
+      } catch (err) {
+        if (!live) return;
+        const failure = err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong.");
+        if (failure.code === "UNAUTHENTICATED") return router.replace(`/sign-in?next=${encodeURIComponent(here)}`);
+        if (failure.code === "SESSION_EXPIRED") return;
+        if (failure.status === 404 || failure.status === 403) {
+          setSnapshot("not-found");
+          settled = true;
+        } else setError(failure); // a blip: keep polling
+      }
+      const spent = Date.now() - began;
+      setElapsed(spent);
+      if (settled || spent >= POLL_FOR_MS) return setStopped(true);
+      timer = window.setTimeout(poll, POLL_MS);
+    };
+    poll();
+
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [type, bookingId, paymentId, here, round, router]);
+
+  const checkAgain = useCallback(() => {
+    setStopped(false);
+    setElapsed(0);
+    setError(null);
+    setRound((n) => n + 1);
+  }, []);
+
+  const steps = STEPS[type];
+  const shell = (children: React.ReactNode) => (
+    <TransactionShell steps={steps} current={lastStep(type)}>
+      {children}
+    </TransactionShell>
+  );
+  const booking = `/bookings/${type}/${bookingId}`;
+  const pay = `/pay/${type}/${bookingId}`;
+  const search = type === "flight" ? { href: "/flights", action: "Search flights" } : { href: "/hotels", action: "Search hotels" };
+
+  if (snapshot === "not-found") return <NotFound type={type} />;
+  if (!snapshot) {
+    return shell(
+      error && stopped ? (
+        <ErrorState title="We couldn't check your payment" description="Don't pay again until you've checked. Check your connection and try again." onRetry={checkAgain} />
+      ) : (
+        <LoadingState label="Checking your payment" />
+      ),
+    );
+  }
+
+  const { outcome, reference, amount, failureReason } = snapshot;
+
+  if (outcome === "confirmed") {
+    return shell(
+      <div className={styles.done}>
+        <div className={styles.doneHead} role="status">
+          <h1 className={styles.doneTitle}>Your booking is confirmed</h1>
+          <p>We&apos;ve sent the details to your notifications.</p>
+        </div>
+        <TicketCard
+          stub={
+            <div className={styles.stub}>
+              <span className="dg-overline">Booking reference</span>
+              <strong className={`dg-mono ${styles.reference}`}>{reference ?? "In your bookings"}</strong>
+            </div>
+          }
+        >
+          <div className={styles.ticket}>
+            <StatusBadge kind="booking" status="CONFIRMED" />
+            {amount ? <p>Paid <strong className="dg-tnum">{amount}</strong></p> : null}
+          </div>
+        </TicketCard>
+        <div className={styles.actions}>
+          <ButtonLink href={booking} variant="primary">View booking</ButtonLink>
+          {type === "flight" ? (
+            // A file download from the API, not a page: a plain link with the session cookie.
+            <a className={buttonClassName({ variant: "secondary" })} href={`/api/flight-bookings/${bookingId}/e-ticket`} download>
+              <Icon name="file" />
+              Download e-ticket
+            </a>
+          ) : null}
+        </div>
+      </div>,
+    );
+  }
+
+  if (outcome === "refunding") {
+    return (
+      <StateScreen type={type} icon="hourglass" title="Your payment arrived after the hold ended"
+        description={`The booking wasn't confirmed. ${amount ? `Your ${amount}` : "Your payment"} is being refunded in full automatically, and we'll notify you.`} {...search} />
+    );
+  }
+  if (outcome === "expired") {
+    return (
+      <StateScreen type={type} icon="hourglass" title="This hold has ended"
+        description="The booking wasn't confirmed. If your card was charged, it's refunded in full automatically." {...search} />
+    );
+  }
+  if (outcome === "cancelled") {
+    return <StateScreen type={type} icon="close" title="This booking was cancelled" description="Open the booking to see the details and any refund." href={booking} action="View booking" />;
+  }
+  if (outcome === "failed" && (elapsed >= FAILED_GRACE_MS || stopped)) {
+    return (
+      <StateScreen type={type} icon="warning" title="Your payment didn't go through"
+        description={`${failureReason ? `${failureReason.replace(/\.?$/, ".")} ` : ""}Your booking isn't confirmed. You can try again until the hold ends.`} href={pay} action="Try again" />
+    );
+  }
+
+  if (!paymentId) {
+    return <StateScreen type={type} icon="card" title="This booking isn't paid yet" description="We don't have a confirmation for it. If you've just paid, check your bookings and notifications before paying again." href={pay} action="Go to payment" />;
+  }
+
+  // Still no confirmation.
+  if (!stopped) {
+    return shell(
+      <div className={styles.done}>
+        <h1 className="dg-sr-only">Confirming your payment</h1>
+        <PlaneLoader mascot={false} message={outcome === "confirming" ? "Payment received. Confirming your booking…" : "Waiting for your payment to be confirmed…"} />
+      </div>,
+    );
+  }
+  return shell(
+    <div className={styles.done}>
+      <div className={styles.doneHead} role="status">
+        <h1 className={styles.doneTitle}>We haven&apos;t had confirmation yet</h1>
+        <p>
+          {outcome === "confirming"
+            ? "Your payment is still being processed. Don't pay again."
+            : "We haven't heard that a payment succeeded. If you completed it, don't pay again."}{" "}
+          We&apos;ll notify you when your booking is confirmed.
+        </p>
+      </div>
+      <div className={styles.actions}>
+        <Button variant="primary" onClick={checkAgain}>Check again</Button>
+        {outcome === "waiting" ? <ButtonLink href={pay} variant="ghost">Back to payment</ButtonLink> : <ButtonLink href="/bookings" variant="ghost">My bookings</ButtonLink>}
+      </div>
+    </div>,
+  );
+}
