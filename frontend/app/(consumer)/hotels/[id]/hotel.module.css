@@ -1,0 +1,530 @@
+/* C-05 · Hotel details. Layout only: every colour, size and space is a design token (GUIDELINES, rule 1). */
+
+.page {
+  max-width: var(--dg-container-public);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+}
+
+.muted {
+  margin: 0;
+  color: var(--dg-text-secondary);
+  font-size: var(--dg-fs-body-sm);
+}
+
+.prose {
+  margin: 0;
+  max-width: var(--dg-container-prose);
+  line-height: var(--dg-lh-relaxed);
+}
+
+.subTitle {
+  margin: 0;
+  font-size: var(--dg-fs-h4);
+  font-weight: var(--dg-fw-semibold);
+}
+
+.star { color: var(--dg-beak-400); }
+
+/* A container that takes focus after a page change (pagination). */
+.region:focus { outline: none; }
+
+.fieldError {
+  margin: var(--dg-space-2) 0 0;
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+  font-size: var(--dg-fs-body-sm);
+  font-weight: var(--dg-fw-medium);
+  color: var(--dg-danger-fg);
+}
+
+.fieldError svg { flex: none; }
+
+/* ---------- Header ---------- */
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dg-space-1) var(--dg-space-3);
+}
+
+.meta > * + *::before {
+  content: "·";
+  margin-right: var(--dg-space-3);
+  color: var(--dg-text-secondary);
+}
+
+.saveLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-2); /* Button's own icon gap */
+}
+
+.metaRating {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-1);
+  color: inherit;
+}
+
+/* ---------- Photos ---------- */
+
+.galleryMain,
+.galleryThumb {
+  position: relative;
+  background: var(--dg-color-bg-sunken);
+}
+
+/* No photos: a short band instead of a large empty frame. */
+.noPhotos {
+  margin: 0;
+  min-height: var(--dg-space-16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dg-space-2);
+  background: var(--dg-color-bg-sunken);
+  color: var(--dg-text-secondary);
+  font-size: var(--dg-fs-body-sm);
+}
+
+.gallery {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.galleryMain { aspect-ratio: 16 / 10; }
+.galleryThumb { display: none; }
+
+.photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--dg-text-secondary);
+}
+
+/* ---------- Overview and policies ---------- */
+
+.overview,
+.policies {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.amenities {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: var(--dg-space-2) var(--dg-space-4);
+}
+
+.amenities li {
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+}
+
+.times {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dg-space-6);
+}
+
+.times dt {
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.times dd {
+  margin: 0;
+  font-weight: var(--dg-fw-semibold);
+}
+
+.policyList {
+  margin: 0;
+  padding-left: var(--dg-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-1);
+}
+
+/* ---------- Rooms ---------- */
+
+.rooms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-5);
+}
+
+.stayDates { max-width: var(--dg-container-prose); }
+
+.roomList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.room {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.roomName {
+  font-weight: var(--dg-fw-semibold);
+}
+
+.roomPrice {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--dg-space-1);
+}
+
+.roomPrice strong { font-size: var(--dg-fs-h4); }
+
+.perNight {
+  flex-basis: 100%;
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.staying {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.split {
+  margin: 0;
+  padding: var(--dg-space-4);
+  border: var(--dg-border-w) solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-lg);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.splitLegend {
+  padding: 0;
+  font-weight: var(--dg-fw-semibold);
+}
+
+.steppers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dg-space-2) var(--dg-space-8);
+}
+
+.ages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dg-space-3);
+}
+
+/* ---------- Stay card and phone bar ---------- */
+
+.booking {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+}
+
+.bookingTitle {
+  margin: 0;
+  font-size: var(--dg-fs-h4);
+  font-weight: var(--dg-fw-semibold);
+}
+
+.bookingDates {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-1);
+}
+
+.bookingDates > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--dg-space-3);
+}
+
+.bookingDates dt { color: var(--dg-text-secondary); }
+
+.bookingDates dd {
+  margin: 0;
+  font-weight: var(--dg-fw-medium);
+  text-align: right;
+}
+
+.bookingRooms {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.bookingRooms li,
+.bookingTotal {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--dg-space-3);
+}
+
+.bookingRooms li > span:first-child,
+.bookingTotal > span:first-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bookingRooms li > span:last-child { white-space: nowrap; }
+
+.bookingTotal {
+  margin: 0;
+  padding-top: var(--dg-space-3);
+  border-top: var(--dg-border-w) solid var(--dg-border-subtle);
+}
+
+.bookingTotal strong {
+  font-size: var(--dg-fs-h4);
+  white-space: nowrap;
+}
+
+.alertFocus:focus { outline: none; }
+
+.alertList {
+  margin: var(--dg-space-1) 0 0;
+  padding-left: var(--dg-space-5);
+}
+
+.barSummary {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.barAction { flex: none; }
+
+/* The inline stay card is for phones and tablets, where DetailLayout hides the aside. */
+.phoneOnly { display: block; }
+
+/* ---------- Reviews ---------- */
+
+.reviews {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+}
+
+.ratingSummary {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+  font-size: var(--dg-fs-body-lg);
+}
+
+.reviewList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.review {
+  padding: var(--dg-space-5) 0;
+  border-bottom: var(--dg-border-w) solid var(--dg-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-2);
+}
+
+.reviewHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-1) var(--dg-space-3);
+}
+
+.reviewAuthor {
+  margin: 0;
+  font-size: var(--dg-fs-body);
+  font-weight: var(--dg-fw-semibold);
+}
+
+.reviewMeta {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-1);
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.reviewRating {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-1);
+  color: var(--dg-text-primary);
+  font-weight: var(--dg-fw-semibold);
+}
+
+.reviewText {
+  margin: 0;
+  max-width: var(--dg-container-prose);
+  line-height: var(--dg-lh-relaxed);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.reply {
+  margin-left: var(--dg-space-4);
+  padding: var(--dg-space-3) var(--dg-space-4);
+  border-left: var(--dg-border-w-strong) solid var(--dg-border-strong);
+  background: var(--dg-color-surface-muted);
+  border-radius: 0 var(--dg-radius-md) var(--dg-radius-md) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-1);
+}
+
+.replyHead {
+  margin: 0;
+  font-size: var(--dg-fs-body-sm);
+  font-weight: var(--dg-fw-semibold);
+}
+
+.reviewActions { display: flex; }
+
+.reportForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-5);
+}
+
+/* ---------- Loading (loading.tsx) ---------- */
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+.loadingMedia {
+  aspect-ratio: 16 / 7;
+  border-radius: var(--dg-radius-xl);
+  overflow: hidden;
+}
+
+.loadingBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dg-space-10);
+}
+
+.loadingMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+.loadingAside { display: none; }
+
+/* ---------- Wider screens ---------- */
+
+@media (min-width: 480px) {
+  .steppers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (min-width: 640px) {
+  .room {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: flex-start;
+  }
+
+  .roomPrice {
+    flex: none;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .perNight { flex-basis: auto; }
+
+  /* Photos: a large one with up to four beside it. */
+  .gallery {
+    grid-template-columns: 2fr 1fr 1fr;
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: var(--dg-space-2);
+    aspect-ratio: 16 / 7;
+  }
+
+  .gallerySingle {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .galleryMain {
+    grid-row: 1 / -1;
+    aspect-ratio: auto;
+  }
+
+  .galleryThumb { display: block; }
+}
+
+@media (min-width: 768px) {
+  .page { padding-inline: var(--dg-space-8); }
+}
+
+@media (min-width: 1024px) {
+  .phoneOnly { display: none; }
+
+  /*
+   * The stay card (DetailLayout's aside). The aside is only as tall as the card, so its sticky wrapper
+   * has no room to stick and scrolls away: stretch the aside to the row, and stick the card below the
+   * site header and the section tabs (both stick at 72px; the tabs are a 44px row), with a gap. A card
+   * taller than the space left scrolls inside, so Reserve stays reachable.
+   */
+  .page aside { align-self: stretch; }
+
+  .page aside > div {
+    --stay-top: calc(72px + var(--dg-tap-min) + var(--dg-space-6));
+    top: var(--stay-top);
+    max-height: calc(100vh - var(--stay-top) - var(--dg-space-6));
+    overflow-y: auto;
+  }
+
+  .loadingBody { grid-template-columns: minmax(0, 1fr) 320px; }
+  .loadingAside { display: block; }
+}
