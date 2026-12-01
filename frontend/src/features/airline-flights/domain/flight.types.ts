@@ -47,3 +47,25 @@ export type ListAirlineFlightsQuery = {
   page: number;
   limit: number;
 };
+
+export type AirportZoneInfo = {
+  iataCode: string;
+  name: string;
+  timeZone: string;
+};
+
+export type CreateFlightInput = {
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureLocal: string;
+  arrivalLocal: string;
+};
+
+export type CreateCabinInput = {
+  cabinClass: CabinClass;
+  capacity: number;
+  priceMinor: number;
+  freeBagCount: number;
+  maxWeightKgPerBag: number;
+};
