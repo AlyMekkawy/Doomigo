@@ -56,7 +56,8 @@ Don't pass ad-hoc `style` to restyle shared components.
 - **`Alert`** `tone`, `title`, `action` — inline, where the problem is. Page banners only for
   account-level states ("Verify your email to book").
 - **`useToast().toast({ title, description, tone, action, duration })`** — confirmations and Undo/Retry.
-  Danger toasts are sticky and assertive. Max 3 visible.
+  Danger toasts are sticky and assertive. Toasts with an action (Undo, Retry) are sticky too, so keyboard
+  users can reach them (WCAG 2.1.1, 2.2.1). Max 3 visible.
 - **`ProgressStepper steps current`** — any flow with 3+ steps (booking: Flights → Passengers → Payment → Confirmed).
 - **`RouteLine from to departs arrives summary travelled`** — flight legs.
 

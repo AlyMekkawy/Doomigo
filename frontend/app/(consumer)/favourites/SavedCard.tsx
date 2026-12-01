@@ -3,8 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
-import { Badge, Button, Card, Icon } from "@/src/components/ui";
-import { formatDate } from "@/src/lib/format";
+import { Button, Card, Icon, type IconName } from "@/src/components/ui";
 import styles from "./SavedList.module.css";
 
 export type SavedHotel = {
@@ -64,9 +63,10 @@ export function SavedCard({ favourite, countryNames, removing, onRemove }: Saved
 
   return (
     <Card as="article" padding="none" className={styles.card}>
-      {favourite.targetType === "HOTEL" && favourite.item ? <Photo url={favourite.item.image?.url} /> : null}
+      {/* Every card gets the 16:10 media slot so the grid keeps one rhythm (09-components card anatomy). */}
+      <Photo url={favourite.targetType === "HOTEL" ? favourite.item?.image?.url : undefined} icon={kind.icon} />
       <div className={styles.body}>
-        <Badge icon={kind.icon} className={styles.kind}>{kind.label}</Badge>
+        <p className="dg-overline">{kind.label}</p>
         <h2 className={styles.title}>{title}</h2>
         {!favourite.item ? (
           <p className={styles.meta}>You can remove it from your saved list.</p>
@@ -92,7 +92,7 @@ export function SavedCard({ favourite, countryNames, removing, onRemove }: Saved
   );
 }
 
-function Photo({ url }: { url?: string }) {
+function Photo({ url, icon }: { url?: string; icon: IconName }) {
   const [failed, setFailed] = useState(false);
   return (
     <div className={styles.photo}>
@@ -100,7 +100,7 @@ function Photo({ url }: { url?: string }) {
         // Served by the backend under /uploads (next.config.ts rewrite), so it is shown as is.
         <Image src={url} alt="" fill unoptimized sizes="(min-width: 640px) 400px, 100vw" onError={() => setFailed(true)} />
       ) : (
-        <Icon name="hotel" size={32} />
+        <Icon name={icon} size={32} />
       )}
     </div>
   );
@@ -130,11 +130,12 @@ function HotelDetails({ hotel }: { hotel: SavedHotel }) {
 function ItineraryDetails({ itinerary, countryNames }: { itinerary: SavedItinerary; countryNames: ReadonlyMap<string, string> }) {
   // Never show raw codes: leave the line out until every name is known.
   const countries = itinerary.countryIds.map((code) => countryNames.get(code));
+  const days = `${itinerary.dayCount} ${itinerary.dayCount === 1 ? "day" : "days"}`;
+  // Same facts as a C-06 public itinerary card; no start date, which reads like the reader's own trip.
   return (
     <>
-      {countries.length && countries.every(Boolean) ? <p className={styles.meta}>{countries.join(", ")}</p> : null}
       <p className={`${styles.meta} dg-tnum`}>
-        Starts {formatDate(itinerary.startDate)} · {itinerary.dayCount} {itinerary.dayCount === 1 ? "day" : "days"}
+        {countries.length && countries.every(Boolean) ? `${countries.join(", ")} · ${days}` : days}
       </p>
       <p className={styles.meta}>By {itinerary.author.name}</p>
     </>

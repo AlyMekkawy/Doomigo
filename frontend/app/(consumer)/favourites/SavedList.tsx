@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useOptimistic, useRef, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { CollectionGrid, CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
 import { Button, ButtonLink, SegmentedControl, useToast } from "@/src/components/ui";
@@ -45,7 +45,11 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
   const [countryNames, setCountryNames] = useState<ReadonlyMap<string, string>>(new Map());
   const inFlight = useRef(new Set<string>());
   const contentRef = useRef<HTMLDivElement>(null);
-  const restoreFocus = useRef(false);
+  /** Grid index of the card whose removal the server just confirmed; focus moves to the card now in its place. */
+  const focusAfter = useRef<number | null>(null);
+  // The segment moves on tap, before the server answers (07-motion: "did that work?").
+  const [shownFilter, setShownFilter] = useOptimistic(filter);
+  const [, startTransition] = useTransition();
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -77,12 +81,17 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
     };
   }, [page, filter, view, version, router]);
 
-  // The pressed Remove button goes away with its card; keep keyboard focus in the list.
+  // The pressed Remove button goes away with its card: focus the card now in its place, else the one
+  // before it, else the first control left (e.g. the empty state's action).
   useEffect(() => {
-    if (restoreFocus.current && document.activeElement === document.body) {
-      restoreFocus.current = false;
-      contentRef.current?.focus({ preventScroll: true });
-    }
+    const index = focusAfter.current;
+    if (index === null) return;
+    focusAfter.current = null;
+    const content = contentRef.current;
+    if (!content || document.activeElement !== document.body) return;
+    const cards = content.querySelectorAll<HTMLElement>(":scope ul > li");
+    const card = cards[index] ?? cards[index - 1];
+    (card?.querySelector<HTMLElement>("a, button") ?? content.querySelector<HTMLElement>("a, button") ?? content).focus();
   }, [result]);
 
   async function restore(favourite: Favourite) {
@@ -90,6 +99,13 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
     try {
       await api("/favourites", { body: { targetType: favourite.targetType, targetId: favourite.targetId } });
       reload();
+      // C-15: Undo saves it again, so the API dates it now and it sorts first (newest first).
+      toast({
+        tone: "success",
+        title: `Saved ${name} again`,
+        description: "It's now at the top of your saved list.",
+        action: page > 1 ? { label: "Show", onAction: () => router.push(pageHref(1, filter)) } : undefined,
+      });
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
       toast({
@@ -101,15 +117,15 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
     }
   }
 
-  async function remove(favourite: Favourite) {
+  async function remove(favourite: Favourite, index: number) {
     const key = keyOf(favourite);
     if (inFlight.current.has(key)) return;
     inFlight.current.add(key);
     setRemoving(new Set(inFlight.current));
-    restoreFocus.current = true;
     const name = favouriteName(favourite);
     try {
       await api(`/favourites/${favourite.targetType}/${encodeURIComponent(favourite.targetId)}`, { method: "DELETE" });
+      focusAfter.current = index;
       // The server has confirmed it: drop the card, then fetch the list again to fill the page.
       setResult((r) =>
         r?.data && r.data.items.some((f) => keyOf(f) === key)
@@ -124,13 +140,12 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
         action: favourite.item ? { label: "Undo", onAction: () => void restore(favourite) } : undefined,
       });
     } catch (err) {
-      restoreFocus.current = false;
       if (!(err instanceof ApiError)) throw err;
       toast({
         tone: "danger",
         title: `We couldn't remove ${name}`,
         description: err.message,
-        action: canRetry(err) ? { label: "Retry", onAction: () => void remove(favourite) } : undefined,
+        action: canRetry(err) ? { label: "Retry", onAction: () => void remove(favourite, index) } : undefined,
       });
     } finally {
       inFlight.current.delete(key);
@@ -139,20 +154,27 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
   }
 
   const current = result?.view === view ? result : null;
+  // While the next filter or page loads, keep the last grid on screen, marked busy, so the pager and
+  // the focused control stay put instead of the whole grid becoming a spinner.
+  const shown = current ?? (result?.data ? result : null);
+  const busy = !current && !!shown;
 
   if (current?.error?.status === 403) {
     return <NoAccess title="Saved is for traveler accounts" description="Only travelers can save hotels and itineraries." />;
   }
 
+  const go = (href: string, replace = false) =>
+    startTransition(() => (replace ? router.replace(href, { scroll: false }) : router.push(href)));
+
   function content() {
-    if (!current) return <LoadingState label="Loading your saved list" />;
-    if (current.error) {
-      const offline = current.error.code === "NETWORK_ERROR";
+    if (!shown) return <LoadingState label="Loading your saved list" />;
+    if (shown.error) {
+      const offline = shown.error.code === "NETWORK_ERROR";
       return (
         <ErrorState
           scene={offline ? "offline" : "serverError"}
           title="We couldn't load your saved list"
-          description={offline ? current.error.message : undefined}
+          description={offline ? shown.error.message : undefined}
           onRetry={() => {
             setResult(null);
             reload();
@@ -160,7 +182,7 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
         />
       );
     }
-    const { items, total } = current.data;
+    const { items, total } = shown.data;
     // This page was just emptied but there are more: wait for the refetch.
     if (items.length === 0 && total > 0) return <LoadingState label="Loading your saved list" />;
     if (items.length === 0 && filter !== "all") {
@@ -169,7 +191,7 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
           scene="wishlist"
           title={filter === "hotel" ? "No saved hotels" : "No saved itineraries"}
           description="Anything else you saved is still in your full list."
-          actions={<Button onClick={() => router.push(pageHref(1, "all"), { scroll: false })}>Show all</Button>}
+          actions={<Button onClick={() => go(pageHref(1, "all"), true)}>Show all</Button>}
         />
       );
     }
@@ -190,13 +212,13 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
     }
     return (
       <CollectionGrid>
-        {items.map((favourite) => (
+        {items.map((favourite, index) => (
           <li key={keyOf(favourite)}>
             <SavedCard
               favourite={favourite}
               countryNames={countryNames}
               removing={removing.has(keyOf(favourite))}
-              onRemove={() => void remove(favourite)}
+              onRemove={() => void remove(favourite, index)}
             />
           </li>
         ))}
@@ -215,25 +237,31 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
               <SegmentedControl<Filter>
                 legend="Show"
                 options={FILTERS}
-                value={filter}
-                onChange={(next) => router.push(pageHref(1, next), { scroll: false })}
+                value={shownFilter}
+                // replace: arrowing through the segments shouldn't add one history entry per option.
+                onChange={(next) =>
+                  startTransition(() => {
+                    setShownFilter(next);
+                    router.replace(pageHref(1, next), { scroll: false });
+                  })
+                }
                 className={styles.filter}
               />
             }
           />
         }
         footer={
-          current?.data && current.data.total > current.data.limit ? (
+          shown?.data && shown.data.total > shown.data.limit ? (
             <Pagination
-              page={current.data.page}
-              pageSize={current.data.limit}
-              total={current.data.total}
-              onPageChange={(next) => router.push(pageHref(next, filter))}
+              page={shown.data.page}
+              pageSize={shown.data.limit}
+              total={shown.data.total}
+              onPageChange={(next) => go(pageHref(next, filter))}
             />
           ) : undefined
         }
       >
-        <div ref={contentRef} tabIndex={-1} className={styles.content}>
+        <div ref={contentRef} tabIndex={-1} className={styles.content} aria-busy={busy || undefined}>
           {content()}
         </div>
       </CollectionLayout>
