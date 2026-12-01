@@ -2,7 +2,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { EmptyState } from "@/src/components/brand";
 import {
   DataTable,
@@ -31,11 +40,14 @@ import {
   createListAirlineFlightsUseCase,
   type ListAirlineFlightsResult,
 } from "../application/list-airline-flights.use-case";
+import { createSearchAirlineFlightsByNumberUseCase } from "../application/search-airline-flights-by-number.use-case";
 import {
   DEFAULT_FLIGHTS_LIMIT,
+  extractFlightSearchParam,
   formatFlightRoute,
   isFlightEditable,
   normalizeAirlineFlightsQuery,
+  normalizeFlightNumberQuery,
   summarizeCabinSeats,
 } from "../domain/flight.rules";
 import type {
@@ -54,16 +66,25 @@ const STATUS_VIEWS: Array<{ label: string; status?: FlightStatus }> = [
   { label: "Cancelled", status: "CANCELLED" },
 ];
 
-function buildFlightsHref(query: { status?: FlightStatus; page?: number }): string {
+function buildFlightsHref(query: {
+  status?: FlightStatus;
+  page?: number;
+  q?: string;
+}): string {
   const params = new URLSearchParams();
   if (query.status) params.set("status", query.status);
-  if (query.page && query.page > 1) params.set("page", String(query.page));
+  if (query.q) params.set("q", query.q);
+  else if (query.page && query.page > 1) params.set("page", String(query.page));
   const qs = params.toString();
   return qs ? `/manage/flights?${qs}` : "/manage/flights";
 }
 
 function queryKey(query: ListAirlineFlightsQuery): string {
   return `${query.status ?? "ALL"}:${query.page}:${query.limit}`;
+}
+
+function searchCacheKey(status: FlightStatus | undefined, q: string): string {
+  return `${status ?? "ALL"}::${q}`;
 }
 
 function renderSeatsCell(flight: AirlineFlight) {
@@ -129,35 +150,63 @@ const COLUMNS: Column<AirlineFlight>[] = [
   },
 ];
 
+export type InitialFlightSearch = {
+  query: string;
+  items: AirlineFlight[];
+};
+
 export type AirlineFlightsViewProps = {
   airlineId: string;
   initialData: AirlineFlightsPage;
   initialQuery: ListAirlineFlightsQuery;
+  initialSearch?: InitialFlightSearch | null;
 };
 
-/** M-10 · Airline flights table with async status tabs, stale-while-revalidate cache, and pagination. */
+/** M-10 · Airline flights table with async status tabs, flight-number search, cache, and pagination. */
 export function AirlineFlightsView({
   airlineId,
   initialData,
   initialQuery,
+  initialSearch = null,
 }: AirlineFlightsViewProps) {
   const router = useRouter();
+  const searchInputId = useId();
   const [data, setData] = useState<AirlineFlightsPage>(initialData);
   const [query, setQuery] = useState<ListAirlineFlightsQuery>(initialQuery);
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [searchInput, setSearchInput] = useState(initialSearch?.query ?? "");
+  const [activeSearch, setActiveSearch] = useState<string | null>(
+    initialSearch?.query ?? null,
+  );
+  const [searchResults, setSearchResults] = useState<AirlineFlight[]>(
+    initialSearch?.items ?? [],
+  );
+  const [isSearching, setIsSearching] = useState(false);
+
   const cacheRef = useRef<Map<string, AirlineFlightsPage>>(
     new Map([[queryKey(initialQuery), initialData]]),
   );
+  const searchCacheRef = useRef<Map<string, AirlineFlight[]>>(
+    initialSearch
+      ? new Map([[searchCacheKey(initialQuery.status, initialSearch.query), initialSearch.items]])
+      : new Map(),
+  );
   const inFlightRef = useRef<Map<string, Promise<ListAirlineFlightsResult>>>(new Map());
   const requestSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  const gateway = useMemo(() => createAirlineFlightsHttpGateway(api), []);
   const listAirlineFlights = useMemo(
-    () => createListAirlineFlightsUseCase(createAirlineFlightsHttpGateway(api)),
-    [],
+    () => createListAirlineFlightsUseCase(gateway),
+    [gateway],
+  );
+  const searchFlightsByNumber = useMemo(
+    () => createSearchAirlineFlightsByNumberUseCase(gateway),
+    [gateway],
   );
 
   const loadQuery = useCallback(
@@ -170,8 +219,7 @@ export function AirlineFlightsView({
       setLoadError(null);
 
       if (options?.pushHistory) {
-        const href = buildFlightsHref({ status: next.status, page: next.page });
-        window.history.pushState(null, "", href);
+        window.history.pushState(null, "", buildFlightsHref({ status: next.status, page: next.page }));
       }
 
       if (cached) {
@@ -191,11 +239,11 @@ export function AirlineFlightsView({
         setData(fresh);
       } catch (err) {
         if (requestId !== requestSeqRef.current) return;
-        const message =
+        setLoadError(
           err instanceof DomainError
             ? err.message
-            : "We couldn't load flights right now. Please try again.";
-        setLoadError(message);
+            : "We couldn't load flights right now. Please try again.",
+        );
       } finally {
         if (requestId === requestSeqRef.current) {
           setIsLoading(false);
@@ -206,6 +254,59 @@ export function AirlineFlightsView({
     [airlineId, listAirlineFlights],
   );
 
+  const runFlightSearch = useCallback(
+    async (rawTerm: string, status: FlightStatus | undefined, options?: { pushHistory?: boolean }) => {
+      const normalized = normalizeFlightNumberQuery(rawTerm);
+      if (!normalized) {
+        setActiveSearch(null);
+        setSearchResults([]);
+        void loadQuery({ ...query, status, page: 1 }, options);
+        return;
+      }
+
+      const key = searchCacheKey(status, normalized);
+      const cached = searchCacheRef.current.get(key);
+      const seqId = ++searchSeqRef.current;
+
+      setQuery((prev) => ({ ...prev, status, page: 1 }));
+      setActiveSearch(normalized);
+      setLoadError(null);
+
+      if (options?.pushHistory) {
+        window.history.pushState(null, "", buildFlightsHref({ status, q: normalized }));
+      }
+
+      if (cached) {
+        setSearchResults(cached);
+        setIsSearching(false);
+        setIsRefreshing(true);
+      } else {
+        setIsSearching(true);
+        setIsRefreshing(false);
+      }
+
+      try {
+        const res = await searchFlightsByNumber(airlineId, normalized, status);
+        if (seqId !== searchSeqRef.current) return;
+        searchCacheRef.current.set(key, res.items);
+        setSearchResults(res.items);
+      } catch (err) {
+        if (seqId !== searchSeqRef.current) return;
+        setLoadError(
+          err instanceof DomainError
+            ? err.message
+            : "We couldn't search flights right now. Please try again.",
+        );
+      } finally {
+        if (seqId === searchSeqRef.current) {
+          setIsSearching(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    [airlineId, loadQuery, query, searchFlightsByNumber],
+  );
+
   useEffect(() => {
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search);
@@ -214,14 +315,23 @@ export function AirlineFlightsView({
         page: params.get("page") ?? undefined,
         limit: params.get("limit") ?? String(DEFAULT_FLIGHTS_LIMIT),
       });
+      const q = extractFlightSearchParam({ q: params.get("q") ?? undefined });
+      if (q) {
+        setSearchInput(q);
+        void runFlightSearch(q, parsed.status);
+        return;
+      }
+      setSearchInput("");
+      setActiveSearch(null);
+      setSearchResults([]);
       void loadQuery(parsed);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [loadQuery]);
+  }, [loadQuery, runFlightSearch]);
 
   useEffect(() => {
-    if (isLoading || loadError || query.page * query.limit >= data.total) return;
+    if (activeSearch || isLoading || loadError || query.page * query.limit >= data.total) return;
 
     const nextQuery: ListAirlineFlightsQuery = {
       status: query.status,
@@ -241,11 +351,27 @@ export function AirlineFlightsView({
       });
     promise.catch(() => undefined);
     inFlightRef.current.set(nextKey, promise);
-  }, [airlineId, data.total, isLoading, listAirlineFlights, loadError, query]);
+  }, [activeSearch, airlineId, data.total, isLoading, listAirlineFlights, loadError, query]);
 
   const selectView = (status?: FlightStatus, page = 1) => {
+    if (activeSearch) {
+      void runFlightSearch(activeSearch, status, { pushHistory: true });
+      return;
+    }
     const next: ListAirlineFlightsQuery = { status, page, limit: query.limit };
     void loadQuery(next, { pushHistory: true });
+  };
+
+  const clearSearch = () => {
+    setSearchInput("");
+    setActiveSearch(null);
+    setSearchResults([]);
+    void loadQuery({ ...query, page: 1 }, { pushHistory: true });
+  };
+
+  const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void runFlightSearch(searchInput, query.status, { pushHistory: true });
   };
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -261,9 +387,24 @@ export function AirlineFlightsView({
     tabRefs.current[nextIdx]?.focus();
   };
 
-  const isUnfilteredEmpty = !isLoading && data.total === 0 && !query.status;
+  const isSearchMode = Boolean(activeSearch);
+  const displayedRows = isSearchMode ? searchResults : data.items;
+  const tableLoading = isSearchMode ? isSearching : isLoading;
+  const isUnfilteredEmpty = !isSearchMode && !isLoading && data.total === 0 && !query.status;
   const activeLabel = query.status ? statusDisplay("flight", query.status).label : null;
   const countText = `${data.total.toLocaleString()} ${data.total === 1 ? "flight" : "flights"}`;
+
+  const metaLabel = isSearchMode
+    ? isSearching
+      ? `Searching for "${activeSearch}"…`
+      : `${searchResults.length.toLocaleString()} matching ${searchResults.length === 1 ? "flight" : "flights"} for "${activeSearch}"`
+    : isLoading
+      ? activeLabel
+        ? `Loading ${activeLabel.toLowerCase()} flights…`
+        : "Loading flights…"
+      : activeLabel
+        ? `${countText} · ${activeLabel}`
+        : countText;
 
   return (
     <DataTableLayout
@@ -273,16 +414,8 @@ export function AirlineFlightsView({
           title="Flights"
           meta={
             <span className={styles.metaRow}>
-              <span>
-                {isLoading
-                  ? activeLabel
-                    ? `Loading ${activeLabel.toLowerCase()} flights…`
-                    : "Loading flights…"
-                  : activeLabel
-                    ? `${countText} · ${activeLabel}`
-                    : countText}
-              </span>
-              {isLoading || isRefreshing ? (
+              <span>{metaLabel}</span>
+              {isLoading || isRefreshing || isSearching ? (
                 <Spinner size={16} label="Updating flights" />
               ) : null}
             </span>
@@ -324,8 +457,38 @@ export function AirlineFlightsView({
           })}
         </div>
       }
+      toolbar={
+        <form className={styles.searchForm} onSubmit={handleSearchSubmit} noValidate>
+          <label htmlFor={searchInputId} className="dg-sr-only">
+            Search by flight number
+          </label>
+          <input
+            id={searchInputId}
+            type="search"
+            placeholder="Flight number (e.g. DG302)"
+            maxLength={8}
+            className={styles.searchInput}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value.toUpperCase())}
+          />
+          <Button
+            type="submit"
+            variant="secondary"
+            iconStart="search"
+            loading={isSearching}
+            loadingLabel="Searching…"
+          >
+            Search
+          </Button>
+          {isSearchMode || searchInput ? (
+            <Button variant="ghost" onClick={clearSearch}>
+              Clear
+            </Button>
+          ) : null}
+        </form>
+      }
       pagination={
-        data.total > 0 ? (
+        !isSearchMode && data.total > 0 ? (
           <Pagination
             page={query.page}
             pageSize={query.limit}
@@ -341,7 +504,15 @@ export function AirlineFlightsView({
           title="Couldn't load flights"
           className={styles.errorBanner}
           action={
-            <Button size="sm" variant="secondary" onClick={() => void loadQuery(query)}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                isSearchMode
+                  ? void runFlightSearch(activeSearch!, query.status)
+                  : void loadQuery(query)
+              }
+            >
               Try again
             </Button>
           }
@@ -353,9 +524,9 @@ export function AirlineFlightsView({
         <DataTable
           caption="Airline flights"
           columns={COLUMNS}
-          rows={data.items}
+          rows={displayedRows}
           getRowId={(row) => row.id}
-          loading={isLoading}
+          loading={tableLoading}
           onRowOpen={(row) => router.push(`/manage/flights/${row.id}`)}
           rowActions={(row) => (
             <Popover
@@ -386,7 +557,23 @@ export function AirlineFlightsView({
             </Popover>
           )}
           empty={
-            activeLabel ? (
+            isSearchMode ? (
+              <EmptyState
+                compact
+                icon="search"
+                title={`No flights matching "${activeSearch}"`}
+                description={
+                  activeLabel
+                    ? `No ${activeLabel.toLowerCase()} flights match that flight number.`
+                    : "Check the flight number or clear the search to see all flights."
+                }
+                actions={
+                  <Button variant="secondary" onClick={clearSearch}>
+                    Clear search
+                  </Button>
+                }
+              />
+            ) : activeLabel ? (
               <EmptyState
                 compact
                 icon="plane"

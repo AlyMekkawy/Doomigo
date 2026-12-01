@@ -51,6 +51,7 @@ export type RawFlightsSearchParams = {
   status?: string | string[];
   page?: string | string[] | number;
   limit?: string | string[] | number;
+  q?: string | string[];
 };
 
 function firstParam(value: string | string[] | number | undefined): string | undefined {
@@ -77,6 +78,29 @@ export function normalizeAirlineFlightsQuery(raw: RawFlightsSearchParams): ListA
     page: parsePositiveInt(firstParam(raw.page), DEFAULT_FLIGHTS_PAGE),
     limit: parsePositiveInt(firstParam(raw.limit), DEFAULT_FLIGHTS_LIMIT, MAX_FLIGHTS_LIMIT),
   };
+}
+
+/** Normalizes a flight-number search query (e.g. " dg302 " -> "DG302"). */
+export function normalizeFlightNumberQuery(raw: string): string {
+  return raw.trim().toUpperCase();
+}
+
+/** Extracts a non-empty flight-number search query from URL search params. */
+export function extractFlightSearchParam(raw: RawFlightsSearchParams): string | undefined {
+  const value = firstParam(raw.q);
+  if (!value) return undefined;
+  const normalized = normalizeFlightNumberQuery(value);
+  return normalized || undefined;
+}
+
+/** Matches flights whose flightNumber contains the normalized query (case-insensitive). */
+export function matchesFlightNumber(
+  flight: Pick<AirlineFlight, "flightNumber">,
+  rawQuery: string,
+): boolean {
+  const normalized = normalizeFlightNumberQuery(rawQuery);
+  if (!normalized) return true;
+  return flight.flightNumber.toUpperCase().includes(normalized);
 }
 
 /** Summarizes seats remaining per cabin in canonical cabin order (M-10). */

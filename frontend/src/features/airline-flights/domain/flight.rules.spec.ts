@@ -4,10 +4,13 @@ import {
   DEFAULT_FLIGHTS_LIMIT,
   DEFAULT_FLIGHTS_PAGE,
   MAX_FLIGHTS_LIMIT,
+  extractFlightSearchParam,
   formatAirportTimeLabel,
   formatFlightRoute,
   isFlightEditable,
+  matchesFlightNumber,
   normalizeAirlineFlightsQuery,
+  normalizeFlightNumberQuery,
   summarizeCabinSeats,
 } from "./flight.rules.ts";
 import type { CabinInventory } from "./flight.types.ts";
@@ -80,7 +83,7 @@ describe("summarizeCabinSeats", () => {
   });
 });
 
-describe("flight display and editability helpers", () => {
+describe("flight display and search helpers", () => {
   it("formats flight route and airport timezone label", () => {
     assert.equal(
       formatFlightRoute({ originAirportId: "CAI", destinationAirportId: "LHR" }),
@@ -96,5 +99,14 @@ describe("flight display and editability helpers", () => {
     assert.equal(isFlightEditable("SCHEDULED"), true);
     assert.equal(isFlightEditable("DEPARTED"), false);
     assert.equal(isFlightEditable("CANCELLED"), false);
+  });
+
+  it("normalizes and matches flight numbers case-insensitively", () => {
+    assert.equal(normalizeFlightNumberQuery(" dg302 "), "DG302");
+    assert.equal(extractFlightSearchParam({ q: [" dg302 "] }), "DG302");
+    assert.equal(extractFlightSearchParam({ q: "   " }), undefined);
+    assert.equal(matchesFlightNumber({ flightNumber: "DG302" }, "dg302"), true);
+    assert.equal(matchesFlightNumber({ flightNumber: "DG302" }, "302"), true);
+    assert.equal(matchesFlightNumber({ flightNumber: "MS777" }, "DG302"), false);
   });
 });
