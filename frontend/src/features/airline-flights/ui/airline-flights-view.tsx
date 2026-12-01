@@ -27,7 +27,10 @@ import { cx } from "@/src/lib/cx";
 import { formatDate, formatLocalTime } from "@/src/lib/format";
 import { statusDisplay } from "@/src/lib/status";
 import { DomainError } from "@/src/shared/errors/domain-error";
-import { createListAirlineFlightsUseCase } from "../application/list-airline-flights.use-case";
+import {
+  createListAirlineFlightsUseCase,
+  type ListAirlineFlightsResult,
+} from "../application/list-airline-flights.use-case";
 import {
   DEFAULT_FLIGHTS_LIMIT,
   formatFlightRoute,
@@ -148,6 +151,7 @@ export function AirlineFlightsView({
   const cacheRef = useRef<Map<string, AirlineFlightsPage>>(
     new Map([[queryKey(initialQuery), initialData]]),
   );
+  const inFlightRef = useRef<Map<string, Promise<ListAirlineFlightsResult>>>(new Map());
   const requestSeqRef = useRef(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -180,7 +184,8 @@ export function AirlineFlightsView({
       }
 
       try {
-        const fresh = await listAirlineFlights(airlineId, next);
+        const pending = !cached ? inFlightRef.current.get(key) : undefined;
+        const fresh = await (pending ?? listAirlineFlights(airlineId, next));
         if (requestId !== requestSeqRef.current) return;
         cacheRef.current.set(key, fresh);
         setData(fresh);
@@ -214,6 +219,29 @@ export function AirlineFlightsView({
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, [loadQuery]);
+
+  useEffect(() => {
+    if (isLoading || loadError || query.page * query.limit >= data.total) return;
+
+    const nextQuery: ListAirlineFlightsQuery = {
+      status: query.status,
+      page: query.page + 1,
+      limit: query.limit,
+    };
+    const nextKey = queryKey(nextQuery);
+    if (cacheRef.current.has(nextKey) || inFlightRef.current.has(nextKey)) return;
+
+    const promise = listAirlineFlights(airlineId, nextQuery)
+      .then((res) => {
+        cacheRef.current.set(nextKey, res);
+        return res;
+      })
+      .finally(() => {
+        inFlightRef.current.delete(nextKey);
+      });
+    promise.catch(() => undefined);
+    inFlightRef.current.set(nextKey, promise);
+  }, [airlineId, data.total, isLoading, listAirlineFlights, loadError, query]);
 
   const selectView = (status?: FlightStatus, page = 1) => {
     const next: ListAirlineFlightsQuery = { status, page, limit: query.limit };
@@ -297,10 +325,10 @@ export function AirlineFlightsView({
         </div>
       }
       pagination={
-        !isLoading && data.total > 0 ? (
+        data.total > 0 ? (
           <Pagination
-            page={data.page}
-            pageSize={data.limit}
+            page={query.page}
+            pageSize={query.limit}
             total={data.total}
             onPageChange={(nextPage) => selectView(query.status, nextPage)}
           />
