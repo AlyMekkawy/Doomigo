@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
+import { Badge } from "@/src/components/ui/Badge";
 import { Icon, type IconName } from "@/src/components/ui/Icon";
 import styles from "./InboxLayout.module.css";
 
@@ -61,7 +62,7 @@ export function InboxItem({ icon, title, meta, time, unread, selected, href, onS
     <>
       <span className={styles.icon}><Icon name={icon} size={16} /></span>
       <span className={styles.text}><span className={cx(styles.title, unread && styles.unread)}>{title}</span>{meta ? <span className={styles.meta}>{meta}</span> : null}</span>
-      <span className={styles.side}><span>{time}</span>{unread ? <span className={styles.dot}><span className="dg-sr-only">Unread</span></span> : null}</span>
+      <span className={styles.side}><span>{time}</span>{unread ? <Badge tone="info">New</Badge> : null}</span>
     </>
   );
   const className = cx(styles.item, selected && styles.selected);

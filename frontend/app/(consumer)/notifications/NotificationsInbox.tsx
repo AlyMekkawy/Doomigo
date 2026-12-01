@@ -34,7 +34,8 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
   const [markingAll, setMarkingAll] = useState(false);
   const inFlight = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
-  const restoreFocus = useRef(false);
+  /** Row index whose "Mark as read" just succeeded (-1 for Mark all); focus moves to the next row (A9). */
+  const focusAfter = useRef<number | null>(null);
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -63,13 +64,17 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
     };
   }, [page, filter, view, version, router]);
 
-  // The button that was pressed disappears once its work is done; keep keyboard focus in the list.
+  // The pressed button disappears once the server confirms; move focus to the next item (A9),
+  // else the previous one, else the first control left in the list (e.g. the empty state's action).
   useEffect(() => {
-    if (!restoreFocus.current) return;
-    if (document.activeElement === document.body) {
-      restoreFocus.current = false;
-      listRef.current?.focus({ preventScroll: true });
-    }
+    const index = focusAfter.current;
+    if (index === null) return;
+    focusAfter.current = null;
+    const list = listRef.current;
+    if (!list || document.activeElement !== document.body) return;
+    const rows = list.querySelectorAll<HTMLElement>(":scope ul > li");
+    const row = index < 0 ? undefined : (rows[index + 1] ?? rows[index - 1]);
+    (row?.querySelector<HTMLElement>("a, button") ?? list.querySelector<HTMLElement>("a, button") ?? list).focus();
   }, [result]);
 
   /** Applies a change the server has confirmed, then fetches the list again. */
@@ -87,12 +92,14 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
     refreshUnreadCount();
   }
 
-  async function markOne(id: string) {
+  /** `index` is the row's position when the user pressed its "Mark as read" (not when opening a link). */
+  async function markOne(id: string, index?: number) {
     if (inFlight.current.has(id)) return;
     inFlight.current.add(id);
     setPending(new Set(inFlight.current));
     try {
       const saved = await api<Notification>(`/notifications/${id}/read`, { method: "PATCH" });
+      if (index !== undefined) focusAfter.current = index;
       confirmed((n) => (n.id === id ? saved : null), (count) => Math.max(0, count - 1));
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
@@ -101,7 +108,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
         tone: "danger",
         title: "We couldn't mark that notification as read",
         description: err.message,
-        action: err.code === "NOT_FOUND" ? undefined : { label: "Retry", onAction: () => void markOne(id) },
+        action: err.code === "NOT_FOUND" ? undefined : { label: "Retry", onAction: () => void markOne(id, index) },
       });
     } finally {
       inFlight.current.delete(id);
@@ -113,7 +120,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
     setMarkingAll(true);
     try {
       await api("/notifications/read-all", { method: "PATCH" });
-      restoreFocus.current = true;
+      focusAfter.current = -1;
       const readAt = new Date().toISOString();
       confirmed((n) => (n.readAt ? null : { ...n, readAt }), () => 0);
       toast({ tone: "success", title: "All notifications marked as read" });
@@ -131,7 +138,11 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
   }
 
   const current = result?.view === view ? result : null;
-  const unreadCount = current?.data ? current.unreadCount : undefined;
+  // While the next filter or page loads, keep the last list on screen (07-motion) so the pager and
+  // the focused control stay put; the list is marked busy until the new answer arrives.
+  const shown = current ?? (result?.data ? result : null);
+  const busy = !current && !!shown;
+  const unreadCount = shown?.data ? shown.unreadCount : undefined;
 
   function list(data: Page) {
     if (data.items.length === 0) {
@@ -157,7 +168,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
         </li>
       );
     }
-    return data.items.map((n) => {
+    return data.items.map((n, index) => {
       const unread = !n.readAt;
       return (
         <InboxItem
@@ -177,10 +188,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
                 loading={pending.has(n.id)}
                 loadingLabel="Marking…"
                 aria-label={`Mark as read: ${n.title}`}
-                onClick={() => {
-                  restoreFocus.current = true;
-                  void markOne(n.id);
-                }}
+                onClick={() => void markOne(n.id, index)}
               >
                 Mark as read
               </Button>
@@ -218,28 +226,28 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
         onChange={(next) => router.push(pageHref(1, next), { scroll: false })}
         className={styles.filter}
       />
-      <div ref={listRef} tabIndex={-1} className={styles.list}>
-        {!current ? (
+      <div ref={listRef} tabIndex={-1} className={styles.list} aria-busy={busy || undefined}>
+        {!shown ? (
           <LoadingState label="Loading notifications" />
-        ) : current.error ? (
+        ) : shown.error ? (
           <ErrorState
-            scene={current.error.code === "NETWORK_ERROR" ? "offline" : "serverError"}
+            scene={shown.error.code === "NETWORK_ERROR" ? "offline" : "serverError"}
             title="We couldn't load your notifications"
-            description={current.error.code === "NETWORK_ERROR" ? current.error.message : undefined}
+            description={shown.error.code === "NETWORK_ERROR" ? shown.error.message : undefined}
             onRetry={() => {
               setResult(null);
               reload();
             }}
           />
         ) : (
-          <InboxLayout listLabel="Notifications" list={list(current.data)} />
+          <InboxLayout listLabel="Notifications" list={list(shown.data)} />
         )}
       </div>
-      {current?.data && current.data.total > current.data.limit ? (
+      {shown?.data && shown.data.total > shown.data.limit ? (
         <Pagination
-          page={current.data.page}
-          pageSize={current.data.limit}
-          total={current.data.total}
+          page={shown.data.page}
+          pageSize={shown.data.limit}
+          total={shown.data.total}
           onPageChange={(next) => router.push(pageHref(next, filter))}
         />
       ) : null}
