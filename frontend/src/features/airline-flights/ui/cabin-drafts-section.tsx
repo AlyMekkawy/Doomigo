@@ -1,0 +1,167 @@
+"use client";
+
+import { FormSection } from "@/src/components/layouts";
+import { Button, Select, TextField } from "@/src/components/ui";
+import {
+  MAX_BAG_WEIGHT_KG,
+  MAX_CABIN_SEATS,
+  MAX_FREE_BAGS,
+  nextAvailableCabinClass,
+  type CabinFormDraft,
+  type CabinFormField,
+} from "../domain/flight-form.rules";
+import { CABIN_CLASS_LABELS, CABIN_CLASS_ORDER } from "../domain/flight.rules";
+import styles from "./new-flight-form.module.css";
+
+export type CabinDraftsSectionProps = {
+  drafts: CabinFormDraft[];
+  errorsByKey: Record<string, Partial<Record<CabinFormField, string>>>;
+  onChangeDraft: (key: string, patch: Partial<CabinFormDraft>) => void;
+  onBlurField: (key: string, field: CabinFormField) => void;
+  onAddCabin: () => void;
+  onRemoveCabin: (key: string) => void;
+};
+
+/** Editable cabin rows for flight creation (FLT-04). */
+export function CabinDraftsSection({
+  drafts,
+  errorsByKey,
+  onChangeDraft,
+  onBlurField,
+  onAddCabin,
+  onRemoveCabin,
+}: CabinDraftsSectionProps) {
+  const usedClasses = drafts.map((d) => d.cabinClass);
+  const canAddMore = nextAvailableCabinClass(usedClasses) !== null;
+
+  return (
+    <FormSection
+      id="cabins"
+      title="Cabins & fares"
+      description="Add up to four cabin categories (Economy, Premium Economy, Business, First), each at most once."
+    >
+      {drafts.length > 0 ? (
+        <div className={styles.cabinList}>
+          {drafts.map((draft, idx) => {
+            const rowErrors = errorsByKey[draft.key] ?? {};
+            const otherUsed = new Set(
+              drafts.filter((d) => d.key !== draft.key).map((d) => d.cabinClass),
+            );
+            const classOptions = CABIN_CLASS_ORDER.map((c) => ({
+              value: c,
+              label: CABIN_CLASS_LABELS[c],
+              disabled: otherUsed.has(c),
+            }));
+
+            return (
+              <div key={draft.key} className={styles.cabinCard}>
+                <div className={styles.cabinHeader}>
+                  <h3 className={styles.cabinTitle}>
+                    Cabin {idx + 1}
+                    {draft.cabinClass in CABIN_CLASS_LABELS
+                      ? ` · ${CABIN_CLASS_LABELS[draft.cabinClass as keyof typeof CABIN_CLASS_LABELS]}`
+                      : ""}
+                  </h3>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconStart="close"
+                    onClick={() => onRemoveCabin(draft.key)}
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <div className={styles.cabinGrid}>
+                  <Select
+                    label="Cabin class"
+                    options={classOptions}
+                    value={draft.cabinClass}
+                    error={rowErrors.cabinClass}
+                    onBlur={() => onBlurField(draft.key, "cabinClass")}
+                    onChange={(e) =>
+                      onChangeDraft(draft.key, { cabinClass: e.target.value })
+                    }
+                  />
+                  <TextField
+                    label="Seats"
+                    type="number"
+                    min={1}
+                    max={MAX_CABIN_SEATS}
+                    step={1}
+                    inputMode="numeric"
+                    value={draft.capacity}
+                    error={rowErrors.capacity}
+                    onBlur={() => onBlurField(draft.key, "capacity")}
+                    onChange={(e) =>
+                      onChangeDraft(draft.key, { capacity: e.target.value })
+                    }
+                  />
+                  <TextField
+                    label="Fare per passenger"
+                    hint="major units"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={draft.price}
+                    error={rowErrors.price}
+                    onBlur={() => onBlurField(draft.key, "price")}
+                    onChange={(e) =>
+                      onChangeDraft(draft.key, { price: e.target.value })
+                    }
+                  />
+                  <TextField
+                    label="Free bags"
+                    type="number"
+                    min={0}
+                    max={MAX_FREE_BAGS}
+                    step={1}
+                    inputMode="numeric"
+                    value={draft.freeBagCount}
+                    error={rowErrors.freeBagCount}
+                    onBlur={() => onBlurField(draft.key, "freeBagCount")}
+                    onChange={(e) =>
+                      onChangeDraft(draft.key, { freeBagCount: e.target.value })
+                    }
+                  />
+                  <TextField
+                    label="Max bag weight (kg)"
+                    type="number"
+                    min={0.1}
+                    max={MAX_BAG_WEIGHT_KG}
+                    step="0.5"
+                    inputMode="decimal"
+                    value={draft.maxWeightKgPerBag}
+                    error={rowErrors.maxWeightKgPerBag}
+                    onBlur={() => onBlurField(draft.key, "maxWeightKgPerBag")}
+                    onChange={(e) =>
+                      onChangeDraft(draft.key, { maxWeightKgPerBag: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className={`${styles.fullRow} ${styles.hintText}`}>
+          No cabins added yet. You can create the flight now and add cabins later, or add one below.
+        </p>
+      )}
+
+      <div className={styles.addCabinRow}>
+        <Button
+          variant="secondary"
+          iconStart="plus"
+          disabled={!canAddMore}
+          onClick={onAddCabin}
+        >
+          Add cabin
+        </Button>
+        {!canAddMore ? (
+          <span className={styles.hintText}>All four cabin classes have been added.</span>
+        ) : null}
+      </div>
+    </FormSection>
+  );
+}
