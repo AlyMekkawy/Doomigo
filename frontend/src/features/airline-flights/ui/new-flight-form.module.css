@@ -34,8 +34,19 @@
 
 .cabinGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
-  gap: var(--dg-space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dg-space-3) var(--dg-space-4);
+  align-items: start;
+}
+
+.cabinClassRow {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 520px) {
+  .cabinGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .addCabinRow {

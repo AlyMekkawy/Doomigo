@@ -83,16 +83,18 @@ export function CabinDraftsSection({
                   </Button>
                 </div>
                 <div className={styles.cabinGrid}>
-                  <Select
-                    label="Cabin class"
-                    options={classOptions}
-                    value={draft.cabinClass}
-                    error={rowErrors.cabinClass}
-                    onBlur={() => onBlurField(draft.key, "cabinClass")}
-                    onChange={(e) =>
-                      onChangeDraft(draft.key, { cabinClass: e.target.value })
-                    }
-                  />
+                  <div className={styles.cabinClassRow}>
+                    <Select
+                      label="Cabin class"
+                      options={classOptions}
+                      value={draft.cabinClass}
+                      error={rowErrors.cabinClass}
+                      onBlur={() => onBlurField(draft.key, "cabinClass")}
+                      onChange={(e) =>
+                        onChangeDraft(draft.key, { cabinClass: e.target.value })
+                      }
+                    />
+                  </div>
                   <TextField
                     label="Seats"
                     type="number"
@@ -108,11 +110,11 @@ export function CabinDraftsSection({
                     }
                   />
                   <TextField
-                    label="Fare per passenger"
-                    hint="major units"
+                    label="Adult fare"
+                    placeholder="e.g. 250"
                     type="number"
-                    min="0.01"
-                    step="0.01"
+                    min={5}
+                    step={5}
                     inputMode="decimal"
                     value={draft.price}
                     error={rowErrors.price}
