@@ -8,6 +8,7 @@ import {
   Badge,
   Button,
   CurrencySelect,
+  PhoneNumberField,
   TextField,
   useToast,
 } from "@/src/components/ui";
@@ -37,18 +38,24 @@ export type ProfileSettingsSectionProps = {
 };
 
 /** ACC-09 · Staff own-profile form (name, E.164 phone, display currency). */
-export function ProfileSettingsSection({ initialProfile }: ProfileSettingsSectionProps) {
+export function ProfileSettingsSection({
+  initialProfile,
+}: ProfileSettingsSectionProps) {
   const router = useRouter();
   const { toast } = useToast();
 
-  const [savedProfile, setSavedProfile] = useState<StaffProfile>(initialProfile);
-  const [draft, setDraft] = useState<ProfileFormDraft>(() => createProfileDraft(initialProfile));
+  const [savedProfile, setSavedProfile] =
+    useState<StaffProfile>(initialProfile);
+  const [draft, setDraft] = useState<ProfileFormDraft>(() =>
+    createProfileDraft(initialProfile),
+  );
   const [errors, setErrors] = useState<ProfileFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const updateProfile = useMemo(
-    () => createUpdateStaffProfileUseCase(createStaffProfileWriteHttpGateway(api)),
+    () =>
+      createUpdateStaffProfileUseCase(createStaffProfileWriteHttpGateway(api)),
     [],
   );
 
@@ -177,19 +184,17 @@ export function ProfileSettingsSection({ initialProfile }: ProfileSettingsSectio
               onChange={(e) => updateField("name", e.target.value)}
             />
           </div>
-          <TextField
-            label="Phone number"
-            name="phone"
-            type="tel"
-            autoComplete="tel"
-            optional={!savedProfile.phone}
-            placeholder="+201001234567"
-            help="International E.164 format, starting with +."
-            value={draft.phone}
-            error={errors.phone}
-            onBlur={() => checkField("phone")}
-            onChange={(e) => updateField("phone", e.target.value)}
-          />
+          <div className={styles.fullRow}>
+            <PhoneNumberField
+              label="Phone number"
+              optional={!savedProfile.phone}
+              help="Pick your country code and enter your number."
+              value={draft.phone}
+              error={errors.phone}
+              onBlur={() => checkField("phone")}
+              onChange={(e164) => updateField("phone", e164)}
+            />
+          </div>
           <CurrencySelect
             label="Display currency"
             name="displayCurrency"

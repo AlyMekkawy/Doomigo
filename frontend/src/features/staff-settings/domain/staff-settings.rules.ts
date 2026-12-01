@@ -1,3 +1,8 @@
+import {
+  E164_PHONE_REGEX,
+  MAX_E164_DIGITS,
+  e164DigitCount,
+} from "../../../lib/phone.ts";
 import type {
   ChangePasswordInput,
   StaffProfile,
@@ -6,7 +11,6 @@ import type {
 
 export const MAX_STAFF_NAME_LENGTH = 100;
 export const MAX_PASSWORD_BYTES = 72;
-export const E164_PHONE_REGEX = /^\+[1-9]\d{1,14}$/;
 export const CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
 export const PASSWORD_STRENGTH_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 
@@ -56,13 +60,15 @@ export function validateProfileDraft(
 
   const phone = draft.phone.trim();
   if (phone) {
-    if (!E164_PHONE_REGEX.test(phone)) {
-      errors.phone = "Enter an international phone number like +201001234567.";
+    if (e164DigitCount(phone) > MAX_E164_DIGITS) {
+      errors.phone = `Phone number can have at most ${MAX_E164_DIGITS} digits including country code.`;
+    } else if (!E164_PHONE_REGEX.test(phone)) {
+      errors.phone = `Enter a valid phone number (up to ${MAX_E164_DIGITS} digits total).`;
     } else if (phone !== (initial.phone ?? "")) {
       patch.phone = phone;
     }
   } else if (initial.phone) {
-    errors.phone = "Enter a valid E.164 phone number (saved phone numbers cannot be cleared).";
+    errors.phone = "Enter a valid phone number (saved phone numbers cannot be cleared).";
   }
 
   const currency = draft.displayCurrency.trim().toUpperCase();
