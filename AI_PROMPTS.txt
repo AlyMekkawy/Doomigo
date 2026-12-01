@@ -879,6 +879,14 @@ Prompt: Implement F-01 to F-05 fully so that no pages are blocked. Then for 8 me
 How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and /api/cities, GET /api/airlines/:id/flights, provider on login and /auth/me, GET /api/admin/providers) with e2e tests; completed the frontend foundations (server API client, getSession/requireRole, proxy.ts guest redirect, A10 states and verify-email banner, (manage)/(checkout)/(workspace) layouts with loading and error, DateRangePicker, Combobox, AirportPicker, CityPicker, CountrySelect, CurrencySelect, ImageUploader, format.ts with an assert self-check); updated docs/FRONTEND_PAGES.md; the 8-member page split was planned in chat.
 ================================================
 
+Date: 2026-11-29
+Student: Khaled Abbas
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: GEN-01 (with GEN-02 to GEN-05, GEN-16)
+
+Prompt: Signed-in users read their notifications and mark them as read. URL: /notifications. File: frontend/app/(consumer)/notifications/page.tsx. Shell: ConsumerShell.
+
+How the output was used: Built page C-16 (list, All/Unread filter, pagination, mark one or all as read, booking links, loading, empty and error states), let InboxItem take a click handler with its link plus a separate action, and made the header's unread badge refresh after marking.
 Date: 2026-11-28
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)

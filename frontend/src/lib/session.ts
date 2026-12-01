@@ -30,6 +30,13 @@ export function useSession() {
   return { user, signOut };
 }
 
+const UNREAD_CHANGED = "doomigo:unread-changed";
+
+/** Call after marking notifications as read, so the shell's badge fetches the new count. */
+export function refreshUnreadCount() {
+  window.dispatchEvent(new Event(UNREAD_CHANGED));
+}
+
 /**
  * F-02 · Unread notifications for the shells' bell and Inbox tab (GET /api/notifications/unread-count).
  * Pass whether someone is signed in; guests always get 0 and no request is made.
@@ -40,11 +47,18 @@ export function useUnreadCount(signedIn: boolean) {
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
-    api<{ count: number }>("/notifications/unread-count", { noRedirect: true })
-      .then((r) => live && setCount(r.count))
-      .catch(() => undefined); // the badge is a hint; never block the page on it
+    let latest = 0;
+    const load = () => {
+      const request = ++latest; // an older, slower answer must not overwrite a newer one
+      api<{ count: number }>("/notifications/unread-count", { noRedirect: true })
+        .then((r) => live && request === latest && setCount(r.count))
+        .catch(() => undefined); // the badge is a hint; never block the page on it
+    };
+    load();
+    window.addEventListener(UNREAD_CHANGED, load);
     return () => {
       live = false;
+      window.removeEventListener(UNREAD_CHANGED, load);
     };
   }, [signedIn]);
 
