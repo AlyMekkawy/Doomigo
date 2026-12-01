@@ -1,7 +1,7 @@
 "use client";
 
 import { FormSection } from "@/src/components/layouts";
-import { Button, Select, TextField } from "@/src/components/ui";
+import { Alert, Button, Select, TextField } from "@/src/components/ui";
 import {
   MAX_BAG_WEIGHT_KG,
   MAX_CABIN_SEATS,
@@ -15,6 +15,7 @@ import styles from "./new-flight-form.module.css";
 
 export type CabinDraftsSectionProps = {
   drafts: CabinFormDraft[];
+  listError?: string;
   errorsByKey: Record<string, Partial<Record<CabinFormField, string>>>;
   onChangeDraft: (key: string, patch: Partial<CabinFormDraft>) => void;
   onBlurField: (key: string, field: CabinFormField) => void;
@@ -25,6 +26,7 @@ export type CabinDraftsSectionProps = {
 /** Editable cabin rows for flight creation (FLT-04). */
 export function CabinDraftsSection({
   drafts,
+  listError,
   errorsByKey,
   onChangeDraft,
   onBlurField,
@@ -38,8 +40,15 @@ export function CabinDraftsSection({
     <FormSection
       id="cabins"
       title="Cabins & fares"
-      description="Add up to four cabin categories (Economy, Premium Economy, Business, First), each at most once."
+      description="Include at least one cabin category (up to four: Economy, Premium Economy, Business, First), each at most once."
     >
+      {listError ? (
+        <div className={styles.fullRow}>
+          <Alert tone="danger" title="At least one cabin is required">
+            {listError}
+          </Alert>
+        </div>
+      ) : null}
       {drafts.length > 0 ? (
         <div className={styles.cabinList}>
           {drafts.map((draft, idx) => {
@@ -66,6 +75,8 @@ export function CabinDraftsSection({
                     variant="ghost"
                     size="sm"
                     iconStart="close"
+                    disabled={drafts.length <= 1}
+                    title={drafts.length <= 1 ? "At least one cabin is required" : undefined}
                     onClick={() => onRemoveCabin(draft.key)}
                   >
                     Remove
@@ -143,11 +154,7 @@ export function CabinDraftsSection({
             );
           })}
         </div>
-      ) : (
-        <p className={`${styles.fullRow} ${styles.hintText}`}>
-          No cabins added yet. You can create the flight now and add cabins later, or add one below.
-        </p>
-      )}
+      ) : null}
 
       <div className={styles.addCabinRow}>
         <Button

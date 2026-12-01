@@ -113,9 +113,14 @@ describe("cabin validation and price parsing", () => {
     assert.equal(parsePriceToMinor("12.345"), null);
   });
 
-  it("validates cabins and flags duplicate cabin classes", () => {
+  it("validates cabins, requires at least one, and flags duplicate cabin classes", () => {
+    const empty = validateCabinDrafts([]);
+    assert.equal(empty.hasErrors, true);
+    assert.ok(empty.listError);
+
     const ok = validateCabinDrafts([economyCabin]);
     assert.equal(ok.hasErrors, false);
+    assert.equal(ok.listError, undefined);
     assert.equal(ok.values[0].priceMinor, 25050);
 
     const dup = validateCabinDrafts([

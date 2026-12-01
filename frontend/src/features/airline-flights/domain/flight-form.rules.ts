@@ -190,12 +190,22 @@ export function validateCabinDraft(
   };
 }
 
-/** Validates a list of cabin drafts, ensuring unique cabin classes (FLT-04). */
+/** Validates a list of cabin drafts, ensuring at least one cabin and unique cabin classes (FLT-04). */
 export function validateCabinDrafts(drafts: readonly CabinFormDraft[]): {
   hasErrors: boolean;
+  listError?: string;
   byKey: Record<string, Partial<Record<CabinFormField, string>>>;
   values: CreateCabinInput[];
 } {
+  if (drafts.length === 0) {
+    return {
+      hasErrors: true,
+      listError: "Add at least one cabin category with seats and a fare.",
+      byKey: {},
+      values: [],
+    };
+  }
+
   const seen = new Set<string>();
   const byKey: Record<string, Partial<Record<CabinFormField, string>>> = {};
   const values: CreateCabinInput[] = [];

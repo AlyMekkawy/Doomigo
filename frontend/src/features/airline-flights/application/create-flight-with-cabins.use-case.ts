@@ -1,4 +1,4 @@
-import { DomainError } from "../../../shared/errors/domain-error.ts";
+import { DomainError, ValidationError } from "../../../shared/errors/domain-error.ts";
 import type {
   AirlineFlight,
   CabinClass,
@@ -33,6 +33,12 @@ export function createCreateFlightWithCabinsUseCase(port: FlightCreatePort) {
   return async function createFlightWithCabins(
     command: CreateFlightWithCabinsCommand,
   ): Promise<CreateFlightWithCabinsOutcome> {
+    if (!command.createdFlight && command.cabins.length === 0) {
+      throw new ValidationError("Add at least one cabin category.", {
+        cabins: "Add at least one cabin category.",
+      });
+    }
+
     let latestFlight =
       command.createdFlight ?? (await port.createFlight(command.flight));
 

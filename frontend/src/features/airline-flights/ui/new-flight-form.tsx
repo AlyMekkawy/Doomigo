@@ -79,6 +79,7 @@ export function NewFlightForm() {
   const [cabinErrors, setCabinErrors] = useState<
     Record<string, Partial<Record<CabinFormField, string>>>
   >({});
+  const [cabinListError, setCabinListError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
   const [createdFlight, setCreatedFlight] = useState<AirlineFlight | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,9 +131,11 @@ export function NewFlightForm() {
     if (!nextClass) return;
     const key = `cabin-${nextCabinKey.current++}`;
     setCabins((prev) => [...prev, makeCabinDraft(key, nextClass)]);
+    setCabinListError(undefined);
   };
 
   const handleRemoveCabin = (key: string) => {
+    if (cabins.length <= 1) return;
     setCabins((prev) => prev.filter((c) => c.key !== key));
     setCabinErrors((prev) => {
       const next = { ...prev };
@@ -153,6 +156,7 @@ export function NewFlightForm() {
 
     setFlightErrors(flightRes.errors);
     setCabinErrors(cabinRes.byKey);
+    setCabinListError(cabinRes.listError);
 
     const hasFlightErrors = Object.values(flightRes.errors).some(Boolean);
     if ((!createdFlight && (hasFlightErrors || !flightRes.value)) || cabinRes.hasErrors) {
@@ -240,7 +244,7 @@ export function NewFlightForm() {
     flightErrors.flightNumber || flightErrors.originAirportId || flightErrors.destinationAirportId,
   );
   const scheduleHasErrors = Boolean(flightErrors.departureLocal || flightErrors.arrivalLocal);
-  const cabinErrorCount = countCabinErrors(cabinErrors);
+  const cabinErrorCount = countCabinErrors(cabinErrors) + (cabinListError ? 1 : 0);
   const totalErrors =
     Object.values(flightErrors).filter(Boolean).length + cabinErrorCount;
 
@@ -464,6 +468,7 @@ export function NewFlightForm() {
 
       <CabinDraftsSection
         drafts={cabins}
+        listError={cabinListError}
         errorsByKey={cabinErrors}
         onChangeDraft={handleChangeCabin}
         onBlurField={validateSingleCabinField}

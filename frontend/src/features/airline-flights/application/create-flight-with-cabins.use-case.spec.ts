@@ -86,6 +86,27 @@ describe("createFlightWithCabins use case", () => {
     ]);
   });
 
+  it("rejects creating a flight with zero cabins before calling the port", async () => {
+    let called = false;
+    const port: FlightCreatePort = {
+      async createFlight() {
+        called = true;
+        return makeFlight();
+      },
+      async addCabin() {
+        called = true;
+        return makeFlight();
+      },
+    };
+
+    const useCase = createCreateFlightWithCabinsUseCase(port);
+    await assert.rejects(
+      () => useCase({ flight: sampleFlightInput, cabins: [] }),
+      ValidationError,
+    );
+    assert.equal(called, false);
+  });
+
   it("propagates errors when creating the flight itself fails", async () => {
     const port: FlightCreatePort = {
       async createFlight() {
