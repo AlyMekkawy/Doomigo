@@ -1,3 +1,7 @@
+.settingsRoot :global(section[id]) {
+  scroll-margin-top: 88px;
+}
+
 .formBody {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
