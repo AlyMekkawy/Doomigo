@@ -24,6 +24,12 @@ export function useSession() {
 
   const signOut = useCallback(async () => {
     await api("/auth/logout", { method: "POST" }).catch(() => undefined); // logout is idempotent
+    // Tab drafts (e.g. T-01 passenger names and passport numbers) must not outlive the session.
+    try {
+      for (const key of Object.keys(sessionStorage)) if (key.startsWith("doomigo:")) sessionStorage.removeItem(key);
+    } catch {
+      // Storage unavailable: nothing was saved there.
+    }
     setUser(null);
   }, []);
 

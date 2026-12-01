@@ -23,7 +23,15 @@ export type Flight = {
   durationMinutes: number;
   cabins: Cabin[];
 };
-export type Cabin = { id: string; cabinClass: string; seatsAvailable: number; freeBagCount: number; maxWeightKgPerBag: number };
+export type Cabin = {
+  id: string;
+  cabinClass: string;
+  seatsAvailable: number;
+  freeBagCount: number;
+  maxWeightKgPerBag: number;
+  fares: { adultMinor: number; childMinor: number; infantMinor: number };
+  currency: string;
+};
 
 /** GET /api/airlines/:id/baggage-policy; the body is empty when the airline sells no extra bags. */
 export type BaggagePolicy = { extraBagPriceMinor: number; maxExtraBagsPerPassenger: number };
@@ -193,6 +201,47 @@ export function requestBody(selection: Selection, passengers: PassengerForm[]) {
       }),
     })),
   };
+}
+
+/**
+ * The backend's priceBooking (booking-rules.ts) on the flights already loaded: per leg one FARE line per
+ * passenger type, then one EXTRA_BAG line. Shown as an estimate until POST /summary confirms it; seats are
+ * only ever held at the server's price. Null when the legs' currencies differ (the server refuses those).
+ */
+export function estimatePrice(legs: Leg[], counts: Counts, passengers: PassengerForm[]): Price | null {
+  if (new Set(legs.map((leg) => leg.cabin.currency)).size !== 1) return null;
+  const lines: PriceLine[] = [];
+  for (const { direction, cabin, bagPriceMinor } of legs) {
+    const fares: [PassengerType, number, number][] = [
+      ["ADULT", cabin.fares.adultMinor, counts.adults],
+      ["CHILD", cabin.fares.childMinor, counts.children],
+      ["INFANT", cabin.fares.infantMinor, counts.infants],
+    ];
+    for (const [passengerType, unitMinor, quantity] of fares) {
+      if (quantity) lines.push({ kind: "FARE", direction, passengerType, unitMinor, quantity, totalMinor: unitMinor * quantity });
+    }
+    const bags = passengers.reduce((n, p) => n + (p.bags[direction]?.count ?? 0), 0);
+    if (bags > 0 && bagPriceMinor !== null) {
+      lines.push({ kind: "EXTRA_BAG", direction, unitMinor: bagPriceMinor, quantity: bags, totalMinor: bagPriceMinor * bags });
+    }
+  }
+  return { currency: legs[0].cabin.currency, lines, totalMinor: lines.reduce((sum, line) => sum + line.totalMinor, 0) };
+}
+
+/** The same date in another year; 29 Feb becomes 28 Feb in a non-leap year (ageOn then still agrees). */
+function shiftYears(date: string, years: number): string {
+  const shifted = `${String(Number(date.slice(0, 4)) + years).padStart(4, "0")}${date.slice(4)}`;
+  return isCalendarDate(shifted) ? shifted : `${shifted.slice(0, 4)}-02-28`;
+}
+const nextDay = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/** Dates of birth that fit a ticket type on the departure date (ageOn + typeForAge), so the picker prevents a wrong age. */
+export function birthDateRange(type: PassengerType, departureDate: string, today: string): { min: string; max: string } {
+  const latest = departureDate < today ? departureDate : today;
+  const cap = (date: string) => (date < latest ? date : latest);
+  if (type === "ADULT") return { min: "1900-01-01", max: cap(shiftYears(departureDate, -12)) };
+  if (type === "CHILD") return { min: nextDay(shiftYears(departureDate, -12)), max: cap(shiftYears(departureDate, -2)) };
+  return { min: nextDay(shiftYears(departureDate, -2)), max: latest };
 }
 
 /** Changes only when something the price depends on changes: not for a name or document edit. */

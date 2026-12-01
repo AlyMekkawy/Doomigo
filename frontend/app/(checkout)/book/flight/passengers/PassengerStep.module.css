@@ -16,8 +16,12 @@
 }
 .bags:focus { outline: none; }
 .bags:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
-.bagsTitle { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+/* Quieter than the passenger legend: the card is about the person; bags are one part of it. */
+.bagsTitle { margin: 0; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-text-secondary); }
 .bagsError { margin: 0; display: flex; align-items: center; gap: var(--dg-space-1); font-size: var(--dg-fs-body-sm); color: var(--dg-danger-fg); }
 .leg { display: flex; flex-direction: column; gap: var(--dg-space-2); }
-.allowance { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.allowances { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.allowance { margin: 0; display: flex; align-items: baseline; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.allowance svg { flex: none; align-self: center; }
+.notice:focus { outline: none; }
 .allowance strong { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); }

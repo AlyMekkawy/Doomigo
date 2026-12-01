@@ -6,11 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, StepGroup, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, ButtonLink, Icon, NumberStepper, TextField } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, ConfirmDialog, Icon, NumberStepper, TextField } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney } from "@/src/lib/format";
 import {
-  CABIN_LABEL, countsLabel, DIRECTION_LABEL, draftKey, fieldId, MAX_NAME_LENGTH, passengerTypes, priceKey,
+  birthDateRange, CABIN_LABEL, countsLabel, DIRECTION_LABEL, draftKey, estimatePrice, fieldId, MAX_NAME_LENGTH, passengerTypes, priceKey,
   priceLineLabel, readDraft, requestBody, selectionQuery, serverErrors, TYPE_HINT, TYPE_LABEL, validate, writeDraft,
   type BaggagePolicy, type Direction, type Flight, type Leg, type PassengerForm, type PassengerType, type Price, type Selection,
 } from "./booking";
@@ -18,6 +18,10 @@ import styles from "./PassengerStep.module.css";
 
 const STEPS = ["Passengers", "Seats", "Review", "Payment"];
 const FORM_ID = "passengers-form";
+const NOTICE_ID = "step-notice";
+/** The button says what it does: it starts the seat hold (FLT-22). */
+const ACTION_LABEL = "Hold seats and continue";
+const HOLD_MINUTES = 10; // backend FLIGHT_HOLD_MINUTES
 const PRICE_DELAY_MS = 500;
 
 type Blocked = { title: string; description: string };
@@ -32,17 +36,19 @@ const localToday = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 };
 
-/** Both flights and their airlines' bag limits, or why they can't be booked. */
+/** A 404 (flight gone, airline deactivated) means it can't be booked, which a retry won't fix; anything else is a failed load. */
+function notFound(err: unknown): null {
+  if (err instanceof ApiError && err.status === 404) return null;
+  throw err;
+}
+
+/** Both flights and their airlines' bag limits, or why they can't be booked. Each set of requests runs in parallel. */
 async function loadLegs({ segments, counts }: Selection): Promise<Loaded> {
-  const legs: Leg[] = [];
-  for (const segment of segments) {
-    let flight: Flight;
-    try {
-      flight = await api<Flight>(`/flights/${segment.flightId}`);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return { blocked: UNAVAILABLE };
-      throw err;
-    }
+  const flights = await Promise.all(segments.map((s) => api<Flight>(`/flights/${s.flightId}`).catch(notFound)));
+  const legs: Omit<Leg, "maxBags" | "bagPriceMinor">[] = [];
+  for (const [i, segment] of segments.entries()) {
+    const flight = flights[i];
+    if (!flight) return { blocked: UNAVAILABLE };
     const cabin = flight.cabins.find((c) => c.id === segment.cabinId);
     if (!cabin) return { blocked: UNAVAILABLE };
     const name = flight.flightNumber; // already starts with the airline code, e.g. MS799
@@ -53,16 +59,20 @@ async function loadLegs({ segments, counts }: Selection): Promise<Loaded> {
     if (cabin.seatsAvailable < seats) {
       return { blocked: { title: "Not enough seats left", description: `Flight ${name} has ${cabin.seatsAvailable} left in this cabin and you need ${seats}. Choose another flight or cabin.` } };
     }
-    const policy = await api<BaggagePolicy | undefined>(`/airlines/${flight.airline.id}/baggage-policy`);
-    legs.push({
-      direction: segment.direction,
-      flight,
-      cabin,
-      maxBags: policy?.maxExtraBagsPerPassenger ?? 0,
-      bagPriceMinor: policy?.extraBagPriceMinor ?? null,
-    });
+    legs.push({ direction: segment.direction, flight, cabin });
   }
-  return { legs };
+  // An empty body (undefined) means the airline sells no extra bags; null means the airline is gone.
+  const policies = await Promise.all(
+    legs.map(({ flight }) => api<BaggagePolicy | undefined>(`/airlines/${flight.airline.id}/baggage-policy`).catch(notFound)),
+  );
+  if (policies.includes(null)) return { blocked: UNAVAILABLE };
+  return {
+    legs: legs.map((leg, i) => ({
+      ...leg,
+      maxBags: policies[i]?.maxExtraBagsPerPassenger ?? 0,
+      bagPriceMinor: policies[i]?.extraBagPriceMinor ?? null,
+    })),
+  };
 }
 
 function Shell({ children, ...rest }: { children: ReactNode } & Partial<Parameters<typeof TransactionShell>[0]>) {
@@ -158,6 +168,9 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
   const [quote, setQuote] = useState<{ key: string; price: Price } | null>(null);
   const [priceFailed, setPriceFailed] = useState<string | null>(null);
   const submitting = useRef(false);
+  /** A hold failed without an answer (connection lost, server fault): it may exist, so the next try asks first. */
+  const holdUncertain = useRef(false);
+  const [askRetry, setAskRetry] = useState(false);
 
   const found = validate(passengers, { types, legs, departureDate, today });
   const complete = Object.keys(found).length === 0;
@@ -190,6 +203,11 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
       window.clearTimeout(timer);
     };
   }, [needsPrice, currentKey]);
+
+  // A notice only appears after the action was pressed: move focus (and the view) to it.
+  useEffect(() => {
+    if (notice) document.getElementById(NOTICE_ID)?.focus();
+  }, [notice]);
 
   const touch = useCallback((id: string) => setTouched((t) => (t.has(id) ? t : new Set(t).add(id))), []);
 
@@ -235,29 +253,38 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
       case "NOT_FOUND":
         return show({ tone: "danger", title: "This flight can no longer be booked.", body: "No seats have been held.", link: searchAgain });
       case "CONFLICT":
-        return show({ tone: "warning", title: "This flight is busy right now.", body: "No seats have been held. Press Continue to try again." });
+        return show({ tone: "warning", title: "This flight is busy right now.", body: `No seats have been held. Press ${ACTION_LABEL} to try again.` });
       case "VALIDATION_FAILED":
         return show({ tone: "danger", title: "These flights and passengers can't be booked together.", body: "No seats have been held. Search again to choose your flights.", link: searchAgain });
     }
     // A lost connection or server fault during the hold leaves its outcome unknown.
+    if (stage === "holding") holdUncertain.current = true;
     show(
       stage === "holding"
-        ? { tone: "danger", title: "We couldn't confirm whether your seats were held.", body: "Check your connection before trying again. Seats held without payment are released after 10 minutes." }
-        : { tone: "danger", title: "We couldn't check your booking.", body: "No seats have been held. Check your connection and press Continue to try again." },
+        ? { tone: "danger", title: "We couldn't confirm whether your seats were held.", body: `Check your connection, then press ${ACTION_LABEL}. We'll ask before trying again, so you don't hold seats twice. Seats held without payment are released after ${HOLD_MINUTES} minutes.` }
+        : { tone: "danger", title: "We couldn't check your booking.", body: `No seats have been held. Check your connection and press ${ACTION_LABEL} to try again.` },
     );
   }
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    void submit();
+  }
+
+  async function submit(retryConfirmed = false) {
     if (submitting.current) return;
     setNotice(null);
     setFromServer({});
     setTouched((t) => new Set([...t, ...Object.keys(found)]));
     setSubmitted(Object.keys(found));
     if (!complete) return focusSummary();
+    // shortcut: the API takes no idempotency key and never lists Pending Payment holds, so the page
+    // can't check whether a lost hold exists; it asks instead. Check for the hold once the backend allows it.
+    if (holdUncertain.current && !retryConfirmed) return setAskRetry(true);
 
     submitting.current = true;
     let stage: "checking" | "holding" = "checking";
+    let leaving = false;
     setBusy(stage);
     try {
       const request = requestBody(selection, passengers);
@@ -269,7 +296,7 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
         setNotice({
           tone: "info",
           title: price ? `The total is now ${formatMoney(latest.totalMinor, latest.currency)}.` : `Your total is ${formatMoney(latest.totalMinor, latest.currency)}.`,
-          body: "Press Continue again to hold your seats. Nothing is held yet.",
+          body: `Press ${ACTION_LABEL} again to hold your seats at this price. Nothing is held yet.`,
         });
       } else {
         stage = "holding";
@@ -278,14 +305,17 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
         writeDraft(() => sessionStorage, storageKey, null);
         // Replace, so Back can't return to this form and hold the seats twice.
         router.replace(`/book/flight/${booking.id}/seats`);
-        return; // stay busy until the next step replaces this page
+        leaving = true; // stay busy until the next step replaces this page
       }
     } catch (err) {
-      if (!(err instanceof ApiError)) throw err;
-      showFailure(err, stage);
+      // Anything unexpected (an odd response body, a bug) is treated like a lost connection.
+      showFailure(err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."), stage);
+    } finally {
+      if (!leaving) {
+        submitting.current = false;
+        setBusy(null);
+      }
     }
-    submitting.current = false;
-    setBusy(null);
   }
 
   const summaryErrors = submitted
@@ -294,13 +324,18 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
     .map((e) => ({ fieldId: e.id, message: `Passenger ${Number(/^p(\d+)-/.exec(e.id)?.[1] ?? 0) + 1}: ${e.message}` }));
 
   const [first] = legs;
+  // Back to the flight with the whole selection (cabin, return flight, passenger counts), on every width.
+  const backHref = `/flights/${first.flight.id}?${selectionQuery(selection)}`;
   const route = `${first.flight.originAirport.city.name} ${roundTrip ? "⇄" : "→"} ${first.flight.destinationAirport.city.name}`;
-  const total = price ? formatMoney(price.totalMinor, price.currency) : null;
-  const waiting = !complete
-    ? "Appears once every passenger's details are complete."
+  // Honest money: the fares already loaded give a price from the start; the server's quote replaces it.
+  const shownPrice = price ?? estimatePrice(legs, selection.counts, passengers);
+  const money = shownPrice ? formatMoney(shownPrice.totalMinor, shownPrice.currency) : null;
+  const total = money && !price ? `About ${money}` : money;
+  const pending = !complete
+    ? "An estimate from the fares. We confirm the price before holding your seats."
     : priceFailed === currentKey
-      ? "We couldn't get the price. Press Continue to try again."
-      : "Checking the price…";
+      ? `We couldn't confirm the price. Press ${ACTION_LABEL} to try again.`
+      : "Confirming the price…";
 
   const actionProps = {
     type: "submit" as const,
@@ -332,11 +367,10 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
           ))}
         </ul>
       }
-      lines={
-        price
-          ? price.lines.map((line) => ({ label: priceLineLabel(line, roundTrip), value: formatMoney(line.totalMinor, price.currency) }))
-          : [{ label: "Price", value: <span className={styles.waiting}>{waiting}</span> }]
-      }
+      lines={[
+        ...(shownPrice?.lines.map((line) => ({ label: priceLineLabel(line, roundTrip), value: formatMoney(line.totalMinor, shownPrice.currency) })) ?? []),
+        ...(price ? [] : [{ label: <span className={styles.waiting}>{pending}</span>, value: "" }]),
+      ]}
       total={total ?? "—"}
     />
   );
@@ -346,22 +380,20 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
       summary={summary}
       summaryLine={`${route} · ${countsLabel(selection.counts)}`}
       mobileTotal={total ?? "—"}
-      mobileAction={<Button {...actionProps} form={FORM_ID}>Continue</Button>}
-      backHref={`/flights/${first.flight.id}`}
+      // The phone bar is narrow: the short form keeps the verb and leaves the total room on one line.
+      mobileAction={<Button {...actionProps} form={FORM_ID}>Hold seats</Button>}
+      backHref={backHref}
     >
       <StepLayout
         id={FORM_ID}
         title="Who's travelling?"
-        guidance="Enter each name and date of birth as they appear on the passport or ID."
+        guidance={`Enter each name and date of birth as they appear on the passport or ID. Holding your seats keeps them for ${HOLD_MINUTES} minutes while you choose seats and pay. Nothing is charged until you pay.`}
         errors={summaryErrors}
-        primaryAction={<Button {...actionProps}>Continue</Button>}
+        backHref={backHref}
+        primaryAction={<Button {...actionProps}>{ACTION_LABEL}</Button>}
         onSubmit={onSubmit}
       >
-        {notice ? (
-          <Alert tone={notice.tone} title={notice.title} action={notice.link ? <Link href={notice.link.href}>{notice.link.label}</Link> : undefined}>
-            {notice.body}
-          </Alert>
-        ) : null}
+        <BagAllowance legs={legs} />
         {passengers.map((passenger, index) => (
           <PassengerFields
             key={index}
@@ -369,14 +401,32 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
             type={types[index]}
             passenger={passenger}
             legs={legs}
-            maxDate={departureDate < today ? departureDate : today}
-            currency={price?.currency ?? quote?.price.currency}
+            birthDates={birthDateRange(types[index], departureDate, today)}
             error={shownError}
             onBlur={touch}
             onChange={(change, id) => update(index, change, id)}
           />
         ))}
+        {/* Next to the action row, and focused when it appears, so it's seen where Continue was pressed (09: inline, where the problem is). */}
+        {notice ? (
+          <div id={NOTICE_ID} tabIndex={-1} className={styles.notice}>
+            <Alert tone={notice.tone} title={notice.title} action={notice.link ? <Link href={notice.link.href}>{notice.link.label}</Link> : undefined}>
+              {notice.body}
+            </Alert>
+          </div>
+        ) : null}
       </StepLayout>
+      <ConfirmDialog
+        open={askRetry}
+        onCancel={() => setAskRetry(false)}
+        onConfirm={() => {
+          setAskRetry(false);
+          void submit(true);
+        }}
+        title="Try to hold your seats again?"
+        body="We couldn't tell whether your last try went through. If it did, this holds a second set of seats. Nothing is charged until you pay, and seats you don't pay for are released after 10 minutes."
+        confirmLabel="Hold seats"
+      />
     </Shell>
   );
 }
@@ -386,15 +436,35 @@ type PassengerFieldsProps = {
   type: PassengerType;
   passenger: PassengerForm;
   legs: Leg[];
-  maxDate: string;
-  /** Known once the server has priced anything; bag prices are shown only then. */
-  currency?: string;
+  /** Dates of birth this ticket type allows on the departure date. */
+  birthDates: { min: string; max: string };
   error: (id: string) => string | undefined;
   onBlur: (id: string) => void;
   onChange: (change: (p: PassengerForm) => PassengerForm, id: string) => void;
 };
 
-function PassengerFields({ index, type, passenger, legs, maxDate, currency, error, onBlur, onChange }: PassengerFieldsProps) {
+/** What each cabin includes, said once for everyone instead of in every passenger's card. */
+function BagAllowance({ legs }: { legs: Leg[] }) {
+  return (
+    <div className={styles.allowances}>
+      {legs.map(({ direction, flight, cabin, maxBags }) => {
+        const where = legs.length === 2 ? `${DIRECTION_LABEL[direction]} flight` : "This flight";
+        const { freeBagCount: free, maxWeightKgPerBag: limit } = cabin;
+        return (
+          <p key={direction} className={styles.allowance}>
+            <Icon name="luggage" size={16} />
+            <span>
+              <strong>{where}:</strong> {free ? `${free} free ${free === 1 ? "bag" : "bags"} per passenger, up to ${limit} kg each.` : "No free bags."}
+              {maxBags === 0 ? ` ${flight.airline.name} doesn't sell extra bags.` : ""}
+            </span>
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function PassengerFields({ index, type, passenger, legs, birthDates, error, onBlur, onChange }: PassengerFieldsProps) {
   const text = (field: "fullName" | "dateOfBirth" | "documentNumber") => {
     const id = fieldId(index, field);
     return {
@@ -416,41 +486,42 @@ function PassengerFields({ index, type, passenger, legs, maxDate, currency, erro
   return (
     <StepGroup title={`Passenger ${index + 1} · ${TYPE_LABEL[type]} (${TYPE_HINT[type]})`}>
       <TextField label="Full name" autoComplete="off" maxLength={MAX_NAME_LENGTH} className={styles.wide} {...text("fullName")} />
-      <TextField label="Date of birth" type="date" min="1900-01-01" max={maxDate} {...text("dateOfBirth")} />
+      <TextField label="Date of birth" type="date" min={birthDates.min} max={birthDates.max} {...text("dateOfBirth")} />
       <TextField label="Passport or ID number" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={20} mono {...text("documentNumber")} />
 
-      <div id={bagsId} tabIndex={-1} className={styles.bags}>
-        <h2 className={styles.bagsTitle}>Bags</h2>
+      {/* A named group, so the error summary's link lands on it and the server's bag error is read with it. */}
+      {legs.some((leg) => leg.maxBags > 0) ? (
+      <div
+        id={bagsId}
+        tabIndex={-1}
+        role="group"
+        aria-labelledby={`${bagsId}-title`}
+        aria-describedby={error(bagsId) ? `${bagsId}-error` : undefined}
+        className={styles.bags}
+      >
+        <h2 id={`${bagsId}-title`} className={styles.bagsTitle}>
+          Extra bags<span className="dg-sr-only"> for passenger {index + 1}</span>
+        </h2>
         {error(bagsId) ? (
-          <p className={styles.bagsError}>
+          <p id={`${bagsId}-error`} className={styles.bagsError}>
             <Icon name="error" size={16} />
             {error(bagsId)}
           </p>
         ) : null}
-        {legs.map((leg) => {
+        {legs.filter((leg) => leg.maxBags > 0).map((leg) => {
           const bags = passenger.bags[leg.direction] ?? { count: 0, weight: "" };
           const weightId = fieldId(index, `weight-${leg.direction}`);
-          const where = legs.length === 2 ? `${DIRECTION_LABEL[leg.direction]} flight` : "This flight";
-          const { freeBagCount, maxWeightKgPerBag: limit } = leg.cabin;
-          const allowance = freeBagCount
-            ? `${freeBagCount} free ${freeBagCount === 1 ? "bag" : "bags"}, up to ${limit} kg each.`
-            : "No free bags.";
+          const limit = leg.cabin.maxWeightKgPerBag;
           return (
             <div key={leg.direction} className={styles.leg}>
-              <p className={styles.allowance}>
-                <strong>{where}.</strong> {allowance}
-                {leg.maxBags === 0 ? ` ${leg.flight.airline.name} doesn't sell extra bags.` : ""}
-              </p>
-              {leg.maxBags > 0 ? (
-                <NumberStepper
-                  label={legs.length === 2 ? `Extra bags, ${DIRECTION_LABEL[leg.direction].toLowerCase()}` : "Extra bags"}
-                  help={`Up to ${leg.maxBags}${currency && leg.bagPriceMinor !== null ? `, ${formatMoney(leg.bagPriceMinor, currency)} each` : ""}`}
-                  value={bags.count}
-                  max={leg.maxBags}
-                  // The weight starts at the cabin's limit and stays editable.
-                  onChange={(count) => setBags(leg.direction, count, bags.weight || String(limit), bagsId)}
-                />
-              ) : null}
+              <NumberStepper
+                label={legs.length === 2 ? `${DIRECTION_LABEL[leg.direction]} flight` : "Number of extra bags"}
+                help={`Up to ${leg.maxBags}${leg.bagPriceMinor !== null ? `, ${formatMoney(leg.bagPriceMinor, leg.cabin.currency)} each` : ""}`}
+                value={bags.count}
+                max={leg.maxBags}
+                // The weight starts at the cabin's limit and stays editable.
+                onChange={(count) => setBags(leg.direction, count, bags.weight || String(limit), bagsId)}
+              />
               {bags.count > 0 ? (
                 <TextField
                   id={weightId}
@@ -471,6 +542,7 @@ function PassengerFields({ index, type, passenger, legs, maxDate, currency, erro
           );
         })}
       </div>
+      ) : null}
     </StepGroup>
   );
 }
