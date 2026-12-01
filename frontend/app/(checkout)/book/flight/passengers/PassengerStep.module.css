@@ -1,0 +1,27 @@
+.flights { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.flights li { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.flights strong { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); }
+
+.waiting { color: var(--dg-text-secondary); }
+
+/* StepGroup lays fields out in columns; these take the whole row. */
+.wide, .bags { grid-column: 1 / -1; }
+
+.bags {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+  padding-top: var(--dg-space-4);
+  border-top: 1px solid var(--dg-border-subtle);
+}
+.bags:focus { outline: none; }
+.bags:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+/* Quieter than the passenger legend: the card is about the person; bags are one part of it. */
+.bagsTitle { margin: 0; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-text-secondary); }
+.bagsError { margin: 0; display: flex; align-items: center; gap: var(--dg-space-1); font-size: var(--dg-fs-body-sm); color: var(--dg-danger-fg); }
+.leg { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.allowances { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.allowance { margin: 0; display: flex; align-items: baseline; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.allowance svg { flex: none; align-self: center; }
+.notice:focus { outline: none; }
+.allowance strong { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); }
