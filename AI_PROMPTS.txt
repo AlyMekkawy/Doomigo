@@ -882,6 +882,14 @@ How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and 
 Date: 2026-11-29
 Student: Khaled Abbas
 Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: BON-02 (with GEN-02 to GEN-05, GEN-16)
+
+Prompt: Travelers see the hotels and stories they saved. URL: /favourites. File: frontend/app/(consumer)/favourites/page.tsx. Shell: ConsumerShell. (Follow-up decision: the backend saves only hotels and itineraries, so show those.)
+
+How the output was used: Built page C-15 (saved hotel and itinerary cards, type filter, pagination, remove with Undo, loading, empty, error and no-access states) and added a /uploads rewrite so hotel photos load.
+Date: 2026-11-29
+Student: Khaled Abbas
+Tool: Claude Code (Claude Sonnet 5.5)
 Related Requirement: GEN-01 (with GEN-02 to GEN-05, GEN-16)
 
 Prompt: Signed-in users read their notifications and mark them as read. URL: /notifications. File: frontend/app/(consumer)/notifications/page.tsx. Shell: ConsumerShell.
