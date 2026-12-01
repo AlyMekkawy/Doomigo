@@ -38,6 +38,10 @@ Don't pass ad-hoc `style` to restyle shared components.
 ## Containers
 - **`Card`** `padding: none | compact | standard | comfortable`, `interactive`, `selected`, `as`.
   A card is one link (`<a className={stretchedLink}>` inside) **or** holds buttons — never both.
+  Exception: a stretched-link card may hold secondary *links* (author, tags) that lead somewhere
+  other than the card itself (BLG-08, C-10). Lift them above the stretched link with
+  `position: relative; z-index: 1`, give each its own focus ring, and make tag links 44px targets.
+  Never put buttons in a stretched-link card.
   Anatomy: media (16:10, optional) → overline → title → meta → divider → price/actions.
   Truncate titles at 2 lines.
 - **`TicketCard`** `stub` slot — confirmed bookings, e-tickets, reservation summaries only.
