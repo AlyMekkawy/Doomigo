@@ -127,9 +127,9 @@ export function CabinDraftsSection({
                   <TextField
                     label="Max bag weight (kg)"
                     type="number"
-                    min={0.1}
+                    min={0.5}
                     max={MAX_BAG_WEIGHT_KG}
-                    step="0.5"
+                    step={0.5}
                     inputMode="decimal"
                     value={draft.maxWeightKgPerBag}
                     error={rowErrors.maxWeightKgPerBag}
