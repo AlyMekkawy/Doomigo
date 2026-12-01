@@ -52,13 +52,18 @@ function storiesHref(pathname: string, { q, tag, page }: Filters): string {
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 
-/** The tags in the current results, most used first, with the active tag always included. */
-function tagOptions(items: PostListItem[], active: string): string[] {
+/**
+ * The tag rail only grows: chips already shown keep their place, tags from new results join at the
+ * end (most used first) up to MAX_TAG_CHIPS, and the active tag is always there.
+ * shortcut: built from results seen so far, because the API has no "list all tags" endpoint; switch to it if one is added.
+ */
+function mergeTags(prev: string[], items: PostListItem[], active: string): string[] {
   const counts = new Map<string, number>();
   for (const post of items) for (const t of post.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
-  const top = ranked.slice(0, MAX_TAG_CHIPS);
-  return active && !top.includes(active) ? [active, ...top] : top;
+  const next = [...prev];
+  for (const t of ranked) if (next.length < MAX_TAG_CHIPS && !next.includes(t)) next.push(t);
+  return active && !next.includes(active) ? [active, ...next] : next;
 }
 
 export function StoriesSearch() {
@@ -79,7 +84,7 @@ export function StoriesSearch() {
       .then((data) => {
         if (!current) return;
         setResult({ key: requestKey, data });
-        setTags(tagOptions(data.items, tag));
+        setTags((prev) => mergeTags(prev, data.items, tag));
       })
       .catch((err: unknown) => {
         if (!current) return;
@@ -105,13 +110,16 @@ export function StoriesSearch() {
   ];
   const clearAll = () => router.push(pathname, { scroll: false });
 
-  const resultsLabel = loading ? "Loading stories" : data ? plural(data.total, "story", "stories") : "No results";
+  const resultsLabel = loading ? "Loading stories" : error ? "Stories didn't load" : plural(data?.total ?? 0, "story", "stories");
+  // The backend picks the order (blog.service.ts): newest first, or by likes + comments when searching (BLG-09).
+  const order = data?.total ? <p className={styles.order}>{q ? "Most liked and discussed first" : "Newest first"}</p> : undefined;
 
   return (
     <SearchLayout
       summary={<SearchForm initial={q} error={queryError} onSearch={(next) => go({ q: next })} />}
       filters={tags.length ? <TagFilter tags={tags} active={tag} onChange={(next) => go({ tag: next })} /> : undefined}
       resultsLabel={resultsLabel}
+      sort={order}
       activeFilters={activeFilters}
       onClearFilters={activeFilters.length ? clearAll : undefined}
       showResultsLabel={data ? `Show ${plural(data.total, "story", "stories")}` : "Show stories"}
@@ -123,7 +131,7 @@ export function StoriesSearch() {
       ) : data && data.items.length ? (
         <>
           <ul className={styles.grid}>
-            {data.items.map((post) => <StoryCard key={post.id} post={post} />)}
+            {data.items.map((post) => <StoryCard key={post.id} post={post} tagHref={(t) => storiesHref(pathname, { q: "", tag: t, page: 1 })} />)}
           </ul>
           <Pagination pathname={pathname} filters={filters} total={data.total} />
         </>
@@ -204,7 +212,7 @@ function TagFilter({ tags, active, onChange }: { tags: string[]; active: string;
 
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-function StoryCard({ post }: { post: PostListItem }) {
+function StoryCard({ post, tagHref }: { post: PostListItem; tagHref: (tag: string) => string }) {
   return (
     <li className={styles.item}>
       <Card as="article" interactive padding="none" className={styles.card}>
@@ -218,12 +226,17 @@ function StoryCard({ post }: { post: PostListItem }) {
             <Link href={`/stories/${post.id}`} className={stretchedLink}>{post.title}</Link>
           </h2>
           <p className={styles.meta}>
-            {post.author.name} · <time dateTime={post.publishedAt}>{formatDate(post.publishedAt, localZone())}</time>
+            <Link href={`/authors/${post.author.id}`} className={styles.raised}>{post.author.name}</Link> · <time dateTime={post.publishedAt}>{formatDate(post.publishedAt, localZone())}</time>
           </p>
           {post.excerpt ? <p className={styles.excerpt}>{post.excerpt}</p> : null}
           {post.tags.length ? (
+            // BLG-08: each tag opens the stories with that tag; it sits above the card's stretched link.
             <ul className={styles.cardTags} aria-label="Tags">
-              {post.tags.map((t) => <li key={t}>{t}</li>)}
+              {post.tags.map((t) => (
+                <li key={t}>
+                  <Link href={tagHref(t)} className={styles.raised} aria-label={`Stories tagged ${t}`}><span>{t}</span></Link>
+                </li>
+              ))}
             </ul>
           ) : null}
           <p className={styles.counts}>
@@ -266,9 +279,10 @@ function ResultsError({ error, hasFilters, onRetry, onClear }: { error: ApiError
     );
   }
   if (error.code === "NETWORK_ERROR") {
-    return <ErrorState scene="offline" title="We couldn't reach Doomigo" description="Check your connection and try again." onRetry={onRetry} />;
+    return <ErrorState scene="offline" title="We couldn't reach Doomigo" description="Check your connection and try again." onRetry={onRetry} retryVariant="secondary" />;
   }
-  return <ErrorState scene="serverError" title="We couldn't load stories" onRetry={onRetry} />;
+  // Search is this view's one primary button, so Try again is secondary.
+  return <ErrorState scene="serverError" title="We couldn't load stories" onRetry={onRetry} retryVariant="secondary" />;
 }
 
 function ResultsSkeleton() {

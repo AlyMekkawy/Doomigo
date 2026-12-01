@@ -28,7 +28,8 @@
 /* Result cards */
 .grid {
   list-style: none; margin: 0; padding: 0;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--dg-space-5);
+  /* auto-fill keeps a lone result card-sized instead of stretching it across the column (04-layout). */
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: var(--dg-space-5);
 }
 .item { display: flex; min-width: 0; }
 .card { display: flex; flex-direction: column; width: 100%; }
@@ -44,10 +45,20 @@
 .meta { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
 .excerpt { margin: 0; color: var(--dg-text-primary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cardTags { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-1); }
-.cardTags li {
+/* Secondary links (author, tags) sit above the stretched title link so they get their own clicks (09-components). */
+.raised { position: relative; z-index: 1; }
+.meta .raised { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.meta .raised:hover { color: var(--dg-text-primary); }
+/* The link is the 44px target; the pill inside it is the visible tag. */
+.cardTags .raised { display: inline-flex; align-items: center; min-height: var(--dg-tap-min); text-decoration: none; }
+.cardTags span {
   display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: var(--dg-radius-pill);
   background: var(--dg-color-surface-muted); color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold);
+  transition: background var(--dg-dur-quick) var(--dg-ease-out), color var(--dg-dur-quick) var(--dg-ease-out);
 }
+.cardTags .raised:hover span { background: var(--dg-scarf-100); color: var(--dg-text-primary); }
+.raised:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-pill); }
+.order { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
 .counts {
   margin: auto 0 0; padding-top: var(--dg-space-3); border-top: 1px solid var(--dg-border-subtle);
   display: flex; flex-wrap: wrap; gap: var(--dg-space-4); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary);
