@@ -12,13 +12,26 @@
   min-height: var(--dg-tap-min);
   padding: 0 2px;
   margin-bottom: -1px;
+  border: 0;
   border-bottom: 2px solid transparent;
+  background: none;
   font: var(--dg-fw-medium) var(--dg-fs-body-sm)/1 var(--dg-font-sans);
   color: var(--dg-text-secondary);
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
   transition: color var(--dg-dur-quick) var(--dg-ease-out),
     border-color var(--dg-dur-quick) var(--dg-ease-out);
+}
+
+.metaRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+}
+
+.errorBanner {
+  margin-bottom: var(--dg-space-3);
 }
 
 .tab:hover {

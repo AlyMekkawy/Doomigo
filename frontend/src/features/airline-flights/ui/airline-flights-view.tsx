@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import {
   DataTable,
@@ -11,19 +12,27 @@ import {
   type Column,
 } from "@/src/components/layouts";
 import {
+  Alert,
+  Button,
   ButtonLink,
   Icon,
   IconButton,
   MenuList,
   Popover,
+  Spinner,
   StatusBadge,
 } from "@/src/components/ui";
+import { api } from "@/src/lib/api";
 import { cx } from "@/src/lib/cx";
 import { formatDate, formatLocalTime } from "@/src/lib/format";
 import { statusDisplay } from "@/src/lib/status";
+import { DomainError } from "@/src/shared/errors/domain-error";
+import { createListAirlineFlightsUseCase } from "../application/list-airline-flights.use-case";
 import {
+  DEFAULT_FLIGHTS_LIMIT,
   formatFlightRoute,
   isFlightEditable,
+  normalizeAirlineFlightsQuery,
   summarizeCabinSeats,
 } from "../domain/flight.rules";
 import type {
@@ -32,6 +41,7 @@ import type {
   FlightStatus,
   ListAirlineFlightsQuery,
 } from "../domain/flight.types";
+import { createAirlineFlightsHttpGateway } from "../infrastructure/flight.http-gateway";
 import styles from "./airline-flights-view.module.css";
 
 const STATUS_VIEWS: Array<{ label: string; status?: FlightStatus }> = [
@@ -47,6 +57,10 @@ function buildFlightsHref(query: { status?: FlightStatus; page?: number }): stri
   if (query.page && query.page > 1) params.set("page", String(query.page));
   const qs = params.toString();
   return qs ? `/manage/flights?${qs}` : "/manage/flights";
+}
+
+function queryKey(query: ListAirlineFlightsQuery): string {
+  return `${query.status ?? "ALL"}:${query.page}:${query.limit}`;
 }
 
 function renderSeatsCell(flight: AirlineFlight) {
@@ -109,14 +123,113 @@ const COLUMNS: Column<AirlineFlight>[] = [
 ];
 
 export type AirlineFlightsViewProps = {
-  data: AirlineFlightsPage;
-  query: ListAirlineFlightsQuery;
+  airlineId: string;
+  initialData: AirlineFlightsPage;
+  initialQuery: ListAirlineFlightsQuery;
 };
 
-/** M-10 · Airline flights table with URL-backed status tabs, pagination, and manifest/edit links. */
-export function AirlineFlightsView({ data, query }: AirlineFlightsViewProps) {
+/** M-10 · Airline flights table with async status tabs, stale-while-revalidate cache, and pagination. */
+export function AirlineFlightsView({
+  airlineId,
+  initialData,
+  initialQuery,
+}: AirlineFlightsViewProps) {
   const router = useRouter();
-  const isUnfilteredEmpty = data.total === 0 && !query.status;
+  const [data, setData] = useState<AirlineFlightsPage>(initialData);
+  const [query, setQuery] = useState<ListAirlineFlightsQuery>(initialQuery);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const cacheRef = useRef<Map<string, AirlineFlightsPage>>(
+    new Map([[queryKey(initialQuery), initialData]]),
+  );
+  const requestSeqRef = useRef(0);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const listAirlineFlights = useMemo(
+    () => createListAirlineFlightsUseCase(createAirlineFlightsHttpGateway(api)),
+    [],
+  );
+
+  const loadQuery = useCallback(
+    async (next: ListAirlineFlightsQuery, options?: { pushHistory?: boolean }) => {
+      const key = queryKey(next);
+      const cached = cacheRef.current.get(key);
+      const requestId = ++requestSeqRef.current;
+
+      setQuery(next);
+      setLoadError(null);
+
+      if (options?.pushHistory) {
+        const href = buildFlightsHref({ status: next.status, page: next.page });
+        window.history.pushState(null, "", href);
+      }
+
+      if (cached) {
+        setData(cached);
+        setIsLoading(false);
+        setIsRefreshing(true);
+      } else {
+        setIsLoading(true);
+        setIsRefreshing(false);
+      }
+
+      try {
+        const fresh = await listAirlineFlights(airlineId, next);
+        if (requestId !== requestSeqRef.current) return;
+        cacheRef.current.set(key, fresh);
+        setData(fresh);
+      } catch (err) {
+        if (requestId !== requestSeqRef.current) return;
+        const message =
+          err instanceof DomainError
+            ? err.message
+            : "We couldn't load flights right now. Please try again.";
+        setLoadError(message);
+      } finally {
+        if (requestId === requestSeqRef.current) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    [airlineId, listAirlineFlights],
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const parsed = normalizeAirlineFlightsQuery({
+        status: params.get("status") ?? undefined,
+        page: params.get("page") ?? undefined,
+        limit: params.get("limit") ?? String(DEFAULT_FLIGHTS_LIMIT),
+      });
+      void loadQuery(parsed);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [loadQuery]);
+
+  const selectView = (status?: FlightStatus, page = 1) => {
+    const next: ListAirlineFlightsQuery = { status, page, limit: query.limit };
+    void loadQuery(next, { pushHistory: true });
+  };
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const idx = STATUS_VIEWS.findIndex((v) => v.status === query.status);
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (idx + 1) % STATUS_VIEWS.length;
+    else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + STATUS_VIEWS.length) % STATUS_VIEWS.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = STATUS_VIEWS.length - 1;
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    selectView(STATUS_VIEWS[nextIdx].status, 1);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
+  const isUnfilteredEmpty = !isLoading && data.total === 0 && !query.status;
   const activeLabel = query.status ? statusDisplay("flight", query.status).label : null;
   const countText = `${data.total.toLocaleString()} ${data.total === 1 ? "flight" : "flights"}`;
 
@@ -126,7 +239,22 @@ export function AirlineFlightsView({ data, query }: AirlineFlightsViewProps) {
         <PageHeader
           density="compact"
           title="Flights"
-          meta={activeLabel ? `${countText} · ${activeLabel}` : countText}
+          meta={
+            <span className={styles.metaRow}>
+              <span>
+                {isLoading
+                  ? activeLabel
+                    ? `Loading ${activeLabel.toLowerCase()} flights…`
+                    : "Loading flights…"
+                  : activeLabel
+                    ? `${countText} · ${activeLabel}`
+                    : countText}
+              </span>
+              {isLoading || isRefreshing ? (
+                <Spinner size={16} label="Updating flights" />
+              ) : null}
+            </span>
+          }
           actions={
             isUnfilteredEmpty ? undefined : (
               <ButtonLink href="/manage/flights/new" variant="primary" iconStart="plus">
@@ -137,40 +265,64 @@ export function AirlineFlightsView({ data, query }: AirlineFlightsViewProps) {
         />
       }
       views={
-        <nav aria-label="Flight status" className={styles.tabs}>
-          {STATUS_VIEWS.map((view) => {
+        <div
+          role="tablist"
+          aria-label="Flight status"
+          className={styles.tabs}
+          onKeyDown={onTabKeyDown}
+        >
+          {STATUS_VIEWS.map((view, index) => {
             const active = view.status === query.status;
             return (
-              <Link
+              <button
                 key={view.label}
-                href={buildFlightsHref({ status: view.status, page: 1 })}
-                aria-current={active ? "page" : undefined}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 className={cx(styles.tab, active && styles.tabActive)}
+                onClick={() => selectView(view.status, 1)}
               >
                 {view.label}
-              </Link>
+              </button>
             );
           })}
-        </nav>
+        </div>
       }
       pagination={
-        data.total > 0 ? (
+        !isLoading && data.total > 0 ? (
           <Pagination
             page={data.page}
             pageSize={data.limit}
             total={data.total}
-            onPageChange={(nextPage) =>
-              router.push(buildFlightsHref({ status: query.status, page: nextPage }))
-            }
+            onPageChange={(nextPage) => selectView(query.status, nextPage)}
           />
         ) : null
       }
     >
+      {loadError ? (
+        <Alert
+          tone="danger"
+          title="Couldn't load flights"
+          className={styles.errorBanner}
+          action={
+            <Button size="sm" variant="secondary" onClick={() => void loadQuery(query)}>
+              Try again
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
+      ) : null}
       <DataTable
         caption="Airline flights"
         columns={COLUMNS}
         rows={data.items}
         getRowId={(row) => row.id}
+        loading={isLoading}
         onRowOpen={(row) => router.push(`/manage/flights/${row.id}`)}
         rowActions={(row) => (
           <Popover
@@ -208,9 +360,9 @@ export function AirlineFlightsView({ data, query }: AirlineFlightsViewProps) {
               title={`No ${activeLabel.toLowerCase()} flights`}
               description="Try another status tab or view every flight for your airline."
               actions={
-                <ButtonLink href="/manage/flights" variant="secondary">
+                <Button variant="secondary" onClick={() => selectView(undefined, 1)}>
                   Show all flights
-                </ButtonLink>
+                </Button>
               }
             />
           ) : (

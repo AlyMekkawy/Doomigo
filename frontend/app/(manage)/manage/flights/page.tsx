@@ -66,5 +66,11 @@ export default async function ManageFlightsPage({
     throw err;
   }
 
-  return <AirlineFlightsView data={result} query={result.query} />;
+  return (
+    <AirlineFlightsView
+      airlineId={user.provider.id}
+      initialData={result}
+      initialQuery={result.query}
+    />
+  );
 }
