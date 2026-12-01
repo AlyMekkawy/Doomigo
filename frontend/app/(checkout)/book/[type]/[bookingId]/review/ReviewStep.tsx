@@ -23,17 +23,27 @@ const REVIEW_INDEX = { flight: 2, hotel: 1 };
 const FORM_ID = "review-form";
 const ACCEPT_ID = "accept-policies";
 const ACCEPT_ERROR = "Tick the box to accept the policies before paying.";
+const NOTICE_ID = "review-notice";
 
 const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/**
+ * The booking and its policies, in parallel. Both answer 404 with the same NOT_FOUND code, so which
+ * request failed tells them apart: a found booking whose policies 404 (e.g. an older reservation
+ * whose hotel was removed) is POLICIES_UNAVAILABLE, not a missing booking.
+ */
 async function loadReview({ type, bookingId }: Target): Promise<Review> {
-  const policiesPath = `/bookings/${type}/${bookingId}/policies`;
-  if (type === "flight") {
-    const [booking, policies] = await Promise.all([api<FlightBooking>(`/flight-bookings/${bookingId}`), api<FlightPolicies>(policiesPath)]);
-    return { type, booking, policies };
+  const [booking, policies] = await Promise.allSettled([
+    api<FlightBooking | HotelBooking>(`/${type}-bookings/${bookingId}`),
+    api<FlightPolicies | HotelPolicies>(`/bookings/${type}/${bookingId}/policies`),
+  ]);
+  if (booking.status === "rejected") throw booking.reason;
+  if (policies.status === "rejected") {
+    const err = policies.reason;
+    if (err instanceof ApiError && err.status === 404) throw new ApiError(404, "POLICIES_UNAVAILABLE", "The policies can't be found.");
+    throw err;
   }
-  const [booking, policies] = await Promise.all([api<HotelBooking>(`/hotel-bookings/${bookingId}`), api<HotelPolicies>(policiesPath)]);
-  return { type, booking, policies };
+  return { type, booking: booking.value, policies: policies.value } as Review;
 }
 
 /** A state that replaces the review inside the checkout shell. No mascot here (08-mascot). */
@@ -51,6 +61,10 @@ function NotFound({ type }: { type: BookingType }) {
 
 function Expired({ type }: { type: BookingType }) {
   const flight = type === "flight";
+  // The form (and its timer) just vanished: move focus to the new content so it's read out.
+  useEffect(() => {
+    document.getElementById("main")?.focus();
+  }, []);
   return (
     <StateScreen
       type={type}
@@ -63,9 +77,9 @@ function Expired({ type }: { type: BookingType }) {
   );
 }
 
-/** T-03 · Review and policies (FLT-21, HTL-16, PAY-02). `target` is null for a malformed URL. */
-export function ReviewStep({ target }: { target: Target | null }) {
-  if (!target) return <NotFound type="flight" />;
+/** T-03 · Review and policies (FLT-21, HTL-16, PAY-02). `target` is null for a malformed URL; `type` is still the URL's. */
+export function ReviewStep({ target, type }: { target: Target | null; type: BookingType }) {
+  if (!target) return <NotFound type={type} />;
   return <LoadedReview key={`${target.type}/${target.bookingId}`} type={target.type} bookingId={target.bookingId} />;
 }
 
@@ -74,11 +88,20 @@ function LoadedReview({ type, bookingId }: Target) {
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
-  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  // A new load would cancel the one in flight; on a slow network the hold re-check (every 5s) would
+  // then cancel itself forever. So a reload asked for during a load is skipped.
+  const loading = useRef(false);
+  const reload = useCallback(() => {
+    if (!loading.current) setVersion((v) => v + 1);
+  }, []);
 
   useEffect(() => {
     let live = true;
+    loading.current = true;
     loadReview({ type, bookingId })
+      .finally(() => {
+        if (live) loading.current = false;
+      })
       .then((result) => {
         if (!live) return;
         setReview(result);
@@ -95,6 +118,18 @@ function LoadedReview({ type, bookingId }: Target) {
     };
   }, [type, bookingId, version, router]);
 
+  if (error?.code === "POLICIES_UNAVAILABLE") {
+    return (
+      <StateScreen
+        type={type}
+        icon="error"
+        title="This booking can't be finished"
+        description={`Its ${type === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown and it can't be paid. Nothing has been charged, and the hold ends on its own.`}
+        href={type === "flight" ? "/flights" : "/hotels"}
+        action={type === "flight" ? "Search flights" : "Search hotels"}
+      />
+    );
+  }
   if (error?.status === 404) return <NotFound type={type} />;
   // A failed re-check keeps what's already on screen; only a first load shows the error.
   if (!review) {
@@ -118,6 +153,19 @@ function LoadedReview({ type, bookingId }: Target) {
 
   const { status } = review.booking;
   if (status === "EXPIRED") return <Expired type={type} />;
+  if (status === "PENDING_PAYMENT" && !review.booking.holdExpiresAt) {
+    // Unpaid, but with no deadline (older data): never call it paid, and don't take payment blind.
+    return (
+      <StateScreen
+        type={type}
+        icon="error"
+        title="This booking can't be paid here"
+        description="We can't tell how long it's held, so we won't take payment for it. Nothing has been charged."
+        href={`/bookings/${type}/${bookingId}`}
+        action="View booking"
+      />
+    );
+  }
   if (status !== "PENDING_PAYMENT" || !review.booking.holdExpiresAt) {
     const cancelled = status === "CANCELLED";
     return (
@@ -148,6 +196,10 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
   const [holdEnded, setHoldEnded] = useState(false);
   const submitting = useRef(false);
 
+  useEffect(() => {
+    if (notice) document.getElementById(NOTICE_ID)?.focus();
+  }, [notice]);
+
   if (holdEnded) return <Expired type={type} />;
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -155,20 +207,23 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
     if (submitting.current) return;
     setNotice(null);
     if (!policies.accepted && !ticked) {
+      // One error: go straight to the checkbox, whose message is linked to it (09: the summary is for two or more).
       setAcceptError(true);
-      requestAnimationFrame(() => document.getElementById("step-errors")?.focus());
+      requestAnimationFrame(() => document.getElementById(ACCEPT_ID)?.focus());
       return;
     }
     submitting.current = true;
     setBusy(true);
     const payment = `/pay/${type}/${bookingId}`;
     if (policies.accepted) return router.push(payment);
+    let leaving = false;
     try {
       await api(`/bookings/${type}/${bookingId}/accept-policies`, { body: { accepted: true } });
       router.push(payment);
-      return; // stay busy until payment replaces this page
-    } catch (err) {
-      if (!(err instanceof ApiError)) throw err;
+      leaving = true; // stay busy until payment replaces this page
+    } catch (caught) {
+      // Anything unexpected gets the generic notice below instead of leaving the button stuck.
+      const err = caught instanceof ApiError ? caught : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong.");
       switch (err.code) {
         case "HOLD_EXPIRED":
           setHoldEnded(true);
@@ -188,9 +243,12 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
         default:
           setNotice({ tone: "danger", title: "We couldn't save your acceptance.", body: "Nothing has been charged. Check your connection and press Continue to payment again." });
       }
+    } finally {
+      if (!leaving) {
+        submitting.current = false;
+        setBusy(false);
+      }
     }
-    submitting.current = false;
-    setBusy(false);
   }
 
   const money = (minor: number) => formatMoney(minor, booking.price.currency);
@@ -198,8 +256,13 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
   const summary = summaryOf(review, money);
   const until = formatTime(holdExpiresAt, viewerZone());
   const actionProps = { type: "submit" as const, variant: "primary" as const, loading: busy, loadingLabel: "Continuing…" };
-  // The step before: seats for a flight, the hotel's rooms for a stay.
-  const back = review.type === "flight" ? `/book/flight/${bookingId}/seats` : `/hotels/${review.booking.hotel.id}`;
+  // Flights go back to seats. Hotels have no Back: the hotel page would offer the same rooms, which this
+  // hold now blocks (HTL-18), and the API can't release a hold. The guidance says so instead.
+  const back = review.type === "flight" ? `/book/flight/${bookingId}/seats` : undefined;
+  const guidance =
+    review.type === "flight"
+      ? "Check the details and read the policies. You won't be charged on this page."
+      : `Check the details and read the policies. You won't be charged on this page. These rooms stay held until ${until}; to choose different rooms, let this hold end.`;
 
   return (
     <TransactionShell
@@ -218,27 +281,25 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
       <StepLayout
         id={FORM_ID}
         title="Review your booking"
-        guidance="Check the details and read the policies. You won't be charged on this page."
+        guidance={guidance}
         backHref={back}
-        errors={acceptError && !ticked ? [{ fieldId: ACCEPT_ID, message: ACCEPT_ERROR }] : undefined}
         primaryAction={<Button {...actionProps}>Continue to payment</Button>}
         onSubmit={onSubmit}
       >
-        {notice ? (
-          <Alert tone={notice.tone} title={notice.title} action={notice.verify ? <Link href="/verify-email">Verify email</Link> : undefined}>
-            {notice.body}
-          </Alert>
-        ) : null}
-
         {review.type === "flight" ? (
           <>
             <FlightDetails booking={review.booking} total={total} />
-            <FlightPolicyBlock policies={review.policies} roundTrip={review.booking.segments.length === 2} money={money} />
+            <FlightPolicyBlock
+              policies={review.policies}
+              roundTrip={review.booking.segments.length === 2}
+              outboundAirlineId={review.booking.segments[0].flight.airline.id}
+              money={money}
+            />
           </>
         ) : (
           <>
             <StayDetails booking={review.booking} policies={review.policies} money={money} total={total} />
-            <HotelPolicyBlock policies={review.policies} />
+            <HotelPolicyBlock policies={review.policies} money={money} />
           </>
         )}
 
@@ -274,6 +335,14 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
           <p className={styles.note}>
             Your {what} are held until <strong className="dg-tnum">{until}</strong> your time.
           </p>
+          {/* Beside the decision and the button, and focused when it appears: that's where the traveler is looking. */}
+          {notice ? (
+            <div id={NOTICE_ID} tabIndex={-1} className={styles.notice}>
+              <Alert tone={notice.tone} title={notice.title} action={notice.verify ? <Link href="/verify-email">Verify email</Link> : undefined}>
+                {notice.body}
+              </Alert>
+            </div>
+          ) : null}
         </div>
       </StepLayout>
     </TransactionShell>
@@ -416,27 +485,32 @@ function StayDetails({ booking, policies, money, total }: { booking: HotelBookin
 }
 
 function Lines({ lines }: { lines: string[] }) {
-  return <ul className={styles.list}>{lines.map((line) => <li key={line}>{line}</li>)}</ul>;
+  // Static lists whose lines can repeat (two tiers, two airlines with one name): key by position.
+  return <ul className={styles.list}>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>;
 }
 
-function FlightPolicyBlock({ policies, roundTrip, money }: { policies: FlightPolicies; roundTrip: boolean; money: (minor: number) => string }) {
+function FlightPolicyBlock({ policies, roundTrip, outboundAirlineId, money }: { policies: FlightPolicies; roundTrip: boolean; outboundAirlineId: string; money: (minor: number) => string }) {
+  // Only the outbound airline's tiers ever apply (a round trip is cancelled as a whole); showing a
+  // second airline's table would promise refunds that never happen.
+  const governing = policies.airlines.find((a) => a.airlineId === outboundAirlineId) ?? policies.airlines[0];
   return (
     <>
       <Block title="Cancellation policy">
         {roundTrip ? <p>A round trip is cancelled as a whole, using the outbound airline&apos;s policy.</p> : null}
         <p>You can&apos;t cancel after the {roundTrip ? "outbound flight" : "flight"} departs.</p>
-        {policies.airlines.map((airline) => (
-          <div key={airline.airlineId} className={styles.part}>
-            <h3>{airline.airlineName}</h3>
+        {governing ? (
+          <div className={styles.part}>
+            <h3>{governing.airlineName}</h3>
             <Lines
               lines={cancellationLines(
-                airline.cancellation.refundable,
-                airline.cancellation.tiers.map((t) => ({ days: t.daysBeforeDeparture, refundPercent: t.refundPercent })),
+                governing.cancellation.refundable,
+                governing.cancellation.tiers.map((t) => ({ days: t.daysBeforeDeparture, refundPercent: t.refundPercent, flatFeeMinor: t.flatFeeMinor ?? 0 })),
                 "departure",
+                money,
               )}
             />
           </div>
-        ))}
+        ) : null}
       </Block>
       <Block title="Baggage policy">
         <div className={styles.part}>
@@ -464,7 +538,7 @@ function FlightPolicyBlock({ policies, roundTrip, money }: { policies: FlightPol
   );
 }
 
-function HotelPolicyBlock({ policies }: { policies: HotelPolicies }) {
+function HotelPolicyBlock({ policies, money }: { policies: HotelPolicies; money: (minor: number) => string }) {
   const { cancellation, checkInTime, checkOutTime, houseRules } = policies.hotel;
   return (
     <>
@@ -473,8 +547,9 @@ function HotelPolicyBlock({ policies }: { policies: HotelPolicies }) {
         <Lines
           lines={cancellationLines(
             cancellation.refundable,
-            cancellation.tiers.map((t) => ({ days: t.daysBeforeCheckIn, refundPercent: t.refundPercent })),
+            cancellation.tiers.map((t) => ({ days: t.daysBeforeCheckIn, refundPercent: t.refundPercent, flatFeeMinor: t.flatFeeMinor ?? 0 })),
             "check-in",
+            money,
           )}
         />
       </Block>

@@ -10,6 +10,7 @@
 }
 .timer svg { flex: none; color: var(--dg-warning-fg); }
 .timer p { margin: 0; }
+.notice:focus { outline: none; }
 
 .block { display: flex; flex-direction: column; gap: var(--dg-space-4); }
 .block h2 { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }

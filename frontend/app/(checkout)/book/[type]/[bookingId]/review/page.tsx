@@ -17,5 +17,6 @@ export default async function ReviewPage({ params }: { params: Promise<{ type: s
       </main>
     );
   }
-  return <ReviewStep target={target} />;
+  // A malformed id still shows the right stepper: /book/hotel/<bad id>/review is a hotel checkout.
+  return <ReviewStep target={target} type={type === "hotel" ? "hotel" : "flight"} />;
 }

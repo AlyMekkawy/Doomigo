@@ -34,9 +34,9 @@ import type { BookingPoliciesView } from './payment-booking-handler';
 import { PaymentsService } from './payments.service';
 
 const FLIGHT_VIEW =
-  'FLIGHT: { bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, airlines: [{ airlineId, airlineName, cancellation: { refundable, tiers: [{ daysBeforeDeparture, refundPercent }] }, baggage: { extraBagPriceMinor, maxExtraBagsPerPassenger } }], freeBaggage: [{ direction, flightNumber, cabinClass, freeBagCount, maxWeightKgPerBag }] }';
+  'FLIGHT: { bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, airlines: [{ airlineId, airlineName, cancellation: { refundable, tiers: [{ daysBeforeDeparture, refundPercent, flatFeeMinor }] }, baggage: { extraBagPriceMinor, maxExtraBagsPerPassenger } }], freeBaggage: [{ direction, flightNumber, cabinClass, freeBagCount, maxWeightKgPerBag }] }';
 const HOTEL_VIEW =
-  'HOTEL: { bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, hotel: { id, name, checkInTime, checkOutTime, timeZone, houseRules, cancellation: { refundable, tiers: [{ daysBeforeCheckIn, refundPercent }] } } }';
+  'HOTEL: { bookingType, bookingId, status, holdExpiresAt, accepted, policyAcceptedAt, hotel: { id, name, checkInTime, checkOutTime, timeZone, houseRules, cancellation: { refundable, tiers: [{ daysBeforeCheckIn, refundPercent, flatFeeMinor }] } } }';
 
 // PAY-02: "Before payment, the system shall show the provider's policies (airline: cancellation
 // and baggage policies; hotel: cancellation policy and check-in/check-out times) and require an

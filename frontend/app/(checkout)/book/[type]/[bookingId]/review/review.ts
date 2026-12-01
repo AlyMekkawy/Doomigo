@@ -16,7 +16,7 @@ export type FlightBooking = {
   holdExpiresAt: string | null;
   segments: {
     direction: Direction;
-    flight: { id: string; flightNumber: string; airline: { name: string }; originAirportId: string; destinationAirportId: string; departure: LocalTime; arrival: LocalTime };
+    flight: { id: string; flightNumber: string; airline: { id: string; name: string }; originAirportId: string; destinationAirportId: string; departure: LocalTime; arrival: LocalTime };
     cabin: { cabinClass: string };
   }[];
   passengers: {
@@ -50,14 +50,14 @@ export type FlightPolicies = Acceptance & {
   airlines: {
     airlineId: string;
     airlineName: string;
-    cancellation: Cancellation<{ daysBeforeDeparture: number; refundPercent: number }>;
+    cancellation: Cancellation<{ daysBeforeDeparture: number; refundPercent: number; flatFeeMinor: number }>;
     baggage: { extraBagPriceMinor: number | null; maxExtraBagsPerPassenger: number };
   }[];
   freeBaggage: { direction: Direction; flightNumber: string; freeBagCount: number | null; maxWeightKgPerBag: number | null }[];
 };
 export type HotelPolicies = Acceptance & {
   bookingType: "HOTEL";
-  hotel: { checkInTime: string; checkOutTime: string; houseRules: string | null; cancellation: Cancellation<{ daysBeforeCheckIn: number; refundPercent: number }> };
+  hotel: { checkInTime: string; checkOutTime: string; houseRules: string | null; cancellation: Cancellation<{ daysBeforeCheckIn: number; refundPercent: number; flatFeeMinor: number }> };
 };
 
 export type Review =
@@ -89,17 +89,24 @@ export function priceLineLabel(line: FlightBooking["price"]["lines"][number], ro
 
 /**
  * The refund tiers as sentences, highest threshold first (FLT-09, HTL-10): the tier with the highest
- * threshold not above the time left applies; below the lowest one nothing is refunded.
+ * threshold not above the time left applies; below the lowest one nothing is refunded. The backend
+ * refunds percent of the amount paid minus the tier's flat fee, so the fee is always said.
  */
-export function cancellationLines(refundable: boolean, tiers: { days: number; refundPercent: number }[], event: "departure" | "check-in"): string[] {
+export function cancellationLines(
+  refundable: boolean,
+  tiers: { days: number; refundPercent: number; flatFeeMinor: number }[],
+  event: "departure" | "check-in",
+  money: (minor: number) => string,
+): string[] {
   if (!refundable || tiers.length === 0) return ["Non-refundable. You get no money back if you cancel."];
   const sorted = [...tiers].sort((a, b) => b.days - a.days);
-  const refund = (percent: number) => (percent > 0 ? `${percent}% refund` : "no refund");
+  const refund = ({ refundPercent, flatFeeMinor }: { refundPercent: number; flatFeeMinor: number }) =>
+    refundPercent <= 0 ? "no refund" : `${refundPercent}% refund${flatFeeMinor > 0 ? `, minus a ${money(flatFeeMinor)} fee` : ""}`;
   const lines = sorted.map((tier, i) => {
-    if (tier.days > 0) return `${plural(tier.days, "day")} or more before ${event}: ${refund(tier.refundPercent)}.`;
+    if (tier.days > 0) return `${plural(tier.days, "day")} or more before ${event}: ${refund(tier)}.`;
     return i === 0
-      ? `Any time before ${event}: ${refund(tier.refundPercent)}.`
-      : `Less than ${plural(sorted[i - 1].days, "day")} before ${event}: ${refund(tier.refundPercent)}.`;
+      ? `Any time before ${event}: ${refund(tier)}.`
+      : `Less than ${plural(sorted[i - 1].days, "day")} before ${event}: ${refund(tier)}.`;
   });
   const lowest = sorted[sorted.length - 1].days;
   if (lowest > 0) lines.push(`Less than ${plural(lowest, "day")} before ${event}: no refund.`);
