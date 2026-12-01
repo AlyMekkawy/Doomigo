@@ -880,6 +880,14 @@ How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and 
 ================================================
 
 Date: 2026-11-29
+Student: Khaled Waleeed Abbas
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: FLT-19, FLT-21, FLT-22 (with FLT-12, FLT-08, FLT-04, GEN-02, GEN-06, GEN-16)
+
+Prompt: Travelers enter passenger details and extra bags for the selected flight. URL: /book/flight/passengers. File: frontend/app/(checkout)/book/flight/passengers/page.tsx. Shell: TransactionShell. (Follow-up decisions: URL parameters match the backend names; the form draft is kept in this tab's sessionStorage.)
+
+How the output was used: Built page T-01 (passenger and extra-bag form with validation, server price summary, price confirmation before the seat hold, error and blocked states, tab-only draft).
+Date: 2026-11-29
 Student: Khaled Abbas
 Tool: Claude Code (Claude Sonnet 5.5)
 Related Requirement: BON-02 (with GEN-02 to GEN-05, GEN-16)
