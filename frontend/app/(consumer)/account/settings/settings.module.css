@@ -1,0 +1,70 @@
+/* C-17 · Account settings. Layout only: every colour, size and space is a design token (GUIDELINES,
+   rule 1). SettingsLayout owns the grid, the section cards and their footers. */
+
+.page {
+  max-width: var(--dg-container-app);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+}
+
+/* A jump from the side nav lands each section below the sticky site header. Adjusts SettingsSection
+   (shared) from outside: it sets no scroll margin of its own. */
+.page section[id] { scroll-margin-top: var(--dg-space-24); }
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-5);
+  max-width: var(--dg-container-prose);
+}
+
+.note {
+  margin: 0;
+  font-size: var(--dg-fs-body-sm);
+}
+
+/* Takes focus to be announced and seen (error summary, booking or lock message); not a control. */
+.focusTarget:focus { outline: none; }
+
+.summaryList {
+  margin: var(--dg-space-1) 0 0;
+  padding-left: var(--dg-space-5);
+}
+
+.summaryList a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/* After deactivation: the goodbye state in place of the page. */
+.goodbye {
+  max-width: var(--dg-container-app);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+}
+
+.goodbye:focus { outline: none; }
+
+/* ---------- Loading (loading.tsx) ---------- */
+
+.loading {
+  max-width: var(--dg-container-prose);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-5);
+}
+
+.loadingCard {
+  padding: var(--dg-space-6);
+  border: var(--dg-border-w) solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-lg);
+  background: var(--dg-color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+}
+
+@media (min-width: 768px) {
+  .page,
+  .goodbye { padding-inline: var(--dg-space-8); }
+}
