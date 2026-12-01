@@ -1,0 +1,49 @@
+export type FlightStatus = "SCHEDULED" | "CANCELLED" | "DEPARTED";
+
+export type CabinClass = "ECONOMY" | "PREMIUM_ECONOMY" | "BUSINESS" | "FIRST";
+
+export type CabinInventory = {
+  id: string;
+  cabinClass: CabinClass;
+  capacity: number;
+  seatsAvailable: number;
+  priceMinor: number;
+  currency: string;
+  freeBagCount: number;
+  maxWeightKgPerBag: number;
+};
+
+export type AirlineFlight = {
+  id: string;
+  airlineId: string;
+  flightNumber: string;
+  originAirportId: string;
+  destinationAirportId: string;
+  departureLocal: string;
+  arrivalLocal: string;
+  originTimeZone: string;
+  destinationTimeZone: string;
+  departureUtcOffset: string;
+  arrivalUtcOffset: string;
+  departureLocalDate: string;
+  departureUtc: string;
+  arrivalUtc: string;
+  status: FlightStatus;
+  cabins: CabinInventory[];
+  lastScheduleChangeAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AirlineFlightsPage = {
+  items: AirlineFlight[];
+  page: number;
+  limit: number;
+  total: number;
+};
+
+export type ListAirlineFlightsQuery = {
+  status?: FlightStatus;
+  page: number;
+  limit: number;
+};
