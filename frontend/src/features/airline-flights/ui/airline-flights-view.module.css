@@ -34,6 +34,13 @@
   margin-bottom: var(--dg-space-3);
 }
 
+@media (min-width: 768px) {
+  .tableWrap table {
+    table-layout: fixed;
+    min-width: 880px;
+  }
+}
+
 .tab:hover {
   color: var(--dg-text-primary);
 }

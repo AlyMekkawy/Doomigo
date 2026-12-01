@@ -87,16 +87,19 @@ const COLUMNS: Column<AirlineFlight>[] = [
     id: "flightNumber",
     header: "Flight",
     primary: true,
+    width: "110px",
     cell: (row) => <span className="dg-mono">{row.flightNumber}</span>,
   },
   {
     id: "route",
     header: "Route",
+    width: "128px",
     cell: (row) => <span className="dg-mono">{formatFlightRoute(row)}</span>,
   },
   {
     id: "departure",
     header: "Local departure",
+    width: "270px",
     cell: (row) => (
       <div className={styles.departure}>
         <span>
@@ -112,6 +115,7 @@ const COLUMNS: Column<AirlineFlight>[] = [
   {
     id: "status",
     header: "Status",
+    width: "144px",
     cell: (row) => <StatusBadge kind="flight" status={row.status} />,
   },
   {
@@ -317,69 +321,71 @@ export function AirlineFlightsView({
           {loadError}
         </Alert>
       ) : null}
-      <DataTable
-        caption="Airline flights"
-        columns={COLUMNS}
-        rows={data.items}
-        getRowId={(row) => row.id}
-        loading={isLoading}
-        onRowOpen={(row) => router.push(`/manage/flights/${row.id}`)}
-        rowActions={(row) => (
-          <Popover
-            label={`Actions for flight ${row.flightNumber}`}
-            trigger={(triggerProps) => (
-              <IconButton
-                icon="more"
-                size="sm"
-                label={`Actions for flight ${row.flightNumber}`}
-                {...triggerProps}
+      <div className={styles.tableWrap}>
+        <DataTable
+          caption="Airline flights"
+          columns={COLUMNS}
+          rows={data.items}
+          getRowId={(row) => row.id}
+          loading={isLoading}
+          onRowOpen={(row) => router.push(`/manage/flights/${row.id}`)}
+          rowActions={(row) => (
+            <Popover
+              label={`Actions for flight ${row.flightNumber}`}
+              trigger={(triggerProps) => (
+                <IconButton
+                  icon="more"
+                  size="sm"
+                  label={`Actions for flight ${row.flightNumber}`}
+                  {...triggerProps}
+                />
+              )}
+            >
+              <MenuList>
+                <li>
+                  <Link href={`/manage/flights/${row.id}/bookings`}>
+                    <Icon name="ticket" size={16} />
+                    <span>Bookings</span>
+                  </Link>
+                </li>
+                <li>
+                  <Link href={`/manage/flights/${row.id}`}>
+                    <Icon name="pen" size={16} />
+                    <span>{isFlightEditable(row.status) ? "Edit flight" : "View flight"}</span>
+                  </Link>
+                </li>
+              </MenuList>
+            </Popover>
+          )}
+          empty={
+            activeLabel ? (
+              <EmptyState
+                compact
+                icon="plane"
+                title={`No ${activeLabel.toLowerCase()} flights`}
+                description="Try another status tab or view every flight for your airline."
+                actions={
+                  <Button variant="secondary" onClick={() => selectView(undefined, 1)}>
+                    Show all flights
+                  </Button>
+                }
               />
-            )}
-          >
-            <MenuList>
-              <li>
-                <Link href={`/manage/flights/${row.id}/bookings`}>
-                  <Icon name="ticket" size={16} />
-                  <span>Bookings</span>
-                </Link>
-              </li>
-              <li>
-                <Link href={`/manage/flights/${row.id}`}>
-                  <Icon name="pen" size={16} />
-                  <span>{isFlightEditable(row.status) ? "Edit flight" : "View flight"}</span>
-                </Link>
-              </li>
-            </MenuList>
-          </Popover>
-        )}
-        empty={
-          activeLabel ? (
-            <EmptyState
-              compact
-              icon="plane"
-              title={`No ${activeLabel.toLowerCase()} flights`}
-              description="Try another status tab or view every flight for your airline."
-              actions={
-                <Button variant="secondary" onClick={() => selectView(undefined, 1)}>
-                  Show all flights
-                </Button>
-              }
-            />
-          ) : (
-            <EmptyState
-              compact
-              icon="plane"
-              title="No flights yet"
-              description="Create your first flight to publish its route, local schedule, and cabin inventory."
-              actions={
-                <ButtonLink href="/manage/flights/new" variant="primary" iconStart="plus">
-                  New flight
-                </ButtonLink>
-              }
-            />
-          )
-        }
-      />
+            ) : (
+              <EmptyState
+                compact
+                icon="plane"
+                title="No flights yet"
+                description="Create your first flight to publish its route, local schedule, and cabin inventory."
+                actions={
+                  <ButtonLink href="/manage/flights/new" variant="primary" iconStart="plus">
+                    New flight
+                  </ButtonLink>
+                }
+              />
+            )
+          }
+        />
+      </div>
     </DataTableLayout>
   );
 }
