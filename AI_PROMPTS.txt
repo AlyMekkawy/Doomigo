@@ -920,3 +920,13 @@ Prompt: Implement the /stories page (C-08 in docs/FRONTEND_PAGES.md): anyone bro
 
 How the output was used: Planned first against the blog controller and DTOs, then built the A3 search page with SearchLayout: keyword search (title, tag or author name), tag filter chips taken from the results, story cards (title, author, date, excerpt, tags, like and comment counts, thumbnail), pagination at 10, and loading, error, validation and empty states, with the query, tag and page kept in the URL; added an /uploads rewrite to next.config.ts so post images load. Tested in the browser against the running backend (search, tag filter, no results, an over-long query, an out-of-range page, Back, 390px and 1440px) and fixed the lost search focus and the link-blue card titles it found. Typecheck and lint pass; pagination and thumbnails are unverified because the shared database has only one post. Reviewed before committing.
 ================================================
+
+Date: 2026-12-02
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: HTL-03, HTL-04, GEN-08 (with GEN-02, GEN-16)
+
+Prompt: Hotel moderators add a new room with its price and photos. URL: /manage/rooms/new. File: frontend/app/(manage)/manage/rooms/new/page.tsx. Shell: ManagementShell. (Follow-up decisions: the backend had no way to upload room photos, so add photo support to POST /hotels/:id/rooms the same way hotels do it; show the price without a currency code because the frontend can't know the booking currency; include optional bookable date ranges.)
+
+How the output was used: Planned first against the hotels controller and DTOs, then added optional photos (multipart, JPG or PNG, up to 5) to POST /hotels/:id/rooms with unit and e2e tests and doc updates, and built page M-16 (create half) with ManagementFormLayout: room number, type, beds, guests, price per night, photos and optional non-overlapping date ranges, field-level errors, an error summary, and a retry path when the room is created but a date range fails. Backend hotels unit tests and room e2e tests pass (one existing block/unblock e2e failure is unrelated), and frontend typecheck, lint and build pass; the page was not yet tested in the browser against the shared database. Reviewed before committing.
+================================================

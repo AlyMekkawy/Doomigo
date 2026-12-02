@@ -846,6 +846,8 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
 | `deletedAt` | Date \| null | | null | |
 
+`POST /hotels/:id/rooms` (HTL-03) takes JSON, or multipart/form-data with optional `photos` (GEN-08: JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY`) stored in `images`; numeric fields sent as multipart strings are converted. Stored files are deleted again if the room can't be saved (e.g. `ROOM_NUMBER_TAKEN`). The response includes `images`.
+
 `PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `PATCH /hotels/:id/rooms/:roomId { status: 'INACTIVE' }` (HTL-06, sent alone) deactivates a room: 409 `ROOM_HAS_FUTURE_BOOKINGS` if it has `HELD`/`BOOKED` nights from today onward, otherwise `status = INACTIVE` (availability rows are kept). Inactive rooms are excluded from search and can no longer be edited or given availability. There is no reactivation route yet.
