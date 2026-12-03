@@ -4,9 +4,11 @@ import {
   DEFAULT_AUDIT_LOGS_LIMIT,
   DEFAULT_AUDIT_LOGS_PAGE,
   MAX_AUDIT_LOGS_LIMIT,
+  buildAuditLogsHref,
   formatAuditActionLabel,
   formatAuditActorPrimary,
   formatTargetTypeLabel,
+  lastAuditLogsPage,
   normalizeAuditLogsQuery,
   validateAuditFilterDraft,
 } from "./audit-log.rules.ts";
@@ -78,11 +80,38 @@ describe("normalizeAuditLogsQuery", () => {
   });
 });
 
+describe("buildAuditLogsHref", () => {
+  it("leaves out the default page and limit", () => {
+    assert.equal(buildAuditLogsHref(normalizeAuditLogsQuery({})), "/manage/audit-logs");
+  });
+
+  it("keeps every filter, the page and a custom limit when parsed again", () => {
+    const query = normalizeAuditLogsQuery({
+      action: "REFUND_ISSUED",
+      targetType: "PAYMENT",
+      actorUserId: VALID_OID_1,
+      targetId: VALID_OID_2,
+      from: "2026-11-01",
+      to: "2026-11-30",
+      page: "2",
+      limit: "25",
+    });
+    const params = new URL(buildAuditLogsHref(query), "http://doomigo.local").searchParams;
+    assert.deepEqual(normalizeAuditLogsQuery(Object.fromEntries(params)), query);
+  });
+});
+
+describe("lastAuditLogsPage", () => {
+  it("rounds up and is never below 1", () => {
+    assert.equal(lastAuditLogsPage(12, 10), 2);
+    assert.equal(lastAuditLogsPage(20, 10), 2);
+    assert.equal(lastAuditLogsPage(0, 10), 1);
+  });
+});
+
 describe("validateAuditFilterDraft", () => {
   it("flags malformed ObjectIds and reversed date ranges", () => {
     const errors = validateAuditFilterDraft({
-      action: "",
-      targetType: "",
       actorUserId: "bad",
       targetId: "bad-id",
       from: "2026-11-20",
@@ -95,8 +124,6 @@ describe("validateAuditFilterDraft", () => {
 
   it("returns no errors for valid filters", () => {
     const errors = validateAuditFilterDraft({
-      action: "FLIGHT_CANCELLED",
-      targetType: "FLIGHT",
       actorUserId: VALID_OID_1,
       targetId: VALID_OID_2,
       from: "2026-11-01",

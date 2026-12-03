@@ -133,9 +133,28 @@ export function normalizeAuditLogsQuery(raw: RawAuditLogsSearchParams): ListAudi
   };
 }
 
+/** The page's URL for a query. Default page and limit are left out; parsing the URL gives the query back. */
+export function buildAuditLogsHref(query: ListAuditLogsQuery): string {
+  const params = new URLSearchParams();
+  if (query.action) params.set("action", query.action);
+  if (query.targetType) params.set("targetType", query.targetType);
+  if (query.actorUserId) params.set("actorUserId", query.actorUserId);
+  if (query.targetId) params.set("targetId", query.targetId);
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  if (query.page !== DEFAULT_AUDIT_LOGS_PAGE) params.set("page", String(query.page));
+  if (query.limit !== DEFAULT_AUDIT_LOGS_LIMIT) params.set("limit", String(query.limit));
+  const qs = params.toString();
+  return qs ? `/manage/audit-logs?${qs}` : "/manage/audit-logs";
+}
+
+/** Last page that has entries (1 when there are none). */
+export function lastAuditLogsPage(total: number, limit: number): number {
+  return Math.max(1, Math.ceil(total / limit));
+}
+
+/** The typed filters, applied together on submit. Action and target type are selects and apply at once. */
 export type AuditFilterDraft = {
-  action: string;
-  targetType: string;
   actorUserId: string;
   targetId: string;
   from: string;
@@ -156,11 +175,6 @@ export function validateAuditFilterDraft(draft: AuditFilterDraft): AuditFilterEr
   const targetId = draft.targetId.trim();
   if (targetId && !isMongoObjectId(targetId)) {
     errors.targetId = "Enter a valid 24-character record ID.";
-  }
-
-  const targetType = draft.targetType.trim();
-  if (targetType.length > MAX_TARGET_TYPE_LENGTH) {
-    errors.targetType = `Target type must be at most ${MAX_TARGET_TYPE_LENGTH} characters.`;
   }
 
   const from = draft.from.trim();

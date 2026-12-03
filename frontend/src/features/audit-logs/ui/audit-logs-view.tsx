@@ -1,66 +1,42 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import {
   DataTable,
   DataTableLayout,
+  NoAccess,
   PageHeader,
   Pagination,
   type Column,
 } from "@/src/components/layouts";
 import { Alert, Button, Spinner } from "@/src/components/ui";
-import { api } from "@/src/lib/api";
+import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate, formatTime } from "@/src/lib/format";
+import { createListAuditLogsUseCase } from "../application/list-audit-logs.use-case";
 import {
-  createListAuditLogsUseCase,
-  type ListAuditLogsResult,
-} from "../application/list-audit-logs.use-case";
-import {
-  DEFAULT_AUDIT_LOGS_LIMIT,
+  buildAuditLogsHref,
   formatAuditActionLabel,
   formatAuditActorPrimary,
   formatAuditRoleLabel,
   formatShortObjectId,
   formatTargetTypeLabel,
-  normalizeAuditLogsQuery,
+  lastAuditLogsPage,
 } from "../domain/audit-log.rules";
-import type {
-  AuditLogEntry,
-  AuditLogsPage,
-  ListAuditLogsQuery,
-} from "../domain/audit-log.types";
-import { AuditLogsError } from "../infrastructure/audit-log.errors";
+import type { AuditLogEntry, AuditLogsPage, ListAuditLogsQuery } from "../domain/audit-log.types";
 import { createAuditLogsHttpGateway } from "../infrastructure/audit-log.http-gateway";
 import { AuditLogDrawer } from "./audit-log-drawer";
-import { AuditLogsFilters } from "./audit-logs-filters";
+import { AuditLogsFilters, type AuditLogsFilterValues } from "./audit-logs-filters";
 import styles from "./audit-logs-view.module.css";
 
-function buildAuditLogsHref(query: ListAuditLogsQuery): string {
-  const params = new URLSearchParams();
-  if (query.action) params.set("action", query.action);
-  if (query.targetType) params.set("targetType", query.targetType);
-  if (query.actorUserId) params.set("actorUserId", query.actorUserId);
-  if (query.targetId) params.set("targetId", query.targetId);
-  if (query.from) params.set("from", query.from);
-  if (query.to) params.set("to", query.to);
-  if (query.page > 1) params.set("page", String(query.page));
-  const qs = params.toString();
-  return qs ? `/manage/audit-logs?${qs}` : "/manage/audit-logs";
-}
+const listAuditLogs = createListAuditLogsUseCase(createAuditLogsHttpGateway(api));
 
-function queryKey(query: ListAuditLogsQuery): string {
-  return JSON.stringify([
-    query.action ?? "",
-    query.targetType ?? "",
-    query.actorUserId ?? "",
-    query.targetId ?? "",
-    query.from ?? "",
-    query.to ?? "",
-    query.page,
-    query.limit,
-  ]);
-}
+/** What one fetch returned; `view` is the URL it answers. */
+type Result = { view: string } & (
+  | { data: AuditLogsPage; error?: never }
+  | { error: ApiError; data?: never }
+);
 
 const COLUMNS: Column<AuditLogEntry>[] = [
   {
@@ -113,123 +89,76 @@ const COLUMNS: Column<AuditLogEntry>[] = [
   },
 ];
 
-export type AuditLogsViewProps = {
-  initialData: AuditLogsPage;
-  initialQuery: ListAuditLogsQuery;
-};
-
-/** M-08 · Read-only admin audit logs viewer with URL-synced filters, detail drawer, and prefetch. */
-export function AuditLogsView({ initialData, initialQuery }: AuditLogsViewProps) {
-  const [data, setData] = useState<AuditLogsPage>(initialData);
-  const [query, setQuery] = useState<ListAuditLogsQuery>(initialQuery);
+/** M-08 · Read-only admin audit logs. The filters and page live in the URL; `query` is that URL, parsed. */
+export function AuditLogsView({ query }: { query: ListAuditLogsQuery }) {
+  const router = useRouter();
+  const view = buildAuditLogsHref(query);
+  const [result, setResult] = useState<Result | null>(null);
+  const [version, setVersion] = useState(0);
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // The controls move at once, and a second quick change builds on the first.
+  const [shownQuery, setShownQuery] = useOptimistic(query);
+  const [isNavigating, startTransition] = useTransition();
 
-  const cacheRef = useRef<Map<string, AuditLogsPage>>(
-    new Map([[queryKey(initialQuery), initialData]]),
-  );
-  const inFlightRef = useRef<Map<string, Promise<ListAuditLogsResult>>>(new Map());
-  const requestSeqRef = useRef(0);
-
-  const listAuditLogs = useMemo(
-    () => createListAuditLogsUseCase(createAuditLogsHttpGateway(api)),
-    [],
-  );
-
-  const loadQuery = useCallback(
-    async (next: ListAuditLogsQuery, options?: { pushHistory?: boolean }) => {
-      const key = queryKey(next);
-      const cached = cacheRef.current.get(key);
-      const requestId = ++requestSeqRef.current;
-
-      setQuery(next);
-      setLoadError(null);
-
-      if (options?.pushHistory) {
-        window.history.pushState(null, "", buildAuditLogsHref(next));
-      }
-
-      if (cached) {
-        setData(cached);
-        setIsLoading(false);
-        setIsRefreshing(true);
-      } else {
-        setIsLoading(true);
-        setIsRefreshing(false);
-      }
-
-      try {
-        const pending = !cached ? inFlightRef.current.get(key) : undefined;
-        const fresh = await (pending ?? listAuditLogs(next));
-        if (requestId !== requestSeqRef.current) return;
-        cacheRef.current.set(key, fresh);
-        setData(fresh);
-      } catch (err) {
-        if (requestId !== requestSeqRef.current) return;
-        setLoadError(
-          err instanceof AuditLogsError
-            ? err.message
-            : "We couldn't load audit logs right now. Please try again.",
-        );
-      } finally {
-        if (requestId === requestSeqRef.current) {
-          setIsLoading(false);
-          setIsRefreshing(false);
+  useEffect(() => {
+    let live = true; // a newer query or retry makes this answer stale
+    listAuditLogs(query)
+      .then((data) => {
+        if (!live) return;
+        const lastPage = lastAuditLogsPage(data.total, query.limit);
+        if (query.page > lastPage) {
+          router.replace(buildAuditLogsHref({ ...query, page: lastPage }));
+          return;
         }
-      }
-    },
-    [listAuditLogs],
-  );
-
-  useEffect(() => {
-    const onPopState = () => {
-      const params = new URLSearchParams(window.location.search);
-      const parsed = normalizeAuditLogsQuery({
-        action: params.get("action") ?? undefined,
-        targetType: params.get("targetType") ?? undefined,
-        actorUserId: params.get("actorUserId") ?? undefined,
-        targetId: params.get("targetId") ?? undefined,
-        from: params.get("from") ?? undefined,
-        to: params.get("to") ?? undefined,
-        page: params.get("page") ?? undefined,
-        limit: params.get("limit") ?? String(DEFAULT_AUDIT_LOGS_LIMIT),
-      });
-      void loadQuery(parsed);
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [loadQuery]);
-
-  useEffect(() => {
-    if (isLoading || loadError || query.page * query.limit >= data.total) return;
-
-    const nextQuery: ListAuditLogsQuery = { ...query, page: query.page + 1 };
-    const nextKey = queryKey(nextQuery);
-    if (cacheRef.current.has(nextKey) || inFlightRef.current.has(nextKey)) return;
-
-    const promise = listAuditLogs(nextQuery)
-      .then((res) => {
-        cacheRef.current.set(nextKey, res);
-        return res;
+        setResult({ view, data });
       })
-      .finally(() => {
-        inFlightRef.current.delete(nextKey);
+      .catch((err: unknown) => {
+        if (!live) return;
+        const error =
+          err instanceof ApiError
+            ? err
+            : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again.");
+        // api() already redirects an expired session; this is a cookie that no longer counts at all.
+        if (error.code === "SESSION_EXPIRED") return;
+        if (error.status === 401) {
+          router.replace(`/sign-in?next=${encodeURIComponent(view)}`);
+          return;
+        }
+        setResult({ view, error });
       });
-    promise.catch(() => undefined);
-    inFlightRef.current.set(nextKey, promise);
-  }, [data.total, isLoading, listAuditLogs, loadError, query]);
+    return () => {
+      live = false;
+    };
+  }, [query, view, version, router]);
 
-  const applyFilters = (filters: Omit<ListAuditLogsQuery, "page" | "limit">) => {
-    void loadQuery({ ...filters, page: 1, limit: query.limit }, { pushHistory: true });
+  const goTo = (next: ListAuditLogsQuery) => {
+    startTransition(() => {
+      setShownQuery(next);
+      router.push(buildAuditLogsHref(next), { scroll: false });
+    });
+  };
+  const applyFilters = (filters: AuditLogsFilterValues) =>
+    goTo({ ...filters, page: 1, limit: shownQuery.limit });
+
+  const retry = () => {
+    setResult(null);
+    setVersion((v) => v + 1);
   };
 
-  const resetFilters = () => {
-    void loadQuery({ page: 1, limit: query.limit }, { pushHistory: true });
-  };
+  const isLoading = isNavigating || result?.view !== view;
+  const error = isLoading ? undefined : result?.error;
+  // While loading, the last total keeps the pagination (and keyboard focus on it) in place.
+  const total = result?.data?.total;
 
-  const countText = `${data.total.toLocaleString()} ${data.total === 1 ? "entry" : "entries"}`;
+  if (error?.status === 403) {
+    return (
+      <NoAccess
+        description="Only administrators can view the platform audit log."
+        homeHref="/manage"
+      />
+    );
+  }
+
   const hasFilters = Boolean(
     query.action ||
       query.targetType ||
@@ -239,6 +168,12 @@ export function AuditLogsView({ initialData, initialQuery }: AuditLogsViewProps)
       query.to,
   );
 
+  let countText = "";
+  if (isLoading) countText = "Loading audit logs…";
+  else if (total !== undefined) {
+    countText = `${total.toLocaleString()} ${total === 1 ? "entry" : "entries"}`;
+  }
+
   return (
     <DataTableLayout
       header={
@@ -247,31 +182,26 @@ export function AuditLogsView({ initialData, initialQuery }: AuditLogsViewProps)
           title="Audit logs"
           meta={
             <span className={styles.metaRow}>
-              <span>{isLoading ? "Loading audit logs…" : countText}</span>
-              {isLoading || isRefreshing ? (
-                <Spinner size={16} label="Updating audit logs" />
-              ) : null}
+              <span>{countText}</span>
+              {isLoading ? <Spinner size={16} label="Updating audit logs" /> : null}
             </span>
           }
         />
       }
       toolbar={
         <AuditLogsFilters
-          key={queryKey({ ...query, page: 1 })}
-          query={query}
+          query={shownQuery}
+          serverErrors={fieldErrors(error)}
           onApply={applyFilters}
-          onReset={resetFilters}
         />
       }
       pagination={
-        data.total > 0 ? (
+        total ? (
           <Pagination
-            page={query.page}
-            pageSize={query.limit}
-            total={data.total}
-            onPageChange={(nextPage) =>
-              void loadQuery({ ...query, page: nextPage }, { pushHistory: true })
-            }
+            page={shownQuery.page}
+            pageSize={shownQuery.limit}
+            total={total}
+            onPageChange={(page) => goTo({ ...shownQuery, page })}
           />
         ) : null
       }
@@ -279,52 +209,54 @@ export function AuditLogsView({ initialData, initialQuery }: AuditLogsViewProps)
         <AuditLogDrawer entry={selectedEntry} onClose={() => setSelectedEntry(null)} />
       }
     >
-      {loadError ? (
+      {error ? (
         <Alert
           tone="danger"
           title="Couldn't load audit logs"
-          className={styles.errorBanner}
           action={
-            <Button size="sm" variant="secondary" onClick={() => void loadQuery(query)}>
-              Try again
-            </Button>
-          }
-        >
-          {loadError}
-        </Alert>
-      ) : null}
-      <div className={styles.tableWrap}>
-        <DataTable
-          caption="Admin audit logs"
-          columns={COLUMNS}
-          rows={data.items}
-          getRowId={(row) => row.id}
-          loading={isLoading}
-          onRowOpen={(row) => setSelectedEntry(row)}
-          empty={
-            hasFilters ? (
-              <EmptyState
-                compact
-                icon="file"
-                title="No matching audit entries"
-                description="Try clearing or adjusting your filters to see older actions."
-                actions={
-                  <Button variant="secondary" onClick={resetFilters}>
-                    Clear filters
-                  </Button>
-                }
-              />
-            ) : (
-              <EmptyState
-                compact
-                icon="file"
-                title="No audit entries yet"
-                description="Administrative actions such as account suspensions, provider changes, and password resets appear here."
-              />
+            error.status === 400 ? undefined : (
+              <Button size="sm" variant="secondary" onClick={retry}>
+                Try again
+              </Button>
             )
           }
-        />
-      </div>
+        >
+          {error.message}
+        </Alert>
+      ) : (
+        <div className={styles.tableWrap}>
+          <DataTable
+            caption="Admin audit logs"
+            columns={COLUMNS}
+            rows={result?.data?.items ?? []}
+            getRowId={(row) => row.id}
+            loading={isLoading}
+            onRowOpen={(row) => setSelectedEntry(row)}
+            empty={
+              hasFilters ? (
+                <EmptyState
+                  compact
+                  icon="file"
+                  title="No matching audit entries"
+                  description="Try clearing or adjusting your filters to see older actions."
+                  actions={
+                    <Button variant="secondary" onClick={() => applyFilters({})}>
+                      Clear filters
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  compact
+                  icon="file"
+                  title="No audit entries yet"
+                  description="Administrative actions such as account suspensions, provider changes, and password resets appear here."
+                />
+              )
+            }
+          />
+        </div>
+      )}
     </DataTableLayout>
   );
 }

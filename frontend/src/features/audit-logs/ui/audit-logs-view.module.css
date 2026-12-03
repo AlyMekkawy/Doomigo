@@ -29,10 +29,6 @@
   gap: var(--dg-space-2);
 }
 
-.errorBanner {
-  margin-bottom: var(--dg-space-3);
-}
-
 .cellStack {
   display: flex;
   flex-direction: column;
