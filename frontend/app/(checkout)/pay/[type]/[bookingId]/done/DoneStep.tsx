@@ -27,17 +27,16 @@ type BookingState = { status: BookingStatus; bookingReference: string | null };
 
 /** The server's current word on this payment; without a payment id, on the booking itself. */
 async function readState({ type, bookingId }: Target, paymentId: string | null): Promise<Snapshot | "not-found"> {
-  const readBooking = () => api<BookingState>(`/${type}-bookings/${bookingId}`);
   if (!paymentId) {
-    const booking = await readBooking();
+    const booking = await api<BookingState>(`/${type}-bookings/${bookingId}`);
     return { outcome: outcomeOf({ status: null, booking }), reference: booking.bookingReference, failureReason: null, amount: null };
   }
   const payment = await api<PaymentView>(`/payments/${paymentId}`);
   // A payment for some other booking must never be shown as this one's.
   if (payment.bookingId !== bookingId || payment.bookingType !== type.toUpperCase()) return "not-found";
-  // GET /payments reports the stored status. Reading the booking also expires an overdue hold, so a
-  // payment that arrived too late shows as such at once instead of "confirming" until the sweep runs.
-  const booking = payment.booking?.status === "PENDING_PAYMENT" ? await readBooking() : payment.booking;
+  // Only the payment is polled: reading the booking itself would expire an overdue hold at once, and
+  // a payment made in its last seconds would be refunded while its webhook was still on the way.
+  const { booking } = payment;
   return {
     outcome: outcomeOf({ status: payment.status, booking }),
     reference: booking?.bookingReference ?? null,

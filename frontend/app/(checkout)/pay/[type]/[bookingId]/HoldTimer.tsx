@@ -40,6 +40,12 @@ export function useHoldRemaining(holdExpiresAt: string, onElapsed: () => void): 
 export function HoldTimer({ remaining, what }: { remaining: number; what: "seats" | "rooms" }) {
   // Screen readers hear only these two moments, not every second.
   const announcement = remaining <= 0 ? "" : remaining <= 60_000 ? "Less than 1 minute left to pay." : remaining <= 300_000 ? "Less than 5 minutes left to pay." : "";
+  // Screen readers skip a live region's first content, so it mounts empty and the text is set after:
+  // someone arriving with 3 minutes left still hears the warning.
+  const live = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (live.current) live.current.textContent = announcement;
+  }, [announcement]);
   return (
     <div className={styles.timer}>
       <Icon name="hourglass" size={20} />
@@ -52,7 +58,7 @@ export function HoldTimer({ remaining, what }: { remaining: number; what: "seats
           "Checking whether your hold has ended…"
         )}
       </p>
-      <span className="dg-sr-only" aria-live="polite">{announcement}</span>
+      <span ref={live} className="dg-sr-only" aria-live="polite" />
     </div>
   );
 }

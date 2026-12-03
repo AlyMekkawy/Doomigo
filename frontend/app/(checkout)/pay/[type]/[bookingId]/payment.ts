@@ -4,7 +4,8 @@ export type PayType = "flight" | "hotel";
 export type BookingStatus = "PENDING_PAYMENT" | "CONFIRMED" | "COMPLETED" | "CANCELLED" | "EXPIRED";
 export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELED" | "EXPIRED";
 
-type Common = { status: BookingStatus; bookingReference: string | null; holdExpiresAt: string | null; price: { currency: string; totalMinor: number } };
+/** `paymentStatus`: the latest attempt's, null when there was never one. */
+type Common = { status: BookingStatus; paymentStatus: PaymentStatus | null; bookingReference: string | null; holdExpiresAt: string | null; price: { currency: string; totalMinor: number } };
 
 /** The parts of GET /api/flight-bookings/:id and /api/hotel-bookings/:id the summary reads. */
 export type FlightBooking = Common & {

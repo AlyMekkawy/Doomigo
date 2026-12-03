@@ -13,7 +13,7 @@ import { Alert, Button, Skeleton, SkeletonGroup } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney, formatTime } from "@/src/lib/format";
 import { HoldTimer, useHoldRemaining } from "./HoldTimer";
-import { tripSummary, type Booking, type FlightBooking, type HotelBooking, type PayType, type StartedPayment } from "./payment";
+import { tripSummary, type Booking, type FlightBooking, type HotelBooking, type PaymentView, type PayType, type StartedPayment } from "./payment";
 import { lastStep, NotFound, StateScreen, STEPS } from "./shared";
 import styles from "./Pay.module.css";
 
@@ -23,52 +23,73 @@ const FORM_ID = "payment-form";
 const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 const payPath = ({ type, bookingId }: Target) => `/pay/${type}/${bookingId}`;
-const donePath = (target: Target, paymentId?: string) => `${payPath(target)}/done${paymentId ? `?payment=${paymentId}` : ""}`;
+const donePath = (target: Target, paymentId: string) => `${payPath(target)}/done?payment=${paymentId}`;
 
-async function loadBooking({ type, bookingId }: Target): Promise<{ booking: Booking; accepted: boolean }> {
-  const policies = api<{ accepted: boolean }>(`/bookings/${type}/${bookingId}/policies`);
-  if (type === "flight") {
-    const [data, { accepted }] = await Promise.all([api<FlightBooking>(`/flight-bookings/${bookingId}`), policies]);
-    return { booking: { type, data }, accepted };
-  }
-  const [data, { accepted }] = await Promise.all([api<HotelBooking>(`/hotel-bookings/${bookingId}`), policies]);
-  return { booking: { type, data }, accepted };
+/** `accepted` is null when the booking exists but its policies don't (e.g. its hotel was removed). */
+type Loaded = { booking: Booking; accepted: boolean | null };
+
+/** Both requests answer 404 the same way, so which one failed tells a missing booking from missing policies. */
+async function loadBooking({ type, bookingId }: Target): Promise<Loaded> {
+  const [found, policies] = await Promise.allSettled([
+    api<FlightBooking | HotelBooking>(`/${type}-bookings/${bookingId}`),
+    api<{ accepted: boolean }>(`/bookings/${type}/${bookingId}/policies`),
+  ]);
+  if (found.status === "rejected") throw found.reason;
+  const booking = { type, data: found.value } as Booking;
+  if (policies.status === "fulfilled") return { booking, accepted: policies.value.accepted };
+  // A paid, cancelled or expired booking is shown without them.
+  const missing = policies.reason instanceof ApiError && policies.reason.status === 404;
+  if (missing || booking.data.status !== "PENDING_PAYMENT") return { booking, accepted: null };
+  throw policies.reason;
 }
 
 type Started =
   | { kind: "ready"; payment: StartedPayment; stripe: Stripe }
-  | { kind: "processing"; paymentId?: string } // Stripe already has this payment: go and watch it
-  | { kind: "error"; error: ApiError };
+  | { kind: "processing"; paymentId: string } // Stripe already has this payment: go and watch it
+  | { kind: "error"; error: ApiError; earlier: boolean }; // earlier: another attempt was open, and may have taken money
 
-async function createPayment({ type, bookingId }: Target): Promise<StartedPayment | { processing: string | undefined }> {
+/** Another tab (or a double start) created an attempt at the same moment; nothing says it was paid. */
+const openElsewhere = () => new ApiError(409, "PAYMENT_OPEN_ELSEWHERE", "Payment was opened somewhere else.");
+
+async function createPayment({ type, bookingId }: Target, onEarlier: () => void): Promise<StartedPayment | { processing: string }> {
   try {
     return await api<StartedPayment>("/payments", { body: { bookingType: type.toUpperCase(), bookingId } });
   } catch (err) {
     if (!(err instanceof ApiError) || err.code !== "PAYMENT_IN_PROGRESS") throw err;
+    onEarlier();
     // An earlier attempt is still open (e.g. the page was reloaded): replace it.
     const raw = (err.details as { paymentId?: string | string[] } | undefined)?.paymentId;
     const open = Array.isArray(raw) ? raw[0] : raw;
-    if (!open) return { processing: undefined };
+    if (!open) throw openElsewhere();
     try {
       return await api<StartedPayment>(`/payments/${open}/retry`, { method: "POST" });
     } catch (retryError) {
-      // The backend never charges twice: Stripe is processing it, or it already succeeded.
-      if (retryError instanceof ApiError && retryError.code === "PAYMENT_IN_PROGRESS") return { processing: open };
-      throw retryError;
+      const refused = retryError instanceof ApiError && (retryError.code === "PAYMENT_IN_PROGRESS" || retryError.code === "INVALID_STATE_TRANSITION");
+      if (!refused) throw retryError;
+      // The backend never charges twice. Either this payment went through (or is being processed), the
+      // booking is no longer payable, or another tab replaced it first: the payment itself says which.
+      const payment = await api<PaymentView>(`/payments/${open}`);
+      if (payment.status === "SUCCEEDED" || payment.status === "PROCESSING") return { processing: open };
+      if (payment.booking?.status !== "PENDING_PAYMENT") throw retryError;
+      throw openElsewhere();
     }
   }
 }
 
 async function startOnce(target: Target): Promise<Started> {
+  let earlier = false;
   try {
-    const result = await createPayment(target);
+    const result = await createPayment(target, () => {
+      earlier = true;
+    });
     if ("processing" in result) return { kind: "processing", paymentId: result.processing };
-    if (!result.publishableKey) return { kind: "error", error: new ApiError(503, "PAYMENTS_UNAVAILABLE", "Payments are not configured.") };
+    earlier = false; // the backend cancelled any earlier attempt before creating this one
+    if (!result.publishableKey) return { kind: "error", error: new ApiError(503, "PAYMENTS_UNAVAILABLE", "Payments are not configured."), earlier };
     const stripe = await loadStripe(result.publishableKey).catch(() => null);
-    if (!stripe) return { kind: "error", error: new ApiError(0, "CARD_FORM_UNAVAILABLE", "Stripe's card form didn't load.") };
+    if (!stripe) return { kind: "error", error: new ApiError(0, "CARD_FORM_UNAVAILABLE", "Stripe's card form didn't load."), earlier };
     return { kind: "ready", payment: result, stripe };
   } catch (err) {
-    return { kind: "error", error: toError(err) };
+    return { kind: "error", error: toError(err), earlier };
   }
 }
 
@@ -112,6 +133,10 @@ function Shell({ type, children }: { type: PayType; children: ReactNode }) {
 
 function Expired({ type }: { type: PayType }) {
   const flight = type === "flight";
+  // The form (and its timer) just vanished: move focus to the new content so it's read out.
+  useEffect(() => {
+    document.getElementById("main")?.focus();
+  }, []);
   return (
     <StateScreen
       type={type}
@@ -132,18 +157,27 @@ export function PayStep({ target }: { target: Target | null }) {
 
 function LoadedPay({ type, bookingId }: Target) {
   const router = useRouter();
-  const [loaded, setLoaded] = useState<{ booking: Booking; accepted: boolean } | null>(null);
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
   const [started, setStarted] = useState<Started | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  // At zero the hold timer asks for a reload every few seconds. Restarting one that is still running
+  // would discard its answer forever on a slow connection, so that ask is skipped.
+  const loading = useRef(false);
+  const reload = useCallback(() => {
+    if (!loading.current) setVersion((v) => v + 1);
+  }, []);
   const signIn = useCallback(() => router.replace(`/sign-in?next=${encodeURIComponent(payPath({ type, bookingId }))}`), [router, type, bookingId]);
 
   // The booking, re-read when the hold runs out. This never creates a payment.
   useEffect(() => {
     let live = true;
+    loading.current = true;
     loadBooking({ type, bookingId })
+      .finally(() => {
+        if (live) loading.current = false;
+      })
       .then((result) => {
         if (!live) return;
         setLoaded(result);
@@ -172,15 +206,22 @@ function LoadedPay({ type, bookingId }: Target) {
         const { code } = result.error;
         if (code === "UNAUTHENTICATED") return signIn();
         if (code === "SESSION_EXPIRED") return;
-        // The booking changed under us: re-read it and show what it is now.
-        if (code === "INVALID_STATE_TRANSITION" || code === "NOT_FOUND") return reload();
+        // The booking changed under us: re-read it and show what it is now. If it still looks payable,
+        // the error is shown with a retry instead of waiting here forever.
+        if (code === "INVALID_STATE_TRANSITION" || code === "NOT_FOUND") {
+          loadBooking({ type, bookingId })
+            .then((now) => live && setLoaded(now))
+            .catch((err: unknown) => live && setLoadError(toError(err)))
+            .finally(() => live && setStarted(result));
+          return;
+        }
       }
       setStarted(result);
     });
     return () => {
       live = false;
     };
-  }, [payable, type, bookingId, attempt, router, reload, signIn]);
+  }, [payable, type, bookingId, attempt, router, signIn]);
 
   const tryAgain = () => {
     setStarted(null);
@@ -223,6 +264,18 @@ function LoadedPay({ type, bookingId }: Target) {
       />
     );
   }
+  if (loaded.accepted === null) {
+    return (
+      <StateScreen
+        type={type}
+        icon="error"
+        title="This booking can't be paid"
+        description={`Its ${type === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown. The hold ends on its own.`}
+        href={type === "flight" ? "/flights" : "/hotels"}
+        action={type === "flight" ? "Search flights" : "Search hotels"}
+      />
+    );
+  }
   const acceptFirst = <StateScreen type={type} icon="file" title="Accept the policies first" description="Review your booking and accept the provider's policies before paying." href={review} action="Review booking" />;
   if (!loaded.accepted) return acceptFirst;
 
@@ -245,16 +298,27 @@ function LoadedPay({ type, bookingId }: Target) {
     if (code === "EMAIL_NOT_VERIFIED") {
       return <StateScreen type={type} icon="lock" title="Verify your email to pay" description="Open the link we emailed you, or send yourself a new one. Your hold keeps running." href="/verify-email" action="Verify email" />;
     }
+    // "Not charged" is only certain when no earlier attempt exists, or a new one just replaced it.
+    const charged =
+      (loaded.booking.data.paymentStatus === null && !started.earlier) || code === "CARD_FORM_UNAVAILABLE"
+        ? "Nothing has been charged."
+        : "If you've already tried to pay, check your bookings and notifications before paying again.";
     if (code === "PAYMENTS_UNAVAILABLE") {
-      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description="Nothing has been charged. Please try again later." href={review} action="Back to review" />;
+      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action="Back to review" />;
     }
+    const [title, advice] =
+      code === "CARD_FORM_UNAVAILABLE"
+        ? ["The card form didn't load", "Check your connection and any content blocker, then try again."]
+        : code === "PAYMENT_PROVIDER_ERROR"
+          ? ["Our payment provider isn't responding", "This is a problem on their side or ours. Try again in a moment."]
+          : code === "PAYMENT_OPEN_ELSEWHERE"
+            ? ["Payment is open in another tab", "Finish paying there, or try again to pay here instead."]
+            : code === "NETWORK_ERROR"
+              ? ["We couldn't start the payment", "Check your connection, then try again."]
+              : ["We couldn't start the payment", "Try again in a moment."];
     return (
       <Shell type={type}>
-        <ErrorState
-          title={code === "CARD_FORM_UNAVAILABLE" ? "The card form didn't load" : "We couldn't start the payment"}
-          description="Nothing has been charged. Check your connection and any content blocker, then try again."
-          onRetry={tryAgain}
-        />
+        <ErrorState title={title} description={`${charged} ${advice}`} onRetry={tryAgain} />
       </Shell>
     );
   }
@@ -274,12 +338,18 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const stripe = useStripe();
   const elements = useElements();
   const what = target.type === "flight" ? "seats" : "rooms";
-  const remaining = useHoldRemaining(payment.holdExpiresAt, onRecheck);
   const [ready, setReady] = useState(false);
   const [formFailed, setFormFailed] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  // Re-reading the booking expires an overdue hold at once. While a payment may be going through, that
+  // could refund one made in time, so wait for it, or watch the payment when its result is unknown.
+  const remaining = useHoldRemaining(payment.holdExpiresAt, () => {
+    if (submitting.current) return;
+    if (notice?.check) router.replace(donePath(target, payment.id));
+    else onRecheck();
+  });
 
   const amount = formatMoney(payment.amountMinor, payment.currency.toUpperCase());
   const trip = tripSummary(booking, formatDate);
@@ -310,7 +380,9 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
         router.replace(donePath(target, payment.id));
         return; // stay busy until the confirmation page replaces this one
       }
-      if (error.type === "card_error") {
+      // A failed or cancelled 3-D Secure check isn't a card_error, but Stripe says the payment needs a new card.
+      const declined = error.type === "card_error" || error.code === "payment_intent_authentication_failure" || error.payment_intent?.status === "requires_payment_method";
+      if (declined && error.type !== "validation_error") {
         const reason = error.message ?? "Your card was declined.";
         setNotice({ tone: "danger", title: "Your payment didn't go through.", body: `${reason} Nothing was charged. Try another card or contact your bank.` });
       } else if (error.type !== "validation_error") {
