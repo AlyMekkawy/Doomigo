@@ -35,12 +35,18 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
   }, [user.provider]);
 
   useEffect(() => {
-    if (role !== "ADMIN") return;
-    api<{ total: number }>("/admin/reports", { query: { status: "OPEN", limit: 1 } })
-      .then((r) => setCounts({ openReports: r.total }))
-      .catch(() => undefined);
-    // shortcut: no endpoint counts unanswered hotel reviews yet, so the HOTEL_MODERATOR "Reviews" badge stays hidden.
-  }, [role]);
+    if (role === "ADMIN") {
+      api<{ total: number }>("/admin/reports", { query: { status: "OPEN", limit: 1 } })
+        .then((r) => setCounts({ openReports: r.total }))
+        .catch(() => undefined);
+    }
+    // HTL-26: reviews still waiting for the hotel's reply. Counted again on the next full page load.
+    if (role === "HOTEL_MODERATOR" && user.provider) {
+      api<{ total: number }>(`/hotels/${user.provider.id}/reviews`, { query: { unanswered: true, limit: 1 } })
+        .then((r) => setCounts({ unansweredReviews: r.total }))
+        .catch(() => undefined);
+    }
+  }, [role, user.provider]);
 
   async function signOut() {
     await api("/auth/logout", { method: "POST" }).catch(() => undefined);

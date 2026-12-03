@@ -735,10 +735,15 @@ export class HotelBookingsService {
   // every review write (HTL-23; hidden reviews excluded), and the reviews are the visible ones,
   // so for guests and other users total equals reviewCount (GEN-10: an admin also gets the
   // hidden reviews, a reviewer their own, so their total can be higher). An unknown, malformed
-  // or deactivated hotel is a 404, as on the hotel page (ACC-15).
+  // or deactivated hotel is a 404, as on the hotel page (ACC-15). HTL-26: `unanswered` keeps only
+  // the reviews without a reply (total counts those; the rating and count stay the hotel's).
   async listHotelReviews(
     id: string,
-    { page, limit }: { page: number; limit: number },
+    {
+      page,
+      limit,
+      unanswered,
+    }: { page: number; limit: number; unanswered?: boolean },
     viewer?: Viewer,
   ): Promise<HotelReviewsPage> {
     const hotel = (await this.hotelsService.findActiveSummariesByIds([id])).get(
@@ -746,7 +751,13 @@ export class HotelBookingsService {
     );
     if (!hotel) throw hotelNotFound();
 
-    const reviews = await this.listVisibleReviews(id, page, limit, viewer);
+    const reviews = await this.listVisibleReviews(
+      id,
+      page,
+      limit,
+      viewer,
+      unanswered,
+    );
     return {
       hotelId: hotel.id,
       avgRating: hotel.avgRating,
@@ -845,8 +856,14 @@ export class HotelBookingsService {
     page: number,
     limit: number,
     viewer?: Viewer,
+    unanswered = false,
   ): Promise<Paginated<HotelReviewResponse>> {
-    const filter = { hotelId, ...hiddenItemsFilter(viewer, 'authorUserId') };
+    const filter = {
+      hotelId,
+      ...hiddenItemsFilter(viewer, 'authorUserId'),
+      // No first reply: covers both an empty and a missing `replies` array.
+      ...(unanswered && { 'replies.0': { $exists: false } }),
+    };
 
     const [rows, total] = await Promise.all([
       this.reviewModel
