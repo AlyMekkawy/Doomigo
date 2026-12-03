@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react";
 import { FormSection, ManagementFormLayout, NoAccess, PageHeader, type FormSectionStatus } from "@/src/components/layouts";
-import { Alert, Button, ButtonLink, DateRangePicker, IconButton, ImageUploader, NumberStepper, TextField, useToast } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, ConfirmDialog, DateRangePicker, IconButton, ImageUploader, NumberStepper, TextField, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
-import { formatMoney } from "@/src/lib/format";
-import { findOverlaps, MAX_RANGE_NIGHTS, parsePriceMinor, rangeNights, type DraftRange } from "./room-form";
+import { formatDateRange, formatMoney } from "@/src/lib/format";
+import { checkRanges, parsePriceMinor, PRICE_CURRENCY, rangeNights, type DraftRange, type RangeErrors } from "./room-form";
 import styles from "./NewRoomForm.module.css";
 
 /** POST /api/hotels/:id/rooms response (the fields this page reads). */
@@ -23,7 +23,6 @@ type CreatedRoom = {
 };
 
 type TextKey = "roomNumber" | "roomType" | "price";
-type RangeErrors = { start?: string; end?: string };
 
 const FIELD_IDS: Record<TextKey | "photos", string> = {
   roomNumber: "room-number",
@@ -34,7 +33,7 @@ const FIELD_IDS: Record<TextKey | "photos", string> = {
 const FIELD_LABELS: Record<TextKey | "photos", string> = {
   roomNumber: "Room number or name",
   roomType: "Room type",
-  price: "Price per night",
+  price: `Price per night (${PRICE_CURRENCY})`,
   photos: "Photos",
 };
 
@@ -49,18 +48,27 @@ const RULES: Record<TextKey, (v: string) => string | undefined> = {
   },
 };
 
-function checkRanges(ranges: DraftRange[]): Record<number, RangeErrors> {
-  const overlaps = findOverlaps(ranges);
-  const out: Record<number, RangeErrors> = {};
-  for (const r of ranges) {
-    const e: RangeErrors = {};
-    if (!r.start) e.start = "Choose the first night.";
-    if (!r.end) e.end = "Choose the last night.";
-    else if (r.start && rangeNights(r.start, r.end) > MAX_RANGE_NIGHTS) e.end = `Keep a range to ${MAX_RANGE_NIGHTS} nights or fewer.`;
-    else if (overlaps.has(r.key)) e.end = `This range shares nights with range ${overlaps.get(r.key)}. Change the dates so they don't overlap.`;
-    if (e.start || e.end) out[r.key] = e;
+/**
+ * A created room whose dates aren't all open yet. Kept in this tab so a reload or an expired session can't
+ * lose it. It holds nothing about the session (ACC-19). Storage can be unavailable; the form works without it.
+ */
+type Unfinished = { room: CreatedRoom; ranges: DraftRange[]; opened: DraftRange[] };
+const storageKey = (hotelId: string) => `doomigo:new-room:${hotelId}`;
+
+function readUnfinished(hotelId: string): Unfinished | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(storageKey(hotelId)) ?? "null") as Unfinished | null;
+  } catch {
+    return null;
   }
-  return out;
+}
+function saveUnfinished(hotelId: string, value: Unfinished | null) {
+  try {
+    if (value) sessionStorage.setItem(storageKey(hotelId), JSON.stringify(value));
+    else sessionStorage.removeItem(storageKey(hotelId));
+  } catch {
+    // Storage unavailable: only surviving a reload is lost.
+  }
 }
 
 /** Copy for a failed POST …/availability, saying what to do next. */
@@ -68,9 +76,14 @@ function rangeFailure(err: unknown): RangeErrors {
   if (!(err instanceof ApiError)) return { end: "We couldn't open these dates. Try again." };
   if (err.code === "AVAILABILITY_OVERLAP") return { end: "Some of these nights are already open for this room. Choose other dates." };
   const fields = fieldErrors(err);
-  if (fields.startDate || fields.endDate) return { start: fields.startDate, end: fields.endDate };
+  // checkRanges already caught the rest, so a refused start is "today" in the hotel's time zone having moved on.
+  if (fields.startDate) return { start: "This date has already passed at your hotel. Choose a later first night." };
+  if (fields.endDate) return { end: "Choose a last night on or after the first night, within 366 nights." };
   return { end: err.message };
 }
+
+const countNights = (n: number) => `${n} ${n === 1 ? "night" : "nights"}`;
+const nightsIn = (ranges: DraftRange[]) => ranges.reduce((sum, r) => sum + rangeNights(r.start, r.end), 0);
 
 /**
  * M-16 · Create a room (HTL-03) with optional photos (GEN-08) and bookable date ranges (HTL-04).
@@ -81,6 +94,7 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const summaryRef = useRef<HTMLDivElement>(null);
+  const formErrorRef = useRef<HTMLDivElement>(null);
   const nextKey = useRef(1);
 
   const [values, setValues] = useState<Record<TextKey, string>>({ roomNumber: "", roomType: "", price: "" });
@@ -96,7 +110,36 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
   const [busy, setBusy] = useState(false);
   const [forbidden, setForbidden] = useState(false);
   const [created, setCreated] = useState<CreatedRoom | null>(null);
-  const [openedNights, setOpenedNights] = useState(0);
+  const [opened, setOpened] = useState<DraftRange[]>([]);
+  const [askDiscard, setAskDiscard] = useState(false);
+  const leaving = useRef(false);
+
+  // Read after the first paint, so the server and first client render agree.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const saved = readUnfinished(hotelId);
+      if (!saved) return;
+      nextKey.current = Math.max(0, ...[...saved.ranges, ...saved.opened].map((r) => r.key)) + 1;
+      setCreated(saved.room);
+      setRanges(saved.ranges);
+      setOpened(saved.opened);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hotelId]);
+
+  const dirty = created
+    ? ranges.length > 0
+    : Boolean(values.roomNumber || values.roomType || values.price || photos.length || ranges.length || beds !== 1 || guests !== 2);
+  // A created room is kept in this tab (Unfinished), so only an unsaved one can be lost by leaving.
+  const losesWork = dirty && !created;
+  useEffect(() => {
+    if (!losesWork) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!leaving.current) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [losesWork]);
 
   if (forbidden) return <NoAccess description="Only the moderator of this hotel can add rooms to it." homeHref="/manage" />;
 
@@ -105,7 +148,10 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
     id: FIELD_IDS[field],
     value: values[field],
     error: errors[field],
-    onBlur: () => check(field, values[field]),
+    // Not while empty: the error would push the page down mid-click, and tabbing past isn't a mistake. Submit checks it.
+    onBlur: () => {
+      if (values[field].trim()) check(field, values[field]);
+    },
     onChange: (e: ChangeEvent<HTMLInputElement>) => {
       setValues((v) => ({ ...v, [field]: e.target.value }));
       if (errors[field]) check(field, e.target.value);
@@ -119,56 +165,71 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
     if (Object.keys(rangeErrors).length) setRangeErrors(checkRanges(list));
   }
   function addRange() {
-    setRanges((list) => [...list, { key: nextKey.current++, start: "", end: "" }]);
+    const key = nextKey.current++;
+    setRanges((list) => [...list, { key, start: "", end: "" }]);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`#range-${key} input`)?.focus());
   }
   function removeRange(key: number) {
     const list = ranges.filter((r) => r.key !== key);
     setRanges(list);
     if (Object.keys(rangeErrors).length) setRangeErrors(checkRanges(list));
+    // The focused Remove button is about to disappear.
+    document.getElementById("add-date-range")?.focus();
   }
 
   const fieldProblems = (Object.keys(errors) as Array<TextKey | "photos">).filter((k) => errors[k]);
   const rangeProblems = ranges.filter((r) => rangeErrors[r.key]);
   const problemCount = fieldProblems.length + rangeProblems.length;
-  const dirty = created
-    ? ranges.length > 0
-    : Boolean(values.roomNumber || values.roomType || values.price || photos.length || ranges.length || beds !== 1 || guests !== 2);
+
+  /** Cancel and the breadcrumb are links inside the form: ask before they discard an unsaved room. */
+  function guardLinks(event: MouseEvent<HTMLFormElement>) {
+    if (!(busy || losesWork) || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!(event.target as Element).closest('a[href="/manage/rooms"]')) return;
+    event.preventDefault();
+    if (!busy) setAskDiscard(true);
+  }
 
   function finish(room: CreatedRoom, nights: number) {
+    leaving.current = true;
+    saveUnfinished(hotelId, null);
     const price = `${formatMoney(room.basePriceMinor, room.currency)} a night`;
     toast({
       tone: "success",
       title: `Room ${room.roomNumber} added`,
-      description: nights ? `${price} · ${nights} ${nights === 1 ? "night" : "nights"} open for booking` : price,
+      description: nights ? `${price} · ${countNights(nights)} open for booking` : price,
     });
     router.push("/manage/rooms");
   }
 
   function showCreateError(err: ApiError, form: HTMLFormElement) {
     if (err.status === 403) return setForbidden(true);
-    if (err.code === "FILE_TOO_LARGE") {
-      setErrors({ photos: "One of the photos is larger than 5 MB. Remove it and try again." });
-      return setFormError(null);
-    }
-    if (err.code === "IMAGE_LIMIT_REACHED") {
-      setErrors({ photos: "Add at most 5 photos." });
-      return setFormError(null);
-    }
     const fields = fieldErrors(err);
     const mapped: Partial<Record<TextKey | "photos", string>> = {};
     if (err.code === "ROOM_NUMBER_TAKEN") mapped.roomNumber = "This number is already used in your hotel. Choose another one.";
-    else if (fields.roomNumber) mapped.roomNumber = fields.roomNumber;
-    if (fields.roomType) mapped.roomType = fields.roomType;
-    if (fields.basePriceMinor) mapped.price = fields.basePriceMinor;
-    if (fields.photos) mapped.photos = fields.photos;
+    // The backend refuses blank text and prices below 1 minor unit: say it in this form's own words.
+    else if (fields.roomNumber) mapped.roomNumber = RULES.roomNumber("");
+    if (fields.roomType) mapped.roomType = RULES.roomType("");
+    if (fields.basePriceMinor) mapped.price = RULES.price("0");
+    if (err.code === "FILE_TOO_LARGE") mapped.photos = "One of the photos is larger than 5 MB. Remove it and try again.";
+    else if (err.code === "IMAGE_LIMIT_REACHED") mapped.photos = "Add at most 5 photos.";
+    else if (fields.photos) mapped.photos = "Some photos couldn't be used. Choose up to 5 JPG or PNG photos, 5 MB each.";
     // Beds and guests come from bounded steppers, so a server error there can only be shown above the form.
     const other = fields.bedCount ?? fields.maxOccupancy;
-    if (Object.keys(mapped).length) {
-      setErrors(mapped);
-      setFormError(other ?? null);
-      return focusFirstError(form);
-    }
-    setFormError(other ?? err.message);
+    const count = Object.keys(mapped).length;
+    setErrors(mapped);
+    setFormError(other ?? (count ? null : err.message));
+    setShowSummary(count >= 2);
+    if (count === 1 && !mapped.photos) return focusFirstError(form);
+    // Move to the message: the submit button is in the sticky bar, so the message can be off screen.
+    requestAnimationFrame(() => {
+      if (count >= 2) summaryRef.current?.focus();
+      else if (count === 1) {
+        const box = document.getElementById(FIELD_IDS.photos);
+        box?.focus();
+        // The message is under the previews, so a tall grid could still leave it behind the save bar.
+        box?.querySelector('[role="alert"]')?.scrollIntoView({ block: "nearest" });
+      } else formErrorRef.current?.focus();
+    });
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -203,34 +264,38 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
       for (const file of photos) body.append("photos", file);
       try {
         room = await api<CreatedRoom>(`/hotels/${hotelId}/rooms`, { body });
-        setCreated(room);
+        if (ranges.length) saveUnfinished(hotelId, { room, ranges, opened: [] });
       } catch (err) {
         setBusy(false);
-        if (!(err instanceof ApiError)) throw err;
-        return showCreateError(err, form);
+        return showCreateError(err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again."), form);
       }
     }
 
-    let nights = openedNights;
+    let open = opened;
     let left = ranges;
     for (const range of ranges) {
       try {
-        const res = await api<{ nightCount: number }>(`/hotels/${hotelId}/rooms/${room.id}/availability`, {
-          body: { startDate: range.start, endDate: range.end },
-        });
-        nights += res.nightCount;
+        await api(`/hotels/${hotelId}/rooms/${room.id}/availability`, { body: { startDate: range.start, endDate: range.end } });
+        open = [...open, range];
         left = left.filter((r) => r.key !== range.key);
+        saveUnfinished(hotelId, { room, ranges: left, opened: open });
       } catch (err) {
         setBusy(false);
+        setCreated(room); // only now, so a clean submit never shows the "dates aren't open yet" view
         setRanges(left);
-        setOpenedNights(nights);
+        setOpened(open);
         setRangeErrors({ [range.key]: rangeFailure(err) });
         return focusFirstError(form);
       }
     }
-    finish(room, nights);
+    finish(room, nightsIn(open));
   }
 
+  const heading = created ? `Room ${created.roomNumber}` : "New room";
+  const openedText = opened.length ? `${countNights(nightsIn(opened))} ${nightsIn(opened) === 1 ? "is" : "are"} open.` : "No nights are open yet.";
+  const leftText = ranges.length
+    ? `${ranges.length} date ${ranges.length === 1 ? "range isn't" : "ranges aren't"} open yet. Check below and choose Add dates, or skip for now.`
+    : "There are no more dates to add. Choose Finish, or add a date range.";
   const status = (bad: boolean, done: boolean): FormSectionStatus => (bad ? "error" : done ? "complete" : "pending");
   const sections = [
     ...(created
@@ -245,15 +310,17 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
   ];
 
   return (
+    <>
     <ManagementFormLayout
       onSubmit={onSubmit}
-      aria-label="New room"
+      onClickCapture={guardLinks}
+      aria-label={heading}
       header={
         <PageHeader
           density="compact"
-          title="New room"
-          breadcrumbs={[{ label: "Rooms & availability", href: "/manage/rooms" }, { label: "New room" }]}
-          meta="Add a room guests can book. You can open more dates or change the price later."
+          title={heading}
+          breadcrumbs={[{ label: "Rooms & availability", href: "/manage/rooms" }, { label: heading }]}
+          meta={created ? "The room is saved. Open the nights guests can book it." : "Add a room guests can book. You can open more dates or change the price later."}
         />
       }
       sections={sections}
@@ -262,8 +329,8 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
       actions={
         created ? (
           <>
-            <Button variant="ghost" onClick={() => finish(created, openedNights)} disabled={busy}>Skip for now</Button>
-            <Button type="submit" variant="primary" loading={busy} loadingLabel="Adding dates…">Add dates</Button>
+            {ranges.length ? <Button variant="ghost" onClick={() => finish(created, nightsIn(opened))} disabled={busy}>Skip for now</Button> : null}
+            <Button type="submit" variant="primary" loading={busy} loadingLabel="Adding dates…">{ranges.length ? "Add dates" : "Finish"}</Button>
           </>
         ) : (
           <>
@@ -290,13 +357,17 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
         </div>
       ) : null}
 
-      {formError ? <Alert tone="danger" title="The room couldn't be saved">{formError}</Alert> : null}
+      {formError ? (
+        <div ref={formErrorRef} tabIndex={-1} className={styles.summary}>
+          <Alert tone="danger" title="The room couldn't be saved">{formError}</Alert>
+        </div>
+      ) : null}
 
+      {/* Locked while submitting: a failed range puts back the list as it was submitted. */}
+      <fieldset disabled={busy} className={styles.fields}>
       {created ? (
         <>
-          <Alert tone="info" title={`Room ${created.roomNumber} was created`}>
-            Some dates couldn&apos;t be opened. Fix them below and choose Add dates, or skip them for now and open dates later.
-          </Alert>
+          <Alert tone={ranges.length ? "warning" : "info"} title={`Room ${created.roomNumber} was created`}>{openedText} {leftText}</Alert>
           <FormSection id="room" title="Room">
             <dl className={styles.summaryList}>
               <div><dt>Room</dt><dd>{created.roomNumber}</dd></div>
@@ -305,6 +376,7 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
               <div><dt>Most guests</dt><dd className="dg-tnum">{created.maxOccupancy}</dd></div>
               <div><dt>Price per night</dt><dd className="dg-tnum">{formatMoney(created.basePriceMinor, created.currency)}</dd></div>
               <div><dt>Photos</dt><dd className="dg-tnum">{created.images.length}</dd></div>
+              {opened.length ? <div><dt>Open nights</dt>{opened.map((r) => <dd key={r.key} className="dg-tnum">{formatDateRange(r.start, r.end)}</dd>)}</div> : null}
             </dl>
           </FormSection>
         </>
@@ -327,7 +399,7 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
               inputMode="decimal"
               autoComplete="off"
               className="dg-tnum"
-              help="In the booking currency, which every room uses. Each night you open below starts at this price."
+              help="Each night you open below starts at this price."
               {...bind("price")}
             />
           </FormSection>
@@ -376,9 +448,25 @@ export function NewRoomForm({ hotelId }: { hotelId: string }) {
           ) : (
             <p className={styles.empty}>No dates yet. Until you open some, guests can&apos;t book this room.</p>
           )}
-          <Button iconStart="plus" onClick={addRange}>Add date range</Button>
+          <Button id="add-date-range" iconStart="plus" onClick={addRange}>Add date range</Button>
         </div>
       </FormSection>
+      </fieldset>
     </ManagementFormLayout>
+    <ConfirmDialog
+      open={askDiscard}
+      onCancel={() => setAskDiscard(false)}
+      onConfirm={() => {
+        leaving.current = true;
+        setAskDiscard(false);
+        router.push("/manage/rooms");
+      }}
+      title="Discard this room?"
+      body="The details, photos and dates you entered won't be saved."
+      tone="destructive"
+      confirmLabel="Discard room"
+      cancelLabel="Keep editing"
+    />
+    </>
   );
 }

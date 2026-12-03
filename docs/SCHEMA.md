@@ -40,7 +40,7 @@
 | `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities, hotels and rooms may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -1344,7 +1344,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity, hotel or room; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |

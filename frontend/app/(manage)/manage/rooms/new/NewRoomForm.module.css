@@ -3,6 +3,10 @@
 /* Span the whole section body instead of one grid column. */
 .full { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-4); min-width: 0; }
 .full:focus { outline: none; }
+.full:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+
+/* Groups the sections so they can be disabled together; they stay items of the layout's column. */
+.fields { display: contents; }
 
 .summary:focus { outline: none; }
 .summary:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
