@@ -24,6 +24,8 @@ admin `--dg-container-admin` 1440 · prose 68ch.
 - Flex/grid with `gap`; no margin-stacking between siblings.
 - Text and headings flush left. Numbers right-aligned in tables. Centre only short hero and empty-state copy.
 - Grids collapse with `repeat(auto-fit, minmax(min(<min>px, 100%), 1fr))`.
+  Exception: results grids whose item count varies (search results, collections) use `auto-fill`,
+  so one or two results keep their card width instead of stretching across the column.
 - No page-level horizontal scroll at 320px (WCAG 1.4.10).
 - Traveler lists → stacked cards on phones. Admin tables keep columns in an `overflow-x: auto`
   box with a sticky first column.

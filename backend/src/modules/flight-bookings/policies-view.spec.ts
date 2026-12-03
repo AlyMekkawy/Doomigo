@@ -1,7 +1,7 @@
 import { toCancellationView } from './flight-checkout.service';
 
 describe('toCancellationView (PAY-02, FLT-09)', () => {
-  it('shows snapshotted tiers in days before departure', () => {
+  it('shows snapshotted tiers in days before departure, with each flat fee (part of the refund)', () => {
     expect(
       toCancellationView({
         version: 2,
@@ -9,14 +9,14 @@ describe('toCancellationView (PAY-02, FLT-09)', () => {
         refundable: true,
         tiers: [
           { minHoursBefore: 336, refundPercent: 100, flatFeeMinor: 0 },
-          { minHoursBefore: 0, refundPercent: 20, flatFeeMinor: 0 },
+          { minHoursBefore: 0, refundPercent: 20, flatFeeMinor: 2500 },
         ],
       }),
     ).toEqual({
       refundable: true,
       tiers: [
-        { daysBeforeDeparture: 14, refundPercent: 100 },
-        { daysBeforeDeparture: 0, refundPercent: 20 },
+        { daysBeforeDeparture: 14, refundPercent: 100, flatFeeMinor: 0 },
+        { daysBeforeDeparture: 0, refundPercent: 20, flatFeeMinor: 2500 },
       ],
     });
   });

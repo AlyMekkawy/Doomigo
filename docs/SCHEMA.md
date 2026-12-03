@@ -40,7 +40,7 @@
 | `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities, hotels and rooms may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -846,6 +846,8 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
 | `deletedAt` | Date \| null | | null | |
 
+`POST /hotels/:id/rooms` (HTL-03) takes JSON, or multipart/form-data with optional `photos` (GEN-08: JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY`) stored in `images`; numeric fields sent as multipart strings are converted. Stored files are deleted again if the room can't be saved (e.g. `ROOM_NUMBER_TAKEN`). The response includes `images`.
+
 `PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `PATCH /hotels/:id/rooms/:roomId { status: 'INACTIVE' }` (HTL-06, sent alone) deactivates a room: 409 `ROOM_HAS_FUTURE_BOOKINGS` if it has `HELD`/`BOOKED` nights from today onward, otherwise `status = INACTIVE` (availability rows are kept). Inactive rooms are excluded from search and can no longer be edited or given availability. There is no reactivation route yet.
@@ -1017,7 +1019,7 @@ Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires
 **Stripe (test mode only).** `STRIPE_SECRET_KEY` (must start `sk_test_`), `STRIPE_WEBHOOK_SECRET` (`whsec_`), `STRIPE_PUBLISHABLE_KEY` (`pk_test_`, returned to the frontend). Without the secret key the client (`STRIPE_CLIENT`, `payments/stripe.provider.ts`) is null and every payment route answers 503 `PAYMENTS_UNAVAILABLE`.
 
 **`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL | FLIGHT_CHANGE, bookingId }`; nothing else (an amount → 400). `FLIGHT_CHANGE` pays a FLT-27 change's fare difference: `bookingId` is the change id (§5.9).
-1. `getPayable` (above). If the booking's latest payment is `PENDING` or `PROCESSING` → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+1. `getPayable` (above). If the booking's latest payment is `PENDING`, `PROCESSING` or `SUCCEEDED` (paid, not confirmed yet) → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
 2. Insert the Payment (`PENDING`, `attemptNumber` = attempts so far + 1, `idempotencyKey = randomUUID()`), **then** `claimPayment`. Inserting first means a parallel start that reads the new `latestPaymentId` always finds an open payment. The loser's payment becomes `CANCELED` → 409 `PAYMENT_IN_PROGRESS`.
 3. `paymentIntents.create({ amount, currency (lowercase), automatic_payment_methods, metadata: { paymentId, bookingType, bookingId } }, { idempotencyKey })`. If Stripe fails: the payment → `FAILED` and 502 `PAYMENT_PROVIDER_ERROR`.
 4. Store `stripePaymentIntentId`; `booking.paymentStatus = PENDING`.
@@ -1342,7 +1344,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity, hotel or room; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |

@@ -78,7 +78,7 @@ export class PaymentsController {
   })
   @ApiConflictResponse({
     description:
-      'HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: the booking is not Pending Payment. PAYMENT_IN_PROGRESS: another attempt is pending or processing (details.paymentId); retry it instead.',
+      'HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: the booking is not Pending Payment. PAYMENT_IN_PROGRESS: another attempt is pending, processing or already succeeded (details.paymentId); retry a pending one, or wait for the booking to be confirmed.',
   })
   @ApiBadGatewayResponse({
     description:

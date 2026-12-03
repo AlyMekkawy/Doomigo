@@ -119,7 +119,11 @@ describe('HotelsController', () => {
     hotelsService.createRoom.mockResolvedValue(room);
 
     await expect(controller.createRoom('hotel-id', moderator, body)).resolves.toBe(room);
-    expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', body);
+    expect(hotelsService.createRoom).toHaveBeenCalledWith('hotel-id', 'user-id', body, []);
+
+    const photos = [{ buffer: Buffer.from('photo') }];
+    await controller.createRoom('hotel-id', moderator, body, photos);
+    expect(hotelsService.createRoom).toHaveBeenLastCalledWith('hotel-id', 'user-id', body, photos);
   });
 
   it('defines room availability as the signed-in moderator (HTL-04)', async () => {
