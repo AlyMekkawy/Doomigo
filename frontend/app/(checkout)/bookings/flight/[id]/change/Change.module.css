@@ -1,0 +1,29 @@
+.block { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.block h2 { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.block p { margin: 0; }
+.note { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.flights { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.flight { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-3) var(--dg-space-4); }
+.flightInfo { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; }
+.flightInfo strong { font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+.flightInfo span { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.flightSide { display: flex; align-items: center; gap: var(--dg-space-4); }
+.price { font-variant-numeric: tabular-nums; font-weight: var(--dg-fw-semibold); }
+
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: var(--dg-space-4); }
+.compare h3 { margin: 0 0 var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); font-weight: var(--dg-fw-medium); }
+.compare p { display: flex; flex-direction: column; gap: var(--dg-space-1); font-size: var(--dg-fs-body-sm); }
+.compare strong { font-size: var(--dg-fs-body); }
+@media (max-width: 600px) { .compare { grid-template-columns: 1fr; } }
+
+.rows { margin: 0; display: flex; flex-direction: column; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); }
+.rows div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--dg-space-1) var(--dg-space-4); }
+.rows dt { color: var(--dg-text-secondary); }
+.rows dd { margin: 0 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; }
+.total { display: flex; justify-content: space-between; align-items: baseline; gap: var(--dg-space-4); padding-top: var(--dg-space-3); border-top: 1px solid var(--dg-border-strong); }
+.total strong { font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); font-variant-numeric: tabular-nums; }
+
+.list { margin: 0; padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); font-size: var(--dg-fs-body-sm); }
+.error { margin: 0; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-danger-fg); }
+.focusable:focus { outline: none; }
