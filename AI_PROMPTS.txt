@@ -879,6 +879,14 @@ Prompt: Implement F-01 to F-05 fully so that no pages are blocked. Then for 8 me
 How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and /api/cities, GET /api/airlines/:id/flights, provider on login and /auth/me, GET /api/admin/providers) with e2e tests; completed the frontend foundations (server API client, getSession/requireRole, proxy.ts guest redirect, A10 states and verify-email banner, (manage)/(checkout)/(workspace) layouts with loading and error, DateRangePicker, Combobox, AirportPicker, CityPicker, CountrySelect, CurrencySelect, ImageUploader, format.ts with an assert self-check); updated docs/FRONTEND_PAGES.md; the 8-member page split was planned in chat.
 ================================================
 
+Date: 2026-12-01
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: GEN-07, GEN-05
+
+Prompt: Implement the admin audit logs page (/manage/audit-logs, issue #256 / M-08) on an independent branch from develop following SOLID principles, Clean Architecture layering, the design system, and atomic commits without committing directly.
+
+How the output was used: Built audit-log domain types, Open/Closed label maps, and URL/filter validators; AuditLogsReadPort and listAuditLogs use case; self-contained audit-log error mapper, DTO mapper, and HTTP gateway for GET /api/admin/audit-logs; AuditLogsView with instant action/target/date filters, collapsible ID filters, right-hand detail drawer, async caching/prefetch, dynamic SSR route (/manage/audit-logs with loading/error states), and 12 unit tests; reviewed and committed step by step.
 Date: 2026-11-29
 Student: [add your name]
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -936,4 +944,3 @@ Related Requirement: HTL-03, HTL-04, GEN-08 (with GEN-02, GEN-16)
 Prompt: Hotel moderators add a new room with its price and photos. URL: /manage/rooms/new. File: frontend/app/(manage)/manage/rooms/new/page.tsx. Shell: ManagementShell. (Follow-up decisions: the backend had no way to upload room photos, so add photo support to POST /hotels/:id/rooms the same way hotels do it; show the price without a currency code because the frontend can't know the booking currency; include optional bookable date ranges.)
 
 How the output was used: Planned first against the hotels controller and DTOs, then added optional photos (multipart, JPG or PNG, up to 5) to POST /hotels/:id/rooms with unit and e2e tests and doc updates, and built page M-16 (create half) with ManagementFormLayout: room number, type, beds, guests, price per night, photos and optional non-overlapping date ranges, field-level errors, an error summary, and a retry path when the room is created but a date range fails. Backend hotels unit tests and room e2e tests pass (one existing block/unblock e2e failure is unrelated), and frontend typecheck, lint and build pass; the page was not yet tested in the browser against the shared database. Reviewed before committing.
-================================================
