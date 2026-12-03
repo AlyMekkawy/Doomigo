@@ -1275,6 +1275,7 @@ Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 `postId` (✓) · `userId` (✓) · `createdAt`
 - `POST /posts/:id/like` is idempotent. On a duplicate key, return 200 with the current state and do **not** increment `likeCount`.
 - `DELETE` decrements the count only if a document was actually deleted.
+- `GET /posts/:id` returns `likedByMe`: whether the signed-in viewer has a like on the post (one lookup on the unique `{ postId, userId }` index), `false` for guests. The post page uses it to start the like toggle in the right state (BLG-06).
 
 Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 
