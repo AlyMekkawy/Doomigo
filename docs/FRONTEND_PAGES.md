@@ -447,8 +447,8 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 ### M-16 · Create or edit room
 - **Route:** `app/(manage)/manage/rooms/new/page.tsx` and `…/[id]/page.tsx` · A8
 - **Requirements:** HTL-03, HTL-04, HTL-05, HTL-06
-- **API:** `POST /hotels/:id/rooms`, `PATCH /hotels/:id/rooms/:roomId`, availability endpoints as M-15, `DELETE /hotels/:id/rooms/:roomId`
-- **Build:** a form for number or name (unique), type, beds, occupancy, price, and bookable date ranges (non-overlapping). The danger zone has deactivate, and delete (only if the room has never been reserved).
+- **API:** `POST /hotels/:id/rooms` (multipart with optional `photos`, GEN-08), `PATCH /hotels/:id/rooms/:roomId`, availability endpoints as M-15, `DELETE /hotels/:id/rooms/:roomId`
+- **Build:** a form for number or name (unique), type, beds, occupancy, price, photos (create only), and bookable date ranges (non-overlapping). The danger zone has deactivate, and delete (only if the room has never been reserved).
 
 ### M-17 · Reservations
 - **Route:** `app/(manage)/manage/reservations/page.tsx` · A7 · hotel moderator

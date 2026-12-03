@@ -17,7 +17,8 @@ No bounce/overshoot anywhere.
 
 ## Patterns
 - Button press: scale .97 / 80ms. Hover: colour 140ms. Card hover: shadow 1→2 (no jump).
-- Toast: rise 12px + fade, 320ms; stays 6s, pauses on hover/focus; failures stay until dismissed.
+- Toast: rise 12px + fade, 320ms; stays 6s, pauses on hover/focus; failures and toasts with an action
+  (Undo, Retry) stay until dismissed.
 - Page transitions (default): **the horizon never moves** — header/landscape fixed, content
   cross-fades 220ms and rises 8px.
 - **Scenic transition** (`useScenicNavigation`, ~1.1s, Wingo postcard crossing a sky band):

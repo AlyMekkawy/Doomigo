@@ -28,6 +28,8 @@ export type ErrorStateProps = {
   scene?: SceneName;
   title?: string;
   description?: ReactNode;
+  /** "secondary" when the view already has its primary button, such as Search in an A3 page (one primary per view). */
+  retryVariant?: "primary" | "secondary";
 };
 
 /** Something failed to load: say so plainly and offer a retry (GEN-16). */
@@ -36,8 +38,9 @@ export function ErrorState({
   scene,
   title = "We couldn't load this page",
   description = "Something went wrong on our side. Please try again in a moment.",
+  retryVariant = "primary",
 }: ErrorStateProps) {
-  const retry = onRetry ? <Button variant="primary" onClick={onRetry}>Try again</Button> : null;
+  const retry = onRetry ? <Button variant={retryVariant} onClick={onRetry}>Try again</Button> : null;
   return (
     <div className={styles.state}>
       <EmptyState scene={scene} compact={!scene} icon="error" title={title} description={description} actions={retry} />
