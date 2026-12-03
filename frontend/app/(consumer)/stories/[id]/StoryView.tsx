@@ -129,8 +129,11 @@ export function StoryView({ post }: { post: PostDetail }) {
   };
 
   const likeLabel = `${liked ? "Liked" : "Like"} · ${likeCount.toLocaleString("en")}`;
+  // BLG-04: the author's way back into the editor (also on a hidden story, which they can still edit).
+  const editLink = isAuthor ? <ButtonLink href={`/stories/${post.id}/edit`} iconStart="pen">Edit story</ButtonLink> : null;
   const actions = open ? (
     <>
+      {editLink}
       {user === null ? (
         <ButtonLink href={signInHref} iconStart="heart">{likeLabel}</ButtonLink>
       ) : (
@@ -143,7 +146,10 @@ export function StoryView({ post }: { post: PostDetail }) {
       ) : null}
     </>
   ) : (
-    <span className={styles.likeCount}><Icon name="heart" size={20} />{plural(likeCount, "like", "likes")}</span>
+    <>
+      {editLink}
+      <span className={styles.likeCount}><Icon name="heart" size={20} />{plural(likeCount, "like", "likes")}</span>
+    </>
   );
 
   const paragraphs = post.body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
