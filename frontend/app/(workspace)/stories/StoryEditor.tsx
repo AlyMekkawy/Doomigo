@@ -241,7 +241,7 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
     writeDraft(key, null);
     leaving.current = true;
     toast({ title: "Story deleted", tone: "success" });
-    router.replace("/stories");
+    router.replace("/stories/mine");
   };
 
   const saving = busy !== null;
@@ -259,8 +259,8 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
     <WorkspaceShell
       kind="Story"
       title={fields.title.trim() || "Untitled story"}
-      backHref="/stories"
-      backLabel="Stories"
+      backHref="/stories/mine"
+      backLabel="My stories"
       saveStatus={saving ? "saving" : "saved"}
       savedAgo={dirty ? "changes kept in this tab" : post ? undefined : "nothing to save yet"}
       actions={
