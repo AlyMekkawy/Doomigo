@@ -193,8 +193,10 @@ export class PaymentsService {
   // ---------- POST /api/payments ----------
 
   // PAY-01: a new payment attempt for the caller's own Pending Payment booking, inside its hold.
-  // Refused while another attempt may still take money. A FAILED previous attempt has its
-  // PaymentIntent cancelled first, so it can never succeed beside the new one.
+  // Refused while another attempt may still take money, or already took it (SUCCEEDED, the booking
+  // not confirmed yet): a new attempt would replace it as the latest, so it would be refunded, and
+  // the new one too as a duplicate. A FAILED previous attempt has its PaymentIntent cancelled
+  // first, so it can never succeed beside the new one.
   async startPayment(
     bookingType: BookingType,
     bookingId: string,
@@ -208,7 +210,11 @@ export class PaymentsService {
     const latest = payable.latestPaymentId
       ? await this.findPayment(payable.latestPaymentId)
       : null;
-    if (latest && OPEN_PAYMENT_STATUSES.includes(latest.status)) {
+    if (
+      latest &&
+      (latest.status === PaymentStatus.SUCCEEDED ||
+        OPEN_PAYMENT_STATUSES.includes(latest.status))
+    ) {
       throw paymentInProgress(latest._id);
     }
     if (latest?.status === PaymentStatus.FAILED) {

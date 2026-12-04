@@ -1558,8 +1558,9 @@ export class FlightsService {
     return toFlightResponse(updated!, zones);
   }
 
-  // FLT-03 / FLT-30 / GEN-05: one page of an airline's own flights, newest departure first, for the
-  // airline console. Airline moderators see only their assigned airline; admins see any.
+  // FLT-03 / FLT-30 / GEN-05: one page of an airline's own flights for the airline console: Scheduled
+  // soonest departure first (what leaves next), every other view newest departure first. Airline
+  // moderators see only their assigned airline; admins see any.
   async listAirlineFlights(
     airlineId: string,
     query: { status?: FlightStatus; page: number; limit: number },
@@ -1593,7 +1594,11 @@ export class FlightsService {
     const [flights, total] = await Promise.all([
       this.flightModel
         .find(filter)
-        .sort({ departureUtc: -1, _id: -1 })
+        .sort(
+          query.status === FlightStatus.SCHEDULED
+            ? { departureUtc: 1, _id: 1 }
+            : { departureUtc: -1, _id: -1 },
+        )
         .skip((query.page - 1) * query.limit)
         .limit(query.limit)
         .exec(),
