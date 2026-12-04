@@ -8,6 +8,8 @@
 .dot { width: 16px; display: inline-flex; justify-content: center; }
 .dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dg-ink-300); }
 .column { grid-area: column; display: flex; flex-direction: column; gap: var(--dg-space-4); min-width: 0; }
+/* Focused controls and errors scroll clear of the sticky top bar and save bar (WCAG 2.4.11). */
+.column :is(a, button, input, select, textarea, [tabindex], [role="alert"]) { scroll-margin-block: var(--dg-space-20) var(--dg-space-24); }
 .section { background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); padding: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-4); scroll-margin-top: 80px; }
 .sectionTitle { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
 .sectionDesc { margin: 4px 0 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }

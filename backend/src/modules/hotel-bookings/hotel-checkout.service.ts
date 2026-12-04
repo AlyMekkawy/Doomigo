@@ -130,7 +130,7 @@ export interface HotelCancellationQuote {
     hotelId: string;
     hotelName: string | null;
     refundable: boolean;
-    tiers: { daysBeforeCheckIn: number; refundPercent: number }[];
+    tiers: { daysBeforeCheckIn: number; refundPercent: number; flatFeeMinor: number }[];
   };
 }
 
@@ -402,6 +402,7 @@ export const quoteHotelCancellation = (
     .map((tier) => ({
       daysBeforeCheckIn: tier.minHoursBefore / HOURS_PER_DAY,
       refundPercent: tier.refundPercent,
+      flatFeeMinor: tier.flatFeeMinor ?? 0,
     }))
     .sort((a, b) => b.daysBeforeCheckIn - a.daysBeforeCheckIn);
   return {
@@ -799,9 +800,11 @@ export class HotelCheckoutService
       };
     }
 
+    // flatFeeMinor is part of the refund, so the traveler accepting the policy (PAY-02) must see it.
     const tiers = (policies.cancellationPolicy?.tiers ?? []).map((tier) => ({
       daysBeforeCheckIn: tier.minHoursBefore / 24,
       refundPercent: tier.refundPercent,
+      flatFeeMinor: tier.flatFeeMinor ?? 0,
     }));
     return {
       bookingType: 'HOTEL',
