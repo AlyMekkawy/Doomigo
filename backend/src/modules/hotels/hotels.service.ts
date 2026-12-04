@@ -106,6 +106,7 @@ export interface CreatedRoomResponse {
   maxOccupancy: number;
   basePriceMinor: number;
   currency: string;
+  images: HotelImageResponse[];
   status: RoomStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -397,6 +398,7 @@ const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
     maxOccupancy: room.maxOccupancy,
     basePriceMinor: room.basePriceMinor,
     currency: room.currency,
+    images: (room.images ?? []).map(toImageResponse),
     status: room.status,
     createdAt,
     updatedAt,
@@ -632,14 +634,20 @@ export class HotelsService {
   }
 
   // HTL-03: the room number is unique per hotel; the unique index settles races.
+  // GEN-08: optional photos are checked before anything is stored, and stored files are
+  // deleted again if the room cannot be saved.
   async createRoom(
     hotelId: string,
     moderatorUserId: string,
     dto: CreateRoomDto,
+    photos: HotelPhotoFile[] = [],
   ): Promise<CreatedRoomResponse> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const sniffedPhotos = this.sniffPhotos(photos);
 
+    const stored: StoredFile[] = [];
     try {
+      const images = await this.storePhotos(sniffedPhotos, stored);
       const room = await this.roomModel.create({
         hotelId: hotel._id,
         roomNumber: dto.roomNumber,
@@ -648,9 +656,11 @@ export class HotelsService {
         maxOccupancy: dto.maxOccupancy,
         basePriceMinor: dto.basePriceMinor,
         currency: getBookingCurrency(),
+        images,
       });
       return toRoomResponse(room);
     } catch (error) {
+      await this.deleteStoredFiles(stored.map((file) => file.storageKey));
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
         throw roomNumberTaken();
       }

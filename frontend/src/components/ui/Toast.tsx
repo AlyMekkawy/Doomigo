@@ -12,7 +12,10 @@ export type ToastOptions = {
   tone?: Tone;
   /** One action, typically "Undo" or "Retry". */
   action?: { label: string; onAction: () => void };
-  /** ms. Default 6000; failures default to sticky (0) so they are not missed. */
+  /**
+   * ms. Default 6000. Failures and toasts with an action (Undo, Retry) default to sticky (0): a keyboard
+   * user reaches the region after the whole page, so a timed Undo would be gone first (WCAG 2.1.1, 2.2.1).
+   */
   duration?: number;
 };
 
@@ -39,7 +42,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className={styles.region} aria-label="Notifications">
+      <div role="region" className={styles.region} aria-label="Notifications">
         <div aria-live="polite" className={styles.stack}>
           {items.filter((t) => t.tone !== "danger").map((t) => <ToastCard key={t.id} item={t} onDismiss={dismiss} />)}
         </div>
@@ -60,7 +63,7 @@ export function useToast(): ToastApi {
 
 function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: number) => void }) {
   const tone = item.tone ?? "neutral";
-  const duration = item.duration ?? (tone === "danger" ? 0 : 6000);
+  const duration = item.duration ?? (tone === "danger" || item.action ? 0 : 6000);
   const [paused, setPaused] = useState(false);
   const remaining = useRef(duration);
   const started = useRef(0);

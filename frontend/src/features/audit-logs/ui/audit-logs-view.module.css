@@ -1,0 +1,86 @@
+.metaRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+}
+
+.filtersForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+  width: 100%;
+}
+
+.filterRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: var(--dg-space-3);
+  align-items: end;
+}
+
+.dateRangeCell {
+  grid-column: span 2;
+}
+
+.filterActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-2);
+}
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cellMeta {
+  color: var(--dg-text-secondary);
+  font-size: var(--dg-fs-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawerGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dg-space-3);
+  margin: 0;
+}
+
+.drawerItem dt {
+  font-size: var(--dg-fs-caption);
+  color: var(--dg-text-secondary);
+}
+
+.drawerItem dd {
+  margin: 2px 0 0;
+  word-break: break-word;
+}
+
+.metadataBlock {
+  margin: var(--dg-space-2) 0 0;
+  padding: var(--dg-space-3);
+  background: var(--dg-color-bg-sunken);
+  border: 1px solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-sm);
+  font-family: var(--dg-font-mono);
+  font-size: var(--dg-fs-caption);
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 767px) {
+  .dateRangeCell {
+    grid-column: span 1;
+  }
+}
+
+@media (min-width: 768px) {
+  .tableWrap table {
+    table-layout: fixed;
+    min-width: 820px;
+  }
+}
