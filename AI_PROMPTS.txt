@@ -880,6 +880,13 @@ How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and 
 ================================================
 
 Date: 2026-12-01
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: C-06 Public itineraries (ITN-21, GEN-04, GEN-05, GEN-16)
+
+Prompt: Implement page C-06 from docs/FRONTEND_PAGES.md (/itineraries, public itinerary search) with the same search pattern as my C-04 page: all state in the URL with invalid params normalized, SearchLayout with country, city and trip-length filters, cards linking to the itinerary and its author, 10 per page, loading, empty and error states, keyboard and 390px, plan first, no changes to shared components.
+
+How the output was used: Plan approved first. Generated six new files in frontend/app/(consumer)/itineraries/ (page.tsx, itinerary-query.ts, ItinerarySearch.tsx, SearchForm.tsx, Filters.tsx, ItineraryCard.tsx) and itineraries.module.css, with no change to src/components, src/lib, src/config or next.config.ts. The server page normalizes the URL (days outside 1-60 dropped, a reversed range swapped, unknown country codes and cities dropped, page defaulting to 1) and the client replaces it with the canonical URL; the city lookup reuses the C-04 logic. Results load in the client from GET /itineraries/public/search with skeletons, a plane loader after 2s, empty states with Clear filters or Clear search, and an error state with a secondary Try again; a 400 maps to the right filter field. Checked typecheck, lint and build, and the flows in headless Chrome against the local backend (filters, chips, Back and Forward, pagination focus, offline, a faked 400, keyboard focus rings, 320, 390 and 1440px).
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-03, FLT-30, GEN-05, GEN-06
