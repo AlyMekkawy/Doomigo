@@ -9,6 +9,7 @@ import { initials, type SessionUser } from "@/src/lib/auth";
 import { useUnreadCount } from "@/src/lib/session";
 
 const StaffContext = createContext<SessionUser | null>(null);
+const ProviderNameContext = createContext<(name: string) => void>(() => undefined);
 
 /**
  * The signed-in staff member inside /manage pages: role, and for moderators `provider.id`, the hotel
@@ -18,6 +19,11 @@ export function useStaff(): SessionUser & { role: ManagementRole } {
   const user = useContext(StaffContext);
   if (!user || user.role === "TRAVELER") throw new Error("useStaff() is only available inside /manage pages");
   return user as SessionUser & { role: ManagementRole };
+}
+
+/** Tells the shell the provider's new name after M-14 renames it, so the sidebar shows it at once. */
+export function useSetProviderName(): (name: string) => void {
+  return useContext(ProviderNameContext);
 }
 
 /** F-02/F-03 · Feeds ManagementShell: provider name, sidebar badge counts, unread bell, sign-out. */
@@ -50,16 +56,18 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
 
   return (
     <StaffContext.Provider value={user}>
-      <ManagementShell
-        role={role}
-        user={{ name: user.name, initials: initials(user.name) }}
-        providerName={providerName}
-        counts={counts}
-        unreadCount={unreadCount}
-        onSignOut={signOut}
-      >
-        {children}
-      </ManagementShell>
+      <ProviderNameContext.Provider value={setProviderName}>
+        <ManagementShell
+          role={role}
+          user={{ name: user.name, initials: initials(user.name) }}
+          providerName={providerName}
+          counts={counts}
+          unreadCount={unreadCount}
+          onSignOut={signOut}
+        >
+          {children}
+        </ManagementShell>
+      </ProviderNameContext.Provider>
     </StaffContext.Provider>
   );
 }
