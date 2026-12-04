@@ -12,7 +12,7 @@ export type FlightBooking = Common & {
   segments: { flight: { originAirportId: string; destinationAirportId: string; departure: { local: string } } }[];
   passengers: unknown[];
 };
-export type HotelBooking = Common & { hotel: { name: string | null }; checkInDate: string; nightCount: number; rooms: unknown[] };
+export type HotelBooking = Common & { hotel: { name: string | null }; checkInDate: string; checkOutDate: string; nightCount: number; rooms: unknown[] };
 export type Booking = { type: "flight"; data: FlightBooking } | { type: "hotel"; data: HotelBooking };
 
 /** POST /api/payments and /api/payments/:id/retry. */
@@ -45,14 +45,14 @@ export function tripSummary(booking: Booking, formatDate: (value: string) => str
     const [{ flight }] = segments;
     return {
       title: `${flight.originAirportId} ${segments.length === 2 ? "⇄" : "→"} ${flight.destinationAirportId}`,
-      meta: `${formatDate(flight.departure.local)} · ${plural(passengers.length, "passenger")}`,
+      meta: `${segments.map((s) => formatDate(s.flight.departure.local)).join(" – ")} · ${plural(passengers.length, "passenger")}`,
       line: segments.length === 2 ? "Round-trip flights" : "Flight",
     };
   }
-  const { hotel, rooms, nightCount, checkInDate } = booking.data;
+  const { hotel, rooms, nightCount, checkInDate, checkOutDate } = booking.data;
   return {
     title: hotel.name ?? "Your stay",
-    meta: `${formatDate(checkInDate)} · ${plural(nightCount, "night")}`,
+    meta: `${formatDate(checkInDate)} – ${formatDate(checkOutDate)}`,
     line: `${plural(rooms.length, "room")} · ${plural(nightCount, "night")}`,
   };
 }

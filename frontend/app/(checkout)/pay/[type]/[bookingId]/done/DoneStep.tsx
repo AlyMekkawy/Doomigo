@@ -3,16 +3,16 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PlaneLoader } from "@/src/components/brand";
-import { ErrorState, LoadingState } from "@/src/components/layouts";
+import { LoadingState } from "@/src/components/layouts";
 import { TransactionShell } from "@/src/components/shells";
 import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
-import { formatMoney } from "@/src/lib/format";
+import { formatDate, formatMoney } from "@/src/lib/format";
 import {
-  FAILED_GRACE_MS, outcomeOf, POLL_FOR_MS, POLL_MS, SETTLED,
-  type BookingStatus, type Outcome, type PaymentView,
+  FAILED_GRACE_MS, outcomeOf, POLL_FOR_MS, POLL_MS, SETTLED, tripSummary,
+  type Booking, type BookingStatus, type Outcome, type PaymentView,
 } from "../payment";
-import { lastStep, NotFound, StateScreen, STEPS } from "../shared";
+import { lastStep, NotFound, OutcomeHeading, StateScreen, STEPS } from "../shared";
 import type { Target } from "../PayStep";
 import styles from "../Pay.module.css";
 
@@ -41,8 +41,30 @@ async function readState({ type, bookingId }: Target, paymentId: string | null):
     outcome: outcomeOf({ status: payment.status, booking }),
     reference: booking?.bookingReference ?? null,
     failureReason: payment.failureReason,
-    amount: formatMoney(payment.amountMinor, payment.currency.toUpperCase()),
+    amount: formatMoney(payment.amountMinor, payment.currency.toUpperCase()).replace(" ", " "), // never split over two lines
   };
+}
+
+/** What was booked, for the ticket. Only read once confirmed: there is no hold left to expire. */
+function BookedTrip({ type, bookingId }: Target) {
+  const [trip, setTrip] = useState<{ title: string; meta: string; line: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<Booking["data"]>(`/${type}-bookings/${bookingId}`)
+      .then((data) => live && setTrip(tripSummary({ type, data } as Booking, formatDate)))
+      .catch(() => undefined); // the ticket still has the reference and amount
+    return () => {
+      live = false;
+    };
+  }, [type, bookingId]);
+  if (!trip) return null;
+  return (
+    <>
+      <p className={styles.trip}>{trip.title}</p>
+      <p className={styles.meta}>{trip.meta}</p>
+      <p className={styles.meta}>{trip.line}</p>
+    </>
+  );
 }
 
 /** T-04 · Done (PAY-01, FLT-23, HTL-17). `target` is null for a malformed URL. */
@@ -121,13 +143,10 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
 
   if (snapshot === "not-found") return <NotFound type={type} />;
   if (!snapshot) {
-    return shell(
-      error && stopped ? (
-        <ErrorState title="We couldn't check your payment" description="Don't pay again until you've checked. Check your connection and try again." onRetry={checkAgain} />
-      ) : (
-        <LoadingState label="Checking your payment" />
-      ),
-    );
+    if (error && stopped) {
+      return <StateScreen type={type} icon="error" title="We couldn't check your payment" description="Don't pay again until you've checked. Check your connection and try again." onRetry={checkAgain} />;
+    }
+    return shell(<LoadingState label="Checking your payment" />);
   }
 
   const { outcome, reference, amount, failureReason } = snapshot;
@@ -135,8 +154,8 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "confirmed") {
     return shell(
       <div className={styles.done}>
-        <div className={styles.doneHead} role="status">
-          <h1 className={styles.doneTitle}>Your booking is confirmed</h1>
+        <div className={styles.doneHead}>
+          <OutcomeHeading title="Your booking is confirmed" />
           <p>We&apos;ve sent the details to your notifications.</p>
         </div>
         <TicketCard
@@ -149,6 +168,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
         >
           <div className={styles.ticket}>
             <StatusBadge kind="booking" status="CONFIRMED" />
+            <BookedTrip type={type} bookingId={bookingId} />
             {amount ? <p>Paid <strong className="dg-tnum">{amount}</strong></p> : null}
           </div>
         </TicketCard>
@@ -161,6 +181,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
               Download e-ticket
             </a>
           ) : null}
+          <ButtonLink href="/bookings" variant="ghost">My bookings</ButtonLink>
         </div>
       </div>,
     );
@@ -197,14 +218,14 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
     return shell(
       <div className={styles.done}>
         <h1 className="dg-sr-only">Confirming your payment</h1>
-        <PlaneLoader mascot={false} message={outcome === "confirming" ? "Payment received. Confirming your booking…" : "Waiting for your payment to be confirmed…"} />
+        <PlaneLoader mascot={false} message={`${outcome === "confirming" ? "Your payment is being processed." : "Checking your payment with Stripe."} This can take up to a minute. Please don't pay again.`} />
       </div>,
     );
   }
   return shell(
     <div className={styles.done}>
-      <div className={styles.doneHead} role="status">
-        <h1 className={styles.doneTitle}>We haven&apos;t had confirmation yet</h1>
+      <div className={styles.doneHead}>
+        <OutcomeHeading title="We haven't had confirmation yet" />
         <p>
           {outcome === "confirming"
             ? "Your payment is still being processed. Don't pay again."
