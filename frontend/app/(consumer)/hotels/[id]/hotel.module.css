@@ -10,6 +10,7 @@
   margin: 0;
   color: var(--dg-text-secondary);
   font-size: var(--dg-fs-body-sm);
+  text-wrap: pretty;
 }
 
 .prose {
@@ -173,7 +174,17 @@
   gap: var(--dg-space-5);
 }
 
-.stayDates { max-width: var(--dg-container-prose); }
+/* Dates and party size: the two things every price on the page depends on, side by side when they fit. */
+.stayControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--dg-space-4) var(--dg-space-8);
+}
+
+.stayDates { flex: 1 1 auto; max-width: var(--dg-container-prose); }
+
+.party { flex: none; }
 
 .roomList {
   list-style: none;
@@ -187,11 +198,20 @@
 .room {
   display: flex;
   flex-direction: column;
-  gap: var(--dg-space-3);
+  gap: var(--dg-space-4);
+}
+
+.roomHead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-2);
 }
 
 .roomName {
+  margin: 0;
+  font-size: var(--dg-fs-h4);
   font-weight: var(--dg-fw-semibold);
+  line-height: var(--dg-lh-snug);
 }
 
 .roomPrice {
@@ -210,17 +230,12 @@
   color: var(--dg-text-secondary);
 }
 
-.staying {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dg-space-3);
-}
-
+/* One chosen room's guests, inside its type's card: a rule above, not a card in a card. */
 .split {
   margin: 0;
-  padding: var(--dg-space-4);
-  border: var(--dg-border-w) solid var(--dg-border-subtle);
-  border-radius: var(--dg-radius-lg);
+  padding: var(--dg-space-4) 0 0;
+  border: 0;
+  border-top: var(--dg-border-w) solid var(--dg-border-subtle);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -332,6 +347,17 @@
 
 .barAction { flex: none; }
 
+/* A Reserve message in the phone bar, beside the button that caused it. */
+.barAlert {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--dg-space-2);
+  font-size: var(--dg-fs-body-sm);
+  line-height: var(--dg-lh-snug);
+}
+
+.barAlert svg { flex: none; }
+
 /* The inline stay card is for phones and tablets, where DetailLayout hides the aside. */
 .phoneOnly { display: block; }
 
@@ -409,9 +435,8 @@
 .reply {
   margin-left: var(--dg-space-4);
   padding: var(--dg-space-3) var(--dg-space-4);
-  border-left: var(--dg-border-w-strong) solid var(--dg-border-strong);
   background: var(--dg-color-surface-muted);
-  border-radius: 0 var(--dg-radius-md) var(--dg-radius-md) 0;
+  border-radius: var(--dg-radius-md);
   display: flex;
   flex-direction: column;
   gap: var(--dg-space-1);
@@ -467,10 +492,11 @@
 }
 
 @media (min-width: 640px) {
-  .room {
+  .roomHead {
     flex-direction: row;
     justify-content: space-between;
     align-items: flex-start;
+    gap: var(--dg-space-4);
   }
 
   .roomPrice {
@@ -501,6 +527,12 @@
   }
 
   .galleryThumb { display: block; }
+
+  /* Fewer than 5 photos: the last ones stretch, so the grid has no empty cell. */
+  .galleryThumb:nth-child(2):last-child { grid-column: span 2; grid-row: span 2; }
+  .galleryThumb:nth-child(2):nth-last-child(2),
+  .galleryThumb:nth-child(3):last-child { grid-row: span 2; }
+  .galleryThumb:nth-child(4):last-child { grid-column: span 2; }
 }
 
 @media (min-width: 768px) {

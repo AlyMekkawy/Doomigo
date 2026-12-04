@@ -12,9 +12,12 @@ type Props = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
-/** One GET /hotels/:id per request, shared by the title and the page (React cache). */
+/**
+ * One GET /hotels/:id per request, shared by the title and the page (React cache). With dates, the
+ * largest page of free rooms: the page groups rooms by type, so it needs them all (useStay reads any rest).
+ */
 const getHotel = cache((id: string, checkInDate?: string, checkOutDate?: string) =>
-  serverApi<Hotel>(`/hotels/${encodeURIComponent(id)}`, { query: { checkInDate, checkOutDate } }),
+  serverApi<Hotel>(`/hotels/${encodeURIComponent(id)}`, { query: { checkInDate, checkOutDate, roomsLimit: checkInDate ? MAX_PAGE_LIMIT : undefined } }),
 );
 
 /** Both dates or neither: one date alone is a 400, and the page asks for the other instead. */

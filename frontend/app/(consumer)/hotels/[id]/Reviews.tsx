@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { EmptyState } from "@/src/components/brand";
 import { Pagination } from "@/src/components/layouts";
 import { Alert, Badge, Button, ButtonLink, Dialog, Icon, RadioGroup, Skeleton, SkeletonGroup, SkeletonText, TextArea, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
@@ -82,7 +83,7 @@ export function Reviews({ hotel, viewer, stayHref }: { hotel: Hotel; viewer: Vie
   let content;
   if (current?.data) {
     content = current.data.total === 0 ? (
-      <p className={styles.muted}>No reviews yet. Guests can review a hotel after their stay.</p>
+      <EmptyState compact icon="star" headingLevel={3} title="No reviews yet" description="Guests can review a hotel after their stay." />
     ) : (
       <ol className={styles.reviewList}>
         {current.data.items.map((review) => (
@@ -165,9 +166,9 @@ function ReviewItem({ review, hotelName, viewer, signInNext, onReport }: { revie
       ))}
       <div className={styles.reviewActions}>
         {viewer ? (
-          <Button variant="ghost" size="sm" iconStart="flag" aria-label={reportLabel} onClick={onReport}>Report</Button>
+          <Button variant="ghost" iconStart="flag" aria-label={reportLabel} onClick={onReport}>Report</Button>
         ) : (
-          <ButtonLink variant="ghost" size="sm" iconStart="flag" aria-label={reportLabel} href={signInHref(signInNext)}>Report</ButtonLink>
+          <ButtonLink variant="ghost" iconStart="flag" aria-label={reportLabel} href={signInHref(signInNext)}>Report</ButtonLink>
         )}
       </div>
     </article>

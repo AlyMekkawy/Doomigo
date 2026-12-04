@@ -7,7 +7,6 @@ import {
   MAX_PAGE_LIMIT,
   MAX_ROOMS,
   nightsBetween,
-  PAGE_SIZE,
   searchGuests,
   spreadAdults,
   stayHref,
@@ -28,28 +27,22 @@ export type RoomsView =
   | { kind: "noDates" }
   | { kind: "loading"; slow: boolean }
   | { kind: "error" }
-  | { kind: "ready"; rooms: Page<Room> };
+  | { kind: "ready"; rooms: Room[] };
 
-type Query = { dates: Dates; page: number; reload: number };
-type Result = { key: string; rooms?: Page<Room>; failed?: boolean };
+/** A chosen room as the user left it. It is matched to the free rooms of the current dates on every render. */
+type Chosen = Pick & { edited: boolean };
+type Query = { dates: Dates; reload: number };
+type Result = { key: string; rooms?: Room[]; failed?: boolean };
 
-const keyOf = (q: Query) => `${q.dates.start}|${q.dates.end}|${q.page}|${q.reload}`;
+const keyOf = (q: Query) => `${q.dates.start}|${q.dates.end}|${q.reload}`;
 
-const toPick = (s: Selected): Pick => ({ roomId: s.room.id, adults: s.adults, childAges: s.childAges });
-
-/** A room from the URL, its counts trimmed to what the room holds now. */
-function fromPick(room: Room, pick: Pick): Selected {
-  const adults = Math.min(Math.max(1, pick.adults), room.maxOccupancy);
-  return { room, adults, childAges: pick.childAges.slice(0, room.maxOccupancy - adults), edited: true };
+/** A chosen room's counts trimmed to what the room holds now, and never left empty. */
+function toSelected(room: Room, pick: Chosen): Selected {
+  const adults = Math.min(pick.childAges.length ? pick.adults : Math.max(1, pick.adults), room.maxOccupancy);
+  return { room, adults, childAges: pick.childAges.slice(0, room.maxOccupancy - adults), edited: pick.edited };
 }
 
-/** The search's guests over the rooms the user hasn't adjusted, after the guests in the ones they have. */
-function respread(list: Selected[], guests: number): Selected[] {
-  const placed = list.filter((s) => s.edited).reduce((n, s) => n + s.adults + s.childAges.length, 0);
-  const counts = spreadAdults(Math.max(0, guests - placed), list.filter((s) => !s.edited).map((s) => s.room.maxOccupancy));
-  let next = 0;
-  return list.map((s) => (s.edited ? s : { ...s, adults: counts[next++], childAges: [] }));
-}
+const guestCount = (list: { adults: number; childAges: unknown[] }[]) => list.reduce((n, s) => n + s.adults + s.childAges.length, 0);
 
 function without(errors: Record<string, string>, roomId: string) {
   const next = { ...errors };
@@ -59,53 +52,58 @@ function without(errors: Record<string, string>, roomId: string) {
 
 const roomsPath = (hotelId: string) => `/hotels/${hotelId}/rooms/available`;
 
+/** Every free room for the dates, 100 per read: rooms are grouped by type, so the page needs them all. */
+async function allFreeRooms(hotelId: string, dates: Dates): Promise<Room[]> {
+  const rooms: Room[] = [];
+  for (let page = 1; ; page++) {
+    const next = await api<Page<Room>>(roomsPath(hotelId), { query: { checkInDate: dates.start, checkOutDate: dates.end, page, limit: MAX_PAGE_LIMIT } });
+    rooms.push(...next.items);
+    if (next.items.length < MAX_PAGE_LIMIT || rooms.length >= next.total) return rooms;
+  }
+}
+
 /**
- * C-05 · The stay on this page: dates, the free rooms page by page, the chosen rooms and their guests.
- * The URL follows every change through history.replaceState (Next keeps its router in step, with no
- * server round trip), so a reload, a shared link or the sign-in return shows the same stay.
+ * C-05 · The stay on this page: dates, party size, every free room for the dates, and the chosen rooms
+ * with their guests. Chosen rooms are kept while the dates change: once new dates load, the ones still
+ * free stay chosen (at the new price) and the rest are reported. The URL follows every change through
+ * history.replaceState, so a reload, a shared link or the sign-in return shows the same stay.
  */
 export function useStay(hotel: Hotel, initial: StayQuery, initialDateErrors: DateErrors) {
   const router = useRouter();
-  const guests = searchGuests(initial.guests);
   const firstRooms = hotel.availableRooms;
   const firstDates = { start: initial.checkInDate ?? "", end: initial.checkOutDate ?? "" };
-  const firstQuery: Query | null = firstRooms ? { dates: firstDates, page: 1, reload: 0 } : null;
+  const firstQuery: Query | null = firstRooms ? { dates: firstDates, reload: 0 } : null;
+  // The server page asks for 100 rooms; a bigger hotel loads the rest on the client.
+  const firstComplete = firstQuery && firstRooms && firstRooms.items.length >= firstRooms.total;
 
   const [draft, setDraft] = useState<Dates>(firstDates);
   const [dateErrors, setDateErrors] = useState<DateErrors>(initialDateErrors);
+  const [guestsParam, setGuestsParam] = useState(initial.guests);
   const [query, setQuery] = useState<Query | null>(firstQuery);
-  const [result, setResult] = useState<Result | null>(firstQuery && firstRooms ? { key: keyOf(firstQuery), rooms: firstRooms } : null);
+  const [result, setResult] = useState<Result | null>(firstComplete ? { key: keyOf(firstQuery), rooms: firstRooms.items } : null);
   const [slowKey, setSlowKey] = useState<string | null>(null);
-  // Rooms from the URL that are on the first page are chosen at once; the others are looked up below.
-  const [selection, setSelection] = useState<Selected[]>(() =>
-    initial.picks.flatMap((pick) => {
-      const room = firstRooms?.items.find((r) => r.id === pick.roomId);
-      return room ? [fromPick(room, pick)] : [];
-    }),
-  );
-  const [unresolved, setUnresolved] = useState<Pick[]>(() => (firstRooms ? initial.picks.filter((p) => !firstRooms.items.some((r) => r.id === p.roomId)) : []));
-  const [notice, setNotice] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<Chosen[]>(() => initial.picks.map((pick) => ({ ...pick, edited: true })));
   /** Per room: the API's message for it (400 `rooms.N`). */
   const [roomErrors, setRoomErrors] = useState<Record<string, string>>({});
   /** After a Reserve with a child's age missing: show "Choose this child's age" on each empty one. */
   const [checkAges, setCheckAges] = useState(false);
+  /** Counts the user's own changes, so a Reserve message about an older stay steps aside. */
+  const [edits, setEdits] = useState(0);
 
+  const guests = searchGuests(guestsParam);
   const committed = query?.dates ?? null;
   const key = query ? keyOf(query) : null;
   const needsFetch = key !== null && result?.key !== key;
+  const current = result && result.key === key ? result : null;
 
-  // ---------- Free rooms for the stay, one page at a time ----------
+  // ---------- Every free room for the stay ----------
   useEffect(() => {
     if (!query || !key || !needsFetch) return;
     let live = true;
     const slow = setTimeout(() => live && setSlowKey(key), 300); // 07-motion: nothing under 300ms
-    api<Page<Room>>(roomsPath(hotel.id), { query: { checkInDate: query.dates.start, checkOutDate: query.dates.end, page: query.page } })
+    allFreeRooms(hotel.id, query.dates)
       .then((rooms) => {
-        if (!live) return;
-        const last = Math.max(1, Math.ceil(rooms.total / PAGE_SIZE));
-        // Rooms were taken since this page was chosen: show the last page there is.
-        if (rooms.items.length === 0 && query.page > last) return setQuery({ ...query, page: last });
-        setResult({ key, rooms });
+        if (live) setResult({ key, rooms });
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -122,104 +120,105 @@ export function useStay(hotel: Hotel, initial: StayQuery, initialDateErrors: Dat
     };
   }, [hotel.id, key, needsFetch, query, router]);
 
-  // ---------- Rooms from the URL that weren't on the first page ----------
-  const committedStart = committed?.start;
-  const committedEnd = committed?.end;
-  useEffect(() => {
-    if (!unresolved.length || !committedStart || !committedEnd) return;
-    let live = true;
-    api<Page<Room>>(roomsPath(hotel.id), { query: { checkInDate: committedStart, checkOutDate: committedEnd, limit: MAX_PAGE_LIMIT } })
-      .then((all) => {
-        if (!live) return;
-        const found = unresolved.flatMap((pick) => {
-          const room = all.items.find((r) => r.id === pick.roomId);
-          return room ? [fromPick(room, pick)] : [];
-        });
-        const gone = unresolved.length - found.length;
-        setSelection((list) => [...list, ...found].slice(0, MAX_ROOMS));
-        setUnresolved([]);
-        if (gone) setNotice(gone === 1 ? "1 room you chose is no longer free for these dates." : `${gone} rooms you chose are no longer free for these dates.`);
-      })
-      .catch(() => {
-        if (!live) return;
-        setUnresolved([]);
-        setNotice("We couldn't check some of the rooms you chose. Choose them again below.");
-      });
-    return () => {
-      live = false;
-    };
-  }, [unresolved, committedStart, committedEnd, hotel.id]);
+  // ---------- The chosen rooms, matched to the free rooms of these dates ----------
+  const free = current?.rooms ? new Map(current.rooms.map((room) => [room.id, room])) : null;
+  const selection: Selected[] = free ? chosen.flatMap((pick) => (free.has(pick.roomId) ? [toSelected(free.get(pick.roomId)!, pick)] : [])) : [];
+  const goneCount = free ? chosen.length - selection.length : 0;
+  // Rooms are loading for these dates: Reserve waits for them (ReserveAction).
+  const unresolvedCount = query && !current ? chosen.length : 0;
+  const notice = goneCount
+    ? goneCount === 1
+      ? "1 room you chose isn't free for these dates, so we took it out."
+      : `${goneCount} rooms you chose aren't free for these dates, so we took them out.`
+    : null;
+
+  /** The rooms as shown: rooms that aren't free for these dates drop out once the user changes something. */
+  const shown = (): Chosen[] => (free ? selection.map((s) => ({ roomId: s.room.id, adults: s.adults, childAges: s.childAges, edited: s.edited })) : chosen);
 
   // ---------- The URL ----------
-  const href = stayHref(hotel.id, { dates: committed, guests: initial.guests, rooms: initial.rooms, picks: [...selection.map(toPick), ...unresolved] });
+  const picks: Pick[] = shown().map(({ roomId, adults, childAges }) => ({ roomId, adults, childAges }));
+  const href = stayHref(hotel.id, { dates: committed, guests: guestsParam, rooms: initial.rooms, picks });
   useEffect(() => {
     if (window.location.pathname + window.location.search !== href) window.history.replaceState(null, "", href + window.location.hash);
   }, [href]);
 
   // ---------- Changes ----------
-  function clearSelection(message: string | null) {
-    setSelection([]);
-    setUnresolved([]);
-    setRoomErrors({});
-    setCheckAges(false);
-    setNotice(message);
-  }
+  const touch = () => setEdits((n) => n + 1);
 
-  /** New dates fetch page 1 once they make a stay; the chosen rooms belong to the old dates. */
+  /** New dates load the free rooms once they make a stay. The chosen rooms wait, and Reserve with them. */
   function changeDates(next: Dates) {
+    touch();
     setDraft(next);
     const errors: DateErrors = {};
     if (/^\d{4}-\d{2}-\d{2}$/.test(next.start) && next.start < today()) errors.start = "Choose today or a later date";
     if (next.start && next.end && next.end <= next.start) errors.end = "Choose a check-out date after check-in";
     setDateErrors(errors);
-    const hadRooms = selection.length + unresolved.length > 0;
-    if (!next.start && !next.end) {
-      setQuery(null);
-      return clearSelection(null);
-    }
-    if (!isStayRange(next) || (committed && next.start === committed.start && next.end === committed.end)) return;
-    setQuery({ dates: next, page: 1, reload: 0 });
-    clearSelection(hadRooms ? "The dates changed, so choose your rooms again." : null);
+    if (committed && next.start === committed.start && next.end === committed.end) return;
+    setChosen(shown());
+    setQuery(isStayRange(next) ? { dates: next, reload: 0 } : null);
   }
 
-  const setPage = (page: number) => setQuery((q) => (q ? { ...q, page } : q));
   const retry = () => setQuery((q) => (q ? { ...q, reload: q.reload + 1 } : q));
 
-  function toggle(room: Room) {
-    setNotice(null);
-    if (selection.some((s) => s.room.id === room.id)) {
-      setSelection((list) => respread(list.filter((s) => s.room.id !== room.id), guests));
-      setRoomErrors((errors) => without(errors, room.id));
-      return;
+  /** The party size: rooms whose guests the user hasn't set share it again. */
+  function changeGuests(count: number) {
+    touch();
+    setGuestsParam(String(count));
+    if (!free) return;
+    const list = shown();
+    const placed = guestCount(list.filter((c) => c.edited));
+    const counts = spreadAdults(Math.max(0, count - placed), list.filter((c) => !c.edited).map((c) => free.get(c.roomId)?.maxOccupancy ?? 1));
+    let next = 0;
+    setChosen(list.map((c) => (c.edited ? c : { ...c, adults: counts[next++], childAges: [] })));
+  }
+
+  /**
+   * How many rooms of one type (a group of identical rooms). More: the group's next free rooms, each
+   * with the party's guests not placed yet (at least one adult). Fewer: the last chosen ones go. Rooms
+   * already chosen keep their guests either way.
+   */
+  function setGroupCount(group: Room[], count: number) {
+    touch();
+    const list = shown();
+    const ids = new Set(group.map((room) => room.id));
+    const inGroup = list.filter((c) => ids.has(c.roomId));
+    if (count < inGroup.length) {
+      const drop = new Set(inGroup.slice(count).map((c) => c.roomId));
+      setRoomErrors((errors) => [...drop].reduce(without, errors));
+      return setChosen(list.filter((c) => !drop.has(c.roomId)));
     }
-    if (selection.length + unresolved.length >= MAX_ROOMS) return setNotice(`You can reserve up to ${MAX_ROOMS} rooms at once.`);
-    setSelection((list) => respread([...list, { room, adults: 1, childAges: [], edited: false }], guests));
+    const next = [...list];
+    for (const room of group.filter((r) => !list.some((c) => c.roomId === r.id)).slice(0, count - inGroup.length)) {
+      if (next.length >= MAX_ROOMS) break;
+      next.push({ roomId: room.id, adults: Math.min(room.maxOccupancy, Math.max(1, guests - guestCount(next))), childAges: [], edited: false });
+    }
+    setChosen(next);
   }
 
   function updateGuests(roomId: string, adults: number, childAges: (number | null)[]) {
-    setSelection((list) => list.map((s) => (s.room.id === roomId ? { ...s, adults, childAges, edited: true } : s)));
+    touch();
+    setChosen(shown().map((c) => (c.roomId === roomId ? { ...c, adults, childAges, edited: true } : c)));
     setRoomErrors((errors) => without(errors, roomId));
   }
 
   /**
-   * After 409 ROOMS_UNAVAILABLE: which chosen rooms are still free (one read of up to 100). Taken ones
-   * leave the selection; the page shown reloads. Returns the taken room numbers, or null if the check failed.
+   * After 409 ROOMS_UNAVAILABLE (or a chosen room gone from the hotel): reload every free room. Taken
+   * ones leave the selection; the others keep their guests. Returns the taken room numbers, or null if
+   * the check failed.
    */
   async function recheck(): Promise<string[] | null> {
-    if (!committed) return [];
-    retry();
+    if (!query) return [];
     try {
-      const all = await api<Page<Room>>(roomsPath(hotel.id), { query: { checkInDate: committed.start, checkOutDate: committed.end, limit: MAX_PAGE_LIMIT } });
-      const free = new Map(all.items.map((room) => [room.id, room]));
-      const taken = selection.filter((s) => !free.has(s.room.id)).map((s) => s.room.roomNumber);
-      setSelection((list) => respread(list.filter((s) => free.has(s.room.id)).map((s) => ({ ...s, room: free.get(s.room.id) ?? s.room })), guests));
-      return taken;
+      const rooms = await allFreeRooms(hotel.id, query.dates);
+      const ids = new Set(rooms.map((room) => room.id));
+      setResult({ key: keyOf(query), rooms });
+      setChosen((list) => list.filter((c) => ids.has(c.roomId)));
+      return selection.filter((s) => !ids.has(s.room.id)).map((s) => s.room.roomNumber);
     } catch {
       return null;
     }
   }
 
-  const current = result && result.key === key ? result : null;
   const view: RoomsView = !query
     ? { kind: "noDates" }
     : current?.rooms
@@ -230,19 +229,20 @@ export function useStay(hotel: Hotel, initial: StayQuery, initialDateErrors: Dat
 
   return {
     guests,
+    changeGuests,
+    placedGuests: guestCount(selection),
     draft,
     dateErrors,
     committed,
     nights: committed ? nightsBetween(committed) : 0,
     view,
-    page: query?.page ?? 1,
-    setPage,
     retry,
     changeDates,
     selection,
-    unresolvedCount: unresolved.length,
-    toggle,
+    unresolvedCount,
+    setGroupCount,
     updateGuests,
+    edits,
     notice,
     roomErrors,
     setRoomErrors,

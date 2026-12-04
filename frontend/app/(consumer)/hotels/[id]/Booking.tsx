@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { Alert, Button, ButtonLink, Card } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, Card, Icon } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
+import { cx } from "@/src/lib/cx";
 import { formatDate, formatMoney } from "@/src/lib/format";
 import { ageSelectId, focusCheckIn, roomName, ROOMS_REGION_ID } from "./Rooms";
-import { guestsLabel, nightsLabel, roomsLabel, signInHref, type Hotel, type Viewer } from "./stay";
+import { guestsLabel, HOLD_MINUTES, nightsLabel, roomsLabel, signInHref, type Hotel, type Viewer } from "./stay";
 import type { Stay } from "./useStay";
 import styles from "./hotel.module.css";
 
@@ -15,11 +16,14 @@ type BookingAlert = { tone: "danger" | "warning" | "info"; title: string; body?:
 
 const and = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
 
-/** Focus the booking message that is on screen: the aside card on desktop, the inline copy on phones. */
+/**
+ * Focus the booking message that is on screen: the aside card on desktop, the line in the fixed bar on
+ * phones (next to Reserve, so the page doesn't jump down to the inline card).
+ */
 function focusAlert() {
   requestAnimationFrame(() => {
-    const visible = [...document.querySelectorAll<HTMLElement>("[data-booking-alert]")].find((el) => el.getClientRects().length > 0);
-    visible?.focus();
+    const shown = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
+    (shown('[data-booking-alert="bar"]') ?? shown("[data-booking-alert]"))?.focus();
   });
 }
 
@@ -31,7 +35,10 @@ function focusAlert() {
 export function useReserve(hotel: Hotel, stay: Stay) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [alert, setAlert] = useState<BookingAlert | null>(null);
+  // The message belongs to the stay it was about: any change the user makes (dates, rooms, guests) clears it.
+  const [shown, setShown] = useState<{ alert: BookingAlert; edits: number } | null>(null);
+  const alert = shown && shown.edits === stay.edits ? shown.alert : null;
+  const setAlert = (next: BookingAlert | null) => setShown(next && { alert: next, edits: stay.edits });
 
   function show(next: BookingAlert) {
     setAlert(next);
@@ -40,6 +47,7 @@ export function useReserve(hotel: Hotel, stay: Stay) {
 
   async function reserve() {
     if (!stay.committed) return focusCheckIn();
+    if (stay.unresolvedCount) return; // rooms from the link are still being looked up (ReserveAction shows it)
     if (!stay.selection.length) {
       setAlert({ tone: "warning", title: "Choose at least one room" });
       return document.getElementById(ROOMS_REGION_ID)?.focus();
@@ -49,6 +57,10 @@ export function useReserve(hotel: Hotel, stay: Stay) {
       stay.setCheckAges(true);
       setAlert({ tone: "warning", title: "Choose each child's age", body: `Room ${missing.room.roomNumber} needs it.` });
       return requestAnimationFrame(() => document.getElementById(ageSelectId(missing.room.id, missing.childAges.indexOf(null)))?.focus());
+    }
+    // A room with an adult was taken out while another room holds only children (HTL-16).
+    if (!stay.selection.some((s) => s.adults > 0)) {
+      return show({ tone: "warning", title: "Add an adult to one of the rooms", body: "Each reservation needs at least one adult." });
     }
 
     setBusy(true);
@@ -73,15 +85,19 @@ export function useReserve(hotel: Hotel, stay: Stay) {
   async function explain(err: unknown) {
     if (!(err instanceof ApiError)) return show({ tone: "danger", title: "We couldn't reserve the rooms", body: "Something went wrong. Please try again." });
     if (err.code === "NETWORK_ERROR") return show({ tone: "danger", title: "We couldn't reach Doomigo", body: "Check your connection and try again." });
-    if (err.code === "ROOMS_UNAVAILABLE") {
-      // Nothing was held. Reload the rooms and drop the ones someone else just took.
+    // A 404 on rooms.N.roomId: a chosen room was removed from the hotel (not the hotel itself).
+    const roomGone = err.status === 404 && Object.keys(fieldErrors(err)).some((field) => /^rooms\.\d+\.roomId$/.test(field));
+    if (err.code === "ROOMS_UNAVAILABLE" || roomGone) {
+      // Nothing was held. Reload the rooms and drop the ones that aren't free any more.
+      const why = roomGone ? "no longer available" : "just booked by someone else";
       const taken = await stay.recheck();
-      if (taken === null) return show({ tone: "warning", title: "Some rooms were just booked by someone else", body: "We couldn't refresh the list. Try again in a moment." });
-      if (!taken.length) return show({ tone: "warning", title: "Some rooms were just booked by someone else", body: "We've updated the list. Check your rooms and reserve again." });
+      if (taken === null) return show({ tone: "warning", title: `Some rooms were ${why}`, body: "We couldn't refresh the list. Try again in a moment." });
+      // Every chosen room is still free: the hold failed for a moment (another hold has since ended).
+      if (!taken.length) return show({ tone: "warning", title: "We couldn't hold your rooms just now", body: "They're still free. Reserve again in a moment." });
       const rooms = and(taken.map((n) => `Room ${n}`));
       return show({
         tone: "warning",
-        title: `${rooms} ${taken.length === 1 ? "was" : "were"} just booked by someone else`,
+        title: `${rooms} ${taken.length === 1 ? "was" : "were"} ${why}`,
         body: `We've taken ${taken.length === 1 ? "it" : "them"} out of your stay. Check your rooms and reserve again.`,
       });
     }
@@ -141,8 +157,15 @@ function ReserveAction({ stay, viewer, reserve }: { stay: Stay; viewer: Viewer; 
   }
   if (!viewer) return <ButtonLink variant="primary" fullWidth href={signInHref(stay.href)}>Sign in to reserve</ButtonLink>;
   if (viewer.role !== "TRAVELER") return <p className={styles.muted}>Only traveler accounts can book hotels.</p>;
+  const checking = stay.unresolvedCount > 0;
   return (
-    <Button variant="primary" fullWidth loading={reserve.busy} loadingLabel="Reserving…" onClick={reserve.reserve}>
+    <Button
+      variant="primary"
+      fullWidth
+      loading={reserve.busy || checking}
+      loadingLabel={checking ? "Checking your rooms…" : "Reserving…"}
+      onClick={reserve.reserve}
+    >
       Reserve
     </Button>
   );
@@ -202,7 +225,7 @@ export function BookingCard({ stay, viewer, reserve, inline = false }: { stay: S
             </span>
             <strong>{formatMoney(stay.totalMinor, stay.currency)}</strong>
           </p>
-          <p className={styles.muted}>Reserve holds these rooms for a short time while you review and pay.</p>
+          <p className={styles.muted}>Reserve holds these rooms for {HOLD_MINUTES} minutes while you review and pay.</p>
         </>
       ) : stay.committed ? (
         <p className={styles.muted}>No rooms chosen yet.</p>
@@ -220,8 +243,24 @@ export function BookingCard({ stay, viewer, reserve, inline = false }: { stay: S
   );
 }
 
-/** Phones: the total and the same one primary, fixed at the bottom (DetailLayout's mobileBar). */
+/**
+ * Phones: the total and the same one primary, fixed at the bottom (DetailLayout's mobileBar). A Reserve
+ * message's title takes the total's place, next to the button; its details are in the stay card above.
+ */
 export function MobileBar({ stay, viewer, reserve }: { stay: Stay; viewer: Viewer; reserve: Reserve }) {
+  if (reserve.alert) {
+    return (
+      <>
+        <p data-booking-alert="bar" tabIndex={-1} className={cx(styles.barSummary, styles.barAlert, styles.alertFocus)}>
+          <Icon name={reserve.alert.tone === "danger" ? "error" : "warning"} size={16} />
+          <strong>{reserve.alert.title}</strong>
+        </p>
+        <div className={styles.barAction}>
+          <ReserveAction stay={stay} viewer={viewer} reserve={reserve} />
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <p className={styles.barSummary}>

@@ -75,6 +75,8 @@ export const PAGE_SIZE = 10;
 /** The largest page a list endpoint returns (GEN-05): used to look chosen rooms and saved hotels up in one read. */
 export const MAX_PAGE_LIMIT = 100;
 export const MAX_ROOMS = 9;
+/** How long Reserve holds the rooms (HOTEL_HOLD_MINUTES). */
+export const HOLD_MINUTES = 10;
 export const MAX_GUESTS = 36;
 export const MAX_CHILD_AGE = 17;
 export const DEFAULT_GUESTS = 2;
@@ -106,7 +108,7 @@ export function parsePick(value: string): Pick | null {
   const match = PICK.exec(value.trim());
   if (!match) return null;
   const adults = Number(match[2]);
-  if (adults < 1 || adults > MAX_GUESTS) return null;
+  if (adults > MAX_GUESTS) return null; // 0 is fine: HTL-16 needs one adult per reservation, not per room
   const childAges: (number | null)[] = [];
   for (const part of match[3].split(".").slice(1)) {
     if (part.toLowerCase() === "x") childAges.push(null);
@@ -171,7 +173,8 @@ export type DateErrors = { start?: string; end?: string };
 /** VALIDATION_FAILED details on the stay dates as messages that say what to do (01-brand-voice). */
 export function dateErrorsFrom(details: Record<string, string>, dates: Dates): DateErrors {
   const errors: DateErrors = {};
-  if (details.checkInDate) errors.start = DATE.test(dates.start) && dates.start < today() ? "Choose today or a later date" : "Choose a check-in date";
+  // A real date the API refuses is past in the hotel's time zone, which can be ahead of the visitor's.
+  if (details.checkInDate) errors.start = DATE.test(dates.start) ? "Choose a later check-in date" : "Choose a check-in date";
   if (details.checkOutDate) errors.end = DATE.test(dates.end) && dates.end <= dates.start ? "Choose a check-out date after check-in" : "Choose a check-out date";
   return errors;
 }
@@ -204,6 +207,19 @@ export function spreadAdults(total: number, capacities: number[]): number[] {
     if (!placed) break;
   }
   return counts;
+}
+
+/**
+ * Free rooms a traveler can't tell apart (same type, beds, size, price and amenities) as one group,
+ * in the API's order. The page offers a count per group and books the group's rooms by id.
+ */
+export function groupRooms(rooms: Room[]): Room[][] {
+  const groups = new Map<string, Room[]>();
+  for (const room of rooms) {
+    const key = [room.roomType, room.bedConfiguration ?? room.bedCount ?? "", room.maxOccupancy, room.currency, room.pricePerNightMinor, room.totalMinor, [...room.amenities].sort().join(",")].join("|");
+    groups.set(key, [...(groups.get(key) ?? []), room]);
+  }
+  return [...groups.values()];
 }
 
 // ---------- Labels ----------
