@@ -25,10 +25,10 @@ export type HotelResult = {
 
 /**
  * C-04 · A result: one link (the name, stretched over the card) to the hotel with the same dates and
- * guests. The price is the API's per-night price with the number of nights; no stay total is shown,
- * because rooms can differ in price (the hotel page shows each room's total).
+ * guests. The price is the API's per-night price (the results head states the stay); no stay total is
+ * shown, because nightly prices can differ (the hotel page shows each room's total).
  */
-export function HotelCard({ hotel, href, nights }: { hotel: HotelResult; href: string; nights: number }) {
+export function HotelCard({ hotel, href, rooms }: { hotel: HotelResult; href: string; rooms: number }) {
   // A missing or broken photo (e.g. /uploads isn't served on this origin yet) shows a neutral placeholder.
   const [broken, setBroken] = useState(false);
   const photo = hotel.image && !broken ? hotel.image.url : null;
@@ -66,10 +66,11 @@ export function HotelCard({ hotel, href, nights }: { hotel: HotelResult; href: s
             )}
           </li>
         </ul>
+        {/* The API's price is the cheapest free room's (HTL-12): with several rooms, say it is per room. */}
         <p className={styles.price}>
+          {rooms > 1 ? "from " : null}
           <strong className="dg-tnum">{formatMoney(hotel.pricePerNightMinor, hotel.currency)}</strong>
-          {" / night"}
-          {nights > 0 ? ` · ${nights} ${nights === 1 ? "night" : "nights"}` : null}
+          {rooms > 1 ? " per room, per night" : " / night"}
         </p>
       </div>
     </Card>

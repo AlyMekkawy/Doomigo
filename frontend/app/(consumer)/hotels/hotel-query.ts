@@ -16,6 +16,8 @@ export const PARAMS = [
   "sortBy",
   "sortOrder",
   "page",
+  // The trip the planner (W-01, ITN-25) opened this search from: page context only, never sent to the API.
+  "tripId",
 ] as const;
 
 export type Param = (typeof PARAMS)[number];
@@ -67,7 +69,7 @@ export function apiQuery(query: HotelQuery): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of PARAMS) {
     const value = query[name];
-    if (value) out[name] = value;
+    if (value && name !== "tripId") out[name] = value; // the API rejects unknown parameters
   }
   out.guests ??= String(DEFAULT_GUESTS);
   out.rooms ??= String(DEFAULT_ROOMS);

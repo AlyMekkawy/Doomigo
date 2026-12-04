@@ -19,8 +19,8 @@
   /* Field's metrics (src/components/ui/Field.module.css): a body-sm/1.3 label, 6px above a 48px control.
      The steppers and the button use them to sit on the same lines as the text fields. */
   --field-label: calc(var(--dg-fs-body-sm) * 1.3);
-  --field-gap: 6px;
-  --field-control: 48px;
+  --field-gap: 6px; /* Field's own raw value; no token exists for it */
+  --field-control: var(--dg-space-12);
 }
 
 .errorSummary:focus { outline: none; }
@@ -99,6 +99,9 @@
 }
 
 .sort { min-width: min(240px, 100%); }
+
+/* The last results while new ones load: still readable, clearly not current. */
+.stale { opacity: .55; transition: opacity var(--dg-dur-quick) var(--dg-ease-out); pointer-events: none; }
 
 .results {
   list-style: none;

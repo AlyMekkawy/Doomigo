@@ -126,6 +126,8 @@ export function SearchForm({ query, initialCity, serverErrors, onSearch }: Searc
     setSummary(count >= 2);
     if (count >= 2) return void requestAnimationFrame(() => summaryRef.current?.focus());
     if (count === 1) return focusFirstError(formRef.current);
+    // Nothing wrong here: let the server's verdict on this search show (the same URL again would keep the old checks).
+    setChecked({});
     onSearch({
       cityId: form.mode === "city" ? form.city?.id : undefined,
       countryCode: form.mode === "country" ? form.countryCode : undefined,

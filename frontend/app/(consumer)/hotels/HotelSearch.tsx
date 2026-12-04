@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { EmptyState, PlaneLoader } from "@/src/components/brand";
 import { FilterGroup, PageHeader, Pagination, SearchLayout, type ActiveFilter } from "@/src/components/layouts";
 import { Alert, Button, Card, RadioGroup, Select, Skeleton, SkeletonGroup, SkeletonText, TextField, type City } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
-import { formatMoney } from "@/src/lib/format";
+import { formatDateRange, formatMoney } from "@/src/lib/format";
 import { HotelCard, type HotelResult } from "./HotelCard";
 import { DATES_ID, SearchForm } from "./SearchForm";
 import {
@@ -51,9 +52,29 @@ const RATINGS = [
 const SHOWN_ON_FIELDS = new Set(["cityId", "countryCode", "checkInDate", "checkOutDate", "minPriceMinor", "maxPriceMinor"]);
 
 const isWhole = (value: string | undefined): value is string => Boolean(value && /^\d+$/.test(value));
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+/**
+ * The API's validation messages name its fields ("maxPriceMinor must ..."); travelers get the page's own
+ * words instead (09-components). Anything else in the link can't be fixed on this page: say so plainly.
+ */
+function friendlyErrors(details: Record<string, string>, query: HotelQuery): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of Object.keys(details)) {
+    if (field === "cityId") out.cityId = "Choose a city from the list";
+    else if (field === "countryCode") out.countryCode = "Choose a country";
+    else if (field === "checkInDate") out.checkInDate = "Choose today or a later date";
+    else if (field === "checkOutDate") out.checkOutDate = "Choose a check-out date after check-in";
+    else if (field === "maxPriceMinor" && isWhole(query.minPriceMinor) && isWhole(query.maxPriceMinor) && Number(query.maxPriceMinor) < Number(query.minPriceMinor)) {
+      out.maxPriceMinor = "Make the max at least the min";
+    } else if (field === "minPriceMinor" || field === "maxPriceMinor") out[field] = "Enter an amount, like 1200";
+    else out.other = "This link has a search setting we don't recognise. Clear the filters, or search again.";
+  }
+  return out;
+}
 
 /** C-04 · Hotel search and results (A3): editable summary, filters, sort, results with every state. */
-export function HotelSearch({ query, initialCity }: { query: HotelQuery; initialCity: City | null }) {
+export function HotelSearch({ query, initialCity, trip }: { query: HotelQuery; initialCity: City | null; trip: { id: string; title: string } | null }) {
   const router = useRouter();
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<{ key: string; outcome: Outcome } | null>(null);
@@ -98,10 +119,11 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
   }, [key, requestString, router]);
 
   const outcome = result && result.key === key ? result.outcome : null;
+  // While a filter, sort or page change loads, the last results stay on screen (dimmed) instead of blanking.
+  const previous = !outcome && result?.outcome.kind === "ready" ? result.outcome : null;
   const data = outcome?.kind === "ready" ? outcome.data : null;
-  const details = outcome?.kind === "invalid" ? outcome.details : {};
+  const details = outcome?.kind === "invalid" ? friendlyErrors(outcome.details, query) : {};
   const currency = data?.items[0]?.currency ?? knownCurrency;
-  const digits = fractionDigits(currency);
 
   /**
    * Changes the URL: a new search or page adds a history entry (push); filters and sort replace it.
@@ -118,13 +140,14 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
 
   // ---------- Filters, chips and sort ----------
 
-  const money = (minor: string) => (currency && isWhole(minor) ? formatMoney(Number(minor), currency) : isWhole(minor) ? String(fromMinor(Number(minor), digits)) : minor);
+  const money = (minor: string) => (currency && isWhole(minor) ? formatMoney(Number(minor), currency) : minor);
   const activeFilters: ActiveFilter[] = [];
   if (query.minPriceMinor || query.maxPriceMinor) {
     const { minPriceMinor: min, maxPriceMinor: max } = query;
     activeFilters.push({
       id: "price",
-      label: min && max ? `${money(min)}–${money(max)} per night` : min ? `From ${money(min)} per night` : `Up to ${money(max!)} per night`,
+      // Without a currency yet, the amounts can't be shown in it: name the filter so it can still be removed.
+      label: !currency ? "Price filter" : min && max ? `${money(min)}–${money(max)} per night` : min ? `From ${money(min)} per night` : `Up to ${money(max!)} per night`,
       onRemove: () => go({ minPriceMinor: undefined, maxPriceMinor: undefined }, "replace"),
     });
   }
@@ -173,6 +196,13 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
   // ---------- Results by state ----------
 
   const nights = nightsBetween(query.checkInDate, query.checkOutDate);
+  const rooms = toInt(request?.rooms, 1);
+  // The stay in words, so the results say what was searched (the form shows only mm/dd inputs).
+  const place = initialCity && query.cityId?.toLowerCase() === initialCity.id ? initialCity.name : query.countryCode && !query.cityId ? regionNames.of(query.countryCode) : null;
+  const guests = toInt(request?.guests, 2);
+  const stay = nights > 0 && query.checkInDate && query.checkOutDate
+    ? [place ? `in ${place}` : null, formatDateRange(query.checkInDate, query.checkOutDate), `${nights} ${nights === 1 ? "night" : "nights"}`, `${guests} ${guests === 1 ? "guest" : "guests"}`].filter(Boolean).join(" · ")
+    : "";
   const detailHref = (id: string) => {
     const keep = new URLSearchParams();
     for (const name of ["checkInDate", "checkOutDate", "guests", "rooms"] as const) {
@@ -189,6 +219,19 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
   if (!searchable) {
     resultsLabel = "Search to see hotels";
     content = <p className={styles.prompt}>Choose a city or country and your dates to see hotels with free rooms.</p>;
+  } else if (previous) {
+    resultsLabel = "Updating results…";
+    content = (
+      <div aria-busy="true" className={styles.stale}>
+        <ul className={styles.results}>
+          {previous.data.items.map((hotel) => (
+            <li key={hotel.id}>
+              <HotelCard hotel={hotel} href={detailHref(hotel.id)} rooms={rooms} />
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   } else if (!outcome) {
     resultsLabel = "Searching…";
     content =
@@ -198,10 +241,12 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
         <ResultsSkeleton />
       );
   } else if (outcome.kind === "invalid") {
-    resultsLabel = "Check the search details";
-    const others = Object.entries(outcome.details).filter(([field]) => !SHOWN_ON_FIELDS.has(field)).map(([, message]) => message);
+    resultsLabel = "Search not run";
+    const others = Object.entries(details).filter(([field]) => !SHOWN_ON_FIELDS.has(field)).map(([, message]) => message);
+    // Below 1024px the price fields are inside the closed Filters sheet, so say where the problem is.
+    for (const field of ["minPriceMinor", "maxPriceMinor"]) if (details[field]) others.push(`Price filter: ${details[field]}`);
     content = (
-      <Alert tone="danger" title="Check the search details">
+      <Alert tone="danger" title="Check the search details" action={details.other ? <Button variant="secondary" onClick={clearFilters}>Clear filters</Button> : undefined}>
         {others.length ? (
           <ul className={styles.summaryList}>
             {others.map((message) => <li key={message}>{message}</li>)}
@@ -238,14 +283,15 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
     );
   } else {
     const { items, total } = outcome.data;
-    resultsLabel = `${total} ${total === 1 ? "hotel" : "hotels"}`;
-    sheetLabel = `Show ${resultsLabel}`;
+    const count = `${total} ${total === 1 ? "hotel" : "hotels"}`;
+    resultsLabel = stay ? `${count} ${stay}` : count;
+    sheetLabel = `Show ${count}`;
     content = (
       <>
         <ul className={styles.results}>
           {items.map((hotel) => (
             <li key={hotel.id}>
-              <HotelCard hotel={hotel} href={detailHref(hotel.id)} nights={nights} />
+              <HotelCard hotel={hotel} href={detailHref(hotel.id)} rooms={rooms} />
             </li>
           ))}
         </ul>
@@ -258,7 +304,10 @@ export function HotelSearch({ query, initialCity }: { query: HotelQuery; initial
 
   return (
     <div className={styles.page}>
-      <PageHeader title="Hotels" />
+      <PageHeader
+        title="Hotels"
+        meta={trip ? <>For your trip “{trip.title}” · <Link href={`/trips/${trip.id}/edit`}>Back to trip</Link></> : undefined}
+      />
       {/* Before any search: the form only, with no filters, chips or sort. The wrapper is always
           there, so the first search keeps the form (and focus on Search) mounted. */}
       <div className={searchable ? undefined : styles.formOnly}>
@@ -303,25 +352,32 @@ function PriceFilter({
   serverErrors: { min?: string; max?: string };
   onApply: (min: string | undefined, max: string | undefined) => void;
 }) {
-  const digits = fractionDigits(currency);
-  const shown = (minor?: string) => (isWhole(minor) ? String(fromMinor(Number(minor), digits)) : minor ?? "");
+  // Unknown until a search returns hotels; amounts are only converted once the real currency is known.
+  const digits = currency ? fractionDigits(currency) : 0;
+  const shown = (minor?: string) => (currency && isWhole(minor) ? String(fromMinor(Number(minor), digits)) : "");
   const [draft, setDraft] = useState({ min: shown(min), max: shown(max) });
   const [errors, setErrors] = useState<{ min?: string; max?: string }>({});
-  const [synced, setSynced] = useState(`${min}|${max}|${digits}`);
+  // The currency itself, not its digits: "unknown" and JPY both have 0, and the box must fill when it arrives.
+  const syncKey = `${min}|${max}|${currency}`;
+  const [synced, setSynced] = useState(syncKey);
   // Follow the URL without remounting (a remount would drop focus while tabbing from Min to Max).
-  if (synced !== `${min}|${max}|${digits}`) {
-    setSynced(`${min}|${max}|${digits}`);
+  if (synced !== syncKey) {
+    setSynced(syncKey);
     setDraft({ min: shown(min), max: shown(max) });
     setErrors({});
   }
 
   const largest = fromMinor(MAX_AMOUNT_MINOR, digits);
+  // Up to the currency's own decimals, so an amount from a link ("12.5") is valid as shown.
+  const amount = digits > 0 ? new RegExp(`^\\d+(\\.\\d{1,${digits}})?$`) : /^\d+$/;
   const checkAmount = (value: string) =>
-    !value ? undefined : !/^\d+$/.test(value) ? "Enter a whole amount, like 1200" : Number(value) > largest ? "Enter a smaller amount" : undefined;
+    !value ? undefined : !amount.test(value) ? "Enter an amount, like 1200" : Number(value) > largest ? "Enter a smaller amount" : undefined;
 
   function apply() {
     const lo = draft.min.trim();
     const hi = draft.max.trim();
+    // Leaving a field without changing it applies nothing, and judges nothing the user didn't type.
+    if (lo === shown(min) && hi === shown(max)) return setErrors({});
     const found = {
       min: checkAmount(lo),
       max: checkAmount(hi) ?? (lo && hi && Number(hi) < Number(lo) ? "Make the max at least the min" : undefined),
@@ -339,12 +395,15 @@ function PriceFilter({
     apply();
   };
 
+  // Until results show the currency, the fields stay in place but disabled, so the rail doesn't jump.
+  const waiting = !currency;
   return (
     <div className={styles.priceRow}>
       <TextField
         label="Min"
-        hint={currency}
-        inputMode="numeric"
+        hint={currency ?? "currency"}
+        disabled={waiting}
+        inputMode={digits > 0 ? "decimal" : "numeric"}
         autoComplete="off"
         required={false}
         value={draft.min}
@@ -355,8 +414,9 @@ function PriceFilter({
       />
       <TextField
         label="Max"
-        hint={currency}
-        inputMode="numeric"
+        hint={currency ?? "currency"}
+        disabled={waiting}
+        inputMode={digits > 0 ? "decimal" : "numeric"}
         autoComplete="off"
         required={false}
         value={draft.max}

@@ -12,12 +12,33 @@ export const metadata: Metadata = { title: "Hotels | Doomigo" };
  */
 export default async function HotelsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const query = parseQuery(await searchParams);
-  const initialCity = query.cityId ? await findCity(query.cityId) : null;
-  return <HotelSearch query={query} initialCity={initialCity} />;
+  const [initialCity, trip] = await Promise.all([query.cityId ? findCity(query.cityId) : null, findTrip(query.tripId)]);
+  return <HotelSearch query={query} initialCity={initialCity} trip={trip} />;
+}
+
+/**
+ * The traveler's own trip this search came from (ITN-25), for a "Back to trip" line. Only the owner can
+ * read it (ITN-03): a guest, someone else's trip or a bad id simply shows no line.
+ */
+async function findTrip(tripId: string | undefined): Promise<{ id: string; title: string } | null> {
+  if (!tripId || !/^[a-f0-9]{24}$/i.test(tripId)) return null;
+  try {
+    const { title } = await serverApi<{ title: string }>(`/itineraries/${tripId}`);
+    return { id: tripId, title };
+  } catch {
+    return null;
+  }
 }
 
 /** The largest page GET /api/cities returns (GEN-05). */
 const CITY_PAGE_LIMIT = 100;
+
+/**
+ * Cities are seeded reference data (GEN-12), so a found city is remembered by this server process: a
+ * filter, sort or page change re-renders this page with the same cityId and shouldn't look it up again.
+ * shortcut: in-memory and capped at 500 ids; move to Next's data cache if the reference data ever changes at runtime.
+ */
+const knownCities = new Map<string, City>();
 
 /**
  * The planner links here with only a cityId. City ids are name slugs ("cairo", "new_york"), but there
@@ -28,13 +49,18 @@ const CITY_PAGE_LIMIT = 100;
  */
 async function findCity(cityId: string): Promise<City | null> {
   const id = cityId.toLowerCase();
+  const known = knownCities.get(id);
+  if (known) return known;
   const words = id.split(/[-_\s]+/).filter(Boolean);
   const searches = words.length > 1 ? [words.join(" "), words[0]] : words;
   try {
     for (const q of searches) {
       const { items } = await serverApi<{ items: City[] }>("/cities", { query: { q, limit: CITY_PAGE_LIMIT } });
       const city = items.find((item) => item.id === id);
-      if (city) return city;
+      if (city) {
+        if (knownCities.size < 500) knownCities.set(id, city);
+        return city;
+      }
     }
   } catch {
     // Fall through: the field shows the id.
