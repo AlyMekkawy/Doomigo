@@ -49,12 +49,9 @@ function makeCountryName(countries: Country[] | null) {
   } catch {
     regions = null;
   }
-  return {
-    /** For the chips, which render on the server too: the reference name or the code. */
-    plain: (code: string) => names.get(code) ?? code,
-    /** For the cards, which render only in the browser. */
-    full: (code: string) => names.get(code) ?? regions?.of(code) ?? code,
-  };
+  // of() throws a RangeError on anything that isn't a region code. Node and browsers ship the same
+  // English names, so chips rendered on the server match the browser.
+  return (code: string) => names.get(code) ?? (/^[A-Z]{2}$/.test(code) ? regions?.of(code) : undefined) ?? code;
 }
 
 export type ItinerarySearchProps = {
@@ -107,9 +104,11 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
       .then((data) => {
         if (!live) return;
         const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-        // Past the last page (an old link, or itineraries made private since): show the last page.
-        if (data.items.length === 0 && data.total > 0 && Number(params.page) > last) {
-          return router.replace(itinerariesHref({ ...parseQuery(params), page: last }), { scroll: false });
+        const page = Number(params.page);
+        // An empty page with results elsewhere (an old link, or itineraries made private since): past the
+        // end goes to the last page, otherwise to page 1. Page 1 never redirects, so this can't loop.
+        if (data.items.length === 0 && data.total > 0 && page > 1) {
+          return router.replace(itinerariesHref({ ...parseQuery(params), page: page > last ? last : 1 }), { scroll: false });
         }
         setResult({ key, outcome: { kind: "ready", data } });
       })
@@ -168,10 +167,12 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
   const activeFilters: ActiveFilter[] = [];
   if (query.countryId) {
     // Per the page's rule, changing the country (including removing it) clears the city.
-    activeFilters.push({ id: "country", label: countryName.plain(query.countryId), onRemove: () => go({ countryId: undefined, cityId: undefined }, "replace") });
+    activeFilters.push({ id: "country", label: countryName(query.countryId), onRemove: () => go({ countryId: undefined, cityId: undefined }, "replace") });
   }
   if (query.cityId) {
-    const label = picked?.id === query.cityId ? picked.name : (urlCity(query.cityId, city)?.name ?? query.cityId);
+    const shown = picked?.id === query.cityId ? picked : urlCity(query.cityId, city);
+    // urlCity's stand-in (no country) is a city the page couldn't look up: name the filter, not just the id.
+    const label = shown?.countryCode ? shown.name : `City: ${query.cityId}`;
     activeFilters.push({ id: "city", label, onRemove: () => go({ cityId: undefined }, "replace") });
   }
   const days = daysRangeLabel(query.minDays, query.maxDays);
@@ -197,18 +198,33 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
   if (!outcome) {
     resultsLabel = "Searching…";
     content =
-      slow?.key !== key ? null : slow.level === 2 ? <PlaneLoader message="Looking for itineraries…" /> : <ResultsSkeleton />;
+      slow?.key !== key ? null : slow.level === 2 ? (
+        <div className={styles.loading}>
+          <div className={styles.loadingSpacer}><ResultsSkeleton /></div>
+          <PlaneLoader message="Looking for itineraries…" />
+        </div>
+      ) : (
+        <ResultsSkeleton />
+      );
   } else if (outcome.kind === "invalid") {
     resultsLabel = "Check the search";
     const others = Object.entries(outcome.details).filter(([field]) => !(field in FIELD_MESSAGES)).map(([, message]) => message);
+    const highlighted = Object.keys(outcome.details).some((field) => field in FIELD_MESSAGES);
     content = (
-      <Alert tone="danger" title="Check the search">
+      <Alert
+        tone="danger"
+        title="Check the search"
+        // Nothing named a field, so there's nothing to fix in place: offer a way out.
+        action={others.length || highlighted ? undefined : <Button onClick={() => go({ q: undefined, minDays: undefined, maxDays: undefined, countryId: undefined, cityId: undefined }, "push")}>Start over</Button>}
+      >
         {others.length ? (
           <ul className={styles.alertList}>
             {others.map((message) => <li key={message}>{message}</li>)}
           </ul>
-        ) : (
+        ) : highlighted ? (
           "Fix the highlighted fields, then try again."
+        ) : (
+          "Something in this search wasn't accepted. Start over with no keyword or filters."
         )}
       </Alert>
     );
@@ -223,7 +239,7 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
         actions={<Button onClick={() => setReload((n) => n + 1)}>Try again</Button>}
       />
     );
-  } else if (outcome.data.total === 0) {
+  } else if (outcome.data.items.length === 0) {
     resultsLabel = "0 itineraries";
     const filtered = hasFilters(query);
     content =
@@ -257,7 +273,7 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
         <ul className={styles.results}>
           {items.map((itinerary) => (
             <li key={itinerary.id}>
-              <ItineraryCard itinerary={itinerary} countryName={countryName.full} />
+              <ItineraryCard itinerary={itinerary} countryName={countryName} />
             </li>
           ))}
         </ul>
@@ -277,8 +293,8 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
         onClearFilters={activeFilters.length ? clearFilters : undefined}
         showResultsLabel={sheetLabel}
       >
-        {/* Takes focus after a page change; SearchLayout's section already names the results. */}
-        <div ref={regionRef} tabIndex={-1} aria-busy={!outcome} className={styles.region}>
+        {/* Takes focus after a page change, so it's named: a screen reader hears where it landed. */}
+        <div ref={regionRef} tabIndex={-1} role="group" aria-label={`Results, page ${query.page}`} aria-busy={!outcome} className={styles.region}>
           {content}
         </div>
       </SearchLayout>

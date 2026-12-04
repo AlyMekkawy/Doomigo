@@ -29,7 +29,7 @@ export function SearchForm({ q, error, onSearch }: { q: string | undefined; erro
         className={styles.keyword}
         label="Search itineraries"
         type="search"
-        placeholder="Title, country or city"
+        placeholder="e.g. Nile cruise, Japan or Kyoto"
         maxLength={MAX_KEYWORD}
         enterKeyHint="search"
         autoComplete="off"

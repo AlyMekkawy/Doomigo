@@ -30,7 +30,10 @@ async function loadCountries(): Promise<Country[] | null> {
   }
 }
 
-/** found: the city · missing: the lookup worked and has no such city · failed: the lookup didn't finish. */
+/**
+ * found: the city · missing: the name search has no city with this id · failed: the lookup didn't finish.
+ * missing doesn't prove the id is wrong: a valid id can lack its city's name ("nyc" is "New York").
+ */
 type CityLookup = { found: City } | { missing: true } | { failed: true };
 
 /** The largest page GET /api/cities returns (GEN-05). */
@@ -60,15 +63,14 @@ async function findCity(cityId: string): Promise<CityLookup> {
 }
 
 /**
- * Drops a country code that isn't in the reference list, and a city that doesn't exist or isn't in the
- * chosen country (the filters never produce either; an edited link can). When a lookup failed, the
- * value is kept: the search still runs on it, and the city field shows the id.
+ * Drops a country code that isn't in the reference list, and a found city that isn't in the chosen
+ * country (the filters never produce either; an edited link can). A city the lookup didn't find is
+ * kept: the search still runs on it (an unknown id just matches nothing), and the city field shows the id.
  */
 function checkPlaces(parsed: ItineraryQuery, countries: Country[] | null, lookup: CityLookup | null) {
   const countryId = parsed.countryId && (!countries || countries.some((c) => c.code === parsed.countryId)) ? parsed.countryId : undefined;
   let cityId = parsed.cityId;
   let city: City | null = null;
-  if (lookup && "missing" in lookup) cityId = undefined;
   if (lookup && "found" in lookup) {
     if (countryId && lookup.found.countryCode !== countryId) cityId = undefined;
     else city = lookup.found;

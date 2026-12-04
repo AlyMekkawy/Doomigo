@@ -39,12 +39,11 @@ export function Filters({ query, city, cityKey, errors, onCountry, onCity, onDay
           <CountrySelect
             label="Country"
             placeholder="Any country"
-            required={false}
+            optional
             value={query.countryId ?? ""}
             error={errors.countryId}
             onChange={(e) => onCountry(e.target.value || undefined)}
           />
-          {/* Combobox has no "not required" switch other than `optional`. */}
           <CityPicker
             key={cityKey}
             label="City"

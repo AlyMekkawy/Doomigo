@@ -43,7 +43,13 @@
 
 /* Takes focus after a page change; the new results are what it points to, not a control. */
 .region { display: flex; flex-direction: column; gap: var(--dg-space-6); }
-.region:focus { outline: none; }
+.region:focus:not(:focus-visible) { outline: none; }
+.region:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 4px; border-radius: var(--dg-radius-xs); }
+
+/* Past 2s the plane loader replaces the skeleton in the same space, so the page doesn't jump. */
+.loading { display: grid; }
+.loading > * { grid-area: 1 / 1; }
+.loadingSpacer { visibility: hidden; }
 
 .results {
   list-style: none;
@@ -78,14 +84,26 @@
   overflow: hidden;
 }
 
+/* Ink, not link blue: the whole card is the link, so the title reads as a title. */
+.cardTitle a { color: var(--dg-text-primary); text-decoration: none; }
 .cardTitle a:hover { text-decoration: underline; }
 
 /* The overline: first on screen, after the title in the source (so the heading is read first). */
 .countries {
   order: -1;
   margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-1) var(--dg-space-2);
   color: var(--dg-text-secondary);
   overflow-wrap: anywhere;
+}
+
+/* One leg of the flight path between two countries. */
+.leg {
+  width: var(--dg-space-6);
+  border-top: 2px dashed currentColor;
 }
 
 .cardMeta {
@@ -98,11 +116,16 @@
   color: var(--dg-text-secondary);
 }
 
+/* The trip's length is what tells two cards apart: ink, semibold, steady numerals. */
 .days {
   display: inline-flex;
   align-items: center;
   gap: var(--dg-space-1);
   white-space: nowrap;
+  font-size: var(--dg-fs-body);
+  font-weight: var(--dg-fw-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--dg-text-primary);
 }
 
 .byline {
@@ -120,15 +143,20 @@
   min-width: 0;
   padding-block: var(--dg-space-3);
   margin-block: calc(var(--dg-space-3) * -1);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--dg-text-link);
   font-weight: var(--dg-fw-semibold);
   text-decoration: underline;
 }
 
-.author:focus-visible {
+.authorName {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.author:focus-visible { outline: none; }
+.author:focus-visible .authorName {
   outline: 3px solid var(--dg-focus);
   outline-offset: 2px;
   border-radius: var(--dg-radius-xs);
