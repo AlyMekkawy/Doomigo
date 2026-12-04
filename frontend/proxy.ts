@@ -6,9 +6,15 @@ import { NextResponse, type NextRequest } from "next/server";
  * pages and the API still enforce the real session and roles.
  */
 export function proxy(request: NextRequest) {
-  if (request.cookies.has("access_token") || request.cookies.has("refresh_token")) return NextResponse.next();
+  const here = request.nextUrl.pathname + request.nextUrl.search;
+  if (request.cookies.has("access_token") || request.cookies.has("refresh_token")) {
+    // Layouts can't read the URL; this lets them send a dead session to sign in and back here.
+    const headers = new Headers(request.headers);
+    headers.set("x-doomigo-path", here);
+    return NextResponse.next({ request: { headers } });
+  }
   const signIn = new URL("/sign-in", request.url);
-  signIn.searchParams.set("next", request.nextUrl.pathname + request.nextUrl.search);
+  signIn.searchParams.set("next", here);
   return NextResponse.redirect(signIn);
 }
 

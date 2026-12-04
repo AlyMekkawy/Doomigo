@@ -1,0 +1,130 @@
+/* C-11 · My trips. Layout only: every colour, size and space is a design token (GUIDELINES, rule 1). */
+
+.page {
+  max-width: var(--dg-container-app);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+}
+
+/* ---------- Trip cards ---------- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+/* Overline (when the trip is) on the left, the actions menu on the right. */
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dg-space-2);
+  margin-block: calc(-1 * var(--dg-space-2));
+  color: var(--dg-text-accent);
+}
+.cardTop > button, .cardTop > div { color: var(--dg-text-primary); }
+
+.cardTitle {
+  margin: 0;
+  font-size: var(--dg-fs-h3);
+  font-weight: var(--dg-fw-semibold);
+  line-height: var(--dg-lh-snug);
+  overflow-wrap: anywhere;
+  text-wrap: balance; /* no lone last word on line two */
+  /* Titles stop at two lines (09-components). */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-1);
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.facts li {
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-2);
+  min-width: 0;
+}
+
+.facts svg { flex: none; }
+
+.clamp {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* A long title without spaces must not push the delete dialog sideways. */
+.wrap { overflow-wrap: anywhere; }
+
+.skeletonCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+/* ---------- New trip dialog ---------- */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+.summary:focus { outline: none; }
+
+.summaryList {
+  margin: var(--dg-space-2) 0 0;
+  padding-left: var(--dg-space-5);
+}
+
+.summaryList a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.countries {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.countryRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--dg-space-2);
+}
+
+.countryRow > :only-child { grid-column: 1 / -1; }
+
+.addCountry { align-self: flex-start; }
+
+.note {
+  margin: 0;
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+@media (min-width: 768px) {
+  .page { padding-inline: var(--dg-space-8); }
+}

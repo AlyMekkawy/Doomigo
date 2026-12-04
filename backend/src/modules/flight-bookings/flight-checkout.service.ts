@@ -370,9 +370,12 @@ export interface StoredBooking {
 export const toCancellationView = (
   policy: CancellationPolicy | null | undefined,
 ): FlightPoliciesView['airlines'][number]['cancellation'] => {
+  // flatFeeMinor is part of the refund (booking-rules: percent of paid, minus the fee), so the
+  // traveler accepting the policy (PAY-02) must see it.
   const tiers = (policy?.tiers ?? []).map((tier) => ({
     daysBeforeDeparture: tier.minHoursBefore / 24,
     refundPercent: tier.refundPercent,
+    flatFeeMinor: tier.flatFeeMinor ?? 0,
   }));
   return {
     refundable: (policy?.refundable ?? false) && tiers.length > 0,
@@ -526,7 +529,7 @@ export interface CancellationQuote {
     airlineId: string;
     airlineName: string;
     refundable: boolean;
-    tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+    tiers: { daysBeforeDeparture: number; refundPercent: number; flatFeeMinor: number }[];
   };
 }
 
