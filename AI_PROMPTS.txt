@@ -882,6 +882,11 @@ How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and 
 Date: 2026-12-01
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: C-17 Account settings (ACC-08, ACC-09, ACC-12)
+
+Prompt: Implement page C-17 from docs/FRONTEND_PAGES.md (/account/settings): check every endpoint exists first, then profile, password and deactivate-account sections with their own forms, validation and field errors, ConfirmDialog for deactivation, the five states, one primary button, keyboard and 390px, plan first, no changes to shared components.
+
+How the output was used: Plan approved first, after confirming GET/PATCH /users/me, PATCH /auth/change-password and DELETE /users/me on develop. Generated nine new files in frontend/app/(consumer)/account/settings/ (page.tsx, loading.tsx, error.tsx, AccountSettings.tsx, ProfileSection.tsx, PasswordSection.tsx, DeactivateSection.tsx, form-kit.tsx, settings-rules.ts) and settings.module.css, with no change to src/components, src/lib, src/config or next.config.ts. Profile sends only changed fields (phone normalized to E.164; a saved phone can't be removed, as the API rejects empty); Password keeps this session and signs out the others; Deactivate takes the current password in the section, then a ConfirmDialog, and explains upcoming bookings (409), wrong passwords and the lockout (423). Checked typecheck, lint and build, and every flow in headless Chrome against the local backend with throwaway accounts only.
 Related Requirement: C-06 Public itineraries (ITN-21, GEN-04, GEN-05, GEN-16)
 
 Prompt: Implement page C-06 from docs/FRONTEND_PAGES.md (/itineraries, public itinerary search) with the same search pattern as my C-04 page: all state in the URL with invalid params normalized, SearchLayout with country, city and trip-length filters, cards linking to the itinerary and its author, 10 per page, loading, empty and error states, keyboard and 390px, plan first, no changes to shared components.
