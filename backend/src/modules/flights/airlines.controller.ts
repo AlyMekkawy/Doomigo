@@ -72,7 +72,7 @@ export class AirlinesController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
   @ApiOperation({
-    summary: "An airline's own flights for its console, newest departure first (FLT-03, FLT-30)",
+    summary: "An airline's own flights for its console: Scheduled soonest departure first, otherwise newest first (FLT-03, FLT-30)",
     description:
       'Every flight of the airline, whatever its status, with times in each airport’s local time zone (GEN-06). Airline moderators may list only their assigned airline; admins any.',
   })

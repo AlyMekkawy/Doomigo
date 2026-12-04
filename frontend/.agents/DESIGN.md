@@ -312,7 +312,7 @@ The spacing scale has a 4px base (4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96),
 ### Named Rules
 **The Flush-Left Rule.** Text and headings sit flush left, and numbers are right-aligned in tables. Only short hero copy and empty-state copy is centred.
 
-**The Gap-Not-Margin Rule.** Siblings are spaced with flex or grid `gap`. Grids collapse with `repeat(auto-fit, minmax(min(<min>px, 100%), 1fr))`.
+**The Gap-Not-Margin Rule.** Siblings are spaced with flex or grid `gap`. Grids collapse with `repeat(auto-fit, minmax(min(<min>px, 100%), 1fr))`. Results grids whose item count varies use `auto-fill`, so a lone result keeps its card width.
 
 ## Elevation & Depth
 
@@ -363,7 +363,7 @@ The components are calm, exact and touchable. Every control has a 44px target, a
 - **Shadow Strategy:** Resting, changing to Lifted on hover (see Elevation & Depth). A selected card gets a 2px midnight border.
 - **Border:** 1px Warm Hairline.
 - **Internal Padding:** compact 16 · standard 24 · comfortable 32.
-- **Anatomy:** optional 16:10 media → overline → title (2-line clamp) → meta → divider → price or actions. A card is either one stretched link or a holder of buttons, never both.
+- **Anatomy:** optional 16:10 media → overline → title (2-line clamp) → meta → divider → price or actions. A card is either one stretched link or a holder of buttons, never both. A stretched-link card may hold secondary links (author, tags) lifted above the stretched link.
 
 ### Inputs / Fields
 - **Style:** a 48px Postcard Card field with a 1px Control Grey stroke, 12px radius, 16px text and Slate Ink placeholder. The label sits above in 14px weight 600, with help text below in 14px Slate Ink. Fields are required by default, and optional ones say "(optional)". No asterisks.

@@ -9,6 +9,12 @@ jest.setTimeout(120_000);
 const PASSWORD = 'secret123';
 const MODERATOR_EMAIL = 'hotel.mod@example.com';
 
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(32, 1),
+]);
+const NOT_AN_IMAGE = Buffer.from('<html><script>alert(1)</script></html>');
+
 const validRoom = {
   roomNumber: '101',
   roomType: 'DOUBLE',
@@ -122,6 +128,7 @@ describe('POST /api/hotels/:id/rooms (e2e)', () => {
         maxOccupancy: 3,
         basePriceMinor: 12000,
         currency: 'USD',
+        images: [],
         status: 'ACTIVE',
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
@@ -178,6 +185,51 @@ describe('POST /api/hotels/:id/rooms (e2e)', () => {
         201,
       );
       expect(await storedRooms()).toHaveLength(2);
+    });
+
+    // GEN-08: the page sends the room as multipart so it can carry photos; every field is a string.
+    const addRoomMultipart = (photo: Buffer) => {
+      let req = http()
+        .post(`/api/hotels/${String(hotelId)}/rooms`)
+        .set('Cookie', moderatorCookie);
+      for (const [key, value] of Object.entries(validRoom)) {
+        req = req.field(key, String(value));
+      }
+      return req.attach('photos', photo, {
+        filename: 'room.png',
+        contentType: 'image/png',
+      });
+    };
+
+    it('accepts multipart fields with a photo and returns it (GEN-08)', async () => {
+      const res = await addRoomMultipart(PNG);
+
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(
+        expect.objectContaining({
+          bedCount: 2,
+          maxOccupancy: 3,
+          basePriceMinor: 12000,
+        }),
+      );
+      expect(res.body.images).toEqual([
+        expect.objectContaining({
+          mimeType: 'image/png',
+          sizeBytes: PNG.length,
+        }),
+      ]);
+      expect(res.body.images[0]).not.toHaveProperty('storageKey');
+      const rooms = await storedRooms();
+      expect(rooms[0].images).toHaveLength(1);
+    });
+
+    it('rejects a photo whose bytes are not an image and stores nothing', async () => {
+      const res = await addRoomMultipart(NOT_AN_IMAGE);
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('VALIDATION_FAILED');
+      expect(res.body.details.photos).toHaveLength(1);
+      expect(await storedRooms()).toHaveLength(0);
     });
 
     it('rejects a client-sent currency', async () => {

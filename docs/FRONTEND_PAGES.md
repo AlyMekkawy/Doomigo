@@ -411,6 +411,7 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 - **Requirements:** FLT-03, FLT-30
 - **API:** needs G-2
 - **Build:** columns for number, route, local departure, status badge and seats left per cabin. The row opens M-11; a "Bookings" action opens M-12.
+- **Order:** an operations view. Scheduled is the default tab, soonest departure first (the API orders `status=SCHEDULED` that way); Departed, Cancelled and All are newest departure first.
 
 ### M-11 · Create or edit flight
 - **Route:** `app/(manage)/manage/flights/new/page.tsx` and `…/[id]/page.tsx` · A8
@@ -447,8 +448,8 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 ### M-16 · Create or edit room
 - **Route:** `app/(manage)/manage/rooms/new/page.tsx` and `…/[id]/page.tsx` · A8
 - **Requirements:** HTL-03, HTL-04, HTL-05, HTL-06
-- **API:** `POST /hotels/:id/rooms`, `PATCH /hotels/:id/rooms/:roomId`, availability endpoints as M-15, `DELETE /hotels/:id/rooms/:roomId`
-- **Build:** a form for number or name (unique), type, beds, occupancy, price, and bookable date ranges (non-overlapping). The danger zone has deactivate, and delete (only if the room has never been reserved).
+- **API:** `POST /hotels/:id/rooms` (multipart with optional `photos`, GEN-08), `PATCH /hotels/:id/rooms/:roomId`, availability endpoints as M-15, `DELETE /hotels/:id/rooms/:roomId`
+- **Build:** a form for number or name (unique), type, beds, occupancy, price, photos (create only), and bookable date ranges (non-overlapping). The danger zone has deactivate, and delete (only if the room has never been reserved).
 
 ### M-17 · Reservations
 - **Route:** `app/(manage)/manage/reservations/page.tsx` · A7 · hotel moderator
