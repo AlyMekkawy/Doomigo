@@ -43,7 +43,11 @@ export function checkPhone(value: string, saved: string | null): string | null {
 
 /** PATCH /users/me details keys → the field's message. */
 export function profileMessage(field: string, backend: string): string {
-  if (field === "name") return /at most/i.test(backend) ? `Use ${MAX_NAME} characters or fewer` : "Enter your name";
+  if (field === "name") {
+    if (/at most/i.test(backend)) return `Use ${MAX_NAME} characters or fewer`;
+    if (/required/i.test(backend)) return "Enter your name";
+    return backend; // any other rule: its own words, never "Enter your name" under a filled field
+  }
   if (field === "phone") return `Enter the number with its country code, like ${PHONE_EXAMPLE}`;
   if (field === "displayCurrency") return "Choose a currency from the list";
   return backend;
@@ -84,7 +88,7 @@ export const SIGN_IN_AGAIN = "/sign-in?next=%2Faccount%2Fsettings";
 /** 423 ACCOUNT_LOCKED: every session ended. The same time format as the sign-in page. */
 export function lockedMessage(lockedUntil: unknown): string {
   const until = typeof lockedUntil === "string" ? new Date(lockedUntil) : null;
-  const time = until && !Number.isNaN(until.getTime()) ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
+  const time = until && !Number.isNaN(until.getTime()) ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
   return `Too many wrong passwords, so your account is locked and we signed you out. ${time ? `Try again after ${time}.` : "Try again in 15 minutes."}`;
 }
 

@@ -4,6 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import type { SessionUser } from "./auth";
 
+const SESSION_CHANGED = "doomigo:session-changed";
+
+/** Tells every useSession() to load /auth/me again, e.g. after the user renames themselves (C-17). */
+export const refreshSession = () => window.dispatchEvent(new Event(SESSION_CHANGED));
+
 /**
  * F-02 · Current user in Client Components, from GET /api/auth/me (ACC-19: the session lives only
  * in httpOnly cookies). `user` is undefined while loading and null for guests. Server Components
@@ -14,11 +19,15 @@ export function useSession() {
 
   useEffect(() => {
     let live = true;
-    api<SessionUser>("/auth/me", { noRedirect: true })
-      .then((u) => live && setUser(u))
-      .catch(() => live && setUser(null)); // 401 = guest; a network error also shows the guest header
+    const load = () =>
+      api<SessionUser>("/auth/me", { noRedirect: true })
+        .then((u) => live && setUser(u))
+        .catch(() => live && setUser(null)); // 401 = guest; a network error also shows the guest header
+    load();
+    window.addEventListener(SESSION_CHANGED, load);
     return () => {
       live = false;
+      window.removeEventListener(SESSION_CHANGED, load);
     };
   }, []);
 

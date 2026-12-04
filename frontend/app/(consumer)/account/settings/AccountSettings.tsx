@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
-import { PageHeader, SettingsLayout, type SettingsNavItem } from "@/src/components/layouts";
-import { buttonClassName } from "@/src/components/ui";
+import { PageHeader, SettingsLayout, SettingsSectionList, type SettingsNavItem } from "@/src/components/layouts";
+import { Alert, ButtonLink } from "@/src/components/ui";
+import { refreshSession } from "@/src/lib/session";
 import { DeactivateSection } from "./DeactivateSection";
 import { PasswordSection } from "./PasswordSection";
 import { ProfileSection } from "./ProfileSection";
-import type { Profile } from "./settings-rules";
+import { SIGN_IN_AGAIN, type Profile } from "./settings-rules";
 import styles from "./settings.module.css";
 
 /**
@@ -27,26 +28,49 @@ export function AccountSettings({ profile }: { profile: Profile }) {
   const [active, setActive] = useState("profile");
   const [dirty, setDirty] = useState({ profile: false, password: false });
   const [deactivated, setDeactivated] = useState(false);
+  // A 423 in any section ended every session, so every section stops (ACC-05).
+  const [locked, setLocked] = useState(false);
+  const onLocked = useCallback(() => {
+    setLocked(true);
+    refreshSession(); // /auth/me now answers 401, so the header shows signed out
+  }, []);
   const goodbyeRef = useRef<HTMLDivElement>(null);
+  const lockRef = useRef<HTMLDivElement>(null);
 
-  // The nav marks the section nearest the top of the screen.
+  // The lock disabled the button that had focus: move focus to the page's alert. Parent effects run
+  // after the sections' own, so this wins over the dialog returning focus to its trigger.
+  useEffect(() => {
+    if (locked) lockRef.current?.focus();
+  }, [locked]);
+
+  // The nav marks the section nearest the top of the screen; at the bottom of the page, the last one
+  // (a short last section never reaches the band, so a jump to it would leave the one before marked).
   useEffect(() => {
     const els = ids.split(",").map((id) => document.getElementById(id)).filter((el): el is HTMLElement => Boolean(el));
     const seen = new Map<string, boolean>();
+    const atBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+    const mark = () => {
+      const first = atBottom() ? els.at(-1) : els.find((el) => seen.get(el.id));
+      if (first) setActive(first.id);
+    };
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) seen.set(entry.target.id, entry.isIntersecting);
-        const first = els.find((el) => seen.get(el.id));
-        if (first) setActive(first.id);
+        mark();
       },
       { rootMargin: "-96px 0px -50% 0px" },
     );
     els.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
+    window.addEventListener("scroll", mark, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", mark);
+    };
   }, [ids, deactivated]);
 
-  // Unsaved profile changes or a typed password: the browser asks before leaving.
-  const unsaved = dirty.profile || dirty.password;
+  // Unsaved profile changes or a typed password: the browser asks before leaving. Not once locked:
+  // nothing can be saved, and Sign in must leave without a prompt.
+  const unsaved = !locked && (dirty.profile || dirty.password);
   useEffect(() => {
     if (!unsaved) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -60,6 +84,7 @@ export function AccountSettings({ profile }: { profile: Profile }) {
   function onDeactivated() {
     setDirty({ profile: false, password: false });
     setDeactivated(true);
+    refreshSession(); // every session ended: the header shows signed out
     requestAnimationFrame(() => goodbyeRef.current?.focus());
   }
 
@@ -71,11 +96,7 @@ export function AccountSettings({ profile }: { profile: Profile }) {
           headingLevel={1}
           title="Your account is deactivated"
           description="You're signed out on every device. Your bookings and payments are kept."
-          actions={
-            // A full page load on purpose: the header's session (useSession) only resets on a reload.
-            // eslint-disable-next-line @next/next/no-html-link-for-pages
-            <a href="/" className={buttonClassName({ variant: "secondary" })}>Go to the home page</a>
-          }
+          actions={<ButtonLink href="/">Go to the home page</ButtonLink>}
         />
       </div>
     );
@@ -84,13 +105,28 @@ export function AccountSettings({ profile }: { profile: Profile }) {
   return (
     <div className={styles.page}>
       <SettingsLayout
-        header={<PageHeader title="Account settings" meta={`Signed in as ${profile.email}`} />}
+        header={
+          <>
+            <PageHeader title="Account settings" meta={`Signed in as ${profile.email}`} />
+            {/* The section that hit the lock says until when; this says why every button is off. */}
+            {locked ? (
+              <div ref={lockRef} tabIndex={-1} className={styles.lockAlert}>
+                <Alert tone="danger" title="Your account is locked" action={<ButtonLink href={SIGN_IN_AGAIN} size="sm">Sign in</ButtonLink>}>
+                  You were signed out, so nothing on this page can be saved. Sign in again to make changes.
+                </Alert>
+              </div>
+            ) : null}
+            <nav aria-label="Settings sections" className={styles.phoneSections}>
+              <SettingsSectionList sections={sections} />
+            </nav>
+          </>
+        }
         sections={sections}
         activeId={active}
       >
-        <ProfileSection profile={profile} onDirtyChange={profileDirty} />
-        <PasswordSection onDirtyChange={passwordDirty} />
-        {canDeactivate ? <DeactivateSection onDeactivated={onDeactivated} /> : null}
+        <ProfileSection profile={profile} locked={locked} onDirtyChange={profileDirty} />
+        <PasswordSection locked={locked} onLocked={onLocked} onDirtyChange={passwordDirty} />
+        {canDeactivate ? <DeactivateSection locked={locked} onLocked={onLocked} onDeactivated={onDeactivated} /> : null}
       </SettingsLayout>
     </div>
   );

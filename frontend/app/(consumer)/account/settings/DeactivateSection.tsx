@@ -4,17 +4,17 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { SettingsSection } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink, ConfirmDialog, TextField } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
-import { checkCurrentPassword, lockedMessage, passwordMessage, SIGN_IN_AGAIN, upcomingSummary } from "./settings-rules";
+import { checkCurrentPassword, lockedMessage, passwordMessage, upcomingSummary } from "./settings-rules";
 import styles from "./settings.module.css";
 
-type Notice = { tone: "warning" | "danger"; title: string; body: string; action?: "bookings" | "signIn" };
+type Notice = { tone: "warning" | "danger"; title: string; body: string; action?: "bookings" };
 
 /**
  * C-17 · Deactivate account (ACC-12), last. The API asks for the current password and refuses while
  * the user has upcoming Confirmed bookings. ConfirmDialog has no room for a field, so the password is
  * entered here first; the dialog then asks the question and holds the only red button.
  */
-export function DeactivateSection({ onDeactivated }: { onDeactivated: () => void }) {
+export function DeactivateSection({ locked, onLocked, onDeactivated }: { locked: boolean; onLocked: () => void; onDeactivated: () => void }) {
   const formId = useId();
   const passwordId = useId();
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -36,7 +36,7 @@ export function DeactivateSection({ onDeactivated }: { onDeactivated: () => void
 
   function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (notice?.action === "signIn") return;
+    if (locked) return;
     const found = checkCurrentPassword(password);
     setError(found);
     if (found) return document.getElementById(passwordId)?.focus();
@@ -72,10 +72,11 @@ export function DeactivateSection({ onDeactivated }: { onDeactivated: () => void
         return;
       }
       if (err.code === "ACCOUNT_LOCKED") {
-        focusNext.current = "notice";
+        // The page's lock alert takes focus and offers Sign in; this only says why and until when.
         setOpen(false);
         setPassword("");
-        setNotice({ tone: "danger", title: "Your account is locked", body: lockedMessage((err.details as { lockedUntil?: unknown } | undefined)?.lockedUntil), action: "signIn" });
+        setNotice({ tone: "danger", title: "Too many wrong passwords", body: lockedMessage((err.details as { lockedUntil?: unknown } | undefined)?.lockedUntil) });
+        onLocked();
         return;
       }
       if (err.code === "NETWORK_ERROR") return setDialogError("We couldn't reach Doomigo. Check your connection and try again.");
@@ -89,7 +90,7 @@ export function DeactivateSection({ onDeactivated }: { onDeactivated: () => void
       title="Deactivate account"
       description="You won't be able to sign in. Your stories and public itineraries are hidden; your comments and reviews show as “Deleted user”. Your bookings and payments are kept."
       footer={
-        <Button type="submit" form={formId} disabled={notice?.action === "signIn"}>
+        <Button type="submit" form={formId} disabled={locked}>
           Deactivate account
         </Button>
       }
@@ -106,11 +107,7 @@ export function DeactivateSection({ onDeactivated }: { onDeactivated: () => void
               icon={notice.tone === "warning" ? "warning" : undefined}
               title={notice.title}
               action={
-                notice.action === "bookings" ? (
-                  <ButtonLink href="/bookings" size="sm">View my bookings</ButtonLink>
-                ) : notice.action === "signIn" ? (
-                  <ButtonLink href={SIGN_IN_AGAIN} size="sm">Sign in</ButtonLink>
-                ) : undefined
+                notice.action === "bookings" ? <ButtonLink href="/bookings" size="sm">View my bookings</ButtonLink> : undefined
               }
             >
               {notice.body}

@@ -2,8 +2,9 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { SettingsSection } from "@/src/components/layouts";
-import { Alert, Button, CurrencySelect, TextField } from "@/src/components/ui";
+import { Alert, Button, CurrencySelect, TextField, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
+import { refreshSession } from "@/src/lib/session";
 import { ErrorSummary, useFieldErrors } from "./form-kit";
 import { checkName, checkPhone, MAX_NAME, normalizePhone, PHONE_EXAMPLE, profileMessage, type Profile } from "./settings-rules";
 import styles from "./settings.module.css";
@@ -12,7 +13,7 @@ type Field = "name" | "phone" | "displayCurrency";
 const FIELDS: readonly Field[] = ["name", "phone", "displayCurrency"];
 
 type Values = { name: string; phone: string; displayCurrency: string };
-type Notice = { tone: "success" | "info" | "danger"; title: string; items?: string[] };
+type Notice = { tone: "info" | "danger"; title: string; items?: string[] };
 
 const fromProfile = (p: Profile): Values => ({ name: p.name, phone: p.phone ?? "", displayCurrency: p.displayCurrency ?? "" });
 
@@ -20,15 +21,16 @@ const fromProfile = (p: Profile): Values => ({ name: p.name, phone: p.phone ?? "
  * C-17 · Profile (ACC-09): name, phone and preferred currency, one Save (the page's one primary).
  * Only changed fields are sent; the API saves nothing unless every field it gets is valid.
  */
-export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; onDirtyChange: (dirty: boolean) => void }) {
+export function ProfileSection({ profile, locked, onDirtyChange }: { profile: Profile; locked: boolean; onDirtyChange: (dirty: boolean) => void }) {
   const formRef = useRef<HTMLFormElement>(null);
   const formId = useId();
-  const ids = { name: useId(), email: useId(), phone: useId(), displayCurrency: useId() };
+  const ids = { name: useId(), phone: useId(), displayCurrency: useId() };
   const [saved, setSaved] = useState(profile);
   const [values, setValues] = useState(() => fromProfile(profile));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const checks = useFieldErrors(FIELDS);
+  const { toast } = useToast();
 
   const check = (field: Field, v: Values) =>
     field === "name" ? checkName(v.name) : field === "phone" ? checkPhone(v.phone, saved.phone) : null;
@@ -61,6 +63,7 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (locked) return;
     setNotice(null);
     const found = { name: check("name", values), phone: check("phone", values), displayCurrency: null };
     if (checks.report(found, formRef.current)) return;
@@ -72,7 +75,9 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
       const updated = await api<Profile>("/users/me", { method: "PATCH", body: patch });
       setSaved(updated);
       setValues(fromProfile(updated));
-      setNotice({ tone: "success", title: "Profile saved." });
+      // A toast, not an inline notice: on a phone the top of the card is off screen while Save is in view.
+      toast({ tone: "success", title: "Profile saved." });
+      if (updated.name !== saved.name) refreshSession(); // the header shows the name and initials
     } catch (err) {
       if (err instanceof ApiError && err.code === "VALIDATION_FAILED") {
         const details = fieldErrors(err);
@@ -82,8 +87,11 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
           if ((FIELDS as readonly string[]).includes(field)) onFields[field as Field] = profileMessage(field, message);
           else other.push(message);
         }
-        checks.report(onFields, formRef.current);
-        if (other.length) setNotice({ tone: "danger", title: "We couldn't save your profile", items: other });
+        const shown = checks.report(onFields, formRef.current);
+        // Never silent: a rejection that names no field here still says the save failed.
+        if (other.length || !shown) {
+          setNotice({ tone: "danger", title: "We couldn't save your profile", items: other.length ? other : ["Check your changes and try again."] });
+        }
       } else {
         const offline = err instanceof ApiError && err.code === "NETWORK_ERROR";
         setNotice({
@@ -107,8 +115,8 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
       dirty={dirty}
       footer={
         <>
-          <Button variant="ghost" onClick={discard} disabled={!dirty || busy}>Discard</Button>
-          <Button type="submit" form={formId} variant="primary" loading={busy} loadingLabel="Saving…">Save</Button>
+          <Button variant="ghost" onClick={discard} disabled={!dirty || busy || locked}>Discard</Button>
+          <Button type="submit" form={formId} variant="primary" loading={busy} loadingLabel="Saving…" disabled={locked}>Save</Button>
         </>
       }
     >
@@ -119,7 +127,7 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
           <Alert tone={notice.tone} title={notice.title}>
             {notice.items?.length ? (
               <ul className={styles.summaryList}>
-                {notice.items.map((item) => <li key={item}>{item}</li>)}
+                {notice.items.map((item, i) => <li key={`${i}-${item}`}>{item}</li>)}
               </ul>
             ) : null}
           </Alert>
@@ -134,7 +142,12 @@ export function ProfileSection({ profile, onDirtyChange }: { profile: Profile; o
           onChange={(e) => update("name", e.target.value)}
           onBlur={() => blur("name")}
         />
-        <TextField id={ids.email} label="Email" readOnly required={false} value={saved.email} help="Your sign-in email can't be changed here." />
+        {/* Plain text, not a read-only field: it can't be edited, so it shouldn't look editable or take a Tab stop. */}
+        <div className={styles.readonly}>
+          <span className={styles.readonlyLabel}>Email</span>
+          <span className={styles.readonlyValue}>{saved.email}</span>
+          <span className={styles.readonlyHelp}>Your sign-in email can&apos;t be changed here.</span>
+        </div>
         <TextField
           id={ids.phone}
           label="Phone"

@@ -18,6 +18,20 @@
   max-width: var(--dg-container-prose);
 }
 
+/* The email: label, value and help in Field's own type, with no input box around the value. */
+.readonly { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.readonlyLabel { font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); color: var(--dg-text-primary); }
+.readonlyValue { overflow-wrap: anywhere; }
+.readonlyHelp { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+/* Below 1024 the side nav is hidden (SettingsLayout): the same sections as jump links under the header. */
+.phoneSections { margin-top: var(--dg-space-5); }
+@media (min-width: 1024px) { .phoneSections { display: none; } }
+
+/* The page's lock alert takes focus when it appears; it isn't a control. */
+.lockAlert { margin-top: var(--dg-space-5); }
+.lockAlert:focus { outline: none; }
+
 .note {
   margin: 0;
   font-size: var(--dg-fs-body-sm);
