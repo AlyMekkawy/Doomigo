@@ -75,5 +75,7 @@ shell — navigation always stays.
   (`Dialog placement="right"`); destructive bulk → ConfirmDialog; phones render rows as cards.
 - **A8** section index with status; one 640px column; sticky bar with dirty/problem state; danger zone last.
 - **A9** master–detail; decision bar Dismiss · Hide · Delete (backend `ResolutionAction`); next item opens after a
-  decision; J/K navigation; consumer notifications use the single-pane variant.
+  decision; J/K navigation; consumer notifications use the single-pane variant. Unread rows show a "New"
+  `Badge` (a word, never a colour dot alone). A row may carry one `action` control (e.g. "Mark as read")
+  beside its link, never inside it; after that action succeeds, focus moves to the next row.
 - **A10** see `07-motion.md` (loading) and `08-mascot.md` (where Wingo is allowed). Management uses compact states.

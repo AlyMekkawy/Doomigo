@@ -246,7 +246,7 @@ export class FlightBookingsController {
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
     description:
-      'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent }] } }.',
+      'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent, flatFeeMinor }] } }.',
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({

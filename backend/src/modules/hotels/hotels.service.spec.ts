@@ -789,16 +789,68 @@ describe('HotelsService', () => {
         hotelId: hotelObjectId,
         ...dto,
         currency: 'USD',
+        images: [],
       });
       expect(room).toEqual({
         id: roomId.toString(),
         hotelId,
         ...dto,
         currency: 'USD',
+        images: [],
         status: RoomStatus.ACTIVE,
         createdAt: now,
         updatedAt: now,
       });
+    });
+
+    it('stores sniffed photos with the room and never returns the storage key (GEN-08)', async () => {
+      storageService.save.mockResolvedValue({ url: '/api/uploads/r.png', storageKey: 'r.png' });
+      roomModel.create.mockImplementation((fields: Record<string, unknown>) =>
+        Promise.resolve({ _id: new Types.ObjectId(), ...fields, status: RoomStatus.ACTIVE }),
+      );
+
+      const room = await service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]);
+
+      expect(storageService.save).toHaveBeenCalledWith(PNG, ImageMimeType.PNG);
+      expect(roomModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          images: [
+            expect.objectContaining({
+              url: '/api/uploads/r.png',
+              storageKey: 'r.png',
+              mimeType: ImageMimeType.PNG,
+              sizeBytes: PNG.length,
+            }),
+          ],
+        }),
+      );
+      expect(room.images).toEqual([
+        expect.objectContaining({ url: '/api/uploads/r.png', mimeType: ImageMimeType.PNG }),
+      ]);
+      expect(room.images[0]).not.toHaveProperty('storageKey');
+    });
+
+    it('stores nothing when a photo is not a JPG or PNG', async () => {
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [
+          { buffer: PNG },
+          { buffer: Buffer.from('not an image') },
+        ]),
+      ).rejects.toMatchObject({
+        response: { code: 'VALIDATION_FAILED', details: { photos: expect.any(Array) } },
+      });
+      expect(storageService.save).not.toHaveBeenCalled();
+      expect(roomModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects more photos than the limit before storing any', async () => {
+      const photos = Array.from({ length: MAX_IMAGES_PER_ENTITY + 1 }, () => ({ buffer: PNG }));
+
+      await expect(service.createRoom(hotelId, moderatorId, dto, photos)).rejects.toMatchObject({
+        response: { statusCode: 400, code: 'IMAGE_LIMIT_REACHED' },
+      });
+      expect(storageService.save).not.toHaveBeenCalled();
+      expect(roomModel.create).not.toHaveBeenCalled();
     });
 
     it('reports a duplicate room number as ROOM_NUMBER_TAKEN', async () => {
@@ -807,6 +859,17 @@ describe('HotelsService', () => {
       await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
         response: { statusCode: 409, code: 'ROOM_NUMBER_TAKEN' },
       });
+    });
+
+    it('deletes the stored photos when the room number is taken', async () => {
+      storageService.save.mockResolvedValue({ url: '/api/uploads/r.png', storageKey: 'r.png' });
+      storageService.delete.mockResolvedValue(undefined);
+      roomModel.create.mockRejectedValue({ code: 11000 });
+
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]),
+      ).rejects.toMatchObject({ response: { code: 'ROOM_NUMBER_TAKEN' } });
+      expect(storageService.delete).toHaveBeenCalledWith('r.png');
     });
 
     it('rethrows other failures', async () => {
@@ -819,9 +882,12 @@ describe('HotelsService', () => {
     it("rejects a moderator of another hotel before creating anything", async () => {
       usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
 
-      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]),
+      ).rejects.toMatchObject({
         response: { statusCode: 403, code: 'FORBIDDEN' },
       });
+      expect(storageService.save).not.toHaveBeenCalled();
       expect(roomModel.create).not.toHaveBeenCalled();
     });
 
