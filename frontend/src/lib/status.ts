@@ -14,6 +14,7 @@ export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | 
 export type AccountStatus = "ACTIVE" | "SUSPENDED" | "DEACTIVATED";
 export type ReportStatus = "OPEN" | "RESOLVED";
 export type BlogPostStatus = "DRAFT" | "PUBLISHED";
+export type FlightStatus = "SCHEDULED" | "DEPARTED" | "CANCELLED";
 
 export const STATUS_DISPLAY = {
   booking: {
@@ -44,12 +45,18 @@ export const STATUS_DISPLAY = {
     DRAFT: { label: "Draft", tone: "neutral", icon: "pen" },
     PUBLISHED: { label: "Published", tone: "success", icon: "check" },
   },
+  flight: {
+    SCHEDULED: { label: "Scheduled", tone: "info", icon: "plane" },
+    DEPARTED: { label: "Departed", tone: "neutral", icon: "check" },
+    CANCELLED: { label: "Cancelled", tone: "danger", icon: "close" },
+  },
 } as const satisfies {
   booking: Record<BookingStatus, StatusDisplay>;
   payment: Record<PaymentStatus, StatusDisplay>;
   account: Record<AccountStatus, StatusDisplay>;
   report: Record<ReportStatus, StatusDisplay>;
   blogPost: Record<BlogPostStatus, StatusDisplay>;
+  flight: Record<FlightStatus, StatusDisplay>;
 };
 
 export type StatusKind = keyof typeof STATUS_DISPLAY;
