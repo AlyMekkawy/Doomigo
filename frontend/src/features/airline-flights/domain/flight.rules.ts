@@ -66,12 +66,19 @@ function parsePositiveInt(raw: string | undefined, fallback: number, max?: numbe
   return max !== undefined && parsed > max ? max : parsed;
 }
 
+/** The URL value for the "All" tab: no status filter. Scheduled is the default view (what leaves next). */
+export const ALL_STATUSES_PARAM = "ALL";
+export const DEFAULT_FLIGHT_STATUS: FlightStatus = "SCHEDULED";
+
 /** Normalizes URL query parameters into a valid paginated airline-flights query (GEN-05). */
 export function normalizeAirlineFlightsQuery(raw: RawFlightsSearchParams): ListAirlineFlightsQuery {
   const rawStatus = firstParam(raw.status)?.trim().toUpperCase();
-  const status = FLIGHT_STATUSES.includes(rawStatus as FlightStatus)
-    ? (rawStatus as FlightStatus)
-    : undefined;
+  const status =
+    rawStatus === ALL_STATUSES_PARAM
+      ? undefined
+      : FLIGHT_STATUSES.includes(rawStatus as FlightStatus)
+        ? (rawStatus as FlightStatus)
+        : DEFAULT_FLIGHT_STATUS;
 
   return {
     status,

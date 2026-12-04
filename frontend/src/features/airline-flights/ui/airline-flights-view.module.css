@@ -1,7 +1,7 @@
 .tabs {
   display: flex;
   gap: var(--dg-space-6);
-  border-bottom: 1px solid var(--dg-border-subtle);
+  border-bottom: var(--dg-border-w) solid var(--dg-border-subtle);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -10,10 +10,10 @@
   display: inline-flex;
   align-items: center;
   min-height: var(--dg-tap-min);
-  padding: 0 2px;
+  padding: 0 var(--dg-space-1);
   margin-bottom: -1px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-bottom: var(--dg-border-w-strong) solid transparent;
   background: none;
   font: var(--dg-fw-medium) var(--dg-fs-body-sm)/1 var(--dg-font-sans);
   color: var(--dg-text-secondary);
@@ -52,7 +52,7 @@
   color: var(--dg-text-primary);
   border: var(--dg-border-w) solid var(--dg-border-control);
   border-radius: var(--dg-radius-md);
-  font: var(--dg-fw-regular) var(--dg-fs-body-sm)/1.4 var(--dg-font-mono);
+  font: var(--dg-fw-regular) var(--dg-fs-body)/1.4 var(--dg-font-mono); /* inputs never below 16px (03-typography) */
   letter-spacing: 0.02em;
   transition: border-color var(--dg-dur-quick) var(--dg-ease-out),
     box-shadow var(--dg-dur-quick) var(--dg-ease-out);
@@ -68,10 +68,9 @@
   border-color: var(--dg-midnight-800);
 }
 
+/* Focus: the global :focus-visible ring (tokens.css). */
 .searchInput:focus-visible {
-  outline: none;
   border-color: var(--dg-focus);
-  box-shadow: 0 0 0 3px rgba(37, 99, 168, 0.35);
 }
 
 @media (max-width: 520px) {
@@ -103,7 +102,7 @@
 .departure {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  line-height: var(--dg-lh-snug); /* two lines fit the shared 44px row */
 }
 
 .metaLine {
@@ -140,4 +139,8 @@
     table-layout: fixed;
     min-width: 880px;
   }
+}
+
+.soldOut {
+  color: var(--dg-warning-fg);
 }

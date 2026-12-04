@@ -1,4 +1,7 @@
-export type FlightStatus = "SCHEDULED" | "CANCELLED" | "DEPARTED";
+// One definition, shared with StatusBadge's lookup, so a new status can't be missing there.
+import type { FlightStatus } from "../../../lib/status.ts";
+
+export type { FlightStatus };
 
 export type CabinClass = "ECONOMY" | "PREMIUM_ECONOMY" | "BUSINESS" | "FIRST";
 

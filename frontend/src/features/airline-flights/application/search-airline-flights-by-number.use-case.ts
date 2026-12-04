@@ -12,11 +12,15 @@ const MAX_SCAN_PAGES = 10;
 export type SearchFlightsByNumberResult = {
   items: AirlineFlight[];
   query: string;
+  /** True when the airline has more flights than were scanned: older flights were not searched. */
+  truncated: boolean;
 };
 
 /**
  * Searches an airline's flights by flight number (e.g. DG302) across paginated results
  * using AirlineFlightsReadPort without requiring a separate backend search parameter.
+ * shortcut: scans the newest MAX_SCAN_PAGES × 100 flights in the browser; ask for a backend `q`
+ * filter on GET /airlines/:id/flights if airlines grow past that.
  */
 export function createSearchAirlineFlightsByNumberUseCase(port: AirlineFlightsReadPort) {
   return async function searchFlightsByNumber(
@@ -31,10 +35,11 @@ export function createSearchAirlineFlightsByNumberUseCase(port: AirlineFlightsRe
 
     const query = normalizeFlightNumberQuery(rawQuery);
     if (!query) {
-      return { items: [], query: "" };
+      return { items: [], query: "", truncated: false };
     }
 
     const collected: AirlineFlight[] = [];
+    let total = 0;
     for (let page = 1; page <= MAX_SCAN_PAGES; page += 1) {
       const res = await port.listFlights(trimmedId, {
         status,
@@ -42,6 +47,7 @@ export function createSearchAirlineFlightsByNumberUseCase(port: AirlineFlightsRe
         limit: MAX_FLIGHTS_LIMIT,
       });
       collected.push(...res.items);
+      total = res.total;
       if (collected.length >= res.total || res.items.length < MAX_FLIGHTS_LIMIT) {
         break;
       }
@@ -50,6 +56,7 @@ export function createSearchAirlineFlightsByNumberUseCase(port: AirlineFlightsRe
     return {
       items: collected.filter((flight) => matchesFlightNumber(flight, query)),
       query,
+      truncated: collected.length < total,
     };
   };
 }

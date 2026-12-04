@@ -8,6 +8,7 @@
     "start": "next start -p 3001",
     "typecheck": "tsc --noEmit",
     "check:lib": "node src/lib/lib.check.ts",
+    "test": "node --test \"src/**/*.spec.ts\"",
     "lint": "eslint ."
   },
   "dependencies": {

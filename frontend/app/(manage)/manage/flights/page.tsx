@@ -64,7 +64,7 @@ export default async function ManageFlightsPage({
         requestedQuery,
         result.query.status,
       );
-      initialSearch = { query: matched.query, items: matched.items };
+      initialSearch = matched;
     }
   } catch (err) {
     if (err instanceof UnauthorizedError) {

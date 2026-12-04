@@ -16,12 +16,16 @@ import {
 import type { CabinInventory } from "./flight.types.ts";
 
 describe("normalizeAirlineFlightsQuery", () => {
-  it("uses defaults when search params are empty", () => {
+  it("uses defaults when search params are empty: the Scheduled view", () => {
     assert.deepEqual(normalizeAirlineFlightsQuery({}), {
-      status: undefined,
+      status: "SCHEDULED",
       page: DEFAULT_FLIGHTS_PAGE,
       limit: DEFAULT_FLIGHTS_LIMIT,
     });
+  });
+
+  it("reads status=ALL as no status filter", () => {
+    assert.equal(normalizeAirlineFlightsQuery({ status: "all" }).status, undefined);
   });
 
   it("normalizes valid lowercase status and positive page/limit", () => {
@@ -34,7 +38,7 @@ describe("normalizeAirlineFlightsQuery", () => {
   it("ignores invalid status, non-positive page, and clamps limit", () => {
     assert.deepEqual(
       normalizeAirlineFlightsQuery({ status: ["UNKNOWN"], page: "-2", limit: "500" }),
-      { status: undefined, page: DEFAULT_FLIGHTS_PAGE, limit: MAX_FLIGHTS_LIMIT },
+      { status: "SCHEDULED", page: DEFAULT_FLIGHTS_PAGE, limit: MAX_FLIGHTS_LIMIT },
     );
   });
 });

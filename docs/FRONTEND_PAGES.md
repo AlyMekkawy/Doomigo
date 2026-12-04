@@ -411,6 +411,7 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 - **Requirements:** FLT-03, FLT-30
 - **API:** needs G-2
 - **Build:** columns for number, route, local departure, status badge and seats left per cabin. The row opens M-11; a "Bookings" action opens M-12.
+- **Order:** an operations view. Scheduled is the default tab, soonest departure first (the API orders `status=SCHEDULED` that way); Departed, Cancelled and All are newest departure first.
 
 ### M-11 · Create or edit flight
 - **Route:** `app/(manage)/manage/flights/new/page.tsx` and `…/[id]/page.tsx` · A8

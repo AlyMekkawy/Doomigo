@@ -64,5 +64,26 @@ describe("searchFlightsByNumber use case", () => {
       result.items.map((f) => f.id),
       ["1", "3"],
     );
+    assert.equal(result.truncated, false);
+  });
+
+  it("stops after 10 full pages and says older flights were not searched", async () => {
+    let calls = 0;
+    const port: AirlineFlightsReadPort = {
+      async listFlights(_id, query) {
+        calls += 1;
+        return {
+          items: Array.from({ length: query.limit }, (_, i) => makeFlight(`${query.page}-${i}`, "MS777")),
+          page: query.page,
+          limit: query.limit,
+          total: 1500,
+        };
+      },
+    };
+
+    const result = await createSearchAirlineFlightsByNumberUseCase(port)("air-1", "DG302");
+
+    assert.equal(calls, 10);
+    assert.equal(result.truncated, true);
   });
 });
