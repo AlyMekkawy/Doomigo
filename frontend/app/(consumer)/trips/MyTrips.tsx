@@ -2,12 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { EmptyState } from "@/src/components/brand";
+import { EmptyState, PlaneLoader } from "@/src/components/brand";
 import { CollectionGrid, CollectionLayout, ErrorState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
-import { Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, Skeleton, SkeletonGroup, SkeletonText, useToast } from "@/src/components/ui";
+import { Button, Card, ConfirmDialog, Icon, IconButton, MenuList, Popover, Skeleton, SkeletonGroup, SkeletonText, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
-import { formatDate } from "@/src/lib/format";
-import { NewTripDialog, type Country } from "./NewTripDialog";
+import { formatDate, formatDateRange } from "@/src/lib/format";
+import { goToSignIn, NewTripDialog, signedOut, type Country } from "./NewTripDialog";
+import { lastDay, timing } from "./timing";
 import styles from "./trips.module.css";
 
 /** GEN-05: lists show 10 per page. */
@@ -31,13 +32,19 @@ type TripsPage = { items: TripSummary[]; page: number; limit: number; total: num
 
 type Outcome = { kind: "ready"; data: TripsPage } | { kind: "error"; offline: boolean } | { kind: "forbidden" };
 
-/** Visibility isn't a backend status in src/lib/status.ts, so a plain Badge: icon plus word, never colour alone. */
+/** Visibility isn't a backend status in src/lib/status.ts: icon plus word, never colour alone. */
 const VISIBILITY = {
-  PUBLIC: { label: "Public", tone: "info", icon: "eye" },
-  PRIVATE: { label: "Private", tone: "neutral", icon: "lock" },
+  PUBLIC: { label: "Public", icon: "eye" },
+  PRIVATE: { label: "Private", icon: "lock" },
 } as const;
 
+/** Today as YYYY-MM-DD in the viewer's calendar, like the New trip date field. */
+const today = () => new Date().toLocaleDateString("en-CA");
+
 const dayLabel = (n: number) => (n === 0 ? "No days yet" : n === 1 ? "1 day" : `${n} days`);
+
+/** Country names while /countries loads, or if it fails: the browser's own, so cards never show bare codes. */
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
 
 /** C-11 · My trips (ITN-01, ITN-03): the signed-in user's itineraries, most recently updated first. */
 export function MyTrips({ page }: { page: number }) {
@@ -45,13 +52,14 @@ export function MyTrips({ page }: { page: number }) {
   const { toast } = useToast();
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<{ page: number; reload: number; outcome: Outcome } | null>(null);
-  const [slowKey, setSlowKey] = useState<string | null>(null);
+  const [slow, setSlow] = useState<{ key: string; long: boolean } | null>(null);
   const [countries, setCountries] = useState<Country[] | null>(null);
   const [countriesFailed, setCountriesFailed] = useState(false);
   const [countriesReload, setCountriesReload] = useState(0);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<{ trip: TripSummary; open: boolean } | null>(null);
   const [deleteError, setDeleteError] = useState<string>();
+  const [justCreated, setJustCreated] = useState<string | null>(null);
   const focusNewTrip = useRef(false);
   const confirmRef = useRef<HTMLDivElement>(null);
 
@@ -59,8 +67,8 @@ export function MyTrips({ page }: { page: number }) {
 
   useEffect(() => {
     let live = true;
-    // 07-motion: show nothing for the first 300ms, so quick loads don't flash a skeleton.
-    const timer = setTimeout(() => live && setSlowKey(key), 300);
+    // 07-motion: nothing for 300ms, so quick loads don't flash; skeletons until 2s; then a loader that says what's happening.
+    const timers = [setTimeout(() => live && setSlow({ key, long: false }), 300), setTimeout(() => live && setSlow({ key, long: true }), 2000)];
     api<TripsPage>("/itineraries", { query: { page, limit: PAGE_SIZE } })
       .then((data) => {
         if (!live) return;
@@ -71,13 +79,14 @@ export function MyTrips({ page }: { page: number }) {
       })
       .catch((err: unknown) => {
         if (!live) return;
-        // api() already sent an expired session to sign in (SESSION_EXPIRED).
+        // Signed out: stay on the loading state while the browser goes to sign in, instead of flashing an error.
+        if (signedOut(err)) return goToSignIn(err);
         if (err instanceof ApiError && err.status === 403) return setResult({ page, reload, outcome: { kind: "forbidden" } });
         setResult({ page, reload, outcome: { kind: "error", offline: err instanceof ApiError && err.code === "NETWORK_ERROR" } });
       });
     return () => {
       live = false;
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
     };
   }, [key, page, reload, router]);
 
@@ -96,6 +105,9 @@ export function MyTrips({ page }: { page: number }) {
   const current = result && result.page === page ? result : null;
   const outcome = current && (current.reload === reload || current.outcome.kind === "ready") ? current.outcome : null;
   const data = outcome?.kind === "ready" ? outcome.data : null;
+  // The last list loaded, even for another page: the header and pagination stay put while the next page
+  // loads, so the focused Next/Previous button isn't removed under the keyboard.
+  const known = result?.outcome.kind === "ready" ? result.outcome.data : null;
   const countryName = useMemo(() => new Map((countries ?? []).map((c) => [c.code, c.name])), [countries]);
 
   // 09-components: in a confirmation, Cancel gets focus first. ConfirmDialog asks for that with autoFocus,
@@ -109,11 +121,12 @@ export function MyTrips({ page }: { page: number }) {
   }, [deleteOpen]);
 
   // After a delete, the deleted card's button had focus: move it to "New trip" once the list has refreshed.
+  // Any answer ends the wait, so a failed reload doesn't leave the jump armed for later.
   useEffect(() => {
-    if (!focusNewTrip.current || !data) return;
+    if (!focusNewTrip.current || !outcome) return;
     focusNewTrip.current = false;
-    document.getElementById(NEW_TRIP_ID)?.focus();
-  }, [data]);
+    if (data) document.getElementById(NEW_TRIP_ID)?.focus();
+  }, [outcome, data]);
 
   async function confirmDelete() {
     if (!deleting) return;
@@ -122,6 +135,7 @@ export function MyTrips({ page }: { page: number }) {
       await api(`/itineraries/${trip.id}`, { method: "DELETE" });
       toast({ title: `Deleted “${trip.title}”`, tone: "success" });
     } catch (err) {
+      if (signedOut(err)) return goToSignIn(err);
       if (!(err instanceof ApiError && err.status === 404)) {
         // ConfirmDialog doesn't catch a failed onConfirm: show the error inside it and keep it open.
         setDeleteError(err instanceof ApiError ? err.message : "We couldn't delete the trip. Please try again.");
@@ -131,8 +145,23 @@ export function MyTrips({ page }: { page: number }) {
     }
     setDeleting({ trip, open: false });
     setDeleteError(undefined);
+    // Take the card away now; the reload below then fills the page back up.
+    setResult((r) =>
+      r?.outcome.kind === "ready"
+        ? { ...r, outcome: { kind: "ready", data: { ...r.outcome.data, items: r.outcome.data.items.filter((t) => t.id !== trip.id), total: r.outcome.data.total - 1 } } }
+        : r,
+    );
     focusNewTrip.current = true;
     setReload((n) => n + 1);
+  }
+
+  function created(id: string, title: string) {
+    setCreating(false);
+    setJustCreated(id);
+    toast({ title: `Created “${title}”`, tone: "success" });
+    // Newest first, so the new trip is at the top of page 1.
+    if (page === 1) setReload((n) => n + 1);
+    else router.push("/trips");
   }
 
   const newTripButton = (
@@ -143,7 +172,7 @@ export function MyTrips({ page }: { page: number }) {
 
   let content: ReactNode;
   if (!outcome) {
-    content = slowKey === key ? <TripsSkeleton /> : null;
+    content = slow?.key !== key ? null : slow.long ? <PlaneLoader message="Still loading your trips…" /> : <TripsSkeleton />;
   } else if (outcome.kind === "forbidden") {
     content = (
       <NoAccess
@@ -180,7 +209,8 @@ export function MyTrips({ page }: { page: number }) {
           <li key={trip.id}>
             <TripCard
               trip={trip}
-              countries={trip.countryIds.map((code) => countryName.get(code) ?? code).join(", ")}
+              isNew={trip.id === justCreated}
+              countries={trip.countryIds.map((code) => countryName.get(code) ?? regionNames.of(code) ?? code).join(", ")}
               onDelete={() => {
                 setDeleteError(undefined);
                 setDeleting({ trip, open: true });
@@ -198,16 +228,17 @@ export function MyTrips({ page }: { page: number }) {
         header={
           <PageHeader
             title="My trips"
-            meta={data && data.total > 0 ? `${data.total} ${data.total === 1 ? "trip" : "trips"}` : undefined}
-            actions={data && data.total > 0 ? newTripButton : undefined}
+            meta={known && known.total > 0 ? `${known.total} ${known.total === 1 ? "trip" : "trips"}` : undefined}
+            actions={known && known.total > 0 ? newTripButton : undefined}
           />
         }
         footer={
-          data && data.total > PAGE_SIZE ? (
+          known && known.total > PAGE_SIZE ? (
             <Pagination
               page={page}
               pageSize={PAGE_SIZE}
-              total={data.total}
+              total={known.total}
+              size="md"
               onPageChange={(p) => router.push(p > 1 ? `/trips?page=${p}` : "/trips")}
             />
           ) : undefined
@@ -219,6 +250,7 @@ export function MyTrips({ page }: { page: number }) {
       <NewTripDialog
         open={creating}
         onClose={() => setCreating(false)}
+        onCreated={created}
         countries={countries}
         countriesFailed={countriesFailed}
         onRetryCountries={() => {
@@ -232,7 +264,7 @@ export function MyTrips({ page }: { page: number }) {
           <ConfirmDialog
             open={deleting.open}
             tone="destructive"
-            title={`Delete “${deleting.trip.title}”?`}
+            title={<span className={styles.wrap}>Delete “{deleting.trip.title}”?</span>}
             body="Its days, activities, budget entries and photos are deleted for good. Copies other travelers cloned are not affected."
             details={[
               { label: "Days", value: dayLabel(deleting.trip.dayCount) },
@@ -253,37 +285,50 @@ export function MyTrips({ page }: { page: number }) {
   );
 }
 
-/** A card holds buttons (Open planner, Delete), so it is not one big link (09-components). */
-function TripCard({ trip, countries, onDelete }: { trip: TripSummary; countries: string; onDelete: () => void }) {
+/**
+ * A card holds buttons, so it is not one big link (09-components).
+ * shortcut: no "Open planner" button, because the planner route (W-01, /trips/[id]/edit) isn't built; add it back with W-01.
+ */
+function TripCard({ trip, isNew, countries, onDelete }: { trip: TripSummary; isNew: boolean; countries: string; onDelete: () => void }) {
   const visibility = VISIBILITY[trip.visibility];
+  const dates = trip.dayCount > 0 ? formatDateRange(trip.startDate, lastDay(trip.startDate, trip.dayCount)) : `Starts ${formatDate(trip.startDate)}`;
   return (
-    <Card as="article" className={styles.card}>
-      <div className={styles.cardBody}>
-        <Badge tone={visibility.tone} icon={visibility.icon}>{visibility.label}</Badge>
-        <h2 className={styles.cardTitle}>{trip.title}</h2>
-        <ul className={styles.facts}>
-          <li>
-            <Icon name="calendar" size={16} />
-            <span>Starts {formatDate(trip.startDate)}</span>
-          </li>
-          <li>
-            <Icon name="itinerary" size={16} />
-            <span>{dayLabel(trip.dayCount)}</span>
-          </li>
-          <li>
-            <Icon name="pin" size={16} />
-            <span className={styles.clamp}>{countries}</span>
-          </li>
-        </ul>
+    <Card as="article" className={styles.card} selected={isNew}>
+      <div className={styles.cardTop}>
+        <span className="dg-overline">{isNew ? "Just added · " : ""}{timing(trip.startDate, trip.dayCount, today())}</span>
+        {/* Delete stays one step away: the card's only control shouldn't be its loudest part. */}
+        <Popover
+          label={`Actions for ${trip.title}`}
+          width={200}
+          trigger={(props) => <IconButton icon="more" label={`Actions for ${trip.title}`} {...props} />}
+        >
+          {(close) => (
+            <MenuList>
+              <li>
+                <button type="button" onClick={() => { close(); onDelete(); }}>
+                  <Icon name="close" size={16} />
+                  Delete trip
+                </button>
+              </li>
+            </MenuList>
+          )}
+        </Popover>
       </div>
-      <div className={styles.actions}>
-        <ButtonLink href={`/trips/${trip.id}/edit`} variant="secondary" aria-label={`Open planner for ${trip.title}`}>
-          Open planner
-        </ButtonLink>
-        <Button variant="ghost" onClick={onDelete} aria-label={`Delete ${trip.title}`}>
-          Delete
-        </Button>
-      </div>
+      <h2 className={styles.cardTitle}>{trip.title}</h2>
+      <ul className={styles.facts}>
+        <li>
+          <Icon name="calendar" size={16} />
+          <span>{dates} · {dayLabel(trip.dayCount)}</span>
+        </li>
+        <li>
+          <Icon name="pin" size={16} />
+          <span className={styles.clamp}>{countries}</span>
+        </li>
+        <li>
+          <Icon name={visibility.icon} size={16} />
+          <span>{visibility.label}</span>
+        </li>
+      </ul>
     </Card>
   );
 }

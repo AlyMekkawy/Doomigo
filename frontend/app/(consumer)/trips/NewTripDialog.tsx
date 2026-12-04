@@ -1,7 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useRef, useState, type FocusEvent, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent } from "react";
 import { Alert, Button, Dialog, IconButton, Select, TextField, type SelectOption } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
@@ -9,6 +8,15 @@ import styles from "./trips.module.css";
 
 /** One item of GET /api/countries. */
 export type Country = { code: string; name: string };
+
+/** A session that ended: api() already redirects SESSION_EXPIRED; UNAUTHENTICATED (both cookies gone) needs it here. */
+export const signedOut = (err: unknown) => err instanceof ApiError && (err.code === "SESSION_EXPIRED" || err.code === "UNAUTHENTICATED");
+export function goToSignIn(err: unknown) {
+  if (!(err instanceof ApiError && err.code === "UNAUTHENTICATED")) return;
+  // A full load on purpose, as api() does: it drops client state that belonged to the ended session.
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+  window.location.assign(`/sign-in?reason=expired&next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+}
 
 // The backend's limits (business.constants.ts: MAX_ITINERARY_TITLE_LENGTH, MAX_ITINERARY_COUNTRIES).
 const MAX_TITLE = 100;
@@ -48,6 +56,8 @@ type Row = { key: number; code: string };
 export type NewTripDialogProps = {
   open: boolean;
   onClose: () => void;
+  /** The trip was saved. */
+  onCreated: (id: string, title: string) => void;
   /** null while loading. */
   countries: Country[] | null;
   countriesFailed: boolean;
@@ -55,12 +65,11 @@ export type NewTripDialogProps = {
 };
 
 /**
- * C-11 · "New trip" (ITN-01): title, countries and start date → POST /api/itineraries → the
- * planner (W-01). The country picker is one shared <Select> per country, fed by the page's single
+ * C-11 · "New trip" (ITN-01): title, countries and start date → POST /api/itineraries, then back to the
+ * list (the planner, W-01, isn't built yet). The country picker is one shared <Select> per country, fed by the page's single
  * /countries request; a country chosen in one row is disabled in the others, so none repeats.
  */
-export function NewTripDialog({ open, onClose, countries, countriesFailed, onRetryCountries }: NewTripDialogProps) {
-  const router = useRouter();
+export function NewTripDialog({ open, onClose, onCreated, countries, countriesFailed, onRetryCountries }: NewTripDialogProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const nextKey = useRef(1);
@@ -71,6 +80,13 @@ export function NewTripDialog({ open, onClose, countries, countriesFailed, onRet
   const [summary, setSummary] = useState(false);
   const [formError, setFormError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // What the server last rejected, per field: leaving an unchanged field keeps the server's message.
+  const rejected = useRef<Partial<Record<FieldName, string>>>({});
+
+  // The dialog focuses its first control, the × button; start on the title instead.
+  useEffect(() => {
+    if (open) requestAnimationFrame(() => document.getElementById(FIELD_IDS.title)?.focus());
+  }, [open]);
 
   const codesOf = (list: Row[]) => list.map((r) => r.code).filter(Boolean);
 
@@ -133,6 +149,12 @@ export function NewTripDialog({ open, onClose, countries, countriesFailed, onRet
     if (errors.startDate) setErrors((e) => ({ ...e, startDate: checkStartDate(value) }));
   }
 
+  /** Validate on blur, unless the server rejected this exact value: its message is the more precise one. */
+  function blurCheck(field: FieldName, value: string, message: string | undefined) {
+    if (rejected.current[field] !== undefined && rejected.current[field] === value) return;
+    setErrors((e) => ({ ...e, [field]: message }));
+  }
+
   /** Blur of a group only counts when focus leaves the whole group (not moving between its controls). */
   const leftGroup = (event: FocusEvent<HTMLElement>) => !event.currentTarget.contains(event.relatedTarget as Node | null);
 
@@ -141,25 +163,54 @@ export function NewTripDialog({ open, onClose, countries, countriesFailed, onRet
     if (busy) return;
     const countryIds = codesOf(rows);
     setFormError(undefined);
-    if (showErrors({ title: checkTitle(title), countryIds: checkCountries(countryIds), startDate: checkStartDate(startDate) })) return;
+    // Without the country list no country can be chosen: say why, instead of asking for one.
+    const countriesMissing = countries ? undefined : checkCountries(countryIds) === undefined ? undefined : "missing";
+    if (showErrors({ title: checkTitle(title), countryIds: countriesMissing ? undefined : checkCountries(countryIds), startDate: checkStartDate(startDate) })) return;
+    if (countriesMissing) {
+      setFormError(countriesFailed ? "The country list didn't load. Choose Try again above, then create the trip." : "The country list is still loading. Try again in a moment.");
+      if (countriesFailed) requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("fieldset button")?.focus());
+      return;
+    }
 
     setBusy(true);
     try {
       const trip = await api<{ id: string }>("/itineraries", { body: { title: title.trim(), countryIds, startDate } });
-      // Stays busy until the planner (W-01) opens.
-      router.push(`/trips/${trip.id}/edit`);
+      setBusy(false);
+      // A fresh form for the next trip.
+      setTitle("");
+      setRows([{ key: 0, code: "" }]);
+      setStartDate("");
+      setErrors({});
+      setSummary(false);
+      rejected.current = {};
+      onCreated(trip.id, title.trim());
     } catch (err) {
       setBusy(false);
+      if (signedOut(err)) return goToSignIn(err);
       if (err instanceof ApiError && err.code === "VALIDATION_FAILED") {
         const server = fieldErrors(err);
         const country = server.countryIds ?? Object.entries(server).find(([key]) => key.startsWith("countryIds"))?.[1];
-        if (showErrors({ title: server.title, countryIds: country, startDate: server.startDate })) return;
+        rejected.current = {
+          ...(server.title && { title }),
+          ...(country && { countryIds: countryIds.join(",") }),
+          ...(server.startDate && { startDate }),
+        };
+        // In this form's own words (09-components): the server's messages name codes and fields, not next steps.
+        const chosen = countryIds.map((code) => countries?.find((c) => c.code === code)?.name ?? code).join(", ");
+        const mapped = {
+          title: server.title && (checkTitle(title) ?? "Change the title and try again"),
+          countryIds: country && `We can't plan trips to ${chosen} right now. Choose another country.`,
+          startDate: server.startDate && (checkStartDate(startDate) ?? "Choose today or a later day"),
+        };
+        if (showErrors(mapped)) return;
       }
       setFormError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
     }
   }
 
   const listed = FIELD_ORDER.filter((f) => errors[f]);
+  // The summary belongs to one submit: once fixed below two, it stays away until the next submit.
+  if (summary && listed.length < 2) setSummary(false);
   const optionsFor = (key: number): SelectOption[] =>
     (countries ?? []).map((c) => ({ value: c.code, label: c.name, disabled: rows.some((r) => r.key !== key && r.code === c.code) }));
   const countryPlaceholder = countriesFailed ? "Couldn't load countries" : countries ? "Choose a country" : "Loading countries…";
@@ -206,12 +257,12 @@ export function NewTripDialog({ open, onClose, countries, countriesFailed, onRet
             value={title}
             error={errors.title}
             onChange={(e) => changeTitle(e.target.value)}
-            onBlur={() => setErrors((e) => ({ ...e, title: checkTitle(title) }))}
+            onBlur={() => blurCheck("title", title, checkTitle(title))}
           />
 
           <fieldset
             className={styles.countries}
-            onBlur={(e) => { if (leftGroup(e)) setErrors((prev) => ({ ...prev, countryIds: checkCountries(codesOf(rows)) })); }}
+            onBlur={(e) => { if (leftGroup(e) && countries) blurCheck("countryIds", codesOf(rows).join(","), checkCountries(codesOf(rows))); }}
           >
             {/* One visible label per control: the group name is for screen readers only. */}
             <legend className="dg-sr-only">Countries</legend>
@@ -260,7 +311,7 @@ export function NewTripDialog({ open, onClose, countries, countriesFailed, onRet
             value={startDate}
             error={errors.startDate}
             onChange={(e) => changeStartDate(e.target.value)}
-            onBlur={() => setErrors((e) => ({ ...e, startDate: checkStartDate(startDate) }))}
+            onBlur={() => blurCheck("startDate", startDate, checkStartDate(startDate))}
           />
         </form>
       ) : null}

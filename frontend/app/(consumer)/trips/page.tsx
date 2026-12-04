@@ -10,5 +10,6 @@ export const metadata: Metadata = { title: "My trips | Doomigo" };
 export default async function TripsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { page } = await searchParams;
   const n = typeof page === "string" && /^\d+$/.test(page) ? Number(page) : 1;
-  return <MyTrips page={n >= 1 ? n : 1} />;
+  // A huge number would reach the API as "1e+21" and fail on every retry; 1 is a safe fallback.
+  return <MyTrips page={Number.isSafeInteger(n) && n >= 1 ? n : 1} />;
 }
