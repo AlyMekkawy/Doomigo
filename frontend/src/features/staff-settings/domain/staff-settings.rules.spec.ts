@@ -31,6 +31,19 @@ describe("profile rules", () => {
     });
   });
 
+  it("rejects a phone that is only a country code", () => {
+    const res = validateProfileDraft({ name: "Adam Airline", phone: "+20", displayCurrency: "USD" }, sampleProfile);
+    assert.ok(res.errors.phone);
+    assert.equal(res.patch, undefined);
+  });
+
+  it("compares names trimmed, the same way the dirty check does", () => {
+    const spaced: StaffProfile = { ...sampleProfile, name: "Adam Airline " };
+    const draft = createProfileDraft(spaced);
+    assert.equal(isProfileDirty(spaced, draft), false);
+    assert.equal(validateProfileDraft(draft, spaced).patch, undefined);
+  });
+
   it("rejects empty name, invalid E.164 phone, and clearing a saved phone/currency", () => {
     const withPhone: StaffProfile = { ...sampleProfile, phone: "+201001234567" };
     const res = validateProfileDraft(

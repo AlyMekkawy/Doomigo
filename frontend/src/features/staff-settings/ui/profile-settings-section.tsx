@@ -27,7 +27,9 @@ import {
 } from "../domain/staff-settings.rules";
 import type { StaffProfile } from "../domain/staff-settings.types";
 import {
-  StaffSettingsError,
+  SETTINGS_SIGN_IN_AGAIN,
+  settingsErrorMessage,
+  UnauthorizedSettingsError,
   ValidationSettingsError,
 } from "../infrastructure/staff-settings.errors";
 import { createStaffProfileWriteHttpGateway } from "../infrastructure/staff-settings.http-gateway";
@@ -108,21 +110,20 @@ export function ProfileSettingsSection({
       toast({ title: "Profile updated", tone: "success" });
       router.refresh();
     } catch (err) {
+      // api() only redirects on SESSION_EXPIRED; any other 401 also means signed out, so every retry would fail.
+      if (err instanceof UnauthorizedSettingsError) {
+        router.replace(SETTINGS_SIGN_IN_AGAIN);
+        return;
+      }
       if (err instanceof ValidationSettingsError) {
         setErrors({
           name: err.fieldErrors.name,
           phone: err.fieldErrors.phone,
           displayCurrency: err.fieldErrors.displayCurrency,
         });
-        setFormError(err.message);
         focusFirstError(form);
-      } else {
-        setFormError(
-          err instanceof StaffSettingsError
-            ? err.message
-            : "We couldn't save your profile. Please try again.",
-        );
       }
+      setFormError(settingsErrorMessage(err, "We couldn't save your profile. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -180,7 +181,7 @@ export function ProfileSettingsSection({
               maxLength={MAX_STAFF_NAME_LENGTH}
               value={draft.name}
               error={errors.name}
-              onBlur={() => checkField("name")}
+              onBlur={() => dirty && checkField("name")}
               onChange={(e) => updateField("name", e.target.value)}
             />
           </div>
@@ -191,7 +192,7 @@ export function ProfileSettingsSection({
               help="Pick your country code and enter your number."
               value={draft.phone}
               error={errors.phone}
-              onBlur={() => checkField("phone")}
+              onBlur={() => dirty && checkField("phone")}
               onChange={(e164) => updateField("phone", e164)}
             />
           </div>
@@ -201,7 +202,7 @@ export function ProfileSettingsSection({
             optional={!savedProfile.displayCurrency}
             value={draft.displayCurrency}
             error={errors.displayCurrency}
-            onBlur={() => checkField("displayCurrency")}
+            onBlur={() => dirty && checkField("displayCurrency")}
             onChange={(e) => updateField("displayCurrency", e.target.value)}
           />
         </div>

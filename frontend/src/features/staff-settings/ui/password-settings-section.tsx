@@ -15,7 +15,9 @@ import {
 } from "../domain/staff-settings.rules";
 import {
   AccountLockedSettingsError,
-  StaffSettingsError,
+  SETTINGS_SIGN_IN_AGAIN,
+  settingsErrorMessage,
+  UnauthorizedSettingsError,
   ValidationSettingsError,
 } from "../infrastructure/staff-settings.errors";
 import { createStaffPasswordHttpGateway } from "../infrastructure/staff-settings.http-gateway";
@@ -26,6 +28,22 @@ const EMPTY_PASSWORD_DRAFT: PasswordFormDraft = {
   newPassword: "",
   confirmPassword: "",
 };
+
+/** "…signed you out. Try again after 14:30." (24h, as the sign-in page); 15 minutes without a time. */
+function lockedDescription(lockedUntil: string | undefined): string {
+  const until = lockedUntil ? new Date(lockedUntil) : null;
+  const time = until && !Number.isNaN(until.getTime())
+    ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    : null;
+  return `Too many wrong passwords, so we signed you out. ${time ? `Try again after ${time}.` : "Try again in 15 minutes."}`;
+}
+
+/** SettingsSection (shared) renders the heading as `<id>-title`; it isn't focusable on its own. */
+function focusSectionHeading() {
+  const heading = document.getElementById("password-title");
+  heading?.setAttribute("tabindex", "-1");
+  heading?.focus();
+}
 
 /** ACC-08 · Staff password change form (re-authenticates with current password). */
 export function PasswordSettingsSection() {
@@ -96,6 +114,7 @@ export function PasswordSettingsSection() {
       await changePassword(draft);
       setDraft(EMPTY_PASSWORD_DRAFT);
       setErrors({});
+      focusSectionHeading(); // the cleared form disables the button that had focus
       toast({
         title: "Password updated",
         description: "Other signed-in devices have been logged out.",
@@ -103,9 +122,15 @@ export function PasswordSettingsSection() {
       });
     } catch (err) {
       if (err instanceof AccountLockedSettingsError) {
-        toast({ title: "Account temporarily locked", description: err.message, tone: "danger" });
+        // A danger toast stays until dismissed, so the unlock time is still there on the sign-in page.
+        toast({ title: "Account temporarily locked", description: lockedDescription(err.lockedUntil), tone: "danger" });
         router.replace("/sign-in");
         router.refresh();
+        return;
+      }
+      // api() only redirects on SESSION_EXPIRED; any other 401 also means signed out, so every retry would fail.
+      if (err instanceof UnauthorizedSettingsError) {
+        router.replace(SETTINGS_SIGN_IN_AGAIN);
         return;
       }
       if (err instanceof ValidationSettingsError) {
@@ -113,15 +138,11 @@ export function PasswordSettingsSection() {
           currentPassword: err.fieldErrors.currentPassword,
           newPassword: err.fieldErrors.newPassword,
         });
-        setFormError(err.message);
-        focusFirstError(form);
-      } else {
-        setFormError(
-          err instanceof StaffSettingsError
-            ? err.message
-            : "We couldn't update your password. Please try again.",
-        );
+        // No field named: nothing to focus in the form, so the heading above the message takes it.
+        if (err.fieldErrors.currentPassword || err.fieldErrors.newPassword) focusFirstError(form);
+        else focusSectionHeading();
       }
+      setFormError(settingsErrorMessage(err, "We couldn't update your password. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -166,7 +187,7 @@ export function PasswordSettingsSection() {
               autoComplete="current-password"
               value={draft.currentPassword}
               error={errors.currentPassword}
-              onBlur={() => checkField("currentPassword")}
+              onBlur={() => dirty && checkField("currentPassword")}
               onChange={(e) => updateField("currentPassword", e.target.value)}
             />
           </div>
@@ -178,7 +199,7 @@ export function PasswordSettingsSection() {
             help={PASSWORD_HELP}
             value={draft.newPassword}
             error={errors.newPassword}
-            onBlur={() => checkField("newPassword")}
+            onBlur={() => dirty && checkField("newPassword")}
             onChange={(e) => updateField("newPassword", e.target.value)}
           />
           <TextField
@@ -188,7 +209,7 @@ export function PasswordSettingsSection() {
             autoComplete="new-password"
             value={draft.confirmPassword}
             error={errors.confirmPassword}
-            onBlur={() => checkField("confirmPassword")}
+            onBlur={() => dirty && checkField("confirmPassword")}
             onChange={(e) => updateField("confirmPassword", e.target.value)}
           />
         </div>

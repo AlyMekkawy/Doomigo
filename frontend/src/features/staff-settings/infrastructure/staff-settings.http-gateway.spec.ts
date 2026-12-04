@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   AccountLockedSettingsError,
+  settingsErrorMessage,
+  StaffSettingsError,
   UnauthorizedSettingsError,
   ValidationSettingsError,
 } from "./staff-settings.errors.ts";
@@ -10,6 +12,21 @@ import {
   createStaffProfileReadHttpGateway,
   createStaffProfileWriteHttpGateway,
 } from "./staff-settings.http-gateway.ts";
+
+describe("settingsErrorMessage", () => {
+  const fallback = "We couldn't save your profile. Please try again.";
+  it("never shows the server's own text", () => {
+    assert.equal(settingsErrorMessage(new StaffSettingsError("INTERNAL_ERROR", "boom"), fallback), fallback);
+    assert.equal(
+      settingsErrorMessage(new ValidationSettingsError("Invalid", {}), fallback),
+      "We couldn't save these changes. Check each field and try again.",
+    );
+    assert.equal(
+      settingsErrorMessage(new ValidationSettingsError("Invalid", { name: "Name is required" }), fallback),
+      "Check the highlighted fields and try again.",
+    );
+  });
+});
 
 function fakeApiError(status: number, code: string, message: string, details?: unknown) {
   return Object.assign(new Error(message), { status, code, details });
@@ -55,11 +72,11 @@ describe("staff settings HTTP gateways", () => {
     assert.equal(calledPath, "/auth/change-password");
 
     const lockedGw = createStaffPasswordHttpGateway(async () => {
-      throw fakeApiError(423, "ACCOUNT_LOCKED", "Locked");
+      throw fakeApiError(423, "ACCOUNT_LOCKED", "Locked", { lockedUntil: "2026-12-05T14:30:00.000Z" });
     });
     await assert.rejects(
       () => lockedGw.changePassword({ currentPassword: "x", newPassword: "NewPassword2" }),
-      AccountLockedSettingsError,
+      (err) => err instanceof AccountLockedSettingsError && err.lockedUntil === "2026-12-05T14:30:00.000Z",
     );
 
     const validationGw = createStaffPasswordHttpGateway(async () => {

@@ -1,6 +1,7 @@
 import {
   E164_PHONE_REGEX,
   MAX_E164_DIGITS,
+  MIN_E164_DIGITS,
   e164DigitCount,
 } from "../../../lib/phone.ts";
 import type {
@@ -54,7 +55,7 @@ export function validateProfileDraft(
     errors.name = "Enter your full name.";
   } else if (name.length > MAX_STAFF_NAME_LENGTH) {
     errors.name = `Name must be at most ${MAX_STAFF_NAME_LENGTH} characters.`;
-  } else if (name !== initial.name) {
+  } else if (name !== initial.name.trim()) {
     patch.name = name;
   }
 
@@ -62,6 +63,9 @@ export function validateProfileDraft(
   if (phone) {
     if (e164DigitCount(phone) > MAX_E164_DIGITS) {
       errors.phone = `Phone number can have at most ${MAX_E164_DIGITS} digits including country code.`;
+    } else if (e164DigitCount(phone) < MIN_E164_DIGITS) {
+      // The backend's regex takes 2 digits, so "+20" (a lone trunk 0 under Egypt) would save.
+      errors.phone = "Enter the full phone number after the country code.";
     } else if (!E164_PHONE_REGEX.test(phone)) {
       errors.phone = `Enter a valid phone number (up to ${MAX_E164_DIGITS} digits total).`;
     } else if (phone !== (initial.phone ?? "")) {

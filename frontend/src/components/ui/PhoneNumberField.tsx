@@ -2,15 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
-import {
-  MAX_E164_DIGITS,
-  OTHER_PHONE_COUNTRY,
-  PHONE_COUNTRIES,
-  composeE164Phone,
-  e164DigitCount,
-  maxNationalDigitsForCountry,
-  splitE164Phone,
-} from "@/src/lib/phone";
+import { OTHER_PHONE_COUNTRY, PHONE_COUNTRIES, composeE164Phone, splitE164Phone } from "@/src/lib/phone";
 import { Field } from "./Field";
 import fieldStyles from "./Field.module.css";
 import { Icon } from "./Icon";
@@ -56,9 +48,13 @@ export function PhoneNumberField({
     setLocalNumber(parsed.nationalNumber);
   }
 
-  const maxDigits = maxNationalDigitsForCountry(countryIso);
-  // Allow optional leading trunk 0 + up to 4 spacing characters while enforcing the 15-digit E.164 cap.
-  const inputMaxLength = maxDigits + 5;
+  // A typed "+…" number stays as typed while editing; on leaving the field its code moves to the select.
+  function settleInternational() {
+    if (!localNumber.trim().startsWith("+")) return;
+    const parsed = splitE164Phone(localNumber.replace(/[\s\-().]/g, ""));
+    setCountryIso(parsed.countryIso);
+    setLocalNumber(parsed.nationalNumber);
+  }
 
   return (
     <Field label={label} optional={optional} hint={hint} error={error} help={help} className={className}>
@@ -73,16 +69,10 @@ export function PhoneNumberField({
               aria-invalid={invalid || undefined}
               aria-describedby={describedBy}
               onChange={(e) => {
+                // The number is kept whole; if it's now too long, the form's check says so.
                 const nextIso = e.target.value;
-                const nextLimit = maxNationalDigitsForCountry(nextIso);
-                const stripped = localNumber.replace(/\D/g, "");
-                const trimmedLocal =
-                  stripped.length > nextLimit && !localNumber.trim().startsWith("+")
-                    ? stripped.slice(0, nextLimit)
-                    : localNumber;
                 setCountryIso(nextIso);
-                setLocalNumber(trimmedLocal);
-                const composed = composeE164Phone(nextIso, trimmedLocal);
+                const composed = composeE164Phone(nextIso, localNumber);
                 setLastPropValue(composed);
                 onChange(composed);
               }}
@@ -93,7 +83,7 @@ export function PhoneNumberField({
                   {country.name} ({country.dialCode})
                 </option>
               ))}
-              <option value={OTHER_PHONE_COUNTRY}>Other (+code)</option>
+              <option value={OTHER_PHONE_COUNTRY}>Other (enter the code)</option>
             </select>
             <Icon name="chevronDown" size={20} className={fieldStyles.chevron} />
           </span>
@@ -104,31 +94,26 @@ export function PhoneNumberField({
             autoComplete="tel-national"
             inputMode="tel"
             disabled={disabled}
-            maxLength={inputMaxLength}
-            placeholder={countryIso === OTHER_PHONE_COUNTRY ? "+123456789" : "100 123 4567"}
+            // No maxLength and no refusal: a too-long number stays in the field and the form's own
+            // check says "at most 15 digits", so nothing pasted vanishes without a word.
+            // No example number either: one format can't fit every country.
+            placeholder={countryIso === OTHER_PHONE_COUNTRY ? "Country code and number" : undefined}
             className={fieldStyles.control}
             value={localNumber}
             aria-invalid={invalid || undefined}
             aria-describedby={describedBy}
             onChange={(e) => {
               const raw = e.target.value;
-              if (raw.trim().startsWith("+")) {
-                const parsed = splitE164Phone(raw);
-                const composed = composeE164Phone(parsed.countryIso, parsed.nationalNumber);
-                if (e164DigitCount(composed) > MAX_E164_DIGITS) return;
-                setCountryIso(parsed.countryIso);
-                setLocalNumber(parsed.nationalNumber);
-                setLastPropValue(composed);
-                onChange(composed);
-                return;
-              }
+              // compose keeps a "+…" number's own code, whatever the select says.
               const composed = composeE164Phone(countryIso, raw);
-              if (e164DigitCount(composed) > MAX_E164_DIGITS) return;
               setLocalNumber(raw);
               setLastPropValue(composed);
               onChange(composed);
             }}
-            onBlur={onBlur}
+            onBlur={() => {
+              settleInternational();
+              onBlur?.();
+            }}
           />
         </div>
       )}
