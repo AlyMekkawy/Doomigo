@@ -1,0 +1,31 @@
+/* M-06 · New provider. Layout for parts FormSection's two-column field grid doesn't cover. Tokens only. */
+
+/* Span the whole section body instead of one grid column. */
+.full { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-4); min-width: 0; }
+.full:focus { outline: none; }
+.full:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+.wideField { align-self: stretch; }
+
+/* Groups the sections so they can be disabled together; they stay items of the layout's column. */
+.fields { display: contents; }
+
+.summary:focus { outline: none; }
+.summary:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+.problemList { margin: var(--dg-space-1) 0 0; padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); }
+
+/* Success screen */
+.created { display: flex; flex-direction: column; gap: var(--dg-space-4); max-width: 720px; }
+.createdCard { display: flex; flex-direction: column; gap: var(--dg-space-5); padding: var(--dg-space-6); background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); }
+.createdTitle { margin: 0; font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.createdTitle:focus { outline: none; }
+.createdTitle:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.summaryList { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: var(--dg-space-4); }
+.summaryList dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.summaryList dd { margin: 2px 0 0; font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
+.wide { grid-column: 1 / -1; }
+.createdActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dg-space-2); }
+
+@media (max-width: 599px) {
+  .createdCard { padding: var(--dg-space-4); }
+  .createdActions > * { flex: 1 1 100%; }
+}
