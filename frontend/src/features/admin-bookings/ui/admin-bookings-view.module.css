@@ -1,0 +1,45 @@
+/* M-05 · All bookings. Tokens only. Tabs mirror the airline flights list. */
+.metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.errorBanner { margin-bottom: var(--dg-space-3); }
+
+.tabs { display: flex; gap: var(--dg-space-6); border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); overflow-x: auto; scrollbar-width: none; }
+.tab {
+  display: inline-flex; align-items: center; min-height: var(--dg-tap-min); padding: 0 var(--dg-space-1); margin-bottom: -1px;
+  border: 0; border-bottom: var(--dg-border-w-strong) solid transparent; background: none;
+  font: var(--dg-fw-medium) var(--dg-fs-body-sm)/1 var(--dg-font-sans); color: var(--dg-text-secondary);
+  white-space: nowrap; cursor: pointer;
+  transition: color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out);
+}
+.tab:hover { color: var(--dg-text-primary); }
+.tab:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.tabActive { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); border-bottom-color: var(--dg-action-primary); }
+
+/* Toolbar: one row aligned on the bottom edge, so labelled controls line up. */
+.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--dg-space-3); min-width: 0; }
+.statusFilter { min-width: 200px; }
+.dateForm { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--dg-space-2); min-width: 0; }
+.datePicker { min-width: 0; }
+
+/* Table cells */
+.cellStack { display: flex; flex-direction: column; line-height: var(--dg-lh-snug); min-width: 0; }
+.cellMeta { color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); overflow-wrap: anywhere; }
+.muted { color: var(--dg-text-secondary); }
+.providerCell { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.typeIcon { color: var(--dg-text-secondary); flex: none; }
+
+/* Drawer */
+.drawerBody { display: flex; flex-direction: column; gap: var(--dg-space-5); }
+.drawerSection { display: flex; flex-direction: column; gap: var(--dg-space-3); padding-top: var(--dg-space-4); border-top: 1px solid var(--dg-border-subtle); }
+.drawerHeading { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+.drawerGrid { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: var(--dg-space-3) var(--dg-space-4); }
+.drawerItem dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.drawerItem dd { margin: var(--dg-space-1) 0 0; overflow-wrap: anywhere; }
+.subLine { display: block; font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.plainList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.segment { display: flex; flex-direction: column; gap: 2px; }
+.segmentTop { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); align-items: baseline; }
+.lineRow { display: flex; justify-content: space-between; gap: var(--dg-space-3); }
+
+@media (max-width: 640px) {
+  .statusFilter, .dateForm, .datePicker { width: 100%; }
+}
