@@ -1,18 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, NoAccess, PageHeader } from "@/src/components/layouts";
-import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, StatusBadge, buttonClassName } from "@/src/components/ui";
+import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, StatusBadge, buttonClassName, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
-import { formatDate, formatLocalTime, formatMoney } from "@/src/lib/format";
+import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
 import {
-  bagsLabel, BLOCK_LABEL, CABIN_LABEL, CANCELLED_BY_LABEL, DIRECTION_LABEL, plural, REFUND_LABEL, seatFor, TYPE_LABEL,
+  bagsLabel, beforeDeparture, BLOCK_LABEL, CABIN_LABEL, CANCELLED_BY_LABEL, DIRECTION_LABEL, plural, REFUND_LABEL, seatFor, TYPE_LABEL,
   type CancellationQuote, type FlightBooking, type SeatsView,
 } from "./booking";
 import styles from "./Flight.module.css";
 
+const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 const NOT_FOUND = (
   <EmptyState icon="search" headingLevel={1} title="We can't find that booking" description="Check the link, or look for it in your bookings." actions={<ButtonLink href="/bookings" variant="primary">My bookings</ButtonLink>} />
@@ -20,11 +22,11 @@ const NOT_FOUND = (
 
 /** C-13 · One flight booking: passengers, seats, payment, e-ticket and the actions that fit its status. `bookingId` is null for a malformed URL. */
 export function FlightBookingDetails({ bookingId }: { bookingId: string | null }) {
-  if (!bookingId) return <div className="dg-page">{NOT_FOUND}</div>;
-  return <Loaded key={bookingId} bookingId={bookingId} />;
+  return <div className={styles.page}>{bookingId ? <Loaded key={bookingId} bookingId={bookingId} /> : NOT_FOUND}</div>;
 }
 
 function Loaded({ bookingId }: { bookingId: string }) {
+  const router = useRouter();
   const { user } = useSession();
   const [booking, setBooking] = useState<FlightBooking | null>(null);
   const [seats, setSeats] = useState<SeatsView | null>(null);
@@ -36,9 +38,15 @@ function Loaded({ bookingId }: { bookingId: string }) {
     let live = true;
     api<FlightBooking>(`/flight-bookings/${bookingId}`)
       .then((b) => { if (live) { setBooking(b); setError(null); } })
-      .catch((err: unknown) => { if (live) setError(toError(err)); });
+      .catch((err: unknown) => {
+        if (!live) return;
+        const failure = toError(err);
+        // Signed out (e.g. a link from an email): sign in and come back. SESSION_EXPIRED is redirected by api().
+        if (failure.code === "UNAUTHENTICATED") return router.replace(`/sign-in?next=${encodeURIComponent(`/bookings/flight/${bookingId}`)}`);
+        if (failure.code !== "SESSION_EXPIRED") setError(failure);
+      });
     return () => { live = false; };
-  }, [bookingId, version]);
+  }, [bookingId, version, router]);
 
   // Seats are the traveler's own to read (the endpoint refuses admins); without them the page just leaves the seat out.
   const status = booking?.status;
@@ -50,13 +58,14 @@ function Loaded({ bookingId }: { bookingId: string }) {
   }, [bookingId, traveler, status, version]);
 
   if (error?.status === 403) return <NoAccess title="This isn't your booking to open" description="Moderators see their airline's bookings from the manage area." />;
-  if (error?.status === 404) return <div className="dg-page">{NOT_FOUND}</div>;
+  if (error?.status === 404) return NOT_FOUND;
   if (!booking) {
     return error
       ? <ErrorState title="We couldn't load your booking" onRetry={() => { setError(null); setVersion((v) => v + 1); }} />
       : <LoadingState label="Loading your booking" />;
   }
-  return <Details booking={booking} seats={seats} traveler={traveler} onChange={setBooking} />;
+  // A cancelled booking holds no seats, even ones read before it was cancelled.
+  return <Details booking={booking} seats={booking.status === "CANCELLED" ? null : seats} traveler={traveler} onChange={setBooking} />;
 }
 
 function Details({ booking, seats, traveler, onChange }: { booking: FlightBooking; seats: SeatsView | null; traveler: boolean; onChange: (b: FlightBooking) => void }) {
@@ -68,16 +77,36 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
   const ref = booking.bookingReference ?? "Not confirmed yet";
   const hasTicket = status === "CONFIRMED" || status === "COMPLETED";
 
+  const { toast } = useToast();
+  // The dialog stays mounted once opened, so closing it returns focus to "Cancel booking".
   const [cancelling, setCancelling] = useState<{ quote: CancellationQuote; error?: string } | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [loadingQuote, setLoadingQuote] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [cancelNotice, setNotice] = useState<string | null>(null);
+  const canCancel = traveler && status === "CONFIRMED";
+  // The policy up front, so nobody has to start cancelling to learn what leaving costs.
+  const [policy, setPolicy] = useState<CancellationQuote | null>(null);
+  useEffect(() => {
+    if (!canCancel) return;
+    let live = true;
+    api<CancellationQuote>(`/flight-bookings/${booking.id}/cancellation`).then((q) => live && setPolicy(q)).catch(() => undefined);
+    return () => { live = false; };
+  }, [canCancel, booking.id]);
+
+  // After a cancel the button under the focus is gone: move focus to the message that replaced it.
+  const wasCancelled = useRef(status === "CANCELLED");
+  useEffect(() => {
+    if (!wasCancelled.current && status === "CANCELLED") document.getElementById("booking-cancelled")?.focus();
+    wasCancelled.current = status === "CANCELLED";
+  }, [status]);
 
   async function openCancel() {
     setLoadingQuote(true);
     setNotice(null);
     try {
       const quote = await api<CancellationQuote>(`/flight-bookings/${booking.id}/cancellation`);
-      if (quote.cancellable) setCancelling({ quote });
+      setPolicy(quote);
+      if (quote.cancellable) { setCancelling({ quote }); setDialogOpen(true); }
       else setNotice(quote.reason ? BLOCK_LABEL[quote.reason] : "This booking can't be cancelled.");
     } catch (err) {
       setNotice(toError(err).message);
@@ -89,8 +118,11 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
   async function confirmCancel() {
     if (!cancelling) return;
     try {
-      onChange(await api<FlightBooking>(`/flight-bookings/${booking.id}/cancel`, { body: { confirm: true, expectedRefundMinor: cancelling.quote.refundMinor } }));
-      setCancelling(null);
+      const cancelled = await api<FlightBooking>(`/flight-bookings/${booking.id}/cancel`, { body: { confirm: true, expectedRefundMinor: cancelling.quote.refundMinor } });
+      setDialogOpen(false);
+      onChange(cancelled);
+      const back = cancelling.quote.refundMinor;
+      toast({ tone: "success", title: "Booking cancelled", description: back > 0 ? `${money(back)} is on its way to your card.` : "No refund was due under the airline's policy." });
     } catch (err) {
       const failure = toError(err);
       // The refund moved to another tier since it was shown: nothing was cancelled, show the new amount.
@@ -100,27 +132,47 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
     }
   }
 
+  const blocked = policy && !policy.cancellable ? (policy.reason ? BLOCK_LABEL[policy.reason] : "This booking can't be cancelled.") : null;
+  const notice = cancelNotice ?? blocked;
+  // With a change waiting, paying for it is the one thing to do: the e-ticket steps back.
+  const changeDue = Boolean(booking.pendingChange && traveler);
   const actions = (
     <div className={styles.actions}>
       {status === "PENDING_PAYMENT" && traveler ? (
         <>
           <ButtonLink href={`/pay/flight/${booking.id}`} variant="primary">Continue to payment</ButtonLink>
-          <p className={styles.note}>The seats are held for a short time. If you don&apos;t pay, they&apos;re released.</p>
+          <p className={styles.note}>
+            {booking.holdExpiresAt
+              ? `We're holding these seats until ${formatTime(booking.holdExpiresAt, viewerZone())}. Pay before then to keep them.`
+              : "The seats are held for a short time. If you don't pay, they're released."}
+          </p>
         </>
       ) : null}
       {hasTicket && traveler ? (
         // A plain link: the browser sends the session cookie and saves the PDF the API returns.
-        <a className={buttonClassName({ variant: status === "CONFIRMED" ? "primary" : "secondary" })} href={`/api/flight-bookings/${booking.id}/e-ticket`} download>
+        <a className={buttonClassName({ variant: status === "CONFIRMED" && !changeDue ? "primary" : "secondary" })} href={`/api/flight-bookings/${booking.id}/e-ticket`} download>
           <Icon name="ticket" />Download e-ticket
         </a>
       ) : null}
       {status === "CONFIRMED" && traveler ? (
         <>
-          <ButtonLink href={`/bookings/flight/${booking.id}/seats`} variant="secondary">Choose seats</ButtonLink>
+          <ButtonLink href={`/book/flight/${booking.id}/seats`} variant="secondary">Choose seats</ButtonLink>
           <ButtonLink href={`/bookings/flight/${booking.id}/change`} variant="secondary">Change flight</ButtonLink>
-          <Button variant="ghost" loading={loadingQuote} loadingLabel="Checking refund…" onClick={() => void openCancel()}>Cancel booking</Button>
         </>
       ) : null}
+      {canCancel && policy?.cancellable ? (
+        <div className={styles.policy}>
+          <p><strong>{policy.refundMinor > 0 ? `Cancel now: ${money(policy.refundMinor)} back` : "Cancel now: no refund"}</strong></p>
+          {policy.policy.refundable && policy.policy.tiers.length ? (
+            <ul className={styles.list} aria-label={`${policy.policy.airlineName ?? "Airline"} cancellation policy`}>
+              {policy.policy.tiers.map((t) => (
+                <li key={t.daysBeforeDeparture}>{`${beforeDeparture(t.daysBeforeDeparture)}: ${t.refundPercent}% back${t.flatFeeMinor ? `, minus ${money(t.flatFeeMinor)}` : ""}`}</li>
+              ))}
+            </ul>
+          ) : <p className={styles.note}>The airline doesn&apos;t refund cancellations.</p>}
+        </div>
+      ) : null}
+      {canCancel && !notice ? <Button variant="secondary" loading={loadingQuote} loadingLabel="Checking refund…" onClick={() => void openCancel()}>Cancel booking</Button> : null}
       {notice ? <Alert tone="warning" title="Can't cancel">{notice}</Alert> : null}
       <ButtonLink href="/bookings" variant="ghost">All bookings</ButtonLink>
     </div>
@@ -137,7 +189,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
             meta={
               <span className={styles.badges}>
                 <StatusBadge kind="booking" status={status} />
-                {booking.paymentStatus ? <StatusBadge kind="payment" status={booking.paymentStatus} /> : null}
+                {booking.paymentStatus && status !== "CANCELLED" ? <StatusBadge kind="payment" status={booking.paymentStatus} /> : null}
                 <span>Reference {ref}</span>
               </span>
             }
@@ -147,17 +199,21 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
         aside={<Card className={styles.block}><h3>Actions</h3>{actions}</Card>}
       >
         {status === "CANCELLED" ? (
-          <Alert tone="danger" title={booking.cancelledBy ? CANCELLED_BY_LABEL[booking.cancelledBy] : "This booking was cancelled"}>
-            {booking.cancelledAt ? `On ${formatDate(booking.cancelledAt, "UTC")}. ` : ""}{booking.cancellationReason ?? ""}
-          </Alert>
+          <div id="booking-cancelled" tabIndex={-1} className={styles.focusable}>
+            <Alert tone={booking.cancelledBy === "USER" ? "info" : "danger"} title={booking.cancelledBy ? CANCELLED_BY_LABEL[booking.cancelledBy] : "This booking was cancelled"}>
+              {booking.cancelledAt ? `On ${formatDate(booking.cancelledAt, "UTC")}. ` : ""}{booking.cancellationReason ?? ""}
+            </Alert>
+          </div>
         ) : null}
         {status === "EXPIRED" ? <Alert tone="info" title="The hold ended">This booking wasn&apos;t paid in time, so the seats were released. Nothing was charged.</Alert> : null}
         {booking.pendingChange && traveler ? (
           <Alert
             tone="warning" title="A flight change is waiting for payment"
-            action={<ButtonLink href={`/pay/flight-change/${booking.pendingChange.id}`} variant="secondary">Pay {money(booking.pendingChange.amountDueMinor)}</ButtonLink>}
+            action={<ButtonLink href={`/pay/flight-change/${booking.id}`} variant="strong">Pay {money(booking.pendingChange.amountDueMinor)}</ButtonLink>}
           >
-            Your booking stays as it is until the difference is paid.
+            {booking.pendingChange.holdExpiresAt
+              ? `Pay by ${formatTime(booking.pendingChange.holdExpiresAt, viewerZone())} to switch your ${DIRECTION_LABEL[booking.pendingChange.direction].toLowerCase()} flight. Until then your booking stays as it is.`
+              : `Pay to switch your ${DIRECTION_LABEL[booking.pendingChange.direction].toLowerCase()} flight. Until then your booking stays as it is.`}
           </Alert>
         ) : null}
 
@@ -180,8 +236,8 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
               <h3>{p.fullName}</h3>
               <dl className={styles.rows}>
                 <div><dt>Type</dt><dd>{TYPE_LABEL[p.passengerType]}</dd></div>
-                {p.ticketNumber ? <div><dt>Ticket number</dt><dd>{p.ticketNumber}</dd></div> : null}
-                {segments.map((s) => (
+                {p.ticketNumber && status !== "CANCELLED" ? <div><dt>Ticket number</dt><dd>{p.ticketNumber}</dd></div> : null}
+                {status === "CANCELLED" ? null : segments.map((s) => (
                   <div key={s.direction}>
                     <dt>Seat · {DIRECTION_LABEL[s.direction].toLowerCase()}</dt>
                     <dd>{p.passengerType === "INFANT" ? "No seat (travels on an adult's lap)" : seatFor(seats, i, s.direction) ?? (hasTicket ? "Not chosen" : "Not chosen yet")}</dd>
@@ -212,7 +268,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
 
       {cancelling ? (
         <ConfirmDialog
-          open
+          open={dialogOpen}
           tone="destructive"
           kicker={`Reference ${ref}`}
           title={`Cancel your ${title} booking?`}
@@ -221,16 +277,22 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
               ? `The whole booking is cancelled and ${money(cancelling.quote.refundMinor)} goes back to your card. This can't be undone.`
               : "The whole booking is cancelled and you won't get a refund under the airline's policy. This can't be undone."
           }
+          // The backend's order: the tier's percent of what was paid, then the flat fee off that.
           details={[
             { label: "You paid", value: money(cancelling.quote.paidMinor) },
-            { label: "Refund", value: `${money(cancelling.quote.refundMinor)} (${cancelling.quote.refundPercent}%)` },
-            ...(cancelling.quote.flatFeeMinor ? [{ label: "Fee", value: money(cancelling.quote.flatFeeMinor) }] : []),
+            ...(cancelling.quote.flatFeeMinor
+              ? [
+                  { label: `${cancelling.quote.refundPercent}% of that`, value: money(Math.floor((cancelling.quote.paidMinor * cancelling.quote.refundPercent) / 100)) },
+                  { label: "Less fee", value: `− ${money(cancelling.quote.flatFeeMinor)}` },
+                ]
+              : []),
+            { label: "You get back", value: `${money(cancelling.quote.refundMinor)}${cancelling.quote.flatFeeMinor ? "" : ` (${cancelling.quote.refundPercent}%)`}` },
           ]}
           error={cancelling.error}
           confirmLabel="Cancel booking"
           cancelLabel="Keep booking"
           busyLabel="Cancelling…"
-          onCancel={() => setCancelling(null)}
+          onCancel={() => setDialogOpen(false)}
           onConfirm={confirmCancel}
         />
       ) : null}

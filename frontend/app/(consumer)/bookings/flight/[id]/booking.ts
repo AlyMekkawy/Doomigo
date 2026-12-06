@@ -51,7 +51,12 @@ export type CancellationQuote = {
   refundMinor: number;
   refundPercent: number;
   flatFeeMinor: number;
+  policy: { airlineName: string | null; refundable: boolean; tiers: { daysBeforeDeparture: number; refundPercent: number; flatFeeMinor: number }[] };
 };
+
+/** A tier's threshold: the API divides hours by 24, so a 12-hour tier arrives as 0.5 days. */
+export const beforeDeparture = (days: number): string =>
+  Number.isInteger(days) ? `${days}+ ${days === 1 ? "day" : "days"} before departure` : `${Math.round(days * 24)}+ hours before departure`;
 
 export const DIRECTION_LABEL: Record<Direction, string> = { OUTBOUND: "Outbound", RETURN: "Return" };
 export const CABIN_LABEL: Record<string, string> = { ECONOMY: "Economy", PREMIUM_ECONOMY: "Premium economy", BUSINESS: "Business", FIRST: "First" };
@@ -74,7 +79,7 @@ export const BLOCK_LABEL = {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** "Cairo seat 14A" style label for a passenger's seat on one flight, or null. */
+/** A passenger's seat on one flight, like "14A", or null. */
 export const seatFor = (seats: SeatsView | null, index: number, direction: Direction): string | null =>
   seats?.passengers[index]?.seats.find((s) => s.direction === direction)?.seat ?? null;
 
