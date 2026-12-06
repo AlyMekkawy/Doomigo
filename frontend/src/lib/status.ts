@@ -17,6 +17,7 @@ export type BlogPostStatus = "DRAFT" | "PUBLISHED";
 /** backend hotels.enums.ts RoomStatus and AvailabilityStatus. */
 export type RoomStatus = "ACTIVE" | "INACTIVE";
 export type RoomNightStatus = "AVAILABLE" | "BLOCKED" | "HELD" | "BOOKED";
+export type FlightStatus = "SCHEDULED" | "DEPARTED" | "CANCELLED";
 
 export const STATUS_DISPLAY = {
   booking: {
@@ -56,6 +57,10 @@ export const STATUS_DISPLAY = {
     BLOCKED: { label: "Blocked", tone: "neutral", icon: "ban" },
     HELD: { label: "Awaiting payment", tone: "warning", icon: "clock" },
     BOOKED: { label: "Booked", tone: "info", icon: "calendar" },
+  flight: {
+    SCHEDULED: { label: "Scheduled", tone: "info", icon: "plane" },
+    DEPARTED: { label: "Departed", tone: "neutral", icon: "check" },
+    CANCELLED: { label: "Cancelled", tone: "danger", icon: "close" },
   },
 } as const satisfies {
   booking: Record<BookingStatus, StatusDisplay>;
@@ -65,6 +70,7 @@ export const STATUS_DISPLAY = {
   blogPost: Record<BlogPostStatus, StatusDisplay>;
   room: Record<RoomStatus, StatusDisplay>;
   roomNight: Record<RoomNightStatus, StatusDisplay>;
+  flight: Record<FlightStatus, StatusDisplay>;
 };
 
 export type StatusKind = keyof typeof STATUS_DISPLAY;
