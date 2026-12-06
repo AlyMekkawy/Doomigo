@@ -1,14 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, NoAccess, PageHeader } from "@/src/components/layouts";
 import {
-  Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, RadioGroup, StatusBadge, TextArea,
+  Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, RadioGroup, StatusBadge, TextArea, useToast,
 } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
-import { formatDate, formatDateRange, formatMoney } from "@/src/lib/format";
+import { formatDate, formatDateRange, formatMoney, formatTime } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
 import {
   BLOCK_LABEL, CANCELLED_BY_LABEL, guestsLabel, MAX_REVIEW_LENGTH, plural, REFUND_LABEL, roomTypeLabel,
@@ -24,8 +24,7 @@ const NOT_FOUND = (
 
 /** C-13 · One hotel booking: stay, rooms, payment and the actions that fit its status. `bookingId` is null for a malformed URL. */
 export function HotelBookingDetails({ bookingId }: { bookingId: string | null }) {
-  if (!bookingId) return <div className="dg-page">{NOT_FOUND}</div>;
-  return <Loaded key={bookingId} bookingId={bookingId} />;
+  return <div className={styles.page}>{bookingId ? <Loaded key={bookingId} bookingId={bookingId} /> : NOT_FOUND}</div>;
 }
 
 function Loaded({ bookingId }: { bookingId: string }) {
@@ -49,7 +48,7 @@ function Loaded({ bookingId }: { bookingId: string }) {
   }, [bookingId, version, router]);
 
   if (error?.status === 403) return <NoAccess title="This isn't your booking to open" description="Moderators see reservations for their hotel from the manage area." />;
-  if (error?.status === 404) return <div className="dg-page">{NOT_FOUND}</div>;
+  if (error?.status === 404) return NOT_FOUND;
   if (!booking) {
     return error
       ? <ErrorState title="We couldn't load your booking" onRetry={() => { setError(null); setVersion((v) => v + 1); }} />
@@ -66,16 +65,38 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
   const name = hotel.name ?? "Your stay";
   const ref = booking.bookingReference ?? "Not confirmed yet";
 
+  const { toast } = useToast();
+  // The dialog stays mounted once opened, so closing it returns focus to "Cancel booking".
   const [cancelling, setCancelling] = useState<{ quote: CancellationQuote; error?: string } | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+  const canCancel = isTraveler && status === "CONFIRMED";
+  // The policy up front, so nobody has to start cancelling to learn what leaving costs.
+  const [policy, setPolicy] = useState<CancellationQuote | null>(null);
+  useEffect(() => {
+    if (!canCancel) return;
+    let live = true;
+    api<CancellationQuote>(`/hotel-bookings/${booking.id}/cancellation`).then((q) => live && setPolicy(q)).catch(() => undefined);
+    return () => { live = false; };
+  }, [canCancel, booking.id]);
+
+  // After a cancel or a review the content under the focus is gone: move focus to what replaced it.
+  const shown = useRef({ cancelled: status === "CANCELLED", reviewed: Boolean(booking.review) });
+  useEffect(() => {
+    const was = shown.current;
+    if (!was.cancelled && status === "CANCELLED") document.getElementById("booking-cancelled")?.focus();
+    if (!was.reviewed && booking.review) document.getElementById("your-review")?.focus();
+    shown.current = { cancelled: status === "CANCELLED", reviewed: Boolean(booking.review) };
+  }, [status, booking.review]);
 
   async function openCancel() {
     setLoadingQuote(true);
     setCancelNotice(null);
     try {
       const quote = await api<CancellationQuote>(`/hotel-bookings/${booking.id}/cancellation`);
-      if (quote.cancellable) setCancelling({ quote });
+      setPolicy(quote);
+      if (quote.cancellable) { setCancelling({ quote }); setDialogOpen(true); }
       else setCancelNotice(quote.reason ? BLOCK_LABEL[quote.reason] : "This booking can't be cancelled.");
     } catch (err) {
       setCancelNotice(toError(err).message);
@@ -87,8 +108,11 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
   async function confirmCancel() {
     if (!cancelling) return;
     try {
-      onChange(await api<HotelBooking>(`/hotel-bookings/${booking.id}/cancel`, { body: { confirm: true, expectedRefundMinor: cancelling.quote.refundMinor } }));
-      setCancelling(null);
+      const cancelled = await api<HotelBooking>(`/hotel-bookings/${booking.id}/cancel`, { body: { confirm: true, expectedRefundMinor: cancelling.quote.refundMinor } });
+      setDialogOpen(false);
+      onChange(cancelled);
+      const back = cancelled.refund?.amountMinor ?? cancelling.quote.refundMinor;
+      toast({ tone: "success", title: "Booking cancelled", description: back > 0 ? `${money(back)} is on its way to your card.` : "No refund was due under the hotel's policy." });
     } catch (err) {
       const failure = toError(err);
       // The refund moved to another tier since it was shown: nothing was cancelled, show the new amount.
@@ -96,7 +120,7 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
       if (fresh) return setCancelling({ quote: fresh, error: "The refund changed while you were looking. Check the new amount and confirm again." });
       if (failure.code === "CHECK_IN_REACHED" || failure.code === "INVALID_STATE_TRANSITION") {
         // Retrying can never work: close the dialog, say why, and show the booking as it is now.
-        setCancelling(null);
+        setDialogOpen(false);
         setCancelNotice(failure.code === "CHECK_IN_REACHED" ? BLOCK_LABEL.CHECK_IN_REACHED : "This booking changed since you opened it, so it can't be cancelled now.");
         api<HotelBooking>(`/hotel-bookings/${booking.id}`).then(onChange).catch(() => undefined);
         return;
@@ -105,17 +129,34 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
     }
   }
 
-  const canCancel = isTraveler && status === "CONFIRMED";
+  const blocked = policy && !policy.cancellable ? (policy.reason ? BLOCK_LABEL[policy.reason] : "This booking can't be cancelled.") : null;
+  const notice = cancelNotice ?? blocked;
   const actions = (
     <div className={styles.actions}>
       {status === "PENDING_PAYMENT" && isTraveler ? (
         <>
           <ButtonLink href={`/pay/hotel/${booking.id}`} variant="primary">Continue to payment</ButtonLink>
-          <p className={styles.note}>The rooms are held for a short time. If you don&apos;t pay, they&apos;re released.</p>
+          <p className={styles.note}>
+            {booking.holdExpiresAt
+              ? `We're holding these rooms until ${formatTime(booking.holdExpiresAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}. Pay before then to keep them.`
+              : "The rooms are held for a short time. If you don't pay, they're released."}
+          </p>
         </>
       ) : null}
-      {canCancel ? <Button variant="secondary" loading={loadingQuote} loadingLabel="Checking refund…" onClick={() => void openCancel()}>Cancel booking</Button> : null}
-      {cancelNotice ? <Alert tone="warning" title="Can't cancel">{cancelNotice}</Alert> : null}
+      {canCancel && policy?.cancellable ? (
+        <div className={styles.policy}>
+          <p><strong>{policy.refundMinor > 0 ? `Cancel now: ${money(policy.refundMinor)} back` : "Cancel now: no refund"}</strong></p>
+          {policy.policy.refundable && policy.policy.tiers.length ? (
+            <ul className={styles.list} aria-label={`${policy.policy.hotelName ?? "Hotel"} cancellation policy`}>
+              {policy.policy.tiers.map((t) => (
+                <li key={t.daysBeforeCheckIn}>{`${t.daysBeforeCheckIn}+ ${t.daysBeforeCheckIn === 1 ? "day" : "days"} before check-in: ${t.refundPercent}% back${t.flatFeeMinor ? `, minus ${money(t.flatFeeMinor)}` : ""}`}</li>
+              ))}
+            </ul>
+          ) : <p className={styles.note}>The hotel doesn&apos;t refund cancellations.</p>}
+        </div>
+      ) : null}
+      {canCancel && !notice ? <Button variant="secondary" loading={loadingQuote} loadingLabel="Checking refund…" onClick={() => void openCancel()}>Cancel booking</Button> : null}
+      {notice ? <Alert tone="warning" title="Can't cancel">{notice}</Alert> : null}
       {hotel.id ? <ButtonLink href={`/hotels/${hotel.id}`} variant="ghost">View hotel</ButtonLink> : null}
       <ButtonLink href="/bookings" variant="ghost">All bookings</ButtonLink>
     </div>
@@ -142,9 +183,11 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
         aside={<Card className={styles.block}><h3>Actions</h3>{actions}</Card>}
       >
         {status === "CANCELLED" ? (
-          <Alert tone="danger" title={booking.cancelledBy ? CANCELLED_BY_LABEL[booking.cancelledBy] : "This booking was cancelled"}>
-            {booking.cancelledAt ? `On ${formatDate(booking.cancelledAt, "UTC")}. ` : ""}{booking.cancellationReason ?? ""}
-          </Alert>
+          <div id="booking-cancelled" tabIndex={-1} className={styles.focusable}>
+            <Alert tone={booking.cancelledBy === "USER" ? "info" : "danger"} title={booking.cancelledBy ? CANCELLED_BY_LABEL[booking.cancelledBy] : "This booking was cancelled"}>
+              {booking.cancelledAt ? `On ${formatDate(booking.cancelledAt, "UTC")}. ` : ""}{booking.cancellationReason ?? ""}
+            </Alert>
+          </div>
         ) : null}
         {status === "EXPIRED" ? <Alert tone="info" title="The hold ended">This booking wasn&apos;t paid in time, so the rooms were released. Nothing was charged.</Alert> : null}
 
@@ -180,20 +223,20 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
                 <div><dt>Refund status</dt><dd><Badge tone={booking.refund.status === "REFUNDED" ? "success" : booking.refund.status === "FAILED" ? "danger" : "info"}>{REFUND_LABEL[booking.refund.status]}</Badge></dd></div>
               </dl>
             ) : status === "CANCELLED" && booking.refundDueMinor === 0 ? <p className={styles.note}>No refund was due under the hotel&apos;s policy.</p> : null}
-            {booking.refund?.status === "FAILED" ? <Alert tone="danger" title="The refund didn't go through">{booking.refund.failureReason ?? "Contact support and quote your reference."}</Alert> : null}
+            {booking.refund?.status === "FAILED" ? <Alert tone="danger" title="The refund didn't go through">{booking.refund.failureReason ? `${booking.refund.failureReason.replace(/\.?$/, ".")} ` : ""}Contact support and quote reference {ref}.</Alert> : null}
           </Card>
         </DetailSection>
 
         {status === "COMPLETED" ? (
           <DetailSection id="review" title="Your review">
-            {booking.review ? <ReviewView review={booking.review} /> : isTraveler ? <ReviewForm bookingId={booking.id} onSaved={(review) => onChange({ ...booking, review })} /> : null}
+            {booking.review ? <ReviewView review={booking.review} /> : isTraveler ? <ReviewForm bookingId={booking.id} onSaved={(review) => { onChange({ ...booking, review }); toast({ tone: "success", title: "Review posted", description: "Thanks. Other travelers can read it on the hotel's page." }); }} /> : null}
           </DetailSection>
         ) : null}
       </DetailLayout>
 
       {cancelling ? (
         <ConfirmDialog
-          open
+          open={dialogOpen}
           tone="destructive"
           kicker={`Reference ${ref}`}
           title={`Cancel your stay at ${name}?`}
@@ -202,16 +245,22 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
               ? `The whole booking is cancelled and ${money(cancelling.quote.refundMinor)} goes back to your card. This can't be undone.`
               : "The whole booking is cancelled and you won't get a refund under the hotel's policy. This can't be undone."
           }
+          // The backend's order: the tier's percent of what was paid, then the flat fee off that.
           details={[
             { label: "You paid", value: money(cancelling.quote.paidMinor) },
-            { label: "Refund", value: `${money(cancelling.quote.refundMinor)} (${cancelling.quote.refundPercent}%)` },
-            ...(cancelling.quote.flatFeeMinor ? [{ label: "Fee", value: money(cancelling.quote.flatFeeMinor) }] : []),
+            ...(cancelling.quote.flatFeeMinor
+              ? [
+                  { label: `${cancelling.quote.refundPercent}% of that`, value: money(Math.floor((cancelling.quote.paidMinor * cancelling.quote.refundPercent) / 100)) },
+                  { label: "Less fee", value: `− ${money(cancelling.quote.flatFeeMinor)}` },
+                ]
+              : []),
+            { label: "You get back", value: `${money(cancelling.quote.refundMinor)}${cancelling.quote.flatFeeMinor ? "" : ` (${cancelling.quote.refundPercent}%)`}` },
           ]}
           error={cancelling.error}
           confirmLabel="Cancel booking"
           cancelLabel="Keep booking"
           busyLabel="Cancelling…"
-          onCancel={() => setCancelling(null)}
+          onCancel={() => setDialogOpen(false)}
           onConfirm={confirmCancel}
         />
       ) : null}
@@ -221,7 +270,7 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
 
 function ReviewView({ review }: { review: Review }) {
   return (
-    <Card className={styles.block}>
+    <Card id="your-review" tabIndex={-1} className={`${styles.block} ${styles.focusable}`}>
       <h3>{review.rating} out of 5</h3>
       {review.text ? <p>{review.text}</p> : <p className={styles.note}>No written review.</p>}
       {review.isHidden ? <Alert tone="warning" title="This review is hidden">It was hidden after a report, so other travelers can&apos;t see it.</Alert> : null}
@@ -239,7 +288,11 @@ function ReviewForm({ bookingId, onSaved }: { bookingId: string; onSaved: (revie
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (!rating) return setErrors({ rating: "Choose a rating from 1 to 5." });
+    if (!rating) {
+      setErrors({ rating: "Choose a rating from 1 to 5." });
+      document.querySelector<HTMLInputElement>('input[name="rating"]')?.focus();
+      return;
+    }
     setBusy(true);
     setErrors({});
     setNotice(null);
@@ -259,10 +312,9 @@ function ReviewForm({ bookingId, onSaved }: { bookingId: string; onSaved: (revie
     <form className={styles.reviewForm} onSubmit={submit} noValidate>
       {notice ? <Alert tone="danger" title="We couldn't save your review">{notice}</Alert> : null}
       <RadioGroup
-        legend="How was your stay?" value={rating} onChange={setRating}
+        legend="How was your stay?" name="rating" value={rating} error={errors.rating} onChange={(v) => { setRating(v); setErrors((e) => ({ ...e, rating: "" })); }}
         options={["5", "4", "3", "2", "1"].map((n) => ({ value: n, label: `${n} out of 5` }))}
       />
-      {errors.rating ? <p role="alert" className={styles.note}>{errors.rating}</p> : null}
       <TextArea label="Tell others about it" optional hint={`Up to ${MAX_REVIEW_LENGTH} characters`} value={text} maxLength={MAX_REVIEW_LENGTH} error={errors.text} onChange={(e) => setText(e.target.value)} />
       <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Submit review</Button></div>
     </form>
