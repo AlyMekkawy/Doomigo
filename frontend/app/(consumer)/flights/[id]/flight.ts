@@ -55,15 +55,31 @@ export function parseTravelers(query: Query): Travelers {
     const v = query[key];
     return typeof v === "string" && /^[a-f0-9]{24}$/i.test(v) ? v : undefined;
   };
-  let adults = Math.max(1, num("adults", 1));
+  const adults = Math.max(1, num("adults", 1));
   const children = num("children", 0);
-  const infants = Math.min(num("infants", 0), adults);
-  if (adults + children + infants > MAX_PASSENGERS) adults = 1;
+  const infants = Math.min(num("infants", 0), adults); // an infant sits on an adult's lap (FLT-12)
   const safe = adults + children + infants > MAX_PASSENGERS ? { adults: 1, children: 0, infants: 0 } : { adults, children, infants };
   const returnFlightId = id("returnFlightId");
   const returnCabinId = id("returnCabinId");
   return { ...safe, ...(returnFlightId && returnCabinId ? { returnFlightId, returnCabinId } : {}) };
 }
+
+/** "1 free bag up to 23 kg", or a plain "No free checked bags" instead of "0 bags up to 0 kg". */
+export const freeBags = (c: { freeBagCount: number; maxWeightKgPerBag: number }) =>
+  c.freeBagCount ? `${plural(c.freeBagCount, "free bag")} up to ${c.maxWeightKgPerBag} kg` : "No free checked bags";
+
+/** Refund tiers as ranges, most notice first: "14 days or more", "7 to 14 days", "Less than 7 days". */
+export function tierLines(tiers: { daysBeforeDeparture: number; refundPercent: number }[]): string[] {
+  const sorted = [...tiers].sort((a, b) => b.daysBeforeDeparture - a.daysBeforeDeparture);
+  return sorted.map((t, i) => {
+    const prev = sorted[i - 1]?.daysBeforeDeparture;
+    const when = prev === undefined ? `${plural(t.daysBeforeDeparture, "day")} or more` : t.daysBeforeDeparture === 0 ? `Less than ${plural(prev, "day")}` : `${t.daysBeforeDeparture} to ${plural(prev, "day")}`;
+    return `${when} before departure: ${t.refundPercent}% refund.`;
+  });
+}
+
+/** Days between two local wall-clock dates, for a "+1" on an arrival the next day. */
+export const daysLater = (fromLocal: string, toLocal: string) => Math.round((Date.parse(toLocal.slice(0, 10)) - Date.parse(fromLocal.slice(0, 10))) / 864e5);
 
 /** Seats needed: adults and children sit, infants don't (FLT-12). */
 export const seatsNeeded = (t: Travelers) => t.adults + t.children;

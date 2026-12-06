@@ -1,15 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, PageHeader } from "@/src/components/layouts";
-import { Alert, Badge, ButtonLink, Card, RadioGroup } from "@/src/components/ui";
+import { Alert, Badge, ButtonLink, Card, RadioGroup, RouteLine } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
 import {
-  bookQuery, cabinTotal, CABIN_LABEL, plural, seatsNeeded, STATUS_NOTICE, travelersLabel,
+  bookQuery, cabinTotal, CABIN_LABEL, daysLater, freeBags, plural, seatsNeeded, STATUS_NOTICE, tierLines, travelersLabel,
   type BaggagePolicy, type Flight, type Travelers,
 } from "./flight";
 import styles from "./Flight.module.css";
@@ -73,6 +72,15 @@ function Details({ flight, baggage, travelers }: { flight: Flight; baggage: Bagg
   // A guest reads the page freely; booking asks them to sign in and brings them back here (ACC-10).
   const href = bookHref && user === null ? `/sign-in?next=${encodeURIComponent(bookHref)}` : bookHref;
   const money = (minor: number, currency: string) => formatMoney(minor, currency);
+  // A return picked in search is priced at the next step; this card only knows this flight's fare.
+  const withReturn = Boolean(travelers.returnFlightId);
+  // Extra bags are charged in the booking's currency, which is the cabin's; only state it when every cabin agrees.
+  const currencies = new Set(flight.cabins.map((c) => c.currency));
+  const bagCurrency = currencies.size === 1 ? [...currencies][0] : null;
+  const lastTier = Math.min(...flight.cancellationPolicy.tiers.map((t) => t.daysBeforeDeparture)); // only read when there are tiers
+  const nextDay = daysLater(flight.departureLocal, flight.arrivalLocal);
+  // shortcut: a plain link to search; carry route and travelers once C-02's search URL exists.
+  const searchAgain = (variant: "primary" | "secondary") => <ButtonLink href="/flights" variant={variant}>Search flights</ButtonLink>;
 
   const book = (
     <Card className={styles.block}>
@@ -83,12 +91,15 @@ function Details({ flight, baggage, travelers }: { flight: Flight; baggage: Bagg
             <div><dt>Cabin</dt><dd>{CABIN_LABEL[cabin.cabinClass]}</dd></div>
             <div><dt>Travelers</dt><dd>{travelersLabel(travelers)}</dd></div>
           </dl>
-          <p className={styles.total}><span>Fare</span><strong>{money(cabinTotal(cabin, travelers), cabin.currency)}</strong></p>
-          <p className={styles.note}>Before bags. You choose passengers and bags next, and see the final price before you pay.</p>
+          <p className={styles.total}><span>{withReturn ? "This flight's fare" : "Fare"}</span><strong>{money(cabinTotal(cabin, travelers), cabin.currency)}</strong></p>
+          <p className={styles.note}>{withReturn ? "Before bags and your return flight. " : "Before bags. "}You choose passengers and bags next, and see the final price before you pay.</p>
           {href ? <ButtonLink href={href} variant="primary">{user === null ? "Sign in to book" : "Book this flight"}</ButtonLink> : null}
         </>
       ) : open ? (
-        <p className={styles.note}>No cabin has {plural(needed, "seat")} left for {travelersLabel(travelers)}. <Link href="/flights">Search another flight</Link>.</p>
+        <>
+          <p className={styles.note}>No cabin has {plural(needed, "seat")} left for {travelersLabel(travelers)}.</p>
+          {searchAgain("primary")}
+        </>
       ) : (
         <p className={styles.note}>This flight can&apos;t be booked.</p>
       )}
@@ -96,69 +107,76 @@ function Details({ flight, baggage, travelers }: { flight: Flight; baggage: Bagg
   );
 
   return (
-    <DetailLayout
-      header={
-        <PageHeader
-          breadcrumbs={[{ label: "Flights", href: "/flights" }, { label: flight.flightNumber }]}
-          overline={flight.airline.name}
-          title={route}
-          meta={<span className={styles.badges}><span>{flight.flightNumber}</span>{flight.status !== "SCHEDULED" ? <Badge tone="danger" icon="close">{flight.status === "CANCELLED" ? "Cancelled" : "Departed"}</Badge> : null}</span>}
-        />
-      }
-      anchors={[{ id: "times", label: "Times" }, { id: "cabins", label: "Cabins" }, { id: "policies", label: "Policies" }]}
-      aside={book}
-      mobileBar={open && cabin && href ? <ButtonLink href={href} variant="primary">{`${user === null ? "Sign in to book" : "Book"} · ${money(cabinTotal(cabin, travelers), cabin.currency)}`}</ButtonLink> : undefined}
-    >
-      {flight.status !== "SCHEDULED" ? <Alert tone="danger" title={STATUS_NOTICE[flight.status].title}>{STATUS_NOTICE[flight.status].body}</Alert> : null}
+    <div className="dg-page">
+      <DetailLayout
+        header={
+          <PageHeader
+            breadcrumbs={[{ label: "Flights", href: "/flights" }, { label: flight.flightNumber }]}
+            overline={flight.airline.name}
+            title={<span className="dg-mono">{route}</span>}
+            meta={<span className={styles.badges}><span className="dg-mono">{flight.flightNumber}</span>{flight.status !== "SCHEDULED" ? <Badge tone="danger" icon="close">{flight.status === "CANCELLED" ? "Cancelled" : "Departed"}</Badge> : null}</span>}
+          />
+        }
+        anchors={[{ id: "times", label: "Times" }, { id: "cabins", label: "Cabins" }, { id: "policies", label: "Policies" }]}
+        aside={book}
+        mobileBar={open && cabin && href ? (
+          <>
+            <span className={styles.barPrice}><strong>{money(cabinTotal(cabin, travelers), cabin.currency)}</strong><span>{withReturn ? "This flight, before bags" : `${travelersLabel(travelers)}, before bags`}</span></span>
+            <ButtonLink href={href} variant="primary">{user === null ? "Sign in to book" : "Book"}</ButtonLink>
+          </>
+        ) : undefined}
+      >
+        {flight.status !== "SCHEDULED" ? <Alert tone="danger" title={STATUS_NOTICE[flight.status].title} action={searchAgain("primary")}>{STATUS_NOTICE[flight.status].body}</Alert> : null}
 
-      <DetailSection id="times" title="Times">
-        <Card className={styles.times}>
-          <div className={styles.end}>
-            <span className={styles.time}>{formatLocalTime(flight.departureLocal)}</span>
-            <strong>{flight.originAirport.code} · {flight.originAirport.city.name}</strong>
-            <span className={styles.place}>{flight.originAirport.name} · {formatDate(flight.departureLocal)}</span>
-          </div>
-          <div className={styles.mid}><span>{formatDuration(flight.durationMinutes)}</span><span aria-hidden="true">→</span></div>
-          <div className={styles.end}>
-            <span className={styles.time}>{formatLocalTime(flight.arrivalLocal)}</span>
-            <strong>{flight.destinationAirport.code} · {flight.destinationAirport.city.name}</strong>
-            <span className={styles.place}>{flight.destinationAirport.name} · {formatDate(flight.arrivalLocal)}</span>
-          </div>
-        </Card>
-        <p className={styles.note}>All times are local to each airport.</p>
-      </DetailSection>
+        <DetailSection id="times" title="Times">
+          <Card className={styles.block}>
+            <RouteLine
+              from={flight.originAirport.code} to={flight.destinationAirport.code}
+              departs={formatLocalTime(flight.departureLocal)}
+              arrives={`${formatLocalTime(flight.arrivalLocal)}${nextDay > 0 ? ` +${nextDay}` : ""}`}
+              summary={formatDuration(flight.durationMinutes)} travelled={flight.status === "DEPARTED"}
+            />
+            <div className={styles.ends}>
+              <span className={styles.place}><strong>{flight.originAirport.city.name}</strong>{flight.originAirport.name} · {formatDate(flight.departureLocal)}</span>
+              <span className={styles.place}><strong>{flight.destinationAirport.city.name}</strong>{flight.destinationAirport.name} · {formatDate(flight.arrivalLocal)}{nextDay > 0 ? ` (${plural(nextDay, "day")} later)` : ""}</span>
+            </div>
+          </Card>
+          <p className={styles.note}>All times are local to each airport.</p>
+        </DetailSection>
 
-      <DetailSection id="cabins" title="Cabins and fares">
-        <RadioGroup
-          legend="Choose a cabin" hideLegend value={cabin?.id ?? ""} onChange={setChosen}
-          options={flight.cabins.map((c) => ({
-            value: c.id,
-            disabled: !open || !fits(c.seatsAvailable),
-            label: `${CABIN_LABEL[c.cabinClass]} · ${money(c.fares.adultMinor, c.currency)} per adult`,
-            description: `${c.seatsAvailable === 0 ? "Sold out" : fits(c.seatsAvailable) ? `${plural(c.seatsAvailable, "seat")} left` : `Only ${plural(c.seatsAvailable, "seat")} left, not enough for ${travelersLabel(travelers)}`} · ${c.freeBagCount} free ${c.freeBagCount === 1 ? "bag" : "bags"} up to ${c.maxWeightKgPerBag} kg · child ${money(c.fares.childMinor, c.currency)} · infant ${money(c.fares.infantMinor, c.currency)}`,
-          }))}
-        />
-      </DetailSection>
+        <DetailSection id="cabins" title="Cabins and fares">
+          <RadioGroup
+            legend="Choose a cabin" hideLegend value={cabin?.id ?? ""} onChange={setChosen}
+            options={flight.cabins.map((c) => ({
+              value: c.id,
+              disabled: !open || !fits(c.seatsAvailable),
+              label: `${CABIN_LABEL[c.cabinClass]} · ${money(c.fares.adultMinor, c.currency)} per adult`,
+              // Seat counts only matter while the flight can still be booked.
+              description: `${!open ? "" : c.seatsAvailable === 0 ? "Sold out · " : fits(c.seatsAvailable) ? `${plural(c.seatsAvailable, "seat")} left · ` : `Only ${plural(c.seatsAvailable, "seat")} left, not enough for ${travelersLabel(travelers)} · `}${freeBags(c)} · child ${money(c.fares.childMinor, c.currency)} · infant ${money(c.fares.infantMinor, c.currency)}`,
+            }))}
+          />
+        </DetailSection>
 
-      <DetailSection id="policies" title="Baggage and cancellation">
-        <Card className={styles.block}>
-          <h3>Baggage</h3>
-          <ul className={styles.list}>
-            {flight.cabins.map((c) => <li key={c.id}>{CABIN_LABEL[c.cabinClass]}: {c.freeBagCount} free {c.freeBagCount === 1 ? "bag" : "bags"}, up to {c.maxWeightKgPerBag} kg each.</li>)}
-            {baggage === undefined ? <li>{flight.airline.name} doesn&apos;t sell extra bags.</li> : baggage ? <li>Extra bags {money(baggage.extraBagPriceMinor, flight.cabins[0]?.currency ?? "EGP")} each, up to {plural(baggage.maxExtraBagsPerPassenger, "extra bag")} per passenger.</li> : null}
-          </ul>
-        </Card>
-        <Card className={styles.block}>
-          <h3>Cancellation</h3>
-          {flight.cancellationPolicy.refundable && flight.cancellationPolicy.tiers.length ? (
+        <DetailSection id="policies" title="Baggage and cancellation">
+          <Card className={styles.block}>
+            <h3>Baggage</h3>
             <ul className={styles.list}>
-              {flight.cancellationPolicy.tiers.map((t) => <li key={t.daysBeforeDeparture}>{t.daysBeforeDeparture}+ days before departure: {t.refundPercent}% refund.</li>)}
-              <li>Closer to departure than that: no refund.</li>
+              {flight.cabins.map((c) => <li key={c.id}>{CABIN_LABEL[c.cabinClass]}: {freeBags(c)}{c.freeBagCount ? " each" : ""}.</li>)}
+              {baggage === undefined || baggage?.maxExtraBagsPerPassenger === 0 ? <li>{flight.airline.name} doesn&apos;t sell extra bags.</li> : baggage ? <li>Extra bags{bagCurrency ? ` ${money(baggage.extraBagPriceMinor, bagCurrency)} each` : ""}, up to {plural(baggage.maxExtraBagsPerPassenger, "extra bag")} per passenger.</li> : null}
             </ul>
-          ) : <p>Non-refundable. {flight.airline.name} doesn&apos;t refund cancellations.</p>}
-          <p className={styles.note}>You&apos;ll be asked to accept these policies before you pay.</p>
-        </Card>
-      </DetailSection>
-    </DetailLayout>
+          </Card>
+          <Card className={styles.block}>
+            <h3>Cancellation</h3>
+            {flight.cancellationPolicy.refundable && flight.cancellationPolicy.tiers.length ? (
+              <ul className={styles.list}>
+                {tierLines(flight.cancellationPolicy.tiers).map((line) => <li key={line}>{line}</li>)}
+                {lastTier > 0 ? <li>Closer to departure than that: no refund.</li> : null}
+              </ul>
+            ) : <p>Non-refundable. {flight.airline.name} doesn&apos;t refund cancellations.</p>}
+            <p className={styles.note}>You&apos;ll be asked to accept these policies before you pay.</p>
+          </Card>
+        </DetailSection>
+      </DetailLayout>
+    </div>
   );
 }
