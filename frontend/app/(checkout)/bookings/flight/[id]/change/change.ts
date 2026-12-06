@@ -20,7 +20,7 @@ export type Booking = {
   passengers: { passengerType: PassengerType }[];
   price: { currency: string; totalMinor: number };
   /** A change waiting for payment (its hold still running); a new change replaces it. */
-  pendingChange: { id: string; amountDueMinor: number; currency: string } | null;
+  pendingChange: { id: string; amountDueMinor: number; currency: string; holdExpiresAt: string | null; flight: Segment } | null;
 };
 
 /** One item of GET /api/flights/search (a one-way search). */

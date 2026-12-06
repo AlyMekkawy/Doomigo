@@ -335,7 +335,7 @@ function LoadedPay({ type, bookingId }: Target) {
         ? "Nothing has been charged."
         : "If you've already tried to pay, check your bookings and notifications before paying again.";
     if (code === "PAYMENTS_UNAVAILABLE") {
-      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action="Back to review" />;
+      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action={type === "flight-change" ? "Back to your change" : "Back to review"} />;
     }
     const [title, advice] =
       code === "CARD_FORM_UNAVAILABLE"
@@ -451,7 +451,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
     >
       <StepLayout
         id={FORM_ID}
-        title="Pay for your booking"
+        title={target.type === "flight-change" ? "Pay the fare difference" : "Pay for your booking"}
         guidance="Your card details go straight to Stripe, our payment provider. Doomigo never sees them."
         backHref={review}
         primaryAction={<Button {...actionProps}>Pay {amount}</Button>}

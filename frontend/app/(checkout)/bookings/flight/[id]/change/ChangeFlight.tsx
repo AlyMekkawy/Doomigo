@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
 import { Alert, Button, ButtonLink, Card, Checkbox, RadioGroup, TextField } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
-import { formatDate, formatLocalTime, formatMoney } from "@/src/lib/format";
+import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import {
   CABIN_LABEL, DIRECTION_LABEL, differenceLabel, hasDeparted, localDate, passengerCounts, payPath, plural,
   type Booking, type ChangeResult, type Direction, type FoundFlight, type Quote, type SearchResult, type Segment,
@@ -127,6 +127,14 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
     if (notice) document.getElementById("change-notice")?.focus();
   }, [notice]);
 
+  // Select and "Choose a different flight" swap the whole step: start reading it from the top.
+  const reviewing = quote !== null;
+  const swapped = useRef(false);
+  useEffect(() => {
+    if (swapped.current) document.getElementById("main")?.focus();
+    swapped.current = true;
+  }, [reviewing]);
+
   function onSearch(e: FormEvent) {
     e.preventDefault();
     void search();
@@ -197,8 +205,9 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
   if (quote) {
     const { from, to } = quote;
     const diff = quote.differenceMinor;
-    const total = formatMoney(quote.newTotalMinor, quote.currency);
-    const action = <Button type="submit" form={FORM_ID} variant="primary" loading={busy} loadingLabel="Changing…">{diff > 0 ? `Continue to pay ${formatMoney(diff, quote.currency)}` : "Confirm change"}</Button>;
+    // The headline is what is paid or refunded now; the new trip total is only context.
+    const total = formatMoney(Math.abs(diff), quote.currency);
+    const action = <Button type="submit" form={FORM_ID} variant="strong" loading={busy} loadingLabel="Changing…">{diff > 0 ? `Continue to pay ${total}` : "Confirm change"}</Button>;
     return (
       <TransactionShell
         steps={STEPS} current={1}
@@ -211,9 +220,9 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
             lines={[
               { label: "Current flight", value: formatMoney(quote.oldLegMinor, quote.currency) },
               { label: "New flight", value: formatMoney(quote.newLegMinor, quote.currency) },
-              { label: differenceLabel(diff), value: formatMoney(Math.abs(diff), quote.currency) },
+              { label: "New trip total", value: formatMoney(quote.newTotalMinor, quote.currency) },
             ]}
-            total={total} action={action}
+            total={total} totalLabel={differenceLabel(diff)}
           />
         }
       >
@@ -230,14 +239,10 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
           ) : null}
           <Card className={styles.block}>
             <div className={styles.compare}>
-              <div><h3>Current flight</h3><FlightLine segment={from} /></div>
-              <div><h3>New flight</h3><FlightLine segment={to} /></div>
+              <div><h2>Current flight</h2><FlightLine segment={from} /></div>
+              <div><h2>New flight</h2><FlightLine segment={to} /></div>
             </div>
-            <dl className={styles.rows}>
-              <div><dt>Current flight</dt><dd>{formatMoney(quote.oldLegMinor, quote.currency)}</dd></div>
-              <div><dt>New flight</dt><dd>{formatMoney(quote.newLegMinor, quote.currency)}</dd></div>
-            </dl>
-            <p className={styles.total}><span>{differenceLabel(diff)}</span><strong>{formatMoney(Math.abs(diff), quote.currency)}</strong></p>
+            <p className={styles.total}><span>{differenceLabel(diff)}</span><strong>{total}</strong></p>
             <p className={styles.note}>
               {diff > 0 ? "You pay the difference next. The new seats are held for 10 minutes, and your booking stays as it is until you pay." : diff < 0 ? "The difference is refunded to the card you paid with." : "The fares match, so nothing is charged or refunded."}
             </p>
@@ -287,26 +292,32 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
         ) : null}
         {booking.pendingChange ? (
           <Alert tone="warning" title="A change is waiting for payment" action={<ButtonLink href={payPath(booking.id)} variant="secondary">Pay {formatMoney(booking.pendingChange.amountDueMinor, booking.pendingChange.currency)}</ButtonLink>}>
-            Pay to finish it before its hold ends. Choosing another flight here replaces it.
+            {`Your move to ${booking.pendingChange.flight.flight.flightNumber} on ${formatDate(booking.pendingChange.flight.flight.departure.local)} at ${formatLocalTime(booking.pendingChange.flight.flight.departure.local)} is held`}
+            {booking.pendingChange.holdExpiresAt ? ` until ${formatTime(booking.pendingChange.holdExpiresAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}` : ""}
+            . Pay to finish it, or choose another flight here to replace it.
           </Alert>
         ) : null}
         {upcoming.length > 1 ? (
           <RadioGroup
             legend="Which flight do you want to change?" value={direction}
             onChange={(d) => { const next = upcoming.find((s) => s.direction === d); setDirection(d); if (next) setDate(localDate(next.flight.departure.local)); setFound(null); }}
-            options={upcoming.map((s) => ({ value: s.direction, label: DIRECTION_LABEL[s.direction], description: `${s.flight.originAirportId} → ${s.flight.destinationAirportId} · ${formatDate(s.flight.departure.local)}` }))}
+            options={upcoming.map((s) => ({ value: s.direction, label: DIRECTION_LABEL[s.direction], description: `${s.flight.originAirportId} → ${s.flight.destinationAirportId} · ${formatDate(s.flight.departure.local)} at ${formatLocalTime(s.flight.departure.local)}` }))}
           />
         ) : (
           <Card className={styles.block}><h2>Your current flight</h2><FlightLine segment={segment} /></Card>
         )}
         <TextField label="New departure date" type="date" min={today()} value={date} required onChange={(e) => { setDate(e.target.value); setFound(null); }} />
         {searchError ? <Alert tone="danger" title="We couldn't search flights" action={<Button variant="secondary" onClick={() => void search()}>Try again</Button>}>{searchError.message}</Alert> : null}
+        {/* Always rendered, so the count is announced when results arrive. A date-only string is read as UTC. */}
+        <p role="status" className={found?.flights.length ? styles.note : "dg-sr-only"}>
+          {!found ? "" : found.flights.length === 0 ? "No other flights that day."
+            : found.total > SEARCH_LIMIT ? `Showing the first ${SEARCH_LIMIT} of ${found.total} flights on ${formatDate(date, "UTC")}.`
+            : `${plural(found.flights.length, "flight")} on ${formatDate(date, "UTC")}.`}
+        </p>
         {found ? (
           found.flights.length === 0 ? (
             <EmptyState compact icon="search" title="No other flights that day" description="Try another date. Only flights with enough seats in your cabin are listed." />
           ) : (
-            <>
-            {found.total > SEARCH_LIMIT ? <p className={styles.note}>{`Showing the first ${SEARCH_LIMIT} of ${found.total} flights that day.`}</p> : null}
             <ul className={styles.flights} aria-label="Available flights">
               {found.flights.map((f) => {
                 const cabin = f.cabins.find((c) => c.cabinClass === cabinClass);
@@ -327,7 +338,6 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
                 );
               })}
             </ul>
-            </>
           )
         ) : null}
         <p className={styles.note}>Prices shown are per adult. You&apos;ll see the exact difference for your passengers before you confirm. <Link href={viewHref}>Keep my current flight</Link></p>
