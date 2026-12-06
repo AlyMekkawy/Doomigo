@@ -4,7 +4,7 @@ export type Direction = "OUTBOUND" | "RETURN";
 export type BookingStatus = "PENDING_PAYMENT" | "CONFIRMED" | "COMPLETED" | "CANCELLED" | "EXPIRED";
 type PassengerType = "ADULT" | "CHILD" | "INFANT";
 
-type LocalTime = { local: string };
+type LocalTime = { local: string; utc: string };
 export type Segment = {
   direction: Direction;
   flight: { id: string; flightNumber: string; airline: { id: string; name: string }; originAirportId: string; destinationAirportId: string; departure: LocalTime; arrival: LocalTime };
@@ -19,7 +19,8 @@ export type Booking = {
   segments: Segment[];
   passengers: { passengerType: PassengerType }[];
   price: { currency: string; totalMinor: number };
-  pendingChange: { id: string } | null;
+  /** A change waiting for payment (its hold still running); a new change replaces it. */
+  pendingChange: { id: string; amountDueMinor: number; currency: string } | null;
 };
 
 /** One item of GET /api/flights/search (a one-way search). */
@@ -75,8 +76,11 @@ export function passengerCounts(passengers: Booking["passengers"]) {
 /** The date part of a local time like "2026-03-12T07:30". */
 export const localDate = (local: string) => local.slice(0, 10);
 
-/** Where a payable change is paid. The pay route is T-04's: it takes the change id as the booking id. */
-export const payPath = (changeId: string) => `/pay/flight-change/${changeId}`;
+/** Where a payable change is paid (T-04's pay route). Keyed by the booking: its one pending change is the one paid. */
+export const payPath = (bookingId: string) => `/pay/flight-change/${bookingId}`;
+
+/** Compared in UTC: the local time is the airport's, not the viewer's. */
+export const hasDeparted = (segment: Segment, now = Date.now()) => Date.parse(segment.flight.departure.utc) <= now;
 
 /** How the difference reads: what is paid, what is refunded, or that nothing changes. */
 export function differenceLabel(differenceMinor: number): string {

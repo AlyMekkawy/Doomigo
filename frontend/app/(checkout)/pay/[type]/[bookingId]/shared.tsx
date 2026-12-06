@@ -8,8 +8,9 @@ import type { PayType } from "./payment";
 export const STEPS: Record<PayType, string[]> = {
   flight: ["Passengers", "Seats", "Review", "Payment"],
   hotel: ["Rooms", "Review", "Payment"],
+  "flight-change": ["Choose flight", "Review change", "Payment"],
 };
-/** Payment is the last step of both flows. */
+/** Payment is the last step of every flow. */
 export const lastStep = (type: PayType) => STEPS[type].length - 1;
 
 export type StateScreenProps = {

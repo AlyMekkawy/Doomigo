@@ -10,7 +10,7 @@ import { Alert, Button, ButtonLink, Card, Checkbox, RadioGroup, TextField } from
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatLocalTime, formatMoney } from "@/src/lib/format";
 import {
-  CABIN_LABEL, DIRECTION_LABEL, differenceLabel, localDate, passengerCounts, payPath, plural,
+  CABIN_LABEL, DIRECTION_LABEL, differenceLabel, hasDeparted, localDate, passengerCounts, payPath, plural,
   type Booking, type ChangeResult, type Direction, type FoundFlight, type Quote, type SearchResult, type Segment,
 } from "./change";
 import styles from "./Change.module.css";
@@ -18,7 +18,13 @@ import styles from "./Change.module.css";
 const STEPS = ["Choose flight", "Review change", "Payment"];
 const FORM_ID = "change-form";
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
-const today = () => new Date().toISOString().slice(0, 10);
+/** The viewer's date, not UTC's: in the evening west of UTC, UTC is already tomorrow. */
+const today = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+};
+/** Search asks for the most the API allows (SCHEMA §10.4); more is shown as a count. */
+const SEARCH_LIMIT = 100;
 
 /** T-05 · Change flight (FLT-27, FLT-28). `bookingId` is null for a malformed URL. */
 export function ChangeFlight({ bookingId }: { bookingId: string | null }) {
@@ -65,7 +71,7 @@ function Loaded({ bookingId }: { bookingId: string }) {
   if (booking.status !== "CONFIRMED") {
     return <Screen icon="close" title="This booking can't be changed" description="Only a confirmed booking can move to another flight. Open the booking to see where it stands." href={viewHref} action="View booking" />;
   }
-  if (booking.segments.every((s) => new Date(s.flight.departure.local) <= new Date())) {
+  if (booking.segments.every((s) => hasDeparted(s))) {
     return <Screen icon="close" title="This flight has already left" description="A flight that has departed can't be changed." href={viewHref} action="View booking" />;
   }
   return <ChangeForm booking={booking} viewHref={viewHref} />;
@@ -73,7 +79,9 @@ function Loaded({ bookingId }: { bookingId: string }) {
 
 function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string }) {
   const router = useRouter();
-  const upcoming = booking.segments.filter((s) => new Date(s.flight.departure.local) > new Date());
+  // Fixed at mount: a leg leaving while the page is open must not empty this under the state below.
+  // The API refuses a departed leg (FLIGHT_DEPARTED), and describe() explains it.
+  const [upcoming] = useState(() => booking.segments.filter((s) => !hasDeparted(s)));
   const [direction, setDirection] = useState<Direction>(upcoming[0].direction);
   const segment: Segment = upcoming.find((s) => s.direction === direction) ?? upcoming[0];
   const [date, setDate] = useState(localDate(segment.flight.departure.local));
@@ -103,8 +111,10 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
           departureDate: date,
           cabinClass,
           ...passengerCounts(booking.passengers),
+          limit: SEARCH_LIMIT,
         },
       });
+      // shortcut: one page of SEARCH_LIMIT, the rest only counted; add paging if a route ever runs past it in a day.
       setFound({ flights: result.items.filter((f) => f.id !== segment.flight.id), total: result.total });
     } catch (err) {
       setSearchError(toError(err));
@@ -156,7 +166,7 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
           ...(quote.airlineChanged ? { acceptPolicies: true } : {}),
         },
       });
-      if (result.change.status === "PENDING_PAYMENT") return router.push(payPath(result.change.id));
+      if (result.change.status === "PENDING_PAYMENT") return router.push(payPath(booking.id));
       setApplied(result.change);
     } catch (err) {
       const failure = toError(err);
@@ -275,6 +285,11 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
             <Alert tone={notice.tone} title={notice.title}>{notice.body}</Alert>
           </div>
         ) : null}
+        {booking.pendingChange ? (
+          <Alert tone="warning" title="A change is waiting for payment" action={<ButtonLink href={payPath(booking.id)} variant="secondary">Pay {formatMoney(booking.pendingChange.amountDueMinor, booking.pendingChange.currency)}</ButtonLink>}>
+            Pay to finish it before its hold ends. Choosing another flight here replaces it.
+          </Alert>
+        ) : null}
         {upcoming.length > 1 ? (
           <RadioGroup
             legend="Which flight do you want to change?" value={direction}
@@ -290,6 +305,8 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
           found.flights.length === 0 ? (
             <EmptyState compact icon="search" title="No other flights that day" description="Try another date. Only flights with enough seats in your cabin are listed." />
           ) : (
+            <>
+            {found.total > SEARCH_LIMIT ? <p className={styles.note}>{`Showing the first ${SEARCH_LIMIT} of ${found.total} flights that day.`}</p> : null}
             <ul className={styles.flights} aria-label="Available flights">
               {found.flights.map((f) => {
                 const cabin = f.cabins.find((c) => c.cabinClass === cabinClass);
@@ -310,6 +327,7 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
                 );
               })}
             </ul>
+            </>
           )
         ) : null}
         <p className={styles.note}>Prices shown are per adult. You&apos;ll see the exact difference for your passengers before you confirm. <Link href={viewHref}>Keep my current flight</Link></p>
@@ -339,6 +357,8 @@ function describe(err: ApiError): { tone: "danger" | "warning"; title: string; b
     case "FLIGHT_CANCELLED_BY_AIRLINE": return { tone: "danger", title: "The airline cancelled this flight", body: "It's refunded in full automatically, so there's nothing to change." };
     case "POLICIES_NOT_ACCEPTED": return { tone: "danger", title: "Accept the airline's policies", body: "Tick the box for the new airline's policies, then confirm." };
     case "CONFLICT": return { tone: "warning", title: "That flight was busy", body: "Nothing was changed. Try again." };
+    case "INVALID_STATE_TRANSITION": return { tone: "danger", title: "This booking changed", body: "It was cancelled or changed somewhere else. Reload the page to see where it stands." };
+    case "HOLD_EXPIRED": return { tone: "warning", title: "The hold on the new seats ended", body: "Nothing was changed. Choose the flight again to get a fresh price." };
     case "EMAIL_NOT_VERIFIED": return { tone: "danger", title: "Verify your email first", body: "Changing a booking needs a verified email address." };
     default: return { tone: "danger", title: "We couldn't do that", body: err.message };
   }

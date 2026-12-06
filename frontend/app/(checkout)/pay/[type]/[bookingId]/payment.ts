@@ -1,6 +1,7 @@
 // T-04 · Pure logic for paying: the API shapes, the summary, and what a payment's state means.
 
-export type PayType = "flight" | "hotel";
+/** "flight-change": a FLT-27 change's fare difference, on the URL of the flight booking it changes. */
+export type PayType = "flight" | "hotel" | "flight-change";
 export type BookingStatus = "PENDING_PAYMENT" | "CONFIRMED" | "COMPLETED" | "CANCELLED" | "EXPIRED";
 export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELED" | "EXPIRED";
 
@@ -11,9 +12,16 @@ type Common = { status: BookingStatus; paymentStatus: PaymentStatus | null; book
 export type FlightBooking = Common & {
   segments: { flight: { originAirportId: string; destinationAirportId: string; departure: { local: string } } }[];
   passengers: unknown[];
+  /** A FLT-27 change waiting for payment; there is at most one. */
+  pendingChange?: { id: string; amountDueMinor: number; currency: string; holdExpiresAt: string | null; paymentStatus: PaymentStatus | null } | null;
 };
 export type HotelBooking = Common & { hotel: { name: string | null }; checkInDate: string; nightCount: number; rooms: unknown[] };
-export type Booking = { type: "flight"; data: FlightBooking } | { type: "hotel"; data: HotelBooking };
+export type Booking = { type: "flight" | "flight-change"; data: FlightBooking } | { type: "hotel"; data: HotelBooking };
+
+/** Which booking API a pay type reads: a flight change lives on its flight booking. */
+export const bookingKind = (type: PayType): "flight" | "hotel" => (type === "hotel" ? "hotel" : "flight");
+/** POST /api/payments `bookingType`. */
+export const paymentType = (type: PayType) => type.toUpperCase().replace("-", "_");
 
 /** POST /api/payments and /api/payments/:id/retry. */
 export type StartedPayment = {
@@ -40,13 +48,13 @@ export type PaymentView = {
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function tripSummary(booking: Booking, formatDate: (value: string) => string): { title: string; meta: string; line: string } {
-  if (booking.type === "flight") {
+  if (booking.type !== "hotel") {
     const { segments, passengers } = booking.data;
     const [{ flight }] = segments;
     return {
       title: `${flight.originAirportId} ${segments.length === 2 ? "⇄" : "→"} ${flight.destinationAirportId}`,
       meta: `${formatDate(flight.departure.local)} · ${plural(passengers.length, "passenger")}`,
-      line: segments.length === 2 ? "Round-trip flights" : "Flight",
+      line: booking.type === "flight-change" ? "Fare difference" : segments.length === 2 ? "Round-trip flights" : "Flight",
     };
   }
   const { hotel, rooms, nightCount, checkInDate } = booking.data;
