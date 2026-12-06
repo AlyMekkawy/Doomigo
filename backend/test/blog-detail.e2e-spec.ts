@@ -129,6 +129,8 @@ describe('GET /api/posts/:id (e2e)', () => {
       likeCount: 3,
       commentCount: 2,
       isHidden: false,
+      itinerary: null,
+      likedByMe: false,
       comments: {
         items: [
           {

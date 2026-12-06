@@ -43,6 +43,7 @@ export const ACCOUNT_MENU: NavItem[] = [
   { href: "/trips", label: "My trips", icon: "itinerary" },
   { href: "/bookings", label: "Bookings", icon: "ticket" },
   { href: "/favourites", label: "Saved", icon: "heart" },
+  { href: "/stories/mine", label: "My stories", icon: "blog" },
   { href: "/stories/new", label: "Write a story", icon: "pen" },
   { href: "/account/settings", label: "Settings", icon: "settings" },
 ];

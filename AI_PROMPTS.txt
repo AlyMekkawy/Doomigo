@@ -991,6 +991,33 @@ Prompt: Hotel moderators add a new room with its price and photos. URL: /manage/
 How the output was used: Planned first against the hotels controller and DTOs, then added optional photos (multipart, JPG or PNG, up to 5) to POST /hotels/:id/rooms with unit and e2e tests and doc updates, and built page M-16 (create half) with ManagementFormLayout: room number, type, beds, guests, price per night, photos and optional non-overlapping date ranges, field-level errors, an error summary, and a retry path when the room is created but a date range fails. Backend hotels unit tests and room e2e tests pass (one existing block/unblock e2e failure is unrelated), and frontend typecheck, lint and build pass; the page was not yet tested in the browser against the shared database. Reviewed before committing.
 
 Date: 2026-12-03
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-05, BLG-06, BLG-07, GEN-09, GEN-10
+
+Prompt: Implement page C-09 (Story) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. The page, at /stories/[id] (frontend/app/(consumer)/stories/[id]/page.tsx, ConsumerShell), must let any visitor read a published story with its images, likes and comments, and let signed-in users like it, comment, edit and delete their own comments, and report the story or a comment. Present an implementation plan before writing code. (Follow-up decision: since GET /api/posts/:id does not indicate whether the current viewer has liked the post, extend the backend response with a likedByMe field, covered by unit and e2e tests, instead of inferring the like state in the frontend.)
+
+How the output was used: Planned first against the blog, comments and reports controllers, then added likedByMe to GET /api/posts/:id with unit and e2e tests, the Swagger description and a SCHEMA.md note, and fixed the blog-detail e2e expectation that already failed on develop (missing itinerary). Built page C-09 with DetailLayout at prose width: title, author link, date, images, body, tags, linked itinerary, an optimistic like toggle, comments oldest first with show more, a comment form with a 500-character counter, editing and deleting your own comments (with confirmation), a report dialog for the story and comments, a hidden-story notice, a sign-in prompt for guests, and a story-specific not-found page. All 12 blog e2e suites and the blog unit tests pass, frontend typecheck and lint pass, and the page was tested in the browser with throwaway accounts (like, comment, edit, delete, report, already reported, 404, 390px and 1440px) that were deleted afterwards. Reviewed before committing.
+
+Date: 2026-12-03
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-01, BLG-04, BLG-08, BLG-10, BLG-13
+
+Prompt: Implement page W-02 (Story editor) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. Travelers write a new story with images and tags and save it as a draft or publish it, at /stories/new (frontend/app/(workspace)/stories/new/page.tsx, WorkspaceShell). Build both routes of W-02 with one shared editor, /stories/new and /stories/[id]/edit, and present an implementation plan before writing code. (Follow-up request: add an "Edit story" action for the author on the story page, so a saved story can be reopened in the editor.)
+
+How the output was used: Planned first against the post, image, itinerary-link and itinerary-list endpoints (no backend changes needed), then built one browser-only editor used by both routes: title and body with counters, up to 5 lowercase tags, up to 5 JPG or PNG images (existing images removable on the edit page), a picker that links one of the author's itineraries with a note when the trip is private, Save draft and Publish (Update story, Move to drafts and Delete with confirmation once published), a tab-only copy of unsaved text restored after a reload, a leave warning, field errors with focus on the first one, and a save order that creates the story as a draft, uploads images and links the itinerary before publishing, so a story is never published half-finished. Added an author-only Edit story button to the C-09 story page. Frontend typecheck and lint pass, and the editor, the edit button and the linked-itinerary card were tested in the browser with throwaway accounts (empty publish, tags, reload restore, draft, publish, image upload, move to drafts, delete, unknown story, 390px and 1440px) that were deleted afterwards. Reviewed before committing.
+
+Date: 2026-12-03
+Student: Khaled Waleed Abbas
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-03, BLG-04, GEN-05, GEN-16
+
+Prompt: Implement page C-14 (My stories) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. Travelers manage their own stories, drafts and published, at /stories/mine (frontend/app/(consumer)/stories/mine/page.tsx, ConsumerShell), and present an implementation plan before writing code. (Follow-up decision: add "My stories" to the account menu and point the story editor's back link and post-delete redirect to /stories/mine.)
+
+How the output was used: Planned first against GET /posts/mine and DELETE /posts/:id (no backend changes needed), then built the A4 collection page: one list of the author's stories, newest first, 10 per page with the page in the URL, each card showing the title, a Draft or Published badge, a "Hidden by a moderator" badge when hidden, the started or published date, and like and comment counts, with Edit (opens W-02), View (published and visible stories only) and Delete behind a confirmation dialog that returns focus to the list afterwards. Added loading, empty, error and offline states, a "Write a story" action, a "My stories" entry in the shared account menu, and changed the W-02 editor to return to /stories/mine. Frontend typecheck and lint pass, and the page was tested in the browser with throwaway accounts (13 stories over two pages, badges, dates, counts, edit, view, delete, account menu, editor back link, 390px and 1440px) whose data was deleted afterwards. Reviewed before committing.
+
+Date: 2026-12-03
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: HTL-04, HTL-05, HTL-06 (with GEN-02, GEN-16)
