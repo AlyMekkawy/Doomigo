@@ -7,7 +7,7 @@ import { ErrorState, FormSection, LoadingState, ManagementFormLayout, NoAccess, 
 import { Alert, Button, ButtonLink, ConfirmDialog, DateRangePicker, Dialog, IconButton, NumberStepper, StatusBadge, TextArea, TextField, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
-import { formatDateRange, formatMoney } from "@/src/lib/format";
+import { formatDate, formatDateRange, formatMoney } from "@/src/lib/format";
 import type { RoomNightStatus, RoomStatus } from "@/src/lib/status";
 import { checkPrice, checkRanges, parsePriceMinor, PRICE_CURRENCY, priceText, rangeNights, splitRange, type DraftRange, type RangeErrors } from "../room-form";
 import styles from "../RoomForm.module.css";
@@ -122,10 +122,12 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
   const summaryRef = useRef<HTMLDivElement>(null);
   const formErrorRef = useRef<HTMLDivElement>(null);
   const nextKey = useRef(1);
+  const focusRun = useRef<string | null>(null);
   const leaving = useRef(false);
 
   const [room, setRoom] = useState(initial);
   const [beds, setBeds] = useState(initial.bedCount ?? 1);
+  const [bedsTouched, setBedsTouched] = useState(false); // a room with no bed count shows 1, which is still a choice to save
   const [guests, setGuests] = useState(initial.maxOccupancy);
   const [price, setPrice] = useState(priceText(initial.basePriceMinor));
   const [ranges, setRanges] = useState<DraftRange[]>([]);
@@ -146,12 +148,15 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string>();
   const [blocking, setBlocking] = useState(false);
-  const [unblocking, setUnblocking] = useState<string | null>(null);
+  const [unblocking, setUnblocking] = useState<ReadonlySet<string>>(new Set());
 
   const inactive = room.status === "INACTIVE";
+  // Deactivation is refused while stays use the room (HTL-06); runs come in date order, so the last one ends them.
+  const lastStay = room.dateRanges.filter((r) => r.status === "BOOKED" || r.status === "HELD").at(-1)?.endDate;
   const savedBeds = room.bedCount ?? 1;
   const priceChanged = parsePriceMinor(price) !== room.basePriceMinor;
-  const fieldsChanged = beds !== savedBeds || guests !== room.maxOccupancy || priceChanged;
+  const bedsChanged = room.bedCount === undefined ? bedsTouched : beds !== savedBeds;
+  const fieldsChanged = bedsChanged || guests !== room.maxOccupancy || priceChanged;
   const dirty = !inactive && (fieldsChanged || ranges.length > 0);
 
   useEffect(() => {
@@ -177,27 +182,50 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
     setPrice((p) => (parsePriceMinor(p) === old.basePriceMinor ? priceText(next.basePriceMinor) : p));
   }, []);
 
+  // Runs after Dialog's own effect (children first), so it wins over the dialog restoring focus to a button that's gone.
+  useEffect(() => {
+    if (pending === "block") return document.getElementById("block-reason")?.focus();
+    if (pending || !focusRun.current) return;
+    const start = focusRun.current;
+    focusRun.current = null;
+    (document.querySelector<HTMLElement>(`[data-run="${start}"] button`) ?? document.getElementById("add-date-range"))?.focus();
+  }, [pending, room]);
+
   /** Re-reads the room after a change, here or elsewhere. */
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<ManagedRoom | null> => {
     try {
-      applyRoom(await api<ManagedRoom>(path));
+      const next = await api<ManagedRoom>(path);
+      applyRoom(next);
+      return next;
     } catch (err) {
       const e = asApiError(err);
       if (e.status === 404) setGone(true);
       else if (e.status === 403) setForbidden(true);
       // Anything else: keep what's on screen; the next action reports its own failure.
+      if (e.status === 404 || e.status === 403) leaving.current = true; // the form is gone, so is its unsaved warning
+      return null;
     }
   }, [path, applyRoom]);
 
   if (forbidden) return <NoAccess description="Only the moderator of this hotel can edit its rooms." homeHref="/manage" />;
   if (gone) return <RoomNotFound />;
 
-  /** 403 and 404 replace the page; true when it did. */
+  /** 403 replaces the page; so does a 404, unless the room was only deactivated. True when the action should stop. */
   function replacedBy(err: ApiError) {
-    if (err.status === 403) setForbidden(true);
-    else if (err.status === 404) setGone(true);
-    else return false;
-    leaving.current = true;
+    if (err.status === 403) {
+      setForbidden(true);
+      leaving.current = true;
+      return true;
+    }
+    if (err.status !== 404) return false;
+    // The change routes only see active rooms, so a 404 can also mean someone deactivated it: the GET tells which.
+    void refresh().then((next) => {
+      if (!next) return;
+      closeDialog();
+      toast(next.status === "INACTIVE"
+        ? { tone: "warning", title: `Room ${next.roomNumber} was deactivated`, description: "Someone deactivated it while you were editing, so it can't be changed. You can still delete it." }
+        : { tone: "danger", title: "That change didn't go through", description: "Please try again." });
+    });
     return true;
   }
 
@@ -266,7 +294,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
     let saved: UpdatedRoom | null = null;
     if (fieldsChanged) {
       const body: Partial<Record<"bedCount" | "maxOccupancy" | "basePriceMinor", number>> = {};
-      if (beds !== savedBeds) body.bedCount = beds;
+      if (bedsChanged) body.bedCount = beds;
       if (guests !== room.maxOccupancy) body.maxOccupancy = guests;
       if (priceChanged) body.basePriceMinor = parsePriceMinor(price)!;
       try {
@@ -330,6 +358,11 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
     }
   }
 
+  /** The acted-on row re-renders with other buttons, so focus goes back to it once any dialog has closed (see the effect below). */
+  function refocus(run: DateRun) {
+    focusRun.current = run.startDate;
+  }
+
   function openRunDialog(kind: "remove" | "block", run: DateRun) {
     setDialogRun(run);
     setPending(kind);
@@ -346,6 +379,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
     const failure = await changeRun(run, { remove: true });
     if (failure === null) {
       closeDialog();
+      refocus(run);
       toast({ tone: "success", title: `${formatDateRange(run.startDate, run.endDate)} removed`, description: "Guests can no longer book these nights." });
     } else setDialogError(failure);
   }
@@ -358,14 +392,17 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
     setBlocking(false);
     if (failure === null) {
       closeDialog();
+      refocus(run);
       toast({ tone: "success", title: `${formatDateRange(run.startDate, run.endDate)} blocked`, description: "Guests can't book these nights until you unblock them." });
     } else setDialogError(failure);
   }
 
   async function unblockRun(run: DateRun) {
-    setUnblocking(runKey(run));
+    const key = runKey(run);
+    setUnblocking((keys) => new Set(keys).add(key));
+    refocus(run); // before the change, so the re-read room it brings moves focus
     const failure = await changeRun(run, { status: "AVAILABLE" });
-    setUnblocking(null);
+    setUnblocking((keys) => { const next = new Set(keys); next.delete(key); return next; });
     if (failure === null) {
       toast({
         tone: "success",
@@ -415,7 +452,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
       if (replacedBy(e)) return;
       return setDialogError(
         e.code === "ROOM_HAS_BEEN_RESERVED"
-          ? `This room has been booked before, so it can't be deleted.${inactive ? "" : " Deactivate it instead."}`
+          ? `This room has been booked before, so it can't be deleted.${inactive || lastStay ? "" : " Deactivate it instead."}`
           : e.message,
       );
     }
@@ -484,9 +521,12 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
               <div className={styles.dangerRow}>
                 <div>
                   <h3 className={styles.dangerHeading}>Deactivate this room</h3>
-                  <p className={styles.dangerText}>Guests can no longer find or book it, and it can&apos;t be edited or turned back on. Possible only when no upcoming stays use it.</p>
+                  <p className={styles.dangerText}>
+                    Guests can no longer find or book it, and it can&apos;t be edited or turned back on.{" "}
+                    {lastStay ? `It has upcoming stays, so you can deactivate it once the night of ${formatDate(lastStay)} is over.` : "Possible only when no upcoming stays use it."}
+                  </p>
                 </div>
-                <Button variant="secondary" onClick={() => setPending("deactivate")} disabled={busy}>Deactivate room</Button>
+                <Button variant="secondary" onClick={() => setPending("deactivate")} disabled={busy || Boolean(lastStay)}>Deactivate room</Button>
               </div>
             )}
             <div className={styles.dangerRow}>
@@ -494,7 +534,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
                 <h3 className={styles.dangerHeading}>Delete this room</h3>
                 <p className={styles.dangerText}>Removes the room and its dates for good. Possible only when it has never been booked.</p>
               </div>
-              <Button variant="danger" onClick={() => setPending("delete")} disabled={busy}>Delete room</Button>
+              <Button variant="secondary" onClick={() => setPending("delete")} disabled={busy}>Delete room</Button>
             </div>
           </div>
         }
@@ -547,7 +587,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
           {inactive ? null : (
             <>
               <FormSection id="capacity" title="Beds and guests">
-                <NumberStepper label="Beds" value={beds} onChange={setBeds} min={1} />
+                <NumberStepper label="Beds" value={beds} onChange={(n) => { setBeds(n); setBedsTouched(true); }} min={1} />
                 <NumberStepper label="Most guests" value={guests} onChange={setGuests} min={1} help="Adults and children together. Stays already booked keep their guests." />
               </FormSection>
 
@@ -600,7 +640,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
               {room.dateRanges.length ? (
                 <ul className={styles.runs} aria-label="Dates this room has">
                   {room.dateRanges.map((run) => (
-                    <li key={runKey(run)} className={styles.run}>
+                    <li key={run.startDate} data-run={run.startDate} className={styles.run}>
                       <div className={styles.runInfo}>
                         <span className={`${styles.runDates} dg-tnum`}>{formatDateRange(run.startDate, run.endDate)}</span>
                         <span className={styles.runMeta}>
@@ -612,22 +652,21 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
                       {changeable(run) && !inactive ? (
                         <div className={styles.runActions}>
                           {run.status === "AVAILABLE" ? (
-                            <Button size="sm" variant="ghost" onClick={() => openRunDialog("block", run)} disabled={rangesDisabled}>
+                            <Button variant="ghost" onClick={() => openRunDialog("block", run)} disabled={rangesDisabled}>
                               Block<span className="dg-sr-only"> {formatDateRange(run.startDate, run.endDate)}</span>
                             </Button>
                           ) : (
                             <Button
-                              size="sm"
                               variant="ghost"
                               onClick={() => void unblockRun(run)}
-                              loading={unblocking === runKey(run)}
+                              loading={unblocking.has(runKey(run))}
                               loadingLabel="Unblocking…"
                               disabled={rangesDisabled}
                             >
                               Unblock<span className="dg-sr-only"> {formatDateRange(run.startDate, run.endDate)}</span>
                             </Button>
                           )}
-                          <Button size="sm" variant="ghost" onClick={() => openRunDialog("remove", run)} disabled={rangesDisabled}>
+                          <Button variant="ghost" onClick={() => openRunDialog("remove", run)} disabled={rangesDisabled}>
                             Remove<span className="dg-sr-only"> {formatDateRange(run.startDate, run.endDate)}</span>
                           </Button>
                         </div>
@@ -690,7 +729,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
         title={dialogRun ? `Remove ${formatDateRange(dialogRun.startDate, dialogRun.endDate)}?` : ""}
         body={
           dialogRun
-            ? `Guests won't be able to book these ${countNights(dialogRun.nightCount)}. You can open them again later, at the room's price then.`
+            ? `${dialogRun.status === "BLOCKED" ? `These ${countNights(dialogRun.nightCount)} and their block are removed` : `Guests won't be able to book these ${countNights(dialogRun.nightCount)}`}. You can open them again later, at the room's price then.`
             : ""
         }
         tone="destructive"
@@ -718,6 +757,7 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
         }
       >
         <TextArea
+          id="block-reason"
           label="Reason"
           optional
           rows={3}
