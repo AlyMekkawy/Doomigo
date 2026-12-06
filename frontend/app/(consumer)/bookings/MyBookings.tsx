@@ -9,7 +9,7 @@ import { ButtonLink, Card, Icon, SegmentedControl, StatusBadge, Tabs, stretchedL
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
 import {
-  EMPTY, flightRows, GROUPS, hotelRows, MERGE_LIMIT, mergeRows, PAGE_SIZE, plural, TYPES, viewHref,
+  EMPTY, flightRows, GROUPS, hotelRows, MAX_LIMIT, mergeRows, PAGE_SIZE, plural, TYPES, viewHref,
   type FlightItem, type HotelItem, type Row, type View,
 } from "./bookings";
 import styles from "./Bookings.module.css";
@@ -29,12 +29,26 @@ async function load({ group, type, page }: View): Promise<{ rows: Row[]; total: 
     const r = await api<Page<HotelItem>>("/hotel-bookings", { query: { group, page, limit: PAGE_SIZE } });
     return { rows: hotelRows(r.items), total: r.total };
   }
-  const [flights, hotels] = await Promise.all([
-    api<Page<FlightItem>>("/flight-bookings", { query: { group, limit: MERGE_LIMIT } }),
-    api<Page<HotelItem>>("/hotel-bookings", { query: { group, limit: MERGE_LIMIT } }),
-  ]);
+  // Both lists come sorted like mergeRows, so the first page × PAGE_SIZE of each, merged, are exactly
+  // the first page × PAGE_SIZE of all of them.
+  const upTo = page * PAGE_SIZE;
+  const [flights, hotels] = await Promise.all([firstOf<FlightItem>("/flight-bookings", group, upTo), firstOf<HotelItem>("/hotel-bookings", group, upTo)]);
   const all = mergeRows([...flightRows(flights.items), ...hotelRows(hotels.items)], group);
-  return { rows: all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total: all.length };
+  return { rows: all.slice((page - 1) * PAGE_SIZE, upTo), total: flights.total + hotels.total };
+}
+
+/** The first `n` items of one list in the API's order, fetched MAX_LIMIT at a time (the API's cap). */
+async function firstOf<T>(path: string, group: View["group"], n: number): Promise<{ items: T[]; total: number }> {
+  const limit = Math.min(n, MAX_LIMIT);
+  const items: T[] = [];
+  let total = Infinity;
+  for (let page = 1; items.length < Math.min(n, total); page++) {
+    const r = await api<Page<T>>(path, { query: { group, page, limit } });
+    items.push(...r.items);
+    total = r.total;
+    if (r.items.length < limit) break;
+  }
+  return { items: items.slice(0, n), total: total === Infinity ? 0 : total };
 }
 
 /** C-12 · My bookings (FLT-25, HTL-20). The tab, type filter and page live in the URL. */

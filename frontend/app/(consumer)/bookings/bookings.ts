@@ -6,8 +6,8 @@ export type TypeFilter = "all" | "flight" | "hotel";
 export type View = { group: Group; type: TypeFilter; page: number };
 
 export const PAGE_SIZE = 10;
-/** Both lists are fetched whole (up to the API's page limit) to merge them into one: "all" is capped at this many per kind. */
-export const MERGE_LIMIT = 100;
+/** The API's largest page (SCHEMA §10.4); "all" fetches each kind this many at a time to merge them. */
+export const MAX_LIMIT = 100;
 
 export const GROUPS: { id: Group; label: string }[] = [
   { id: "UPCOMING", label: "Upcoming" },
