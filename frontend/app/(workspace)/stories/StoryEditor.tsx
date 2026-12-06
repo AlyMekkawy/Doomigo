@@ -73,9 +73,9 @@ function problem(err: unknown, fallback: string): string {
 export function StoryEditor({ userId, post: initialPost }: { userId: string; post?: EditablePost }) {
   const router = useRouter();
   const { toast } = useToast();
-  const key = draftKey(userId, initialPost?.id);
-
   const [post, setPost] = useState(initialPost);
+  // Follows the story once it exists, so a reload after a half-failed first save restores it as that story, not a new one.
+  const key = draftKey(userId, post?.id);
   const baseline = fieldsOf(post);
   // Rendered in the browser only (EditorLoader), so the tab's copy can be read on the first render.
   const [restored] = useState(() => {
@@ -144,11 +144,17 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
     if (!validate()) return;
     setBusy(target);
     let current = post;
+    const sent = fields; // what this save sends; anything typed while it runs is kept
+    let step: "post" | "itinerary" = "post";
     const failedImages: string[] = [];
     try {
       const text = { title: fields.title.trim(), body: fields.body.trim(), tags: fields.tags };
       if (!current) {
         current = await api<EditablePost>("/posts", { body: { ...text, status: "DRAFT" } });
+        // It exists now: if a later step fails, a reload or retry must edit it, never post a second copy.
+        writeDraft(draftKey(userId), null);
+        writeDraft(draftKey(userId, current.id), sent);
+        window.history.replaceState(null, "", `/stories/${current.id}/edit`);
       } else if (!sameFields({ ...fields, itineraryId: current.itineraryId }, fieldsOf(current))) {
         current = await api<EditablePost>(`/posts/${current.id}`, { method: "PATCH", body: text });
       }
@@ -176,15 +182,21 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
       setNewImages(remaining);
 
       if (fields.itineraryId !== current.itineraryId) {
+        step = "itinerary";
         current = await api<EditablePost>(`/posts/${id}/itinerary`, { method: "PATCH", body: { itineraryId: fields.itineraryId } });
       }
       const status = failedImages.length && target === "PUBLISHED" && !published ? "DRAFT" : target;
       if (status !== current.status) {
+        step = "post";
         current = await api<EditablePost>(`/posts/${id}`, { method: "PATCH", body: { status } });
       }
       setPost(current);
-      writeDraft(key, null);
-      setFields(fieldsOf(current));
+      const saved = fieldsOf(current);
+      setFields((now) => {
+        if (!sameFields(now, sent)) return now; // edited during the save: keep it, and its tab copy
+        writeDraft(draftKey(userId, id), null);
+        return saved;
+      });
       setShowRestored(false);
 
       if (failedImages.length) {
@@ -196,6 +208,11 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
           tone: "warning",
         });
       }
+      // The toast lives in the root layout, so it survives the redirect to the story page.
+      if (!failedImages.length) {
+        const live = current.status === "PUBLISHED";
+        toast({ title: live ? (published ? "Story updated" : "Your story is live") : published ? "Story moved to drafts" : "Draft saved", tone: "success" });
+      }
       leaving.current = true;
       if (!initialPost) {
         router.replace(current.status === "PUBLISHED" ? `/stories/${current.id}` : `/stories/${current.id}/edit`);
@@ -203,9 +220,6 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
         router.push(`/stories/${current.id}`);
       } else {
         leaving.current = false;
-        if (!failedImages.length) {
-          toast({ title: current.status === "PUBLISHED" ? "Story updated" : published ? "Story moved to drafts" : "Draft saved", tone: "success" });
-        }
       }
     } catch (err) {
       if (current) setPost(current);
@@ -216,9 +230,11 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
         focusFirstError();
       }
       setSaveError(
-        err instanceof ApiError && err.status === 404 && !current
-          ? "This story no longer exists."
-          : Object.keys(known).length
+        err instanceof ApiError && err.status === 404 && step === "itinerary"
+          ? "That trip no longer exists. Choose another one, or remove the link, and save again."
+          : err instanceof ApiError && err.status === 404 && post
+            ? "This story no longer exists. It may have been deleted in another tab."
+            : Object.keys(known).length
             ? "Some fields need attention before saving."
             : problem(err, current && !initialPost ? "Your story was saved as a draft, but not everything went through. Please try again." : "We couldn't save your story. Please try again."),
       );
@@ -261,8 +277,9 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
       title={fields.title.trim() || "Untitled story"}
       backHref="/stories/mine"
       backLabel="My stories"
-      saveStatus={saving ? "saving" : "saved"}
-      savedAgo={dirty ? "changes kept in this tab" : post ? undefined : "nothing to save yet"}
+      saveStatus={saving ? "saving" : dirty || !post ? "unsaved" : "saved"}
+      // Only the text is copied to the tab (sessionStorage); chosen or removed images are not.
+      savedAgo={dirty && !newImages.length && !removedImageIds.length ? "text kept in this tab" : undefined}
       actions={
         <>
           {post ? <Badge tone={published ? "success" : "neutral"} icon={published ? "eye" : "pen"}>{published ? "Published" : "Draft"}</Badge> : null}
@@ -433,8 +450,17 @@ function ItineraryPicker({ value, onChange }: { value: string | null; onChange: 
 
   useEffect(() => {
     let live = true;
-    api<{ items: ItinerarySummary[] }>("/itineraries", { query: { limit: 100 } })
-      .then((r) => live && setTrips(r.items))
+    // Every trip, 100 (the API's largest page) at a time, so older ones can be linked too.
+    const all = async () => {
+      const items: ItinerarySummary[] = [];
+      for (let page = 1; ; page++) {
+        const r = await api<{ items: ItinerarySummary[]; total: number }>("/itineraries", { query: { page, limit: 100 } });
+        items.push(...r.items);
+        if (r.items.length < 100 || items.length >= r.total) return items;
+      }
+    };
+    all()
+      .then((items) => live && setTrips(items))
       .catch(() => live && setFailed(true));
     return () => {
       live = false;

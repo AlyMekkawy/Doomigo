@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DetailLayout, DetailSection, PageHeader } from "@/src/components/layouts";
 import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, TextArea, stretchedLink, useToast } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
@@ -65,7 +65,6 @@ export function StoryView({ post }: { post: PostDetail }) {
 
   const [comments, setComments] = useState(post.comments.items);
   const [total, setTotal] = useState(post.comments.total);
-  const [page, setPage] = useState(post.comments.page);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<StoryComment | null>(null);
@@ -73,7 +72,9 @@ export function StoryView({ post }: { post: PostDetail }) {
   const [report, setReport] = useState<ReportTarget | null>(null);
 
   const limit = post.comments.limit;
-  const hasMore = page < Math.ceil(total / limit);
+  // Paged by how many are loaded, not a page counter: deleting one shifts the rest back a place on the
+  // server, so the next unseen comment is on page floor(loaded / limit) + 1 (overlap is dropped by id).
+  const hasMore = comments.length < total;
 
   // BLG-06: shown at once, then corrected (or undone) by the server's answer.
   const toggleLike = async () => {
@@ -95,13 +96,21 @@ export function StoryView({ post }: { post: PostDetail }) {
     }
   };
 
+  // After "Show more comments", focus the first new comment; the button may be gone by then.
+  const focusComment = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusComment.current) return;
+    document.getElementById(`comment-${focusComment.current}`)?.focus();
+    focusComment.current = null;
+  }, [comments]);
+
   const loadMore = async () => {
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const next = await api<PostDetail>(`/posts/${post.id}`, { query: { page: page + 1, limit } });
+      const next = await api<PostDetail>(`/posts/${post.id}`, { query: { page: Math.floor(comments.length / limit) + 1, limit } });
+      focusComment.current = next.comments.items.find((c) => !comments.some((x) => x.id === c.id))?.id ?? null;
       setComments((list) => [...list, ...next.comments.items.filter((c) => !list.some((x) => x.id === c.id))]);
-      setPage(next.comments.page);
       setTotal(next.comments.total);
     } catch (err) {
       setMoreError(problem(err, "We couldn't load more comments. Please try again."));
@@ -236,9 +245,10 @@ export function StoryView({ post }: { post: PostDetail }) {
             <CommentForm
               postId={post.id}
               onAdded={(c) => {
-                setComments((list) => [...list, c]);
+                // Oldest first (BLG-05): with older comments still unloaded, it arrives with the last page instead.
+                if (!hasMore) setComments((list) => [...list, c]);
                 setTotal((n) => n + 1);
-                toast({ title: "Comment posted", tone: "success" });
+                toast({ title: "Comment posted", description: hasMore ? "It's at the end of the thread." : undefined, tone: "success" });
               }}
             />
           ) : null}
@@ -346,7 +356,7 @@ function CommentItem({
   };
 
   return (
-    <li className={styles.comment}>
+    <li id={`comment-${comment.id}`} tabIndex={-1} className={styles.comment}>
       <div className={styles.commentHead}>
         {comment.author.id ? (
           <Link href={`/authors/${comment.author.id}`} className={styles.commentAuthor}>{comment.author.name}</Link>
