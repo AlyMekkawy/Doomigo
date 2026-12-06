@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, NoAccess, PageHeader } from "@/src/components/layouts";
@@ -28,6 +29,7 @@ export function HotelBookingDetails({ bookingId }: { bookingId: string | null })
 }
 
 function Loaded({ bookingId }: { bookingId: string }) {
+  const router = useRouter();
   const [booking, setBooking] = useState<HotelBooking | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [version, setVersion] = useState(0);
@@ -36,9 +38,15 @@ function Loaded({ bookingId }: { bookingId: string }) {
     let live = true;
     api<HotelBooking>(`/hotel-bookings/${bookingId}`)
       .then((b) => { if (live) { setBooking(b); setError(null); } })
-      .catch((err: unknown) => { if (live) setError(toError(err)); });
+      .catch((err: unknown) => {
+        if (!live) return;
+        const failure = toError(err);
+        // Signed out (e.g. a link from an email): sign in and come back. SESSION_EXPIRED is redirected by api().
+        if (failure.code === "UNAUTHENTICATED") return router.replace(`/sign-in?next=${encodeURIComponent(`/bookings/hotel/${bookingId}`)}`);
+        if (failure.code !== "SESSION_EXPIRED") setError(failure);
+      });
     return () => { live = false; };
-  }, [bookingId, version]);
+  }, [bookingId, version, router]);
 
   if (error?.status === 403) return <NoAccess title="This isn't your booking to open" description="Moderators see reservations for their hotel from the manage area." />;
   if (error?.status === 404) return <div className="dg-page">{NOT_FOUND}</div>;
@@ -85,8 +93,15 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
       const failure = toError(err);
       // The refund moved to another tier since it was shown: nothing was cancelled, show the new amount.
       const fresh = failure.code === "REFUND_CHANGED" ? (failure.details as { quote?: CancellationQuote } | undefined)?.quote : undefined;
-      if (fresh) setCancelling({ quote: fresh, error: "The refund changed while you were looking. Check the new amount and confirm again." });
-      else setCancelling({ quote: cancelling.quote, error: failure.message });
+      if (fresh) return setCancelling({ quote: fresh, error: "The refund changed while you were looking. Check the new amount and confirm again." });
+      if (failure.code === "CHECK_IN_REACHED" || failure.code === "INVALID_STATE_TRANSITION") {
+        // Retrying can never work: close the dialog, say why, and show the booking as it is now.
+        setCancelling(null);
+        setCancelNotice(failure.code === "CHECK_IN_REACHED" ? BLOCK_LABEL.CHECK_IN_REACHED : "This booking changed since you opened it, so it can't be cancelled now.");
+        api<HotelBooking>(`/hotel-bookings/${booking.id}`).then(onChange).catch(() => undefined);
+        return;
+      }
+      setCancelling({ quote: cancelling.quote, error: failure.message });
     }
   }
 
