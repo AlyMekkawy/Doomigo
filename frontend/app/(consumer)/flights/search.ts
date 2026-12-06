@@ -16,7 +16,8 @@ export type Search = {
   min: string; // whole currency units as typed, "" when unset
   max: string;
   sort: SortBy;
-  page: number;
+  page: number; // the outbound list's page (the only list one way)
+  rpage: number; // the return list's page, paged on its own
 };
 
 export const PAGE_SIZE = 10;
@@ -60,6 +61,7 @@ export function parseSearch(q: Query): Search {
     max: money("max"),
     sort: SORTS.some((s) => s.value === sort) ? (sort as SortBy) : "",
     page: /^[1-9]\d{0,3}$/.test(page) ? Number(page) : 1,
+    rpage: /^[1-9]\d{0,3}$/.test(text(q, "rpage")) ? Number(text(q, "rpage")) : 1,
   };
 }
 
@@ -78,6 +80,7 @@ export function searchHref(s: Search): string {
   set("max", s.max, !s.max);
   set("sort", s.sort, !s.sort);
   set("page", s.page, s.page === 1);
+  set("rpage", s.rpage, s.rpage === 1 || !s.ret);
   const qs = query.toString();
   return qs ? `/flights?${qs}` : "/flights";
 }
@@ -101,13 +104,17 @@ export function validate(s: Search): FormErrors {
   return errors;
 }
 
-/** The API's query (money in minor units). */
-export function apiQuery(s: Search) {
+/**
+ * The API's one-way query (money in minor units). A round trip asks twice, the return as the route reversed on
+ * the return date: the same list the API's own round trip gives (SCHEMA FLT-12(a)), but with its own page.
+ * shortcut: `× 100` assumes a 2-decimal currency, as every fare today is; use the currency's minor unit if that changes.
+ */
+export function apiQuery(s: Search, leg: "out" | "back" = "out") {
+  const back = leg === "back";
   return {
-    originAirportId: s.from,
-    destinationAirportId: s.to,
-    departureDate: s.depart,
-    returnDate: s.ret || undefined,
+    originAirportId: back ? s.to : s.from,
+    destinationAirportId: back ? s.from : s.to,
+    departureDate: back ? s.ret : s.depart,
     adults: s.adults,
     children: s.children,
     infants: s.infants,
@@ -115,7 +122,7 @@ export function apiQuery(s: Search) {
     minPriceMinor: s.min ? Number(s.min) * 100 : undefined,
     maxPriceMinor: s.max ? Number(s.max) * 100 : undefined,
     sortBy: s.sort || undefined,
-    page: s.page,
+    page: back ? s.rpage : s.page,
     limit: PAGE_SIZE,
   };
 }
@@ -146,7 +153,14 @@ export type Result = {
 };
 export type Paged = { items: Result[]; page: number; limit: number; total: number };
 export type Response = Paged | { outbound: Paged; return: Paged };
+
+/** "12" in a count field while typing is fine; only a whole number in range is kept. */
+export const countValue = (raw: string, min: number, max: number): number | null =>
+  /^\d{1,2}$/.test(raw) && Number(raw) >= min && Number(raw) <= max ? Number(raw) : null;
 export const isRoundTrip = (r: Response): r is { outbound: Paged; return: Paged } => "outbound" in r;
+
+/** Days between two local wall-clock dates (date parts only), for RouteLine's "+1". */
+export const daysLater = (fromLocal: string, toLocal: string) => Math.round((Date.parse(toLocal.slice(0, 10)) - Date.parse(fromLocal.slice(0, 10))) / 864e5);
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 

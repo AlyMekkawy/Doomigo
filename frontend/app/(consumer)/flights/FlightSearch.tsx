@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, PageHeader, Pagination, SearchLayout, FilterGroup } from "@/src/components/layouts";
 import {
@@ -13,14 +13,17 @@ import { formatDate, formatDuration, formatLocalTime, formatMoney, minutesBetwee
 import { useSession } from "@/src/lib/session";
 import { bookQuery } from "./[id]/flight";
 import {
-  apiQuery, CABIN_LABEL, CABINS, cabinTotal, isRoundTrip, isRunnable, PAGE_SIZE, plural, searchHref, SORTS, travelersLabel, validate,
+  apiQuery, CABIN_LABEL, CABINS, cabinTotal, countValue, daysLater, isRoundTrip, isRunnable, PAGE_SIZE, plural, searchHref, SORTS, travelersLabel, validate,
   type Cabin, type Paged, type Response, type Result, type Search,
 } from "./search";
 import styles from "./Search.module.css";
 
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 type Outcome = { key: string } & ({ data: Response; error?: never } | { error: ApiError; data?: never });
-type Pick = { flightId: string; cabinId: string };
+/** A chosen flight and cabin, with what the trip bar says about it (the card may be on another page by then). */
+type Pick = { flightId: string; cabinId: string; label: string; totalMinor: number; currency: string };
+type Focus = "results" | "outbound" | "return";
+type Picks = { out: Pick | null; back: Pick | null };
 
 /** The airport named by a code in the URL, so the picker can show it. A failure leaves the picker empty. */
 async function airportFor(code: string): Promise<Airport | null> {
@@ -35,11 +38,18 @@ async function airportFor(code: string): Promise<Airport | null> {
 
 /** C-02 · Flight search and results (FLT-11, FLT-12, FLT-15, GEN-05, GEN-06). All state lives in the URL. */
 export function FlightSearch({ search }: { search: Search }) {
+  // Picks outlive a page change or a re-sort (the keyed page below remounts), but not a change to what's searched.
+  const criteria = searchHref({ ...search, page: 1, rpage: 1, sort: "" });
+  const [picks, setPicks] = useState<Picks & { criteria: string }>({ criteria, out: null, back: null });
+  const current = picks.criteria === criteria ? picks : { criteria, out: null, back: null };
+  const pick = (patch: Partial<Picks>) => setPicks({ ...current, ...patch });
+  // After a page change, focus goes to the list that paged once it has loaded, not back to the top of the page.
+  const focusAfterRef = useRef<Focus | null>(null);
   // A new URL (back button, a shared link) starts the page afresh from it.
-  return <Searching key={searchHref(search)} search={search} />;
+  return <Searching key={searchHref(search)} search={search} picks={current} onPick={pick} focusAfterRef={focusAfterRef} />;
 }
 
-function Searching({ search }: { search: Search }) {
+function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; picks: Picks; onPick: (patch: Partial<Picks>) => void; focusAfterRef: RefObject<Focus | null> }) {
   const router = useRouter();
   const { user } = useSession();
   const key = searchHref(search);
@@ -53,7 +63,6 @@ function Searching({ search }: { search: Search }) {
   const [touched, setTouched] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [version, setVersion] = useState(0);
-  const [outPick, setOutPick] = useState<Pick | null>(null);
 
   const set = (patch: Partial<Search>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -67,7 +76,9 @@ function Searching({ search }: { search: Search }) {
   useEffect(() => {
     if (!runnable) return;
     let live = true;
-    api<Response>("/flights/search", { query: apiQuery(search), noRedirect: true })
+    const leg = (which: "out" | "back") => api<Paged>("/flights/search", { query: apiQuery(search, which), noRedirect: true });
+    // Each round-trip list is its own one-way search, so each pages on its own.
+    (search.ret ? Promise.all([leg("out"), leg("back")]).then(([outbound, back]): Response => ({ outbound, return: back })) : leg("out"))
       .then((data) => { if (live) setOutcome({ key, data }); })
       .catch((err: unknown) => { if (live) setOutcome({ key, error: toError(err) }); });
     return () => { live = false; };
@@ -83,12 +94,22 @@ function Searching({ search }: { search: Search }) {
     setTouched(true);
     const found = validate(draftWith);
     if (Object.keys(found).length || needsReturn) return;
-    router.push(searchHref({ ...draftWith, page: 1 }));
+    router.push(searchHref({ ...draftWith, page: 1, rpage: 1 }));
   }
 
-  const go = (patch: Partial<Search>) => router.push(searchHref({ ...search, page: 1, ...patch }));
+  const go = (patch: Partial<Search>) => router.push(searchHref({ ...search, page: 1, rpage: 1, ...patch }));
+  const toPage = (patch: { page: number } | { rpage: number }, focus: Focus) => {
+    focusAfterRef.current = focus;
+    router.push(searchHref({ ...search, ...patch }), { scroll: false });
+  };
   const shown = outcome?.key === key ? outcome : null;
   const data = shown?.data;
+
+  useEffect(() => {
+    if (!shown || !focusAfterRef.current) return;
+    document.getElementById(focusAfterRef.current)?.focus();
+    focusAfterRef.current = null;
+  }, [shown, focusAfterRef]);
 
   // Where a chosen flight and cabin leads: T-01, or sign-in first for a guest (ACC-10).
   const continueHref = (out: Pick, back?: Pick) => {
@@ -100,6 +121,9 @@ function Searching({ search }: { search: Search }) {
     const query = new URLSearchParams({ adults: String(search.adults), children: String(search.children), infants: String(search.infants) });
     return `/flights/${id}?${query}`;
   };
+
+  // Fares come in the booking currency; name it once results show it, rather than guess.
+  const currency = data ? (isRoundTrip(data) ? [...data.outbound.items, ...data.return.items] : data.items)[0]?.cabins[0]?.currency : undefined;
 
   const summary = (
     <Card>
@@ -117,9 +141,9 @@ function Searching({ search }: { search: Search }) {
         </div>
         <div className={styles.grid}>
           <div className={styles.counts}>
-            <TextField label="Adults" type="number" min={1} max={9} value={String(draft.adults)} error={errors.adults} onChange={(e) => set({ adults: Math.max(1, Number(e.target.value) || 1) })} />
-            <TextField label="Children" hint="2–11" type="number" min={0} max={8} value={String(draft.children)} onChange={(e) => set({ children: Math.max(0, Number(e.target.value) || 0) })} />
-            <TextField label="Infants" hint="under 2" type="number" min={0} max={9} value={String(draft.infants)} error={errors.infants} onChange={(e) => set({ infants: Math.max(0, Number(e.target.value) || 0) })} />
+            <CountField label="Adults" min={1} max={9} value={draft.adults} error={errors.adults} onChange={(adults) => set({ adults })} />
+            <CountField label="Children" hint="2–11" min={0} max={8} value={draft.children} onChange={(children) => set({ children })} />
+            <CountField label="Infants" hint="under 2" min={0} max={9} value={draft.infants} error={errors.infants} onChange={(infants) => set({ infants })} />
           </div>
           <Select label="Cabin" options={CABINS.map((c) => ({ value: c.value, label: c.label }))} value={draft.cabin} onChange={(e) => set({ cabin: e.target.value as Search["cabin"] })} />
         </div>
@@ -130,16 +154,16 @@ function Searching({ search }: { search: Search }) {
 
   const filters = (
     <FilterGroup legend="Price per person">
-      <PriceFilter key={`${search.min}-${search.max}`} min={search.min} max={search.max} currency="EGP" onApply={(min, max) => go({ min, max })} />
+      <PriceFilter key={`${search.min}-${search.max}`} min={search.min} max={search.max} currency={currency} onApply={(min, max) => go({ min, max })} />
     </FilterGroup>
   );
   const activeFilters = [
-    ...(search.min || search.max ? [{ id: "price", label: `Price ${search.min ? `from ${search.min}` : ""}${search.min && search.max ? " " : ""}${search.max ? `up to ${search.max}` : ""}`, onRemove: () => go({ min: "", max: "" }) }] : []),
+    ...(search.min || search.max ? [{ id: "price", label: `Price${currency ? ` (${currency})` : ""} ${search.min ? `from ${search.min}` : ""}${search.min && search.max ? " " : ""}${search.max ? `up to ${search.max}` : ""}`, onRemove: () => go({ min: "", max: "" }) }] : []),
     ...(search.cabin ? [{ id: "cabin", label: CABIN_LABEL[search.cabin], onRemove: () => go({ cabin: "" }) }] : []),
   ];
 
-  const total = data ? (isRoundTrip(data) ? Math.max(data.outbound.total, data.return.total) : data.total) : 0;
-  const count = data ? (isRoundTrip(data) ? `${data.outbound.total} outbound · ${data.return.total} return` : plural(data.total, "flight")) : runnable ? "Searching" : "Search to see flights";
+  const total = data && !isRoundTrip(data) ? data.total : 0; // a round trip pages each list under it
+  const count = data ? (isRoundTrip(data) ? `${data.outbound.total} outbound · ${data.return.total} return` : plural(data.total, "flight")) : runnable ? (shown?.error ? "Search failed" : "Searching") : "Search to see flights";
 
   let body;
   if (!runnable) {
@@ -154,18 +178,18 @@ function Searching({ search }: { search: Search }) {
   } else if (data && isRoundTrip(data)) {
     body = (
       <div className={styles.lists}>
-        <Section title={`Outbound · ${search.from} → ${search.to} · ${formatDate(search.depart)}`} paged={data.outbound} search={search} pick={outPick} onPick={(p) => setOutPick(p)} detailsHref={detailsHref} />
-        <ReturnSection title={`Return · ${search.to} → ${search.from} · ${formatDate(search.ret)}`} paged={data.return} search={search} outPick={outPick} continueHref={continueHref} detailsHref={detailsHref} />
+        <Section id="outbound" title={`Outbound · ${search.from} → ${search.to} · ${formatDate(search.depart)}`} paged={data.outbound} search={search} pick={picks.out} onPick={(out) => onPick({ out })} detailsHref={detailsHref} page={search.page} onPage={(page) => toPage({ page }, "outbound")} />
+        <ReturnSection title={`Return · ${search.to} → ${search.from} · ${formatDate(search.ret)}`} paged={data.return} search={search} picks={picks} onPick={(back) => onPick({ back })} continueHref={continueHref} detailsHref={detailsHref} page={search.rpage} onPage={(rpage) => toPage({ rpage }, "return")} />
       </div>
     );
   } else if (data) {
     body = data.items.length === 0
       ? <EmptyState compact icon="search" title="No flights found" description="Try other dates or airports, another cabin, or a wider price range." />
-      : <ul className={styles.list} aria-label="Flights">{data.items.map((r) => <FlightCard key={r.id} r={r} search={search} detailsHref={detailsHref} onSelect={(c) => router.push(continueHref({ flightId: r.id, cabinId: c.id }))} />)}</ul>;
+      : <ul className={styles.list} aria-label="Flights">{data.items.map((r) => <FlightCard key={r.id} r={r} search={search} detailsHref={detailsHref} onSelect={(p) => router.push(continueHref(p))} />)}</ul>;
   }
 
   return (
-    <div>
+    <div className={styles.page}>
       <PageHeader title="Flights" meta="Search one-way or round-trip flights. Times are local to each airport." />
       <SearchLayout
         summary={summary}
@@ -176,70 +200,101 @@ function Searching({ search }: { search: Search }) {
         sort={<Select label="Sort by" options={SORTS.map((s) => ({ value: s.value, label: s.label }))} value={search.sort} onChange={(e) => go({ sort: e.target.value as Search["sort"] })} />}
         showResultsLabel="Show flights"
       >
-        {body}
-        {data && total > PAGE_SIZE ? <Pagination page={search.page} pageSize={PAGE_SIZE} total={total} onPageChange={(page) => router.push(searchHref({ ...search, page }))} /> : null}
+        <div id="results" tabIndex={-1} className={styles.results}>{body}</div>
+        {data && total > PAGE_SIZE ? <Pagination page={search.page} pageSize={PAGE_SIZE} total={total} onPageChange={(page) => toPage({ page }, "results")} /> : null}
       </SearchLayout>
     </div>
   );
 }
 
-function PriceFilter({ min, max, currency, onApply }: { min: string; max: string; currency: string; onApply: (min: string, max: string) => void }) {
+/** A passenger count that keeps what's typed ("" while retyping) and only passes on a whole number in range. */
+function CountField({ label, hint, min, max, value, error, onChange }: { label: string; hint?: string; min: number; max: number; value: number; error?: string; onChange: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  return (
+    <TextField
+      label={label} hint={hint} type="number" inputMode="numeric" min={min} max={max} value={text} error={error}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = countValue(e.target.value, min, max);
+        if (n !== null) onChange(n);
+      }}
+      onBlur={() => setText(String(value))} // an empty or out-of-range entry falls back to the last good count
+    />
+  );
+}
+
+function PriceFilter({ min, max, currency, onApply }: { min: string; max: string; currency?: string; onApply: (min: string, max: string) => void }) {
   const [lo, setLo] = useState(min);
   const [hi, setHi] = useState(max);
   const bad = lo && hi && Number(lo) > Number(hi);
+  // Applied on leaving a field too: the phone sheet's "Show flights" only closes it, and must not drop what was typed.
+  const apply = () => { if (!bad && (lo !== min || hi !== max)) onApply(lo, hi); };
   return (
-    <form className={styles.filterBox} noValidate onSubmit={(e) => { e.preventDefault(); if (!bad) onApply(lo, hi); }}>
-      <TextField label={`Lowest (${currency})`} optional inputMode="numeric" value={lo} onChange={(e) => setLo(e.target.value.replace(/\D/g, ""))} />
-      <TextField label={`Highest (${currency})`} optional inputMode="numeric" value={hi} error={bad ? "The lowest price can't be above the highest." : undefined} onChange={(e) => setHi(e.target.value.replace(/\D/g, ""))} />
+    <form className={styles.filterBox} noValidate onSubmit={(e) => { e.preventDefault(); apply(); }}>
+      <TextField label={currency ? `Lowest (${currency})` : "Lowest"} optional inputMode="numeric" value={lo} onBlur={apply} onChange={(e) => setLo(e.target.value.replace(/\D/g, ""))} />
+      <TextField label={currency ? `Highest (${currency})` : "Highest"} optional inputMode="numeric" value={hi} onBlur={apply} error={bad ? "The lowest price can't be above the highest." : undefined} onChange={(e) => setHi(e.target.value.replace(/\D/g, ""))} />
       <Button type="submit" variant="secondary">Apply</Button>
     </form>
   );
 }
 
-function Section({ title, paged, search, pick, onPick, detailsHref }: { title: string; paged: Paged; search: Search; pick: Pick | null; onPick: (p: Pick) => void; detailsHref: (id: string) => string }) {
+function Section({ id, title, paged, search, pick, onPick, detailsHref, page, onPage }: { id: Focus; title: string; paged: Paged; search: Search; pick: Pick | null; onPick: (p: Pick) => void; detailsHref: (id: string) => string; page: number; onPage: (page: number) => void }) {
   return (
-    <section className={styles.section} aria-label={title}>
+    <section id={id} tabIndex={-1} className={styles.section} aria-label={title}>
       <h2>{title}</h2>
       {paged.items.length === 0
         ? <EmptyState compact icon="search" title="No flights found" description="Try another date, cabin or price range." />
-        : <ul className={styles.list}>{paged.items.map((r) => <FlightCard key={r.id} r={r} search={search} detailsHref={detailsHref} chosen={pick?.flightId === r.id ? pick.cabinId : null} onSelect={(c) => onPick({ flightId: r.id, cabinId: c.id })} selectLabel="Choose" />)}</ul>}
+        : <ul className={styles.list}>{paged.items.map((r) => <FlightCard key={r.id} r={r} search={search} detailsHref={detailsHref} chosen={pick?.flightId === r.id ? pick.cabinId : null} onSelect={onPick} selectLabel="Choose" />)}</ul>}
+      {paged.total > PAGE_SIZE ? <Pagination page={page} pageSize={PAGE_SIZE} total={paged.total} onPageChange={onPage} /> : null}
     </section>
   );
 }
 
 /** The return list: picking a cabin here completes the trip and shows the continue bar. */
-function ReturnSection({ title, paged, search, outPick, continueHref, detailsHref }: { title: string; paged: Paged; search: Search; outPick: Pick | null; continueHref: (out: Pick, back?: Pick) => string; detailsHref: (id: string) => string }) {
+function ReturnSection({ title, paged, search, picks, onPick, continueHref, detailsHref, page, onPage }: { title: string; paged: Paged; search: Search; picks: Picks; onPick: (p: Pick) => void; continueHref: (out: Pick, back?: Pick) => string; detailsHref: (id: string) => string; page: number; onPage: (page: number) => void }) {
   const router = useRouter();
-  const [backPick, setBackPick] = useState<Pick | null>(null);
+  const { out: outPick, back: backPick } = picks;
   return (
     <>
-      <Section title={title} paged={paged} search={search} pick={backPick} onPick={setBackPick} detailsHref={detailsHref} />
+      <Section id="return" title={title} paged={paged} search={search} pick={backPick} onPick={onPick} detailsHref={detailsHref} page={page} onPage={onPage} />
       <div className={styles.bar} role="region" aria-label="Your trip">
-        <span>{outPick && backPick ? "Outbound and return chosen." : outPick ? "Outbound chosen. Now choose a return flight." : backPick ? "Return chosen. Now choose an outbound flight." : "Choose an outbound and a return flight to continue."}</span>
+        {outPick || backPick ? (
+          <ul>
+            <li>Outbound: {outPick ? outPick.label : "not chosen yet"}</li>
+            <li>Return: {backPick ? backPick.label : "not chosen yet"}</li>
+            {outPick && backPick && outPick.currency === backPick.currency ? <li><strong>{formatMoney(outPick.totalMinor + backPick.totalMinor, outPick.currency)}</strong> for {travelersLabel(search)}, before bags</li> : null}
+          </ul>
+        ) : <span>Choose an outbound and a return flight to continue.</span>}
         {outPick && backPick ? <Button variant="primary" onClick={() => router.push(continueHref(outPick, backPick))}>Continue</Button> : <Button variant="primary" disabled>Continue</Button>}
       </div>
     </>
   );
 }
 
-function FlightCard({ r, search, detailsHref, onSelect, chosen, selectLabel = "Select" }: { r: Result; search: Search; detailsHref: (id: string) => string; onSelect: (c: Cabin) => void; chosen?: string | null; selectLabel?: string }) {
+function FlightCard({ r, search, detailsHref, onSelect, chosen, selectLabel = "Select" }: { r: Result; search: Search; detailsHref: (id: string) => string; onSelect: (p: Pick) => void; chosen?: string | null; selectLabel?: string }) {
   const needed = search.adults + search.children;
+  const solo = search.adults === 1 && !search.children && !search.infants;
+  const choose = (c: Cabin) => onSelect({
+    flightId: r.id, cabinId: c.id, totalMinor: cabinTotal(c, search), currency: c.currency,
+    label: `${r.flightNumber} · ${formatLocalTime(r.departureLocal)} ${r.originAirportId} → ${r.destinationAirportId} · ${CABIN_LABEL[c.cabinClass]}`,
+  });
   return (
     <li>
       <Card className={styles.card}>
         <div className={styles.head}>
-          <span>{r.airline.name} · {r.flightNumber} · {formatDate(r.departureLocal)}</span>
+          <span>{r.airline.name} · <span className="dg-mono">{r.flightNumber}</span></span>
           <Link href={detailsHref(r.id)}>Flight details</Link>
         </div>
-        <RouteLine from={r.originAirportId} to={r.destinationAirportId} departs={formatLocalTime(r.departureLocal)} arrives={formatLocalTime(r.arrivalLocal)} summary={formatDuration(minutesBetween(r.departureUtc, r.arrivalUtc))} />
+        <RouteLine from={r.originAirportId} to={r.destinationAirportId} departs={formatLocalTime(r.departureLocal)} arrives={formatLocalTime(r.arrivalLocal)} arrivesDaysLater={daysLater(r.departureLocal, r.arrivalLocal)} summary={formatDuration(minutesBetween(r.departureUtc, r.arrivalUtc))} />
         <ul className={styles.cabins} aria-label="Cabins">
           {r.cabins.filter((c) => c.seatsAvailable >= needed).map((c) => (
             <li key={c.id} className={styles.cabin}>
               <strong>{CABIN_LABEL[c.cabinClass]}</strong>
               <span className={styles.price}>{formatMoney(c.fares.adultMinor, c.currency)}</span>
-              <span className={styles.sub}>per adult · {formatMoney(cabinTotal(c, search), c.currency)} for {travelersLabel(search)}</span>
-              <span className={styles.sub}>{plural(c.seatsAvailable, "seat")} left · {c.freeBagCount} free {c.freeBagCount === 1 ? "bag" : "bags"} ({c.maxWeightKgPerBag} kg)</span>
-              <Button variant={chosen === c.id ? "primary" : "secondary"} aria-pressed={chosen === undefined ? undefined : chosen === c.id} onClick={() => onSelect(c)}>{chosen === c.id ? "Chosen" : selectLabel}</Button>
+              <span className={styles.sub}>{solo ? "per adult" : `per adult · ${formatMoney(cabinTotal(c, search), c.currency)} for ${travelersLabel(search)}`}</span>
+              <span className={styles.sub}>{c.seatsAvailable <= 5 ? `Only ${plural(c.seatsAvailable, "seat")} left · ` : ""}{c.freeBagCount ? `${plural(c.freeBagCount, "free bag")} (${c.maxWeightKgPerBag} kg)` : "No free checked bags"}</span>
+              {/* Chosen is shown by the check and pressed state, so the trip bar's Continue stays the one primary. */}
+              <Button variant="secondary" iconStart={chosen === c.id ? "check" : undefined} aria-pressed={chosen === undefined ? undefined : chosen === c.id} onClick={() => choose(c)}>{chosen === c.id ? "Chosen" : selectLabel}</Button>
             </li>
           ))}
         </ul>
