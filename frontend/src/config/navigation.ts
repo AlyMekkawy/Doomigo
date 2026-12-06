@@ -71,8 +71,10 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
     ] },
     { label: "Airline", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
-      { href: "/manage/profile", label: "Airline profile", icon: "settings" },
+      { href: "/manage/profile", label: "Airline profile", icon: "building" },
     ] },
+    // M-09: the moderator's own profile and password, last as in the admin menu.
+    { items: [{ href: "/manage/settings", label: "Settings", icon: "settings" }] },
   ],
   HOTEL_MODERATOR: [
     { label: "{provider}", items: [
@@ -83,8 +85,9 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
     ] },
     { label: "Hotel", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
-      { href: "/manage/profile", label: "Hotel profile", icon: "settings" },
+      { href: "/manage/profile", label: "Hotel profile", icon: "building" },
     ] },
+    { items: [{ href: "/manage/settings", label: "Settings", icon: "settings" }] },
   ],
 };
 

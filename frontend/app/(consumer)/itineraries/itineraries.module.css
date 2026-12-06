@@ -1,0 +1,191 @@
+/* C-06 · Public itineraries. Layout only: every colour, size and space is a design token (GUIDELINES,
+   rule 1), except Field's own label gap, mirrored once in .searchForm so Search lines up with the field,
+   and the focus ring's width and offset, which match the shared components'. */
+
+.page {
+  max-width: var(--dg-container-public);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+/* ---------- Keyword (the editable summary) ---------- */
+
+.searchForm {
+  max-width: var(--dg-container-prose);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+  /* Field's metrics (src/components/ui/Field.module.css): a body-sm/1.3 label, 6px above the control. */
+  --field-label: calc(var(--dg-fs-body-sm) * 1.3);
+  --field-gap: 6px;
+}
+
+.keyword { flex: 1; min-width: 0; }
+
+/* ---------- Filters ---------- */
+
+.filterFields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+}
+
+.daysRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dg-space-3);
+}
+
+/* ---------- Results ---------- */
+
+/* Takes focus after a page change; the new results are what it points to, not a control. */
+.region { display: flex; flex-direction: column; gap: var(--dg-space-6); }
+.region:focus:not(:focus-visible) { outline: none; }
+.region:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 4px; border-radius: var(--dg-radius-xs); }
+
+/* Past 2s the plane loader replaces the skeleton in the same space, so the page doesn't jump. */
+.loading { display: grid; }
+.loading > * { grid-area: 1 / 1; }
+.loadingSpacer { visibility: hidden; }
+
+.results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dg-space-3);
+}
+
+/* Cards in a row share its height. */
+.results > li { display: flex; min-width: 0; }
+.results > li > * { flex: 1; }
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-2);
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: var(--dg-fs-h4);
+  font-weight: var(--dg-fw-semibold);
+  line-height: var(--dg-lh-snug);
+  overflow-wrap: anywhere;
+  /* 09-components: titles truncate at 2 lines. The link's text is still the whole title. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Ink, not link blue: the whole card is the link, so the title reads as a title. */
+.cardTitle a { color: var(--dg-text-primary); text-decoration: none; }
+.cardTitle a:hover { text-decoration: underline; }
+
+/* The overline: first on screen, after the title in the source (so the heading is read first). */
+.countries {
+  order: -1;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-1) var(--dg-space-2);
+  color: var(--dg-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* One leg of the flight path between two countries. */
+.leg {
+  width: var(--dg-space-6);
+  border-top: 2px dashed currentColor;
+}
+
+.cardMeta {
+  margin: auto 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-1) var(--dg-space-4);
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+/* The trip's length is what tells two cards apart: ink, semibold, steady numerals. */
+.days {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dg-space-1);
+  white-space: nowrap;
+  font-size: var(--dg-fs-body);
+  font-weight: var(--dg-fw-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--dg-text-primary);
+}
+
+.byline {
+  display: flex;
+  gap: var(--dg-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The author: a second link, above the title's stretched link, one line with an ellipsis. Its padding
+   makes a 44px target without changing the line's height. */
+.author {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  padding-block: var(--dg-space-3);
+  margin-block: calc(var(--dg-space-3) * -1);
+  color: var(--dg-text-link);
+  font-weight: var(--dg-fw-semibold);
+  text-decoration: underline;
+}
+
+.authorName {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.author:focus-visible { outline: none; }
+.author:focus-visible .authorName {
+  outline: 3px solid var(--dg-focus);
+  outline-offset: 2px;
+  border-radius: var(--dg-radius-xs);
+}
+
+/* Card (shared) outlines itself while anything inside has focus. With the author link focused, only
+   the link shows a ring, so it's clear which of the two links has focus. Adjusts Card from outside. */
+.card:has(.author:focus-visible) { outline: none; }
+
+.alertList {
+  margin: var(--dg-space-1) 0 0;
+  padding-left: var(--dg-space-5);
+}
+
+/* ---------- Wider screens ---------- */
+
+@media (min-width: 640px) {
+  /* Keyword and Search side by side; Search sits on the field's control line, so an error under the
+     field never moves it. Field's control is 48px: the tap minimum plus 4px. */
+  .searchForm { flex-direction: row; align-items: flex-start; }
+  .searchButton {
+    margin-top: calc(var(--field-label) + var(--field-gap));
+    min-height: calc(var(--dg-tap-min) + var(--dg-space-1));
+  }
+
+  /* 04-layout: two-up cards from 640px. */
+  .results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (min-width: 768px) {
+  .page { padding-inline: var(--dg-space-8); }
+}

@@ -4,7 +4,8 @@ import { requireRole } from "@/src/lib/session.server";
 import { isObjectId, parseTarget } from "../target";
 import { DoneStep } from "./DoneStep";
 
-export const metadata: Metadata = { title: "Booking confirmation | Doomigo" };
+// Neutral until the outcome is known; the outcome's heading then names the tab (useStateHeading).
+export const metadata: Metadata = { title: "Payment status | Doomigo" };
 
 export default async function DonePage({
   params,

@@ -57,10 +57,10 @@ export function tripSummary(booking: Booking, formatDate: (value: string) => str
       line: booking.type === "flight-change" ? "Fare difference" : segments.length === 2 ? "Round-trip flights" : "Flight",
     };
   }
-  const { hotel, rooms, nightCount, checkInDate } = booking.data;
+  const { hotel, rooms, nightCount, checkInDate, checkOutDate } = booking.data;
   return {
     title: hotel.name ?? "Your stay",
-    meta: `${formatDate(checkInDate)} · ${plural(nightCount, "night")}`,
+    meta: `${formatDate(checkInDate)} – ${formatDate(checkOutDate)}`,
     line: `${plural(rooms.length, "room")} · ${plural(nightCount, "night")}`,
   };
 }
