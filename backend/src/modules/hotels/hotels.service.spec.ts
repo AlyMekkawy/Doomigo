@@ -1097,6 +1097,83 @@ describe('HotelsService', () => {
     });
   });
 
+  describe('getManagedRoom (GET /api/hotels/:id/rooms/:roomId, HTL-05)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const roomObjectId = new Types.ObjectId();
+    const roomId = roomObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const stored = {
+      _id: roomObjectId,
+      hotelId: hotelObjectId,
+      roomNumber: '101',
+      roomType: 'DOUBLE',
+      bedCount: 2,
+      maxOccupancy: 3,
+      basePriceMinor: 15000,
+      currency: 'USD',
+      images: [],
+      status: RoomStatus.INACTIVE,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }));
+      roomModel.findOne.mockReturnValue(queryChain(stored));
+    });
+
+    it("returns the room, deactivated included, with its nights from the hotel's today as runs", async () => {
+      availabilityModel.find.mockReturnValue(
+        queryChain([
+          { localDate: '2099-01-01', status: AvailabilityStatus.AVAILABLE },
+          { localDate: '2099-01-02', status: AvailabilityStatus.AVAILABLE },
+          { localDate: '2099-01-03', status: AvailabilityStatus.BOOKED },
+          { localDate: '2099-01-04', status: AvailabilityStatus.BLOCKED, blockedReason: 'Paint' },
+          { localDate: '2099-01-05', status: AvailabilityStatus.BLOCKED, blockedReason: 'Repairs' },
+          { localDate: '2099-01-07', status: AvailabilityStatus.AVAILABLE },
+        ]),
+      );
+
+      const room = await service.getManagedRoom(hotelId, roomId, moderatorId);
+
+      expect(roomModel.findOne).toHaveBeenCalledWith({ _id: roomId, hotelId: hotelObjectId, deletedAt: null });
+      const [filter] = availabilityModel.find.mock.calls[0] as [{ roomId: Types.ObjectId; localDate: { $gte: string } }];
+      expect(filter.roomId).toEqual(roomObjectId);
+      expect(filter.localDate.$gte).toBe(room.today);
+      expect(room.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(room).toEqual(
+        expect.objectContaining({ id: roomId, roomNumber: '101', status: RoomStatus.INACTIVE, basePriceMinor: 15000 }),
+      );
+      expect(room.dateRanges).toEqual([
+        { startDate: '2099-01-01', endDate: '2099-01-02', nightCount: 2, status: AvailabilityStatus.AVAILABLE, blockedReason: null },
+        { startDate: '2099-01-03', endDate: '2099-01-03', nightCount: 1, status: AvailabilityStatus.BOOKED, blockedReason: null },
+        { startDate: '2099-01-04', endDate: '2099-01-04', nightCount: 1, status: AvailabilityStatus.BLOCKED, blockedReason: 'Paint' },
+        { startDate: '2099-01-05', endDate: '2099-01-05', nightCount: 1, status: AvailabilityStatus.BLOCKED, blockedReason: 'Repairs' },
+        { startDate: '2099-01-07', endDate: '2099-01-07', nightCount: 1, status: AvailabilityStatus.AVAILABLE, blockedReason: null },
+      ]);
+    });
+
+    it('rejects another hotel moderator, a malformed id and an unknown or deleted room', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
+      await expect(service.getManagedRoom(hotelId, roomId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 403 },
+      });
+
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      await expect(service.getManagedRoom(hotelId, 'not-an-id', moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
+
+      roomModel.findOne.mockReturnValue(queryChain(null));
+      await expect(service.getManagedRoom(hotelId, roomId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
+      expect(availabilityModel.find).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateRoomAvailability (HTL-05)', () => {
     const hotelObjectId = new Types.ObjectId();
     const hotelId = hotelObjectId.toString();
