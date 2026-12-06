@@ -12,7 +12,7 @@ import { Alert, Button, ButtonLink, Skeleton, SkeletonGroup } from "@/src/compon
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney, formatTime } from "@/src/lib/format";
 import { HoldTimer, useHoldRemaining } from "./HoldTimer";
-import { tripSummary, type Booking, type FlightBooking, type HotelBooking, type PaymentView, type PayType, type StartedPayment } from "./payment";
+import { bookingKind, paymentType, tripSummary, type Booking, type FlightBooking, type HotelBooking, type PaymentView, type PayType, type StartedPayment } from "./payment";
 import { lastStep, NotFound, StateScreen, STEPS } from "./shared";
 import styles from "./Pay.module.css";
 
@@ -23,22 +23,34 @@ const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 const payPath = ({ type, bookingId }: Target) => `/pay/${type}/${bookingId}`;
 const donePath = (target: Target, paymentId: string) => `${payPath(target)}/done?payment=${paymentId}`;
+/** Where "back" goes from paying: the review step, or for a flight change its change page. */
+const backTo = ({ type, bookingId }: Target) => (type === "flight-change" ? `/bookings/flight/${bookingId}/change` : `/book/${type}/${bookingId}/review`);
 
 /** `accepted` is null when the booking exists but its policies don't (e.g. its hotel was removed). */
-type Loaded = { booking: Booking; accepted: boolean | null };
+/** `payFor`: the id POST /api/payments takes, the booking's own or its pending change's. */
+type Loaded = { booking: Booking; accepted: boolean | null; payFor: string };
 
 /** Both requests answer 404 the same way, so which one failed tells a missing booking from missing policies. */
 async function loadBooking({ type, bookingId }: Target): Promise<Loaded> {
+  if (type === "flight-change") {
+    const data = await api<FlightBooking>(`/flight-bookings/${bookingId}`);
+    const change = data.pendingChange;
+    // Without a pending change nothing is payable (it was paid, replaced or its hold ended). With one, its
+    // hold, attempt and amount stand in for the booking's. Its policies were accepted when it was made.
+    if (!change) return { booking: { type, data }, accepted: true, payFor: bookingId };
+    const shown: FlightBooking = { ...data, status: "PENDING_PAYMENT", holdExpiresAt: change.holdExpiresAt, paymentStatus: change.paymentStatus, price: { currency: change.currency, totalMinor: change.amountDueMinor } };
+    return { booking: { type, data: shown }, accepted: true, payFor: change.id };
+  }
   const [found, policies] = await Promise.allSettled([
     api<FlightBooking | HotelBooking>(`/${type}-bookings/${bookingId}`),
     api<{ accepted: boolean }>(`/bookings/${type}/${bookingId}/policies`),
   ]);
   if (found.status === "rejected") throw found.reason;
   const booking = { type, data: found.value } as Booking;
-  if (policies.status === "fulfilled") return { booking, accepted: policies.value.accepted };
+  if (policies.status === "fulfilled") return { booking, accepted: policies.value.accepted, payFor: bookingId };
   // A paid, cancelled or expired booking is shown without them.
   const missing = policies.reason instanceof ApiError && policies.reason.status === 404;
-  if (missing || booking.data.status !== "PENDING_PAYMENT") return { booking, accepted: null };
+  if (missing || booking.data.status !== "PENDING_PAYMENT") return { booking, accepted: null, payFor: bookingId };
   throw policies.reason;
 }
 
@@ -50,9 +62,9 @@ type Started =
 /** Another tab (or a double start) created an attempt at the same moment; nothing says it was paid. */
 const openElsewhere = () => new ApiError(409, "PAYMENT_OPEN_ELSEWHERE", "Payment was opened somewhere else.");
 
-async function createPayment({ type, bookingId }: Target, onEarlier: () => void): Promise<StartedPayment | { processing: string }> {
+async function createPayment({ type }: Target, payFor: string, onEarlier: () => void): Promise<StartedPayment | { processing: string }> {
   try {
-    return await api<StartedPayment>("/payments", { body: { bookingType: type.toUpperCase(), bookingId } });
+    return await api<StartedPayment>("/payments", { body: { bookingType: paymentType(type), bookingId: payFor } });
   } catch (err) {
     if (!(err instanceof ApiError) || err.code !== "PAYMENT_IN_PROGRESS") throw err;
     onEarlier();
@@ -75,10 +87,10 @@ async function createPayment({ type, bookingId }: Target, onEarlier: () => void)
   }
 }
 
-async function startOnce(target: Target): Promise<Started> {
+async function startOnce(target: Target, payFor: string): Promise<Started> {
   let earlier = false;
   try {
-    const result = await createPayment(target, () => {
+    const result = await createPayment(target, payFor, () => {
       earlier = true;
     });
     if ("processing" in result) return { kind: "processing", paymentId: result.processing };
@@ -95,11 +107,11 @@ async function startOnce(target: Target): Promise<Started> {
 // One request per booking at a time: React runs effects twice in development, and two starts would
 // cancel each other's attempt.
 const starting = new Map<string, Promise<Started>>();
-function startPayment(target: Target): Promise<Started> {
+function startPayment(target: Target, payFor: string): Promise<Started> {
   const key = payPath(target);
   let pending = starting.get(key);
   if (!pending) {
-    pending = startOnce(target).finally(() => starting.delete(key));
+    pending = startOnce(target, payFor).finally(() => starting.delete(key));
     starting.set(key, pending);
   }
   return pending;
@@ -141,8 +153,24 @@ function Shell({ type, children }: { type: PayType; children: ReactNode }) {
   );
 }
 
-function Expired({ type }: { type: PayType }) {
-  const flight = type === "flight";
+function Expired({ type, bookingId }: Target) {
+  const flight = bookingKind(type) === "flight";
+  // The form (and its timer) just vanished: move focus to the new content so it's read out.
+  useEffect(() => {
+    document.getElementById("main")?.focus();
+  }, []);
+  if (type === "flight-change") {
+    return (
+      <StateScreen
+        type={type}
+        icon="hourglass"
+        title="This hold has ended"
+        description="The new seats are no longer held, so your booking stays on its current flight. If a payment did go through, it's refunded in full automatically."
+        href={`/bookings/flight/${bookingId}`}
+        action="View booking"
+      />
+    );
+  }
   return (
     <StateScreen
       type={type}
@@ -201,11 +229,11 @@ function LoadedPay({ type, bookingId }: Target) {
   }, [type, bookingId, version, signIn]);
 
   // A payment is only created for a held booking whose policies are accepted (PAY-02).
-  const payable = loaded?.booking.data.status === "PENDING_PAYMENT" && loaded.accepted;
+  const payFor = loaded?.booking.data.status === "PENDING_PAYMENT" && loaded.accepted ? loaded.payFor : null;
   useEffect(() => {
-    if (!payable) return;
+    if (!payFor) return;
     let live = true;
-    startPayment({ type, bookingId }).then((result) => {
+    startPayment({ type, bookingId }, payFor).then((result) => {
       if (!live) return;
       if (result.kind === "processing") return router.replace(donePath({ type, bookingId }, result.paymentId));
       if (result.kind === "error") {
@@ -227,7 +255,7 @@ function LoadedPay({ type, bookingId }: Target) {
     return () => {
       live = false;
     };
-  }, [payable, type, bookingId, attempt, router, signIn]);
+  }, [payFor, type, bookingId, attempt, router, signIn]);
 
   const tryAgain = () => {
     setStarted(null);
@@ -252,17 +280,24 @@ function LoadedPay({ type, bookingId }: Target) {
   }
 
   const { status } = loaded.booking.data;
-  const review = `/book/${type}/${bookingId}/review`;
-  if (status === "EXPIRED") return <Expired type={type} />;
+  const kind = bookingKind(type);
+  const review = backTo({ type, bookingId });
+  if (status === "EXPIRED") return <Expired type={type} bookingId={bookingId} />;
   if (status !== "PENDING_PAYMENT") {
     const cancelled = status === "CANCELLED";
+    // A confirmed booking with no pending change: the change was paid, replaced or its hold ended.
+    const noChange = type === "flight-change" && !cancelled;
     return (
       <StateScreen
         type={type}
-        icon={cancelled ? "close" : "success"}
-        title={cancelled ? "This booking was cancelled" : "This booking is already paid"}
-        description={cancelled ? "There's nothing to pay. Open the booking for the details." : "There's nothing more to pay. Open the booking for your reference and details."}
-        href={`/bookings/${type}/${bookingId}`}
+        icon={cancelled ? "close" : noChange ? "info" : "success"}
+        title={cancelled ? "This booking was cancelled" : noChange ? "No change is waiting for payment" : "This booking is already paid"}
+        description={
+          cancelled ? "There's nothing to pay. Open the booking for the details."
+          : noChange ? "It was paid, replaced by another change, or its hold ended. Open the booking to see which flight it's on."
+          : "There's nothing more to pay. Open the booking for your reference and details."
+        }
+        href={`/bookings/${kind}/${bookingId}`}
         action="View booking"
       />
     );
@@ -273,9 +308,9 @@ function LoadedPay({ type, bookingId }: Target) {
         type={type}
         icon="error"
         title="This booking can't be paid"
-        description={`Its ${type === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown. The hold ends on its own.`}
-        href={type === "flight" ? "/flights" : "/hotels"}
-        action={type === "flight" ? "Search flights" : "Search hotels"}
+        description={`Its ${kind === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown. The hold ends on its own.`}
+        href={kind === "flight" ? "/flights" : "/hotels"}
+        action={kind === "flight" ? "Search flights" : "Search hotels"}
       />
     );
   }
@@ -297,7 +332,7 @@ function LoadedPay({ type, bookingId }: Target) {
 
   if (started.kind === "error") {
     const { code } = started.error;
-    if (code === "HOLD_EXPIRED") return <Expired type={type} />;
+    if (code === "HOLD_EXPIRED") return <Expired type={type} bookingId={bookingId} />;
     if (code === "POLICIES_NOT_ACCEPTED") return acceptFirst;
     if (code === "EMAIL_NOT_VERIFIED") {
       return <StateScreen type={type} icon="lock" title="Verify your email to pay" description="Open the link we emailed you, or send yourself a new one, then come back to this page. Your hold keeps running." href="/verify-email" action="Verify email" backHref={review} />;
@@ -312,7 +347,7 @@ function LoadedPay({ type, bookingId }: Target) {
         ? "Nothing has been charged."
         : "If an earlier payment went through, you won't be charged again.";
     if (code === "PAYMENTS_UNAVAILABLE") {
-      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action="Back to review" backHref={review} />;
+      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action={type === "flight-change" ? "Back to your change" : "Back to review"} />;
     }
     const [title, advice] =
       code === "CARD_FORM_UNAVAILABLE"
@@ -337,7 +372,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const router = useRouter();
   const stripe = useStripe();
   const elements = useElements();
-  const what = target.type === "flight" ? "seats" : "rooms";
+  const what = bookingKind(target.type) === "flight" ? "seats" : "rooms";
   const [ready, setReady] = useState(false);
   const [formFailed, setFormFailed] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -358,7 +393,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const amount = formatMoney(payment.amountMinor, payment.currency.toUpperCase());
   const trip = tripSummary(booking, formatDate);
   const until = formatTime(payment.holdExpiresAt, viewerZone());
-  const review = `/book/${target.type}/${target.bookingId}/review`;
+  const review = backTo(target);
 
   /** The result is unknown, so nothing here may claim the card wasn't charged. */
   const unknown: Notice = {
@@ -433,7 +468,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
     >
       <StepLayout
         id={FORM_ID}
-        title="Pay for your booking"
+        title={target.type === "flight-change" ? "Pay the fare difference" : "Pay for your booking"}
         guidance="Your card details go straight to Stripe, our payment provider. Doomigo never sees them."
         backHref={back}
         primaryAction={checkStatus ?? <Button {...actionProps}>Pay {amount}</Button>}

@@ -106,12 +106,14 @@ export type TransactionSummaryProps = {
   meta?: ReactNode;
   lines: Array<{ label: ReactNode; value: ReactNode }>;
   total: ReactNode;
+  /** What the total is, e.g. "You pay" on a change. */
+  totalLabel?: ReactNode;
   /** The step's action, repeated from the step column. */
   action?: ReactNode;
 };
 
 /** Contents of the summary rail: trip, line items, total, action. */
-export function TransactionSummary({ overline = "Your trip", title, meta, lines, total, action }: TransactionSummaryProps) {
+export function TransactionSummary({ overline = "Your trip", title, meta, lines, total, totalLabel = "Total", action }: TransactionSummaryProps) {
   return (
     <aside aria-label="Booking summary" className={styles.summary}>
       <span className="dg-overline">{overline}</span>
@@ -119,7 +121,7 @@ export function TransactionSummary({ overline = "Your trip", title, meta, lines,
       {meta ? <span className={styles.sumMeta}>{meta}</span> : null}
       <dl className={styles.lines}>
         {lines.map((l, i) => <div key={i}><dt>{l.label}</dt><dd className="dg-tnum">{l.value}</dd></div>)}
-        <div className={styles.totalRow}><dt>Total</dt><dd className="dg-tnum">{total}</dd></div>
+        <div className={styles.totalRow}><dt>{totalLabel}</dt><dd className="dg-tnum">{total}</dd></div>
       </dl>
       {action}
     </aside>
