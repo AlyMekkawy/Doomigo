@@ -53,12 +53,13 @@ export type Row =
   | { kind: "flight"; item: FlightItem; sortKey: string }
   | { kind: "hotel"; item: HotelItem; sortKey: string };
 
+// The API's own sort keys (SCHEMA FLT-25, HTL-20): Past is ordered by when the trip ended, the rest by when it starts.
 const asRow = {
-  flight: (item: FlightItem): Row => ({ kind: "flight", item, sortKey: item.segments[0]?.flight.departure.local ?? "" }),
-  hotel: (item: HotelItem): Row => ({ kind: "hotel", item, sortKey: item.checkInDate }),
+  flight: (group: Group) => (item: FlightItem): Row => ({ kind: "flight", item, sortKey: item.segments[group === "PAST" ? item.segments.length - 1 : 0]?.flight.departure.local ?? "" }),
+  hotel: (group: Group) => (item: HotelItem): Row => ({ kind: "hotel", item, sortKey: group === "PAST" ? item.checkOutDate : item.checkInDate }),
 };
-export const flightRows = (items: FlightItem[]) => items.map(asRow.flight);
-export const hotelRows = (items: HotelItem[]) => items.map(asRow.hotel);
+export const flightRows = (items: FlightItem[], group: Group) => items.map(asRow.flight(group));
+export const hotelRows = (items: HotelItem[], group: Group) => items.map(asRow.hotel(group));
 
 /** Same order as the API's own: soonest first for Upcoming, most recent first for Past and Cancelled. */
 export function mergeRows(rows: Row[], group: Group): Row[] {
@@ -87,8 +88,14 @@ export function viewHref({ group, type, page }: View): string {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export const EMPTY: Record<Group, { title: string; description: string }> = {
-  UPCOMING: { title: "No upcoming bookings", description: "Flights and stays you book will show up here." },
-  PAST: { title: "No past bookings yet", description: "Trips you've taken will move here after you travel." },
-  CANCELLED: { title: "No cancelled bookings", description: "Bookings you or a provider cancel will show up here." },
-};
+const KIND: Record<TypeFilter, string> = { all: "", flight: " flight", hotel: " hotel" };
+
+/** The empty state names the kind when one is picked, so "no cancelled hotels" isn't read as "nothing cancelled". */
+export function emptyCopy(group: Group, type: TypeFilter): { title: string; description: string } {
+  const k = KIND[type];
+  return {
+    UPCOMING: { title: `No upcoming${k} bookings`, description: "Flights and stays you book will show up here." },
+    PAST: { title: `No past${k} bookings yet`, description: "Trips you've taken will move here after you travel." },
+    CANCELLED: { title: `No cancelled${k} bookings`, description: "Bookings you or a provider cancel will show up here." },
+  }[group];
+}

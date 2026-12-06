@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
 import { ButtonLink, Card, Icon, SegmentedControl, StatusBadge, Tabs, stretchedLink } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
 import {
-  EMPTY, flightRows, GROUPS, hotelRows, MAX_LIMIT, mergeRows, PAGE_SIZE, plural, TYPES, viewHref,
+  emptyCopy, flightRows, GROUPS, hotelRows, MAX_LIMIT, mergeRows, PAGE_SIZE, plural, TYPES, viewHref,
   type FlightItem, type HotelItem, type Row, type View,
 } from "./bookings";
 import styles from "./Bookings.module.css";
@@ -23,17 +23,17 @@ const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(
 async function load({ group, type, page }: View): Promise<{ rows: Row[]; total: number }> {
   if (type === "flight") {
     const r = await api<Page<FlightItem>>("/flight-bookings", { query: { group, page, limit: PAGE_SIZE } });
-    return { rows: flightRows(r.items), total: r.total };
+    return { rows: flightRows(r.items, group), total: r.total };
   }
   if (type === "hotel") {
     const r = await api<Page<HotelItem>>("/hotel-bookings", { query: { group, page, limit: PAGE_SIZE } });
-    return { rows: hotelRows(r.items), total: r.total };
+    return { rows: hotelRows(r.items, group), total: r.total };
   }
   // Both lists come sorted like mergeRows, so the first page × PAGE_SIZE of each, merged, are exactly
   // the first page × PAGE_SIZE of all of them.
   const upTo = page * PAGE_SIZE;
   const [flights, hotels] = await Promise.all([firstOf<FlightItem>("/flight-bookings", group, upTo), firstOf<HotelItem>("/hotel-bookings", group, upTo)]);
-  const all = mergeRows([...flightRows(flights.items), ...hotelRows(hotels.items)], group);
+  const all = mergeRows([...flightRows(flights.items, group), ...hotelRows(hotels.items, group)], group);
   return { rows: all.slice((page - 1) * PAGE_SIZE, upTo), total: flights.total + hotels.total };
 }
 
@@ -57,6 +57,8 @@ export function MyBookings({ view }: { view: View }) {
   const key = viewHref(view);
   const [result, setResult] = useState<Result | null>(null);
   const [version, setVersion] = useState(0);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const focusList = useRef(false); // the pager unmounts while the next page loads, so focus moves to the list
 
   useEffect(() => {
     let live = true; // a newer tab, filter or reload makes this answer stale
@@ -81,6 +83,12 @@ export function MyBookings({ view }: { view: View }) {
   const go = (next: Partial<View>) => router.push(viewHref({ ...view, page: 1, ...next }));
   const shown = result?.key === key ? result : null;
 
+  useEffect(() => {
+    if (!shown || !focusList.current) return;
+    focusList.current = false;
+    contentRef.current?.focus();
+  }, [shown]);
+
   let body;
   if (shown?.error?.status === 403) return <NoAccess title="Bookings are for traveler accounts" description="Moderators manage reservations from the manage area." />;
   if (!shown) body = <LoadingState label="Loading your bookings" />;
@@ -88,8 +96,14 @@ export function MyBookings({ view }: { view: View }) {
   else if (shown.rows.length === 0) {
     body = (
       <EmptyState
-        compact icon="ticket" title={EMPTY[view.group].title} description={EMPTY[view.group].description}
-        actions={view.group === "CANCELLED" ? undefined : <><ButtonLink href="/flights" variant="primary">Search flights</ButtonLink><ButtonLink href="/hotels" variant="secondary">Search hotels</ButtonLink></>}
+        compact icon="ticket" {...emptyCopy(view.group, view.type)}
+        actions={
+          <>
+            {view.group !== "CANCELLED" && view.type !== "hotel" && <ButtonLink href="/flights" variant="primary">Search flights</ButtonLink>}
+            {view.group !== "CANCELLED" && view.type !== "flight" && <ButtonLink href="/hotels" variant={view.type === "hotel" ? "primary" : "secondary"}>Search hotels</ButtonLink>}
+            {view.type !== "all" && <ButtonLink href={viewHref({ ...view, type: "all", page: 1 })} variant="secondary">Show all bookings</ButtonLink>}
+          </>
+        }
       />
     );
   } else {
@@ -97,30 +111,32 @@ export function MyBookings({ view }: { view: View }) {
   }
 
   return (
-    <CollectionLayout
-      header={
-        <PageHeader
-          title="My bookings"
-          meta="Your flights and stays."
-          views={
-            <div className={styles.stack}>
-              <Tabs label="Booking status" value={view.group.toLowerCase()} onChange={(id) => go({ group: id.toUpperCase() as View["group"] })} tabs={GROUPS.map((g) => ({ id: g.id.toLowerCase(), label: g.label, content: null }))} />
-              <div className={styles.filters}>
-                <SegmentedControl legend="Show" value={view.type} onChange={(type) => go({ type })} options={TYPES} />
+    <div className={styles.page}>
+      <CollectionLayout
+        header={
+          <PageHeader
+            title="My bookings"
+            meta="Your flights and stays."
+            views={
+              <div className={styles.stack}>
+                <Tabs label="Booking status" value={view.group.toLowerCase()} onChange={(id) => go({ group: id.toUpperCase() as View["group"] })} tabs={GROUPS.map((g) => ({ id: g.id.toLowerCase(), label: g.label, content: null }))} />
+                <div className={styles.filters}>
+                  <SegmentedControl legend="Show" value={view.type} onChange={(type) => go({ type })} options={TYPES} />
+                </div>
               </div>
-            </div>
-          }
-        />
-      }
-      footer={shown && !shown.error && shown.total > PAGE_SIZE ? <Pagination page={view.page} pageSize={PAGE_SIZE} total={shown.total} onPageChange={(page) => router.push(viewHref({ ...view, page }))} /> : undefined}
-    >
-      {body}
-    </CollectionLayout>
+            }
+          />
+        }
+        footer={shown && !shown.error && shown.total > PAGE_SIZE ? <Pagination page={view.page} pageSize={PAGE_SIZE} total={shown.total} onPageChange={(page) => { focusList.current = true; router.push(viewHref({ ...view, page })); }} /> : undefined}
+      >
+        <div ref={contentRef} tabIndex={-1} className={styles.content} aria-busy={!shown || undefined}>{body}</div>
+      </CollectionLayout>
+    </div>
   );
 }
 
 function BookingRow({ row }: { row: Row }) {
-  const ref = row.item.bookingReference ?? "No reference yet";
+  const ref = row.item.bookingReference;
   let href: string, icon: "plane" | "hotel", title: string, dates: string, detail: string;
   if (row.kind === "flight") {
     const { segments, passengers } = row.item;
@@ -145,9 +161,9 @@ function BookingRow({ row }: { row: Row }) {
         <div className={styles.main}>
           <Icon name={icon} />
           <div className={styles.text}>
-            <h2 className={styles.title}><Link href={href} className={stretchedLink}>{title}</Link></h2>
+            <h2 className={styles.title}><Link href={href} className={stretchedLink}><span className="dg-sr-only">{row.kind === "flight" ? "Flight: " : "Hotel: "}</span>{title}</Link></h2>
             <span className={styles.sub}>{dates}</span>
-            <span className={styles.sub}>{detail} · Ref {ref}</span>
+            <span className={styles.sub}>{detail} · {ref ? <>Ref <span className="dg-mono">{ref}</span></> : "Not confirmed yet"}</span>
           </div>
         </div>
         <div className={styles.side}>
