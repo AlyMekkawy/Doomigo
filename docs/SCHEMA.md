@@ -848,6 +848,8 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 
 `POST /hotels/:id/rooms` (HTL-03) takes JSON, or multipart/form-data with optional `photos` (GEN-08: JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY`) stored in `images`; numeric fields sent as multipart strings are converted. Stored files are deleted again if the room can't be saved (e.g. `ROOM_NUMBER_TAKEN`). The response includes `images`.
 
+`GET /hotels/:id/rooms/:roomId` (HTL-05, HTL-06), hotel moderator of that hotel only (ACC-11 as for the other room routes): the room as `POST` returns it, `INACTIVE` rooms included and deleted ones a 404, plus `today` (the hotel's local date) and `dateRanges: [{ startDate, endDate, nightCount, status, blockedReason }]`, its nights from `today` onward as runs of consecutive dates with the same `status` (`AVAILABLE | BLOCKED | HELD | BOOKED`) and `blockedReason`. Declared after `GET /hotels/:id/rooms/available`, so that segment is never read as a room id. Feeds the M-16 edit page.
+
 `PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `PATCH /hotels/:id/rooms/:roomId { status: 'INACTIVE' }` (HTL-06, sent alone) deactivates a room: 409 `ROOM_HAS_FUTURE_BOOKINGS` if it has `HELD`/`BOOKED` nights from today onward, otherwise `status = INACTIVE` (availability rows are kept). Inactive rooms are excluded from search and can no longer be edited or given availability. There is no reactivation route yet.
@@ -1275,6 +1277,7 @@ Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 `postId` (✓) · `userId` (✓) · `createdAt`
 - `POST /posts/:id/like` is idempotent. On a duplicate key, return 200 with the current state and do **not** increment `likeCount`.
 - `DELETE` decrements the count only if a document was actually deleted.
+- `GET /posts/:id` returns `likedByMe`: whether the signed-in viewer has a like on the post (one lookup on the unique `{ postId, userId }` index), `false` for guests. The post page uses it to start the like toggle in the right state (BLG-06).
 
 Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 
