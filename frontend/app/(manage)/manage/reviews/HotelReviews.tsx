@@ -4,10 +4,11 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, InboxItem, InboxLayout, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
-import { Button, SegmentedControl, useToast } from "@/src/components/ui";
+import { Badge, Button, SegmentedControl, useToast } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
-import { REPLY_FIELD_ID, ReplyComposer, ReviewDetail } from "./ReviewDetail";
+import { useSetSidebarCount } from "../ManageFrame";
+import { REPLY_FIELD_ID, ReplyComposer, ReviewDetail, notifiedLine } from "./ReviewDetail";
 import {
   PAGE_SIZE,
   plural,
@@ -45,14 +46,20 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [full, setFull] = useState<ReadonlySet<string>>(new Set());
-  const [sendingId, setSendingId] = useState<string | null>(null);
+  // Replies can't be deleted and each one notifies the guest, so a review never has two sends in flight.
+  const inFlight = useRef(new Set<string>());
+  const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const [forbidden, setForbidden] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const focusNext = useRef<FocusTarget>(null);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const setSidebarCount = useSetSidebarCount();
+  const resultRef = useRef(result);
 
   useEffect(() => {
     let live = true; // a newer view, page or reload makes this answer stale
+    // A reload behind a list already on screen (after a reply) keeps that list if it fails.
+    const background = version > 0 && resultRef.current?.view === view && Boolean(resultRef.current.data);
     const path = `/hotels/${hotelId}/reviews`;
     const needsOnly = query.view === "needs";
     const list = api<ReviewsPage>(path, { query: { page: query.page, limit: PAGE_SIZE, unanswered: needsOnly ? true : undefined } });
@@ -70,12 +77,14 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
         if (!live) return;
         const error = asApiError(err);
         // api() already sends an expired session to sign in.
-        if (error.code !== "SESSION_EXPIRED") setResult({ view, error });
+        if (error.code === "SESSION_EXPIRED") return;
+        if (!background) return setResult({ view, error });
+        toast({ tone: "warning", title: "We couldn't refresh your reviews", description: "What's shown may be out of date.", action: { label: "Retry", onAction: reload } });
       });
     return () => {
       live = false;
     };
-  }, [hotelId, query, view, version, router]);
+  }, [hotelId, query, view, version, router, toast, reload]);
 
   const current = result?.view === view ? result : null;
   // While the next view or page loads, the last list stays on screen (07-motion), marked busy.
@@ -90,7 +99,13 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
   useEffect(() => {
     itemsRef.current = items;
     selectedRef.current = selected;
+    resultRef.current = result;
   });
+
+  const needsShown = shown?.data ? shown.needsCount : undefined;
+  useEffect(() => {
+    if (needsShown !== undefined) setSidebarCount("unansweredReviews", needsShown);
+  }, [needsShown, setSidebarCount]);
 
   const focusItem = useCallback((id: string) => {
     const index = itemsRef.current.findIndex((r) => r.id === id);
@@ -148,7 +163,12 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
       focusNext.current = { kind: "composer" };
       return;
     }
-    setSendingId(review.id);
+    if (inFlight.current.has(review.id)) return;
+    inFlight.current.add(review.id);
+    setSending(new Set(inFlight.current));
+    // This call may finish after the moderator moved on: it only changes the list it was sent from,
+    // and only moves the selection if this review is still the open one.
+    const sentFrom = view;
     try {
       const reply = await api<CreatedReply>(`/reviews/${review.id}/reply`, { method: "POST", body: { text } });
       setDrafts((prev) => {
@@ -157,24 +177,30 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
         return next;
       });
       setFieldError(review.id);
-      toast({ tone: "success", title: "Reply sent", description: `${review.authorName} gets a notification.` });
+      toast({ tone: "success", title: "Reply sent", description: notifiedLine(review) });
 
       // Show the change at once; the reload below brings the server's list and counts.
       const answered = review.replies.length === 0;
+      const stillOpen = selectedRef.current?.id === review.id;
       if (query.view === "needs") {
         // The review leaves "Needs a reply": open the next one (A9), or go back to the list.
-        const index = items.findIndex((r) => r.id === review.id);
-        const rest = items.filter((r) => r.id !== review.id);
-        const next = rest[index] ?? rest[index - 1] ?? null;
-        setSelectedId(next?.id ?? null);
-        focusNext.current = next ? { kind: "composer" } : { kind: "list" };
+        if (stillOpen && resultRef.current?.view === sentFrom) {
+          const latest = itemsRef.current;
+          const index = latest.findIndex((r) => r.id === review.id);
+          const rest = latest.filter((r) => r.id !== review.id);
+          const next = rest[index] ?? rest[index - 1] ?? null;
+          setSelectedId(next?.id ?? null);
+          focusNext.current = next ? { kind: "composer" } : { kind: "list" };
+        }
         setResult((r) =>
-          r?.data ? { ...r, needsCount: Math.max(0, r.needsCount - 1), data: { ...r.data, items: rest, total: Math.max(0, r.data.total - 1) } } : r,
+          r?.data && r.view === sentFrom
+            ? { ...r, needsCount: Math.max(0, r.needsCount - 1), data: { ...r.data, items: r.data.items.filter((it) => it.id !== review.id), total: Math.max(0, r.data.total - 1) } }
+            : r,
         );
       } else {
-        focusNext.current = { kind: "composer" };
+        if (stillOpen) focusNext.current = { kind: "composer" };
         setResult((r) =>
-          r?.data
+          r?.data && r.view === sentFrom
             ? {
                 ...r,
                 needsCount: answered ? Math.max(0, r.needsCount - 1) : r.needsCount,
@@ -191,27 +217,29 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
       if (error.code === "REPLY_LIMIT_REACHED") return setFull((prev) => new Set(prev).add(review.id));
       if (error.status === 404) {
         toast({ tone: "danger", title: "This review isn't available anymore", description: "An admin may have hidden it, or your hotel was deactivated." });
-        setSelectedId(null);
-        focusNext.current = { kind: "list" };
+        if (selectedRef.current?.id === review.id) {
+          setSelectedId(null);
+          focusNext.current = { kind: "list" };
+        }
         reload();
         return;
       }
       if (error.code === "VALIDATION_FAILED") {
         setFieldError(review.id, fieldErrors(error).text ?? "Check your reply and try again.");
-        focusNext.current = { kind: "composer" };
+        if (selectedRef.current?.id === review.id) focusNext.current = { kind: "composer" };
         return;
       }
       // The draft is kept, so Retry sends the same text.
       toast({ tone: "danger", title: "We couldn't send your reply", description: error.message, action: { label: "Retry", onAction: () => void sendReply(review) } });
     } finally {
-      setSendingId(null);
+      inFlight.current.delete(review.id);
+      setSending(new Set(inFlight.current));
     }
   }
 
   if (forbidden) return <NoAccess description="Only the moderator of this hotel can reply to its reviews." homeHref="/manage" />;
 
   const data = shown?.data;
-  const needsCount = shown?.data ? shown.needsCount : undefined;
   const rating = data
     ? data.reviewCount > 0
       ? `${data.avgRating.toFixed(1)} out of 5 from ${plural(data.reviewCount, "rating", "ratings")}`
@@ -260,9 +288,11 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
       ...items.map((review) => (
         <InboxItem
           key={review.id}
-          icon="star"
+          // The icon says answered or not; the badge flags the work in "All reviews" (on "Needs a reply" every row needs one).
+          icon={review.replies.length ? "check" : "star"}
           title={review.authorName}
-          meta={`${query.view === "all" && review.replies.length === 0 ? "Needs a reply · " : ""}${review.rating} out of 5 · ${excerpt(review.text)}`}
+          meta={`${review.rating} out of 5 · ${excerpt(review.text)}`}
+          badge={query.view === "all" && review.replies.length === 0 ? <Badge tone="warning">Needs a reply</Badge> : undefined}
           time={shortDate(review.createdAt)}
           selected={review.id === selected?.id}
           onSelect={() => open(review.id, true)}
@@ -305,7 +335,7 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
                 if (errors[selected.id] && text.trim()) setFieldError(selected.id);
               }}
               error={errors[selected.id]}
-              sending={sendingId === selected.id}
+              sending={sending.has(selected.id)}
               limitReached={full.has(selected.id)}
               onSubmit={() => void sendReply(selected)}
             />
@@ -325,7 +355,7 @@ export function HotelReviews({ hotelId, query }: { hotelId: string; query: Revie
           <SegmentedControl<ReviewsView>
             legend="Show"
             options={[
-              { value: "needs", label: needsCount === undefined ? "Needs a reply" : `Needs a reply (${needsCount.toLocaleString("en")})` },
+              { value: "needs", label: needsShown === undefined ? "Needs a reply" : `Needs a reply (${needsShown.toLocaleString("en")})` },
               { value: "all", label: data ? `All reviews (${data.reviewCount.toLocaleString("en")})` : "All reviews" },
             ]}
             value={query.view}

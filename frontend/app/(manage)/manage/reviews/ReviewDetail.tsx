@@ -1,6 +1,6 @@
 "use client";
 
-import type { FormEvent } from "react";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Alert, Button, Icon, TextArea } from "@/src/components/ui";
 import { cx } from "@/src/lib/cx";
 import { formatDate, formatTime } from "@/src/lib/format";
@@ -10,6 +10,16 @@ import styles from "./HotelReviews.module.css";
 const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const day = (instant: string) => formatDate(instant, viewerZone());
 const when = (instant: string) => `${day(instant)} at ${formatTime(instant, viewerZone())}`;
+
+// ACC-12: the API names a deactivated reviewer "Deleted user" (DELETED_USER_NAME in users.service.ts).
+// shortcut: matches the name, so a guest really called "Deleted user" reads as closed; use an author flag if the API adds one.
+const DELETED_USER_NAME = "Deleted user";
+
+/** Who is told about a reply: a closed account gets no notification. */
+export const notifiedLine = (review: HotelReview) =>
+  review.authorName === DELETED_USER_NAME
+    ? "This guest's account is closed, so nobody is notified."
+    : `${review.authorName} gets ${review.replies.length ? "another" : "a"} notification.`;
 
 /** Five stars, read out as one phrase ("Rated 4 out of 5"); never colour alone. */
 export function Stars({ rating }: { rating: number }) {
@@ -82,6 +92,14 @@ export const REPLY_FIELD_ID = "review-reply";
 /** The A9 decision bar for reviews: one reply box. Sending is the page's only primary action. */
 export function ReplyComposer({ review, draft, onDraftChange, error, sending, limitReached, onSubmit }: ReplyComposerProps) {
   const full = limitReached || review.replies.length >= MAX_REPLIES;
+  // Replies can't be deleted and each one notifies again, so an answered review asks before opening the box.
+  const [open, setOpen] = useState(review.replies.length === 0 || draft !== "");
+  const sendOnCtrlEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!sending && !full) onSubmit();
@@ -95,19 +113,29 @@ export function ReplyComposer({ review, draft, onDraftChange, error, sending, li
     );
   }
 
+  if (!open) {
+    return (
+      <div className={styles.composerActions}>
+        <Button iconStart="blog" onClick={() => setOpen(true)}>Add another reply</Button>
+      </div>
+    );
+  }
+
   return (
     <form className={styles.composer} onSubmit={submit} noValidate aria-label={`Reply to ${review.authorName}`}>
       <TextArea
         id={REPLY_FIELD_ID}
-        label="Reply as your hotel"
+        label={review.replies.length ? "Add a follow-up reply" : "Reply as your hotel"}
+        autoFocus={review.replies.length > 0 && draft === ""}
         hint={`${draft.length.toLocaleString("en")}/${MAX_REPLY_LENGTH.toLocaleString("en")}`}
-        help={`${review.authorName} gets a notification. Replies show under the review on your hotel's page, signed as the hotel.`}
+        help={`${notifiedLine(review)} Replies show under the review on your hotel's page, signed as the hotel, and can't be deleted. Ctrl+Enter (⌘+Enter on Mac) sends.`}
         rows={3}
         maxLength={MAX_REPLY_LENGTH}
         value={draft}
         error={error}
         disabled={sending}
         onChange={(e) => onDraftChange(e.target.value)}
+        onKeyDown={sendOnCtrlEnter}
       />
       <div className={styles.composerActions}>
         <Button type="submit" variant="primary" iconStart="blog" loading={sending} loadingLabel="Sending…">
