@@ -57,11 +57,15 @@ describe('HotelDetailsController', () => {
     hotelBookingsService.listHotelReviews.mockResolvedValue(page);
 
     await expect(
-      controller.listReviews('hotel-id', { page: 2, limit: 5 }),
+      controller.listReviews('hotel-id', {
+        page: 2,
+        limit: 5,
+        unanswered: true,
+      }),
     ).resolves.toBe(page);
     expect(hotelBookingsService.listHotelReviews).toHaveBeenCalledWith(
       'hotel-id',
-      { page: 2, limit: 5 },
+      { page: 2, limit: 5, unanswered: true },
       undefined,
     );
   });

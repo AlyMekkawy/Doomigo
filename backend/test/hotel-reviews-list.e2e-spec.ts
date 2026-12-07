@@ -215,6 +215,33 @@ describe('GET /api/hotels/:id/reviews (e2e, HTL-24)', () => {
     });
   });
 
+  it('keeps only the reviews without a reply with unanswered=true (HTL-26)', async () => {
+    const hotel = await insertHotel({ avgRating: 4, reviewCount: 4 });
+    const reply = {
+      _id: new Types.ObjectId(),
+      text: 'Thank you!',
+      createdAt: new Date(),
+    };
+    const noField = await insertReview(hotel, 30);
+    await insertReview(hotel, 20, { replies: [reply] });
+    const emptyList = await insertReview(hotel, 10, { replies: [] });
+    await insertReview(hotel, 5, {
+      moderation: { isHidden: true, hiddenAt: new Date() },
+    });
+
+    const res = await list(hotel, { unanswered: 'true' });
+
+    expect(res.status).toBe(200);
+    expect(ids(res)).toEqual([emptyList, noField]);
+    // total counts the unanswered reviews; the stats stay the hotel's.
+    expect(res.body).toMatchObject({ total: 2, avgRating: 4, reviewCount: 4 });
+    expect((await list(hotel, { unanswered: 'false' })).body.total).toBe(3);
+
+    const bad = await list(hotel, { unanswered: 'yes' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe('VALIDATION_FAILED');
+  });
+
   it("leaves out hidden reviews (GEN-10) and other hotels' reviews", async () => {
     const hotel = await insertHotel({ avgRating: 4, reviewCount: 1 });
     const other = await insertHotel({ name: 'Desert Inn' });

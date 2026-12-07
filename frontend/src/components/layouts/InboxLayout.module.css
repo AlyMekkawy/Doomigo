@@ -1,4 +1,4 @@
-.layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); min-height: 560px; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); overflow: hidden; }
+.layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); min-height: 560px; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); overflow: clip; } /* clip, not hidden: hidden makes this the sticky .decision's scroller, so it never pins to the viewport */
 .single { grid-template-columns: minmax(0, 1fr); max-width: 720px; background: transparent; border: 0; }
 .listPane { border-right: 1px solid var(--dg-border-subtle); display: flex; flex-direction: column; min-width: 0; }
 .single .listPane { border: 0; }

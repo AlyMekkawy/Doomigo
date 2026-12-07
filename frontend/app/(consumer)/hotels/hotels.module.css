@@ -1,0 +1,251 @@
+/* C-04 · Hotel search. Layout only: every colour, size and space is a design token (GUIDELINES, rule 1),
+   except Field's own label gap and control height, mirrored once in .form so the row lines up. */
+
+.page {
+  max-width: var(--dg-container-public);
+  margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4) var(--dg-space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+/* ---------- Search form (the editable summary) ---------- */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-4);
+  /* Field's metrics (src/components/ui/Field.module.css): a body-sm/1.3 label, 6px above a 48px control.
+     The steppers and the button use them to sit on the same lines as the text fields. */
+  --field-label: calc(var(--dg-fs-body-sm) * 1.3);
+  --field-gap: 6px; /* Field's own raw value; no token exists for it */
+  --field-control: var(--dg-space-12);
+}
+
+.errorSummary:focus { outline: none; }
+
+.summaryList {
+  margin: var(--dg-space-2) 0 0;
+  padding-left: var(--dg-space-5);
+}
+
+.summaryList a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/* Phones: one column. Labels sit at the top of each cell (align-items: start), so an error under one
+   field grows that cell downward and never moves the other labels or controls. */
+.fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "mode" "location" "dates" "people" "submit";
+  gap: var(--dg-space-5);
+  align-items: start;
+}
+
+.mode { grid-area: mode; }
+.location { grid-area: location; min-width: 0; }
+.dates { grid-area: dates; min-width: 0; }
+
+/* "Stay dates" stays for screen readers (same rule as .dg-sr-only); visually, Check-in and Check-out
+   are labels on the same line as City. */
+.dateRange > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.people {
+  grid-area: people;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dg-space-5);
+}
+
+/* Guests and Rooms side by side as fields: the label above the − n + control, styled like a Field
+   label, and the control on a 48px line like the inputs beside it (the stepper is a label-left row
+   by default). */
+.people .stepper {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--field-gap);
+  min-height: 0;
+}
+
+.people .stepper > :first-child {
+  font: var(--dg-fw-semibold) var(--dg-fs-body-sm)/1.3 var(--dg-font-sans);
+}
+
+.people .stepper > :last-child { min-height: var(--field-control); }
+
+.submit { grid-area: submit; display: flex; }
+.submit > button { flex: 1; min-height: var(--field-control); }
+
+/* ---------- Results ---------- */
+
+/* Before any search: the sentence right under "Search to see hotels" (the results gap only). */
+.prompt {
+  margin: 0;
+  color: var(--dg-text-secondary);
+}
+
+.sort { min-width: min(240px, 100%); }
+
+/* The last results while new ones load: still readable, clearly not current. */
+.stale { opacity: .55; transition: opacity var(--dg-dur-quick) var(--dg-ease-out); pointer-events: none; }
+
+.results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-3);
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.media {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: var(--dg-color-bg-sunken);
+}
+
+.photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--dg-text-secondary);
+}
+
+.cardBody {
+  min-width: 0;
+  padding: var(--dg-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-2);
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: var(--dg-fs-h3);
+  font-weight: var(--dg-fw-semibold);
+  line-height: var(--dg-lh-snug);
+  overflow-wrap: anywhere;
+}
+
+.cardTitle a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.cardTitle a:hover { text-decoration: underline; }
+
+.address {
+  margin: 0;
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dg-space-1) var(--dg-space-4);
+  font-size: var(--dg-fs-body-sm);
+  color: var(--dg-text-secondary);
+}
+
+.facts li {
+  display: flex;
+  align-items: center;
+  gap: var(--dg-space-1);
+}
+
+.star { color: var(--dg-beak-400); }
+
+.price {
+  margin: auto 0 0;
+  padding-top: var(--dg-space-2);
+  color: var(--dg-text-secondary);
+}
+
+.price strong {
+  font-size: var(--dg-fs-h4);
+  color: var(--dg-text-primary);
+}
+
+/* ---------- Filters ---------- */
+
+.priceRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dg-space-2);
+}
+
+/* ---------- Wider screens ---------- */
+
+@media (min-width: 640px) {
+  /* Photo beside the details. */
+  .card { grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); }
+  .media { aspect-ratio: auto; min-height: 160px; }
+}
+
+/* Tablets and small laptops: fields in pairs (place | dates, then guests and rooms | Search). */
+@media (min-width: 768px) {
+  .page { padding-inline: var(--dg-space-8); }
+
+  .fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "mode ."
+      "location dates"
+      "people submit";
+  }
+
+  /* Beside the steppers, the button skips the label line and sits on the controls' line. */
+  .submit { padding-top: calc(var(--field-label) + var(--field-gap)); }
+}
+
+/* Full container width (xl): one row of fields under the switch. */
+@media (min-width: 1280px) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto auto;
+    grid-template-areas:
+      "mode . . ."
+      "location dates people submit";
+  }
+}
+
+/* Before any search there is no filter rail (C-04: "the form only"). SearchLayout keeps the rail
+   column from 1024px even when it is empty, so its grid gets one column here. */
+@media (min-width: 1024px) {
+  .formOnly > div {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "summary" "results";
+  }
+}

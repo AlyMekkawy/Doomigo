@@ -118,6 +118,33 @@ describe('HotelBookingsService.listHotelReviews (HTL-24)', () => {
     expect(query.limit).toHaveBeenCalledWith(5);
   });
 
+  it('keeps only reviews without a reply when unanswered is set (HTL-26)', async () => {
+    hotelsService.findActiveSummariesByIds.mockResolvedValue(
+      new Map([[hotelId, { id: hotelId, avgRating: 4.5, reviewCount: 9 }]]),
+    );
+    query.exec.mockResolvedValue([]);
+    reviewModel.countDocuments.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(0),
+    });
+    usersService.findPublicAuthorsByIds.mockResolvedValue(new Map());
+
+    const page = await service.listHotelReviews(hotelId, {
+      page: 1,
+      limit: 10,
+      unanswered: true,
+    });
+
+    const filter = {
+      hotelId,
+      'moderation.isHidden': false,
+      'replies.0': { $exists: false },
+    };
+    expect(reviewModel.find).toHaveBeenCalledWith(filter);
+    expect(reviewModel.countDocuments).toHaveBeenCalledWith(filter);
+    // The stats stay the hotel's; total counts the unanswered reviews.
+    expect(page).toMatchObject({ avgRating: 4.5, reviewCount: 9, total: 0 });
+  });
+
   it('is a 404 for an unknown, malformed or deactivated hotel, without reading reviews', async () => {
     // findActiveSummariesByIds leaves all three out.
     hotelsService.findActiveSummariesByIds.mockResolvedValue(new Map());

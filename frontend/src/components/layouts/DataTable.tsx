@@ -108,9 +108,16 @@ export function DataTable<T>({ caption, columns, rows, getRowId, selected, onSel
   );
 }
 
-export type PaginationProps = { page: number; pageSize: number; total: number; onPageChange: (page: number) => void };
+export type PaginationProps = {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (page: number) => void;
+  /** "sm" (36px) only in dense admin tables (09-components); traveler pages pass "md" for 44px targets. */
+  size?: "sm" | "md";
+};
 
-export function Pagination({ page, pageSize, total, onPageChange }: PaginationProps) {
+export function Pagination({ page, pageSize, total, onPageChange, size = "sm" }: PaginationProps) {
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const to = Math.min(page * pageSize, total);
   const last = Math.max(1, Math.ceil(total / pageSize));
@@ -118,9 +125,9 @@ export function Pagination({ page, pageSize, total, onPageChange }: PaginationPr
     <nav aria-label="Pagination" className={styles.pagination}>
       <span>{from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}</span>
       <span className={styles.pages}>
-        <IconButton icon="chevronLeft" label="Previous page" size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)} />
+        <IconButton icon="chevronLeft" label="Previous page" size={size} disabled={page <= 1} onClick={() => onPageChange(page - 1)} />
         <span aria-current="page">Page {page} of {last}</span>
-        <IconButton icon="chevronRight" label="Next page" size="sm" disabled={page >= last} onClick={() => onPageChange(page + 1)} />
+        <IconButton icon="chevronRight" label="Next page" size={size} disabled={page >= last} onClick={() => onPageChange(page + 1)} />
       </span>
     </nav>
   );

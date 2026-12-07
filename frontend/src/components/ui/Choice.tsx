@@ -4,6 +4,7 @@ import { useId, type InputHTMLAttributes, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
 import { Icon } from "./Icon";
 import styles from "./Choice.module.css";
+import fieldStyles from "./Field.module.css";
 
 /* Rules (see .agents/design/09-components.md):
  * Checkbox: independent options. RadioGroup: 2–5 exclusive options.
@@ -38,9 +39,11 @@ type GroupBase<V extends string> = {
   className?: string;
 };
 
-export function RadioGroup<V extends string>({ legend, hideLegend, name, options, value, onChange, className }: GroupBase<V>) {
+/** `error`: shown under the options, linked to each radio, same look as a field error. */
+export function RadioGroup<V extends string>({ legend, hideLegend, name, options, value, onChange, className, error }: GroupBase<V> & { error?: ReactNode }) {
   const auto = useId();
   const groupName = name ?? `rg-${auto}`;
+  const errorId = error ? `rg-${auto}-error` : undefined;
   return (
     <fieldset className={cx(styles.fieldset, className)}>
       <legend className={hideLegend ? "dg-sr-only" : styles.legend}>{legend}</legend>
@@ -53,6 +56,7 @@ export function RadioGroup<V extends string>({ legend, hideLegend, name, options
             value={o.value}
             checked={value === o.value}
             disabled={o.disabled}
+            aria-describedby={errorId}
             onChange={() => onChange(o.value)}
           />
           <span className={styles.text}>
@@ -61,6 +65,12 @@ export function RadioGroup<V extends string>({ legend, hideLegend, name, options
           </span>
         </label>
       ))}
+      {error ? (
+        <span id={errorId} className={fieldStyles.error}>
+          <Icon name="error" size={16} />
+          {error}
+        </span>
+      ) : null}
     </fieldset>
   );
 }

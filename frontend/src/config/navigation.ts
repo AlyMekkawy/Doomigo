@@ -43,6 +43,7 @@ export const ACCOUNT_MENU: NavItem[] = [
   { href: "/trips", label: "My trips", icon: "itinerary" },
   { href: "/bookings", label: "Bookings", icon: "ticket" },
   { href: "/favourites", label: "Saved", icon: "heart" },
+  { href: "/stories/mine", label: "My stories", icon: "blog" },
   { href: "/stories/new", label: "Write a story", icon: "pen" },
   { href: "/account/settings", label: "Settings", icon: "settings" },
 ];
@@ -71,8 +72,10 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
     ] },
     { label: "Airline", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
-      { href: "/manage/profile", label: "Airline profile", icon: "settings" },
+      { href: "/manage/profile", label: "Airline profile", icon: "building" },
     ] },
+    // M-09: the moderator's own profile and password, last as in the admin menu.
+    { items: [{ href: "/manage/settings", label: "Settings", icon: "settings" }] },
   ],
   HOTEL_MODERATOR: [
     { label: "{provider}", items: [
@@ -83,8 +86,9 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
     ] },
     { label: "Hotel", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
-      { href: "/manage/profile", label: "Hotel profile", icon: "settings" },
+      { href: "/manage/profile", label: "Hotel profile", icon: "building" },
     ] },
+    { items: [{ href: "/manage/settings", label: "Settings", icon: "settings" }] },
   ],
 };
 

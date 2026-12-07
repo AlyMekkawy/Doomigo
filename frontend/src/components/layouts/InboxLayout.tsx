@@ -47,6 +47,8 @@ export type InboxItemProps = {
   meta?: ReactNode;
   time: string;
   unread?: boolean;
+  /** Replaces the "New" badge, e.g. a status word. */
+  badge?: ReactNode;
   selected?: boolean;
   /** The row becomes a link. */
   href?: string;
@@ -57,12 +59,12 @@ export type InboxItemProps = {
 };
 
 /** With neither href nor onSelect the row is plain content, so nothing looks clickable that isn't. */
-export function InboxItem({ icon, title, meta, time, unread, selected, href, onSelect, action }: InboxItemProps) {
+export function InboxItem({ icon, title, meta, time, unread, badge, selected, href, onSelect, action }: InboxItemProps) {
   const body = (
     <>
       <span className={styles.icon}><Icon name={icon} size={16} /></span>
       <span className={styles.text}><span className={cx(styles.title, unread && styles.unread)}>{title}</span>{meta ? <span className={styles.meta}>{meta}</span> : null}</span>
-      <span className={styles.side}><span>{time}</span>{unread ? <Badge tone="info">New</Badge> : null}</span>
+      <span className={styles.side}><span>{time}</span>{badge ?? (unread ? <Badge tone="info">New</Badge> : null)}</span>
     </>
   );
   const className = cx(styles.item, selected && styles.selected);

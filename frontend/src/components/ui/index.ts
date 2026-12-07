@@ -5,6 +5,7 @@ export * from "./Combobox";
 export * from "./CountrySelect";
 export * from "./CurrencySelect";
 export * from "./DateRangePicker";
+export * from "./PhoneNumberField";
 export * from "./ImageUploader";
 export * from "./Badge";
 export * from "./Button";
