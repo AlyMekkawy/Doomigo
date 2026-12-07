@@ -1,19 +1,18 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 // The /pure entry only adds Stripe's script when loadStripe is first called, not on import.
 import { loadStripe } from "@stripe/stripe-js/pure";
 import type { Appearance, Stripe } from "@stripe/stripe-js";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ErrorState, LoadingState, StepLayout } from "@/src/components/layouts";
+import { LoadingState, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, Skeleton, SkeletonGroup } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, Skeleton, SkeletonGroup } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney, formatTime } from "@/src/lib/format";
 import { HoldTimer, useHoldRemaining } from "./HoldTimer";
-import { tripSummary, type Booking, type FlightBooking, type HotelBooking, type PaymentView, type PayType, type StartedPayment } from "./payment";
+import { bookingKind, paymentType, tripSummary, type Booking, type FlightBooking, type HotelBooking, type PaymentView, type PayType, type StartedPayment } from "./payment";
 import { lastStep, NotFound, StateScreen, STEPS } from "./shared";
 import styles from "./Pay.module.css";
 
@@ -24,22 +23,34 @@ const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 const payPath = ({ type, bookingId }: Target) => `/pay/${type}/${bookingId}`;
 const donePath = (target: Target, paymentId: string) => `${payPath(target)}/done?payment=${paymentId}`;
+/** Where "back" goes from paying: the review step, or for a flight change its change page. */
+const backTo = ({ type, bookingId }: Target) => (type === "flight-change" ? `/bookings/flight/${bookingId}/change` : `/book/${type}/${bookingId}/review`);
 
 /** `accepted` is null when the booking exists but its policies don't (e.g. its hotel was removed). */
-type Loaded = { booking: Booking; accepted: boolean | null };
+/** `payFor`: the id POST /api/payments takes, the booking's own or its pending change's. */
+type Loaded = { booking: Booking; accepted: boolean | null; payFor: string };
 
 /** Both requests answer 404 the same way, so which one failed tells a missing booking from missing policies. */
 async function loadBooking({ type, bookingId }: Target): Promise<Loaded> {
+  if (type === "flight-change") {
+    const data = await api<FlightBooking>(`/flight-bookings/${bookingId}`);
+    const change = data.pendingChange;
+    // Without a pending change nothing is payable (it was paid, replaced or its hold ended). With one, its
+    // hold, attempt and amount stand in for the booking's. Its policies were accepted when it was made.
+    if (!change) return { booking: { type, data }, accepted: true, payFor: bookingId };
+    const shown: FlightBooking = { ...data, status: "PENDING_PAYMENT", holdExpiresAt: change.holdExpiresAt, paymentStatus: change.paymentStatus, price: { currency: change.currency, totalMinor: change.amountDueMinor } };
+    return { booking: { type, data: shown }, accepted: true, payFor: change.id };
+  }
   const [found, policies] = await Promise.allSettled([
     api<FlightBooking | HotelBooking>(`/${type}-bookings/${bookingId}`),
     api<{ accepted: boolean }>(`/bookings/${type}/${bookingId}/policies`),
   ]);
   if (found.status === "rejected") throw found.reason;
   const booking = { type, data: found.value } as Booking;
-  if (policies.status === "fulfilled") return { booking, accepted: policies.value.accepted };
+  if (policies.status === "fulfilled") return { booking, accepted: policies.value.accepted, payFor: bookingId };
   // A paid, cancelled or expired booking is shown without them.
   const missing = policies.reason instanceof ApiError && policies.reason.status === 404;
-  if (missing || booking.data.status !== "PENDING_PAYMENT") return { booking, accepted: null };
+  if (missing || booking.data.status !== "PENDING_PAYMENT") return { booking, accepted: null, payFor: bookingId };
   throw policies.reason;
 }
 
@@ -51,9 +62,9 @@ type Started =
 /** Another tab (or a double start) created an attempt at the same moment; nothing says it was paid. */
 const openElsewhere = () => new ApiError(409, "PAYMENT_OPEN_ELSEWHERE", "Payment was opened somewhere else.");
 
-async function createPayment({ type, bookingId }: Target, onEarlier: () => void): Promise<StartedPayment | { processing: string }> {
+async function createPayment({ type }: Target, payFor: string, onEarlier: () => void): Promise<StartedPayment | { processing: string }> {
   try {
-    return await api<StartedPayment>("/payments", { body: { bookingType: type.toUpperCase(), bookingId } });
+    return await api<StartedPayment>("/payments", { body: { bookingType: paymentType(type), bookingId: payFor } });
   } catch (err) {
     if (!(err instanceof ApiError) || err.code !== "PAYMENT_IN_PROGRESS") throw err;
     onEarlier();
@@ -76,10 +87,10 @@ async function createPayment({ type, bookingId }: Target, onEarlier: () => void)
   }
 }
 
-async function startOnce(target: Target): Promise<Started> {
+async function startOnce(target: Target, payFor: string): Promise<Started> {
   let earlier = false;
   try {
-    const result = await createPayment(target, () => {
+    const result = await createPayment(target, payFor, () => {
       earlier = true;
     });
     if ("processing" in result) return { kind: "processing", paymentId: result.processing };
@@ -96,11 +107,11 @@ async function startOnce(target: Target): Promise<Started> {
 // One request per booking at a time: React runs effects twice in development, and two starts would
 // cancel each other's attempt.
 const starting = new Map<string, Promise<Started>>();
-function startPayment(target: Target): Promise<Started> {
+function startPayment(target: Target, payFor: string): Promise<Started> {
   const key = payPath(target);
   let pending = starting.get(key);
   if (!pending) {
-    pending = startOnce(target).finally(() => starting.delete(key));
+    pending = startOnce(target, payFor).finally(() => starting.delete(key));
     starting.set(key, pending);
   }
   return pending;
@@ -110,9 +121,20 @@ function startPayment(target: Target): Promise<Started> {
 function appearance(): Appearance {
   const css = getComputedStyle(document.documentElement);
   const token = (name: string) => css.getPropertyValue(name).trim();
+  const border = `1px solid ${token("--dg-border-control")}`;
   return {
     theme: "stripe",
+    // Our web font is self-hosted and can't be loaded in Stripe's frame, so this is the stack's fallback.
+    rules: {
+      ".Input": { border, boxShadow: "none", padding: "12px" },
+      ".Input:focus": { border, boxShadow: "none", outline: `3px solid ${token("--dg-focus")}`, outlineOffset: "2px" },
+      ".Input--invalid": { border: `1px solid ${token("--dg-danger-fg")}`, boxShadow: "none" },
+      ".Label": { fontSize: "14px", fontWeight: "600" },
+      ".Tab": { border, boxShadow: "none" },
+    },
     variables: {
+      fontFamily: '"Helvetica Neue", Arial, system-ui, sans-serif',
+      fontSizeBase: "16px",
       colorPrimary: token("--dg-focus"),
       colorBackground: token("--dg-color-surface"),
       colorText: token("--dg-text-primary"),
@@ -131,12 +153,24 @@ function Shell({ type, children }: { type: PayType; children: ReactNode }) {
   );
 }
 
-function Expired({ type }: { type: PayType }) {
-  const flight = type === "flight";
+function Expired({ type, bookingId }: Target) {
+  const flight = bookingKind(type) === "flight";
   // The form (and its timer) just vanished: move focus to the new content so it's read out.
   useEffect(() => {
     document.getElementById("main")?.focus();
   }, []);
+  if (type === "flight-change") {
+    return (
+      <StateScreen
+        type={type}
+        icon="hourglass"
+        title="This hold has ended"
+        description="The new seats are no longer held, so your booking stays on its current flight. If a payment did go through, it's refunded in full automatically."
+        href={`/bookings/flight/${bookingId}`}
+        action="View booking"
+      />
+    );
+  }
   return (
     <StateScreen
       type={type}
@@ -195,11 +229,11 @@ function LoadedPay({ type, bookingId }: Target) {
   }, [type, bookingId, version, signIn]);
 
   // A payment is only created for a held booking whose policies are accepted (PAY-02).
-  const payable = loaded?.booking.data.status === "PENDING_PAYMENT" && loaded.accepted;
+  const payFor = loaded?.booking.data.status === "PENDING_PAYMENT" && loaded.accepted ? loaded.payFor : null;
   useEffect(() => {
-    if (!payable) return;
+    if (!payFor) return;
     let live = true;
-    startPayment({ type, bookingId }).then((result) => {
+    startPayment({ type, bookingId }, payFor).then((result) => {
       if (!live) return;
       if (result.kind === "processing") return router.replace(donePath({ type, bookingId }, result.paymentId));
       if (result.kind === "error") {
@@ -221,7 +255,7 @@ function LoadedPay({ type, bookingId }: Target) {
     return () => {
       live = false;
     };
-  }, [payable, type, bookingId, attempt, router, signIn]);
+  }, [payFor, type, bookingId, attempt, router, signIn]);
 
   const tryAgain = () => {
     setStarted(null);
@@ -230,36 +264,40 @@ function LoadedPay({ type, bookingId }: Target) {
 
   if (loadError?.status === 404) return <NotFound type={type} />;
   if (!loaded) {
+    if (!loadError) return <Shell type={type}><LoadingState label="Loading your booking" /></Shell>;
     return (
-      <Shell type={type}>
-        {loadError ? (
-          <ErrorState
-            title="We couldn't load your booking"
-            description={loadError.code === "NETWORK_ERROR" ? loadError.message : "Please try again in a moment."}
-            onRetry={() => {
-              setLoadError(null);
-              reload();
-            }}
-          />
-        ) : (
-          <LoadingState label="Loading your booking" />
-        )}
-      </Shell>
+      <StateScreen
+        type={type}
+        icon="error"
+        title="We couldn't load your booking"
+        description={loadError.code === "NETWORK_ERROR" ? loadError.message : "Please try again in a moment."}
+        onRetry={() => {
+          setLoadError(null);
+          reload();
+        }}
+      />
     );
   }
 
   const { status } = loaded.booking.data;
-  const review = `/book/${type}/${bookingId}/review`;
-  if (status === "EXPIRED") return <Expired type={type} />;
+  const kind = bookingKind(type);
+  const review = backTo({ type, bookingId });
+  if (status === "EXPIRED") return <Expired type={type} bookingId={bookingId} />;
   if (status !== "PENDING_PAYMENT") {
     const cancelled = status === "CANCELLED";
+    // A confirmed booking with no pending change: the change was paid, replaced or its hold ended.
+    const noChange = type === "flight-change" && !cancelled;
     return (
       <StateScreen
         type={type}
-        icon={cancelled ? "close" : "success"}
-        title={cancelled ? "This booking was cancelled" : "This booking is already paid"}
-        description={cancelled ? "There's nothing to pay. Open the booking for the details." : "There's nothing more to pay. Open the booking for your reference and details."}
-        href={`/bookings/${type}/${bookingId}`}
+        icon={cancelled ? "close" : noChange ? "info" : "success"}
+        title={cancelled ? "This booking was cancelled" : noChange ? "No change is waiting for payment" : "This booking is already paid"}
+        description={
+          cancelled ? "There's nothing to pay. Open the booking for the details."
+          : noChange ? "It was paid, replaced by another change, or its hold ended. Open the booking to see which flight it's on."
+          : "There's nothing more to pay. Open the booking for your reference and details."
+        }
+        href={`/bookings/${kind}/${bookingId}`}
         action="View booking"
       />
     );
@@ -270,9 +308,9 @@ function LoadedPay({ type, bookingId }: Target) {
         type={type}
         icon="error"
         title="This booking can't be paid"
-        description={`Its ${type === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown. The hold ends on its own.`}
-        href={type === "flight" ? "/flights" : "/hotels"}
-        action={type === "flight" ? "Search flights" : "Search hotels"}
+        description={`Its ${kind === "flight" ? "airline" : "hotel"} is no longer available, so its policies can't be shown. The hold ends on its own.`}
+        href={kind === "flight" ? "/flights" : "/hotels"}
+        action={kind === "flight" ? "Search flights" : "Search hotels"}
       />
     );
   }
@@ -283,6 +321,7 @@ function LoadedPay({ type, bookingId }: Target) {
     return (
       <Shell type={type}>
         <SkeletonGroup label="Preparing secure payment" className={styles.preparing}>
+          <h1 className={styles.doneTitle}>Pay for your booking</h1>
           <Skeleton height={48} radius="md" />
           <Skeleton height={48} radius="md" />
           <Skeleton height={48} radius="md" />
@@ -293,34 +332,30 @@ function LoadedPay({ type, bookingId }: Target) {
 
   if (started.kind === "error") {
     const { code } = started.error;
-    if (code === "HOLD_EXPIRED") return <Expired type={type} />;
+    if (code === "HOLD_EXPIRED") return <Expired type={type} bookingId={bookingId} />;
     if (code === "POLICIES_NOT_ACCEPTED") return acceptFirst;
     if (code === "EMAIL_NOT_VERIFIED") {
-      return <StateScreen type={type} icon="lock" title="Verify your email to pay" description="Open the link we emailed you, or send yourself a new one. Your hold keeps running." href="/verify-email" action="Verify email" />;
+      return <StateScreen type={type} icon="lock" title="Verify your email to pay" description="Open the link we emailed you, or send yourself a new one, then come back to this page. Your hold keeps running." href="/verify-email" action="Verify email" backHref={review} />;
     }
-    // "Not charged" is only certain when no earlier attempt exists, or a new one just replaced it.
+    if (code === "PAYMENT_OPEN_ELSEWHERE") {
+      return <StateScreen type={type} icon="card" title="Payment is open in another tab" description="Finish paying there. If you've closed that tab, try again to pay here." onRetry={tryAgain} backHref={review} />;
+    }
+    // "Not charged" is only certain when no earlier attempt exists, or a new one just replaced it. Otherwise
+    // trying again is still safe: the backend never starts a payment beside one that may have gone through.
     const charged =
       (loaded.booking.data.paymentStatus === null && !started.earlier) || code === "CARD_FORM_UNAVAILABLE"
         ? "Nothing has been charged."
-        : "If you've already tried to pay, check your bookings and notifications before paying again.";
+        : "If an earlier payment went through, you won't be charged again.";
     if (code === "PAYMENTS_UNAVAILABLE") {
-      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action="Back to review" />;
+      return <StateScreen type={type} icon="card" title="Payments aren't available right now" description={`${charged} Please try again later.`} href={review} action={type === "flight-change" ? "Back to your change" : "Back to review"} />;
     }
     const [title, advice] =
       code === "CARD_FORM_UNAVAILABLE"
         ? ["The card form didn't load", "Check your connection and any content blocker, then try again."]
         : code === "PAYMENT_PROVIDER_ERROR"
-          ? ["Our payment provider isn't responding", "This is a problem on their side or ours. Try again in a moment."]
-          : code === "PAYMENT_OPEN_ELSEWHERE"
-            ? ["Payment is open in another tab", "Finish paying there, or try again to pay here instead."]
-            : code === "NETWORK_ERROR"
-              ? ["We couldn't start the payment", "Check your connection, then try again."]
-              : ["We couldn't start the payment", "Try again in a moment."];
-    return (
-      <Shell type={type}>
-        <ErrorState title={title} description={`${charged} ${advice}`} onRetry={tryAgain} />
-      </Shell>
-    );
+          ? ["Our payment provider isn't responding", "Try again in a moment."]
+          : ["We couldn't start the payment", code === "NETWORK_ERROR" ? "Check your connection, then try again." : "Try again in a moment."];
+    return <StateScreen type={type} icon="error" title={title} description={`${charged} ${advice}`} onRetry={tryAgain} backHref={review} />;
   }
 
   if (started.kind !== "ready") return null; // "processing" has already navigated away
@@ -337,12 +372,16 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const router = useRouter();
   const stripe = useStripe();
   const elements = useElements();
-  const what = target.type === "flight" ? "seats" : "rooms";
+  const what = bookingKind(target.type) === "flight" ? "seats" : "rooms";
   const [ready, setReady] = useState(false);
   const [formFailed, setFormFailed] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  // A StateScreen shown before this form (then Try again) named the tab after its problem.
+  useEffect(() => {
+    document.title = "Payment | Doomigo";
+  }, []);
   // Re-reading the booking expires an overdue hold at once. While a payment may be going through, that
   // could refund one made in time, so wait for it, or watch the payment when its result is unknown.
   const remaining = useHoldRemaining(payment.holdExpiresAt, () => {
@@ -354,13 +393,13 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const amount = formatMoney(payment.amountMinor, payment.currency.toUpperCase());
   const trip = tripSummary(booking, formatDate);
   const until = formatTime(payment.holdExpiresAt, viewerZone());
-  const review = `/book/${target.type}/${target.bookingId}/review`;
+  const review = backTo(target);
 
   /** The result is unknown, so nothing here may claim the card wasn't charged. */
   const unknown: Notice = {
     tone: "warning",
     title: "We couldn't confirm whether your payment went through.",
-    body: "Check the payment status before trying again.",
+    body: "Check the payment status first. Trying again uses the same payment, so you can't be charged twice.",
     check: true,
   };
 
@@ -376,7 +415,8 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
         confirmParams: { return_url: window.location.origin + donePath(target, payment.id) },
         redirect: "if_required",
       });
-      if (!error) {
+      // An error can also mean "already paid": the try before this one went through after all.
+      if (!error || error.payment_intent?.status === "succeeded" || error.payment_intent?.status === "processing") {
         router.replace(donePath(target, payment.id));
         return; // stay busy until the confirmation page replaces this one
       }
@@ -403,6 +443,10 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
     loadingLabel: "Paying…",
     disabled: !ready || formFailed || remaining <= 0,
   };
+  // After an unknown result, checking comes first; trying again moves into the notice.
+  const checkStatus = notice?.check ? <ButtonLink href={donePath(target, payment.id)} variant="strong">Check payment status</ButtonLink> : null;
+  const mayBeCharged = busy || Boolean(notice?.check);
+  const back = busy ? undefined : review;
 
   return (
     <TransactionShell
@@ -410,24 +454,28 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
       current={lastStep(target.type)}
       summary={<TransactionSummary title={trip.title} meta={trip.meta} lines={[{ label: trip.line, value: amount }]} total={amount} />}
       summaryLine={`${trip.title} · ${trip.meta}`}
-      mobileTotal={amount}
+      mobileTotal={checkStatus ? undefined : amount}
       // The total sits beside this button, so the label stays short enough for a 320px screen.
-      mobileAction={<Button {...actionProps} form={FORM_ID}>Pay now</Button>}
+      mobileAction={checkStatus ?? <Button {...actionProps} form={FORM_ID}>Pay now</Button>}
       status={<HoldTimer remaining={remaining} what={what} />}
-      backHref={review}
+      backHref={back}
       guardExit
-      exitMessage={`Leaving doesn't release your ${what}. They stay held until ${until}. You aren't charged unless you press Pay.`}
+      exitMessage={
+        mayBeCharged
+          ? "Your payment may still go through. Check your bookings before paying again."
+          : `Leaving doesn't release your ${what}. They stay held until ${until}. You aren't charged unless you press Pay.`
+      }
     >
       <StepLayout
         id={FORM_ID}
-        title="Pay for your booking"
+        title={target.type === "flight-change" ? "Pay the fare difference" : "Pay for your booking"}
         guidance="Your card details go straight to Stripe, our payment provider. Doomigo never sees them."
-        backHref={review}
-        primaryAction={<Button {...actionProps}>Pay {amount}</Button>}
+        backHref={back}
+        primaryAction={checkStatus ?? <Button {...actionProps}>Pay {amount}</Button>}
         onSubmit={onSubmit}
       >
         {notice ? (
-          <Alert tone={notice.tone} title={notice.title} action={notice.check ? <Link href={donePath(target, payment.id)}>Check payment status</Link> : undefined}>
+          <Alert tone={notice.tone} title={notice.title} action={notice.check ? <Button {...actionProps} variant="secondary">Try again</Button> : undefined}>
             {notice.body}
           </Alert>
         ) : null}

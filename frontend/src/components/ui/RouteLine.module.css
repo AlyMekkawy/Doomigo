@@ -9,3 +9,4 @@
 .path::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px dashed var(--dg-ink-500); }
 .travelled::before { border-top-style: solid; border-top-color: var(--dg-midnight-800); }
 .plane { position: relative; transform: rotate(45deg); background: var(--dg-color-surface); padding: 0 4px; box-sizing: content-box; }
+.later { margin-left: 2px; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); letter-spacing: 0; color: var(--dg-scarf-700); vertical-align: super; line-height: 0; }

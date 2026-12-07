@@ -62,4 +62,14 @@ export class ListHotelReservationsQueryDto extends PaginationQueryDto {
   @IsCalendarDate()
   @IsNotBeforeFrom()
   to?: string;
+
+  @ApiPropertyOptional({
+    format: 'date',
+    example: '2026-12-03',
+    description:
+      'Only stays that check in on this date (arrivals); combines with the other filters.',
+  })
+  @IsOptional()
+  @IsCalendarDate()
+  checkInDate?: string;
 }

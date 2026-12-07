@@ -917,21 +917,27 @@ export class HotelBookingsService {
 
   // HTL-22: "view reservations for their hotel (guest, dates, status)". ACC-11: only the
   // moderator's own, active hotel. Only booked reservations (Confirmed, Completed, Cancelled),
-  // optionally one status and stays overlapping [from, to] (a stay overlaps when one of its
-  // nights, check-in up to the night before check-out, is in the range); soonest check-in first.
+  // optionally one status, stays overlapping [from, to] (a stay overlaps when one of its
+  // nights, check-in up to the night before check-out, is in the range) and one check-in date
+  // (the arrivals of that day); soonest check-in first.
   // The guest is shown by name only (never the email); a deactivated guest keeps their name, as
   // the stay is real.
   async listForHotel(
     hotelId: string,
     moderatorUserId: string,
-    { status, from, to, page, limit }: ListHotelReservationsQueryDto,
+    { status, from, to, checkInDate, page, limit }: ListHotelReservationsQueryDto,
   ): Promise<Paginated<HotelReservationRow>> {
     await this.hotelsService.assertManagedHotel(hotelId, moderatorUserId);
 
+    // `checkInDate` and `to` both bound the check-in, so they share one condition.
+    const checkIn = {
+      ...(checkInDate && { $eq: checkInDate }),
+      ...(to && { $lte: to }),
+    };
     const query: QueryFilter<HotelBooking> = {
       hotelId: new Types.ObjectId(hotelId),
       status: status ?? { $in: [...MODERATOR_VISIBLE_STATUSES] },
-      ...(to && { checkInDate: { $lte: to } }),
+      ...(Object.keys(checkIn).length > 0 && { checkInDate: checkIn }),
       ...(from && { checkOutDate: { $gt: from } }),
     };
 

@@ -3,16 +3,16 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PlaneLoader } from "@/src/components/brand";
-import { ErrorState, LoadingState } from "@/src/components/layouts";
+import { LoadingState } from "@/src/components/layouts";
 import { TransactionShell } from "@/src/components/shells";
 import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
-import { formatMoney } from "@/src/lib/format";
+import { formatDate, formatMoney } from "@/src/lib/format";
 import {
-  FAILED_GRACE_MS, outcomeOf, POLL_FOR_MS, POLL_MS, SETTLED,
+  bookingKind, FAILED_GRACE_MS, outcomeOf, paymentType, POLL_FOR_MS, POLL_MS, SETTLED,
   type BookingStatus, type Outcome, type PaymentView,
 } from "../payment";
-import { lastStep, NotFound, StateScreen, STEPS } from "../shared";
+import { lastStep, NotFound, OutcomeHeading, StateScreen, STEPS } from "../shared";
 import type { Target } from "../PayStep";
 import styles from "../Pay.module.css";
 
@@ -28,12 +28,16 @@ type BookingState = { status: BookingStatus; bookingReference: string | null };
 /** The server's current word on this payment; without a payment id, on the booking itself. */
 async function readState({ type, bookingId }: Target, paymentId: string | null): Promise<Snapshot | "not-found"> {
   if (!paymentId) {
-    const booking = await api<BookingState>(`/${type}-bookings/${bookingId}`);
-    return { outcome: outcomeOf({ status: null, booking }), reference: booking.bookingReference, failureReason: null, amount: null };
+    const booking = await api<BookingState & { pendingChange?: unknown }>(`/${bookingKind(type)}-bookings/${bookingId}`);
+    // A flight change still waiting is unpaid, whatever the (confirmed) booking says.
+    const outcome = type === "flight-change" && booking.pendingChange ? "waiting" : outcomeOf({ status: null, booking });
+    return { outcome, reference: booking.bookingReference, failureReason: null, amount: null };
   }
   const payment = await api<PaymentView>(`/payments/${paymentId}`);
   // A payment for some other booking must never be shown as this one's.
-  if (payment.bookingId !== bookingId || payment.bookingType !== type.toUpperCase()) return "not-found";
+  // shortcut: a change's payment names the change, not the booking, and no API reads a change by id, so
+  // only its type is checked (the API still only shows the traveler their own); check the id if one appears.
+  if ((type !== "flight-change" && payment.bookingId !== bookingId) || payment.bookingType !== paymentType(type)) return "not-found";
   // Only the payment is polled: reading the booking itself would expire an overdue hold at once, and
   // a payment made in its last seconds would be refunded while its webhook was still on the way.
   const { booking } = payment;
@@ -41,8 +45,30 @@ async function readState({ type, bookingId }: Target, paymentId: string | null):
     outcome: outcomeOf({ status: payment.status, booking }),
     reference: booking?.bookingReference ?? null,
     failureReason: payment.failureReason,
-    amount: formatMoney(payment.amountMinor, payment.currency.toUpperCase()),
+    amount: formatMoney(payment.amountMinor, payment.currency.toUpperCase()).replace(" ", " "), // never split over two lines
   };
+}
+
+/** What was booked, for the ticket. Only read once confirmed: there is no hold left to expire. */
+function BookedTrip({ type, bookingId }: Target) {
+  const [trip, setTrip] = useState<{ title: string; meta: string; line: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<Booking["data"]>(`/${type}-bookings/${bookingId}`)
+      .then((data) => live && setTrip(tripSummary({ type, data } as Booking, formatDate)))
+      .catch(() => undefined); // the ticket still has the reference and amount
+    return () => {
+      live = false;
+    };
+  }, [type, bookingId]);
+  if (!trip) return null;
+  return (
+    <>
+      <p className={styles.trip}>{trip.title}</p>
+      <p className={styles.meta}>{trip.meta}</p>
+      <p className={styles.meta}>{trip.line}</p>
+    </>
+  );
 }
 
 /** T-04 · Done (PAY-01, FLT-23, HTL-17). `target` is null for a malformed URL. */
@@ -115,19 +141,19 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
       {children}
     </TransactionShell>
   );
-  const booking = `/bookings/${type}/${bookingId}`;
+  const kind = bookingKind(type);
+  const change = type === "flight-change";
+  const booking = `/bookings/${kind}/${bookingId}`;
   const pay = `/pay/${type}/${bookingId}`;
-  const search = type === "flight" ? { href: "/flights", action: "Search flights" } : { href: "/hotels", action: "Search hotels" };
+  const notMade = change ? "The change wasn't made: your booking stays on its current flight." : "The booking wasn't confirmed.";
+  const search = change ? { href: booking, action: "View booking" } : kind === "flight" ? { href: "/flights", action: "Search flights" } : { href: "/hotels", action: "Search hotels" };
 
   if (snapshot === "not-found") return <NotFound type={type} />;
   if (!snapshot) {
-    return shell(
-      error && stopped ? (
-        <ErrorState title="We couldn't check your payment" description="Don't pay again until you've checked. Check your connection and try again." onRetry={checkAgain} />
-      ) : (
-        <LoadingState label="Checking your payment" />
-      ),
-    );
+    if (error && stopped) {
+      return <StateScreen type={type} icon="error" title="We couldn't check your payment" description="Don't pay again until you've checked. Check your connection and try again." onRetry={checkAgain} />;
+    }
+    return shell(<LoadingState label="Checking your payment" />);
   }
 
   const { outcome, reference, amount, failureReason } = snapshot;
@@ -136,7 +162,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
     return shell(
       <div className={styles.done}>
         <div className={styles.doneHead} role="status">
-          <h1 className={styles.doneTitle}>Your booking is confirmed</h1>
+          <h1 className={styles.doneTitle}>{change ? "Your flight is changed" : "Your booking is confirmed"}</h1>
           <p>We&apos;ve sent the details to your notifications.</p>
         </div>
         <TicketCard
@@ -149,18 +175,20 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
         >
           <div className={styles.ticket}>
             <StatusBadge kind="booking" status="CONFIRMED" />
+            <BookedTrip type={type} bookingId={bookingId} />
             {amount ? <p>Paid <strong className="dg-tnum">{amount}</strong></p> : null}
           </div>
         </TicketCard>
         <div className={styles.actions}>
           <ButtonLink href={booking} variant="primary">View booking</ButtonLink>
-          {type === "flight" ? (
+          {kind === "flight" ? (
             // A file download from the API, not a page: a plain link with the session cookie.
             <a className={buttonClassName({ variant: "secondary" })} href={`/api/flight-bookings/${bookingId}/e-ticket`} download>
               <Icon name="file" />
               Download e-ticket
             </a>
           ) : null}
+          <ButtonLink href="/bookings" variant="ghost">My bookings</ButtonLink>
         </div>
       </div>,
     );
@@ -169,13 +197,13 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "refunding") {
     return (
       <StateScreen type={type} icon="hourglass" title="Your payment arrived after the hold ended"
-        description={`The booking wasn't confirmed. ${amount ? `Your ${amount}` : "Your payment"} is being refunded in full automatically, and we'll notify you.`} {...search} />
+        description={`${notMade} ${amount ? `Your ${amount}` : "Your payment"} is being refunded in full automatically, and we'll notify you.`} {...search} />
     );
   }
   if (outcome === "expired") {
     return (
       <StateScreen type={type} icon="hourglass" title="This hold has ended"
-        description="The booking wasn't confirmed. If your card was charged, it's refunded in full automatically." {...search} />
+        description={`${notMade} If your card was charged, it's refunded in full automatically.`} {...search} />
     );
   }
   if (outcome === "cancelled") {
@@ -184,7 +212,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "failed" && (elapsed >= FAILED_GRACE_MS || stopped)) {
     return (
       <StateScreen type={type} icon="warning" title="Your payment didn't go through"
-        description={`${failureReason ? `${failureReason.replace(/\.?$/, ".")} ` : ""}Your booking isn't confirmed. You can try again until the hold ends.`} href={pay} action="Try again" />
+        description={`${failureReason ? `${failureReason.replace(/\.?$/, ".")} ` : ""}${change ? "Your flight isn't changed yet." : "Your booking isn't confirmed."} You can try again until the hold ends.`} href={pay} action="Try again" />
     );
   }
 
@@ -197,14 +225,14 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
     return shell(
       <div className={styles.done}>
         <h1 className="dg-sr-only">Confirming your payment</h1>
-        <PlaneLoader mascot={false} message={outcome === "confirming" ? "Payment received. Confirming your booking…" : "Waiting for your payment to be confirmed…"} />
+        <PlaneLoader mascot={false} message={`${outcome === "confirming" ? "Your payment is being processed." : "Checking your payment with Stripe."} This can take up to a minute. Please don't pay again.`} />
       </div>,
     );
   }
   return shell(
     <div className={styles.done}>
-      <div className={styles.doneHead} role="status">
-        <h1 className={styles.doneTitle}>We haven&apos;t had confirmation yet</h1>
+      <div className={styles.doneHead}>
+        <OutcomeHeading title="We haven't had confirmation yet" />
         <p>
           {outcome === "confirming"
             ? "Your payment is still being processed. Don't pay again."

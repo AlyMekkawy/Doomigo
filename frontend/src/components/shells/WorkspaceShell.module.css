@@ -6,7 +6,7 @@
 .title :global(.dg-overline) { color: var(--dg-text-secondary); font-size: 10px; }
 .titleText { font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save { display: inline-flex; align-items: center; gap: 6px; font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-medium); white-space: nowrap; }
-.saved { color: var(--dg-success-fg); } .saving { color: var(--dg-text-secondary); } .offline { color: var(--dg-warning-fg); } .error { color: var(--dg-danger-fg); }
+.saved { color: var(--dg-success-fg); } .saving, .unsaved { color: var(--dg-text-secondary); } .offline { color: var(--dg-warning-fg); } .error { color: var(--dg-danger-fg); }
 .actions { margin-left: auto; display: flex; align-items: center; gap: var(--dg-space-2); }
 .segments { display: none; }
 .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; }
@@ -15,7 +15,8 @@
 .outline, .context { overflow-y: auto; background: var(--dg-card); padding: var(--dg-space-5) var(--dg-space-3); box-sizing: border-box; }
 .outline { border-right: 1px solid var(--dg-border-subtle); }
 .context { border-left: 1px solid var(--dg-border-subtle); padding: var(--dg-space-5) var(--dg-space-4); }
-.canvas { overflow-y: auto; padding: var(--dg-space-8) clamp(16px, 4vw, 48px); }
+/* min-height: 0 undoes globals.css main { min-height: 100svh }, so the canvas scrolls inside the shell. */
+.canvas { min-height: 0; overflow-y: auto; padding: var(--dg-space-8) clamp(16px, 4vw, 48px); }
 .mobileBar { display: none; }
 
 @media (max-width: 1023px) {
@@ -25,7 +26,8 @@
   .segment { flex: 1; min-height: 40px; border: 0; border-radius: 999px; background: var(--dg-ink-100); font: var(--dg-fw-semibold) var(--dg-fs-body-sm)/1 var(--dg-font-sans); color: var(--dg-text-primary); cursor: pointer; }
   .segmentOn { background: var(--dg-midnight-800); color: var(--dg-paper); }
   .segment:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
-  .outline, .context, .canvas { display: none; border: 0; }
+  /* .body raises specificity over Shell.module.css .main { display: block }, which the canvas <main> also carries. */
+  .body .outline, .body .context, .body .canvas { display: none; border: 0; }
   .body[data-panel="canvas"] .canvas, .body[data-panel="outline"] .outline, .body[data-panel="context"] .context { display: block; }
   .canvas { padding: var(--dg-space-4); }
 }
