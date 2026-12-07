@@ -990,6 +990,14 @@ Prompt: Hotel moderators add a new room with its price and photos. URL: /manage/
 
 How the output was used: Planned first against the hotels controller and DTOs, then added optional photos (multipart, JPG or PNG, up to 5) to POST /hotels/:id/rooms with unit and e2e tests and doc updates, and built page M-16 (create half) with ManagementFormLayout: room number, type, beds, guests, price per night, photos and optional non-overlapping date ranges, field-level errors, an error summary, and a retry path when the room is created but a date range fails. Backend hotels unit tests and room e2e tests pass (one existing block/unblock e2e failure is unrelated), and frontend typecheck, lint and build pass; the page was not yet tested in the browser against the shared database. Reviewed before committing.
 
+Date: 2026-12-04
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-08, FLT-09, HTL-09, HTL-10 (with GEN-02, GEN-16)
+
+Prompt: implement the frontend for Policies (/manage/policies). Airline and hotel moderators set their baggage, cancellation and booking policies. URL: /manage/policies. File: frontend/app/(manage)/manage/policies/page.tsx. Shell: ManagementShell. (Follow-up decision: test with a mix, saving the hotel times and airline baggage for real and putting the original values back, and intercepting the cancellation-tier saves in the browser so the seeded policies stay intact.)
+
+How the output was used: Planned first against the airline and hotel policy endpoints (no backend change needed), then built page M-13 with SettingsLayout, its content chosen by the moderator's provider: airline extra baggage (price per extra bag and the most extra bags per passenger) and cancellation refunds; hotel check-in and check-out times and cancellation refunds. Each section saves on its own with Discard, an unsaved-changes marker and a leave-page warning, and shows the policy version. The tier editor adds and removes tiers, checks whole numbers, refunds from 0 to 100, different day counts and the airline limits (20 tiers, 3650 days) inline, and previews the refund rule in words. Server field errors land on the matching tier, and 403, deactivated-provider and network errors each have their own message. Tested in the browser against a local backend at 390px and 1440px: real saves of the hotel times and airline baggage, then restored through the API (verified against a snapshot); tier saves, a 400 on one tier and a network failure were intercepted. A tier save through the API would drop the hotel policy's seeded description, so hotel tiers were intercepted too. Fixed the focus after a server error, the update date shown in UTC, and preview wording that the browser test found. Frontend typecheck, lint and build pass.
 Date: 2026-12-03
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
