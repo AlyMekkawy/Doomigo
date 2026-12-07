@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ErrorState, LoadingState, NoAccess, SettingsSection } from "@/src/components/layouts";
 import { Alert, TextField, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
+import { formatMoney } from "@/src/lib/format";
 import {
   CANCELLATION_ID,
   CancellationSection,
@@ -17,6 +18,7 @@ import {
   type Problem,
   type SavedTiers,
 } from "./PolicyParts";
+import { PRICE_CURRENCY } from "./policy-form";
 import styles from "./Policies.module.css";
 
 /** The parts of GET /hotels/:id this page reads. */
@@ -24,7 +26,7 @@ type HotelDetails = {
   timeZone: string;
   checkInTime: string;
   checkOutTime: string;
-  cancellationPolicy: { version: number; updatedAt: string; tiers: { minHoursBefore: number; refundPercent: number }[] } | null;
+  cancellationPolicy: { version: number; updatedAt: string; description?: string; tiers: { minHoursBefore: number; refundPercent: number; flatFeeMinor: number }[] } | null;
 };
 
 /** PUT /hotels/:id/policies */
@@ -78,11 +80,28 @@ export function HotelPolicies({ hotelId }: { hotelId: string }) {
   const { hotel } = load;
   const policy = hotel.cancellationPolicy;
   const tiers: SavedTiers = {
-    // Stored in hours; hotels set them in whole days, so the hours are always whole days.
-    tiers: (policy?.tiers ?? []).map((t) => ({ days: Math.floor(t.minHoursBefore / HOURS_PER_DAY), refundPercent: t.refundPercent })),
+    // Stored in hours. Not rounded: a threshold that isn't whole days (seeded or old data) shows as
+    // e.g. 1.5 and the tier check asks for a whole number, instead of a save quietly changing it.
+    tiers: (policy?.tiers ?? []).map((t) => ({ days: t.minHoursBefore / HOURS_PER_DAY, refundPercent: t.refundPercent })),
     version: policy?.version ?? null,
     updatedAt: policy?.updatedAt ?? null,
   };
+
+  // PUT /hotels/:id/policies replaces the whole policy: its description and any fixed fees go (fees become 0).
+  // This page can't edit either yet, so it says what a save removes.
+  const fees = (policy?.tiers ?? []).filter((t) => t.flatFeeMinor > 0);
+  const loss =
+    policy?.description || fees.length ? (
+      <ul className={styles.lossList}>
+        {policy?.description ? <li>The policy text travelers see: &ldquo;{policy.description}&rdquo;</li> : null}
+        {fees.length ? (
+          <li>
+            The fixed cancellation {fees.length === 1 ? "fee" : "fees"} of{" "}
+            {fees.map((t) => formatMoney(t.flatFeeMinor, PRICE_CURRENCY)).join(", ")}: refunds will be the percentage only.
+          </li>
+        ) : null}
+      </ul>
+    ) : undefined;
 
   return (
     <PoliciesFrame sections={SECTIONS}>
@@ -92,6 +111,7 @@ export function HotelPolicies({ hotelId }: { hotelId: string }) {
         event="check-in"
         dayField="daysBeforeCheckIn"
         initial={tiers}
+        loss={loss}
         description="Cancelling at least the given number of days before check-in refunds that share of the stay. The tier with the most days that still fits applies; with no tier, there's no refund."
         save={async (next) => {
           const saved = await api<HotelPolicies>(`/hotels/${hotelId}/policies`, {
@@ -163,8 +183,9 @@ function TimesSection({ hotelId, timeZone, initial, onForbidden }: { hotelId: st
       if (isForbidden(err)) return onForbidden();
       const fields = fieldDetails(err);
       const mapped = {
-        checkIn: fields.checkInTime ? checkTime("", "check-in") : undefined,
-        checkOut: fields.checkOutTime ? checkTime("", "check-out") : undefined,
+        // A rejected time was filled in (the empty check runs first), so it's the format.
+        checkIn: fields.checkInTime ? "Enter the check-in time as hours and minutes, like 14:00." : undefined,
+        checkOut: fields.checkOutTime ? "Enter the check-out time as hours and minutes, like 11:00." : undefined,
       };
       setErrors(mapped);
       if (mapped.checkIn || mapped.checkOut) focusInvalid();

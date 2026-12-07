@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader, SettingsLayout, SettingsSection } from "@/src/components/layouts";
 import { Alert, Button, useToast } from "@/src/components/ui";
-import { ApiError } from "@/src/lib/api";
+import { ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
 import { checkTiers, serverTierErrors, toDrafts, toTiers, versionLine, type DraftTier, type Tier, type TierErrors } from "./policy-form";
 import { TierEditor } from "./TierEditor";
@@ -49,13 +49,34 @@ export function PoliciesFrame({ sections, children }: { sections: PolicySection[
   );
 }
 
-/** Warns before the tab is closed or reloaded while a section has unsaved edits. */
+// Each section with edits listens; one click asks once.
+const asked = new WeakSet<Event>();
+
+/** Asks before the tab is closed or reloaded, or an in-app link is followed, while a section has unsaved edits. */
 export function useLeaveWarning(dirty: boolean) {
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    // Next.js page changes don't fire beforeunload. Capturing on document runs before React's root
+    // listener, so stopping the click here keeps <Link> from navigating.
+    const guardLinks = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab: nothing is lost
+      const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link || link.target === "_blank") return;
+      const to = new URL(link.href, location.href);
+      if (to.origin !== location.origin || to.pathname === location.pathname) return; // section links and other sites
+      if (asked.has(e)) return;
+      asked.add(e);
+      if (window.confirm("You have unsaved changes on this page. Leave without saving them?")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    document.addEventListener("click", guardLinks, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", guardLinks, true);
+    };
   }, [dirty]);
 }
 
@@ -138,12 +159,15 @@ export type CancellationSectionProps = {
   maxDays?: number;
   save: (tiers: Tier[]) => Promise<SavedTiers>;
   onForbidden: () => void;
+  /** What a save removes that this page can't edit; shown next to Save while there are edits, until the first save. */
+  loss?: ReactNode;
+  previewNote?: string;
 };
 
 export const CANCELLATION_ID = "cancellation";
 
 /** FLT-09 / HTL-10 · The refund tiers, saved as a whole: a save replaces the policy and raises its version. */
-export function CancellationSection({ provider, event, dayField, initial, description, maxTiers, maxDays, save, onForbidden }: CancellationSectionProps) {
+export function CancellationSection({ provider, event, dayField, initial, description, maxTiers, maxDays, save, onForbidden, loss, previewNote }: CancellationSectionProps) {
   const { toast } = useToast();
   const [saved, setSaved] = useState(initial);
   const [rows, setRows] = useState(() => toDrafts(initial.tiers));
@@ -152,6 +176,7 @@ export function CancellationSection({ provider, event, dayField, initial, descri
   const [serverErrors, setServerErrors] = useState<Record<number, TierErrors>>({});
   const [problem, setProblem] = useState<{ title: string; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savedOnce, setSavedOnce] = useState(false);
 
   const dirty = signature(rows) !== signature(toDrafts(saved.tiers));
   useLeaveWarning(dirty);
@@ -181,6 +206,7 @@ export function CancellationSection({ provider, event, dayField, initial, descri
       setSaved(next);
       setRows(toDrafts(next.tiers));
       setSubmitted(false);
+      setSavedOnce(true);
       toast({
         tone: "success",
         title: "Cancellation policy saved",
@@ -208,7 +234,12 @@ export function CancellationSection({ provider, event, dayField, initial, descri
         footer={<SectionButtons dirty={dirty} saving={saving} onDiscard={discard} />}
       >
         <SectionMeta version={saved.version} updatedAt={saved.updatedAt} />
-        <TierEditor id={`${provider}-tiers`} rows={rows} errors={shown} onChange={change} event={event} maxTiers={maxTiers} maxDays={maxDays} disabled={saving} />
+        <TierEditor id={`${provider}-tiers`} rows={rows} errors={shown} onChange={change} event={event} maxTiers={maxTiers} maxDays={maxDays} disabled={saving} previewNote={previewNote} />
+        {loss && dirty && !savedOnce ? (
+          <Alert tone="warning" title="Saving also removes">
+            {loss}
+          </Alert>
+        ) : null}
         {problem ? (
           <Alert tone="danger" title={problem.title}>
             {problem.message}
@@ -219,14 +250,5 @@ export function CancellationSection({ provider, event, dayField, initial, descri
   );
 }
 
-/** Every message in a 400's details, one per key (`fieldErrors` keeps only string-array values; so do we). */
-export function fieldDetails(err: unknown): Record<string, string> {
-  const details = err instanceof ApiError && err.status === 400 ? err.details : undefined;
-  if (!details || typeof details !== "object" || Array.isArray(details)) return {};
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(details)) {
-    const first = Array.isArray(value) ? value[0] : value;
-    if (typeof first === "string") out[key] = first;
-  }
-  return out;
-}
+/** A 400's field messages (the shared `fieldErrors`); other failures have no field to point at. */
+export const fieldDetails = (err: unknown): Record<string, string> => (err instanceof ApiError && err.status === 400 ? fieldErrors(err) : {});

@@ -13,6 +13,7 @@ import {
   checkPrice,
   checkWhole,
   parsePriceMinor,
+  parseWhole,
   priceText,
 } from "./policy-form";
 import {
@@ -93,6 +94,9 @@ export function AirlinePolicies({ airlineId }: { airlineId: string }) {
         initial={load.cancellation}
         maxTiers={AIRLINE_MAX_TIERS}
         maxDays={AIRLINE_MAX_DAYS}
+        // GET /airlines/:id/cancellation-policy doesn't return the fixed fees, and its PUT stores 0 for each.
+        previewNote="Percentages only: fixed cancellation fees, if your airline has any, aren't shown here."
+        loss="Any fixed cancellation fee on these tiers. Refunds for new bookings will be the percentage only."
         description="Cancelling at least the given number of days before departure refunds that share of the fare. The tier with the most days that still fits applies; with no tier, there's no refund."
         save={async (tiers) =>
           toSaved(
@@ -114,7 +118,10 @@ type BaggageErrors = { price?: string; bags?: string };
 const draftOf = (policy: BaggagePolicy | null): BaggageDraft =>
   policy ? { price: priceText(policy.extraBagPriceMinor), bags: String(policy.maxExtraBagsPerPassenger) } : { price: "", bags: "" };
 
-const sameDraft = (a: BaggageDraft, b: BaggageDraft) => a.price.trim() === b.price.trim() && a.bags.trim() === b.bags.trim();
+// Compared as values once they parse, so "25" and "25.00" are the same price and a save can't raise the version for nothing.
+const priceKey = (text: string) => parsePriceMinor(text) ?? text.trim();
+const bagsKey = (text: string) => parseWhole(text) ?? text.trim();
+const sameDraft = (a: BaggageDraft, b: BaggageDraft) => priceKey(a.price) === priceKey(b.price) && bagsKey(a.bags) === bagsKey(b.bags);
 
 function checkBaggage(draft: BaggageDraft): BaggageErrors {
   return {

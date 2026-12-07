@@ -15,12 +15,14 @@ export type TierEditorProps = {
   maxTiers?: number;
   maxDays?: number;
   disabled?: boolean;
+  /** Said under the preview, e.g. what it leaves out. */
+  previewNote?: string;
 };
 
 export const tierFieldId = (id: string, key: number, field: "days" | "refund") => `${id}-${field}-${key}`;
 
 /** FLT-09 / HTL-10 · Refund tiers: days before the trip and the refund from then on, with the rule in words below. */
-export function TierEditor({ id, rows, errors, onChange, event, maxTiers, maxDays, disabled }: TierEditorProps) {
+export function TierEditor({ id, rows, errors, onChange, event, maxTiers, maxDays, disabled, previewNote }: TierEditorProps) {
   const full = maxTiers !== undefined && rows.length >= maxTiers;
   const limitId = `${id}-limit`;
   // The preview only reads valid rows; it says how many it left out.
@@ -111,6 +113,7 @@ export function TierEditor({ id, rows, errors, onChange, event, maxTiers, maxDay
               <li key={line}>{line}</li>
             ))}
           </ul>
+          {previewNote ? <p className={styles.hint}>{previewNote}</p> : null}
           {skipped ? (
             <p className={styles.hint}>
               {skipped === 1 ? "1 tier" : `${skipped} tiers`}{" "}
