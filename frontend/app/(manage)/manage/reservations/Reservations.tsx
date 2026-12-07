@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useOptimistic, useState, useTransition } from "react";
+import { useEffect, useMemo, useOptimistic, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DataTable, DataTableLayout, NoAccess, PageHeader, Pagination, type Column } from "@/src/components/layouts";
 import { Alert, Button, Spinner, StatusBadge } from "@/src/components/ui";
@@ -39,7 +39,7 @@ const COLUMNS: Column<ReservationRow>[] = [
     id: "reference",
     header: "Reference",
     width: "14%",
-    cell: (row) => <span className="dg-mono">{row.bookingReference ?? "Not set"}</span>,
+    cell: (row) => (row.bookingReference ? <span className="dg-mono">{row.bookingReference}</span> : <span className={styles.muted}>Not set</span>),
   },
   {
     id: "stay",
@@ -81,16 +81,16 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
   // The controls move at once, and a second quick change builds on the first.
   const [shown, setShown] = useOptimistic(query);
   const [navigating, startTransition] = useTransition();
-  const [timeZone, setTimeZone] = useState<string>();
+  const [timeZone, setTimeZone] = useState<string | null>(); // undefined while loading, null if it failed
   const [drawerRow, setDrawerRow] = useState<ReservationRow | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Check-in dates are the hotel's local dates, so "today" is the hotel's. Until this loads (or if
-  // it fails) the viewer's today is used.
+  // Check-in dates are the hotel's local dates, so "today" is the hotel's. "Arriving today" waits for
+  // it; if it fails, the viewer's today is used and the filters say so.
   useEffect(() => {
     api<{ timeZone?: string }>(`/hotels/${hotelId}`)
       .then((hotel) => setTimeZone(hotel.timeZone))
-      .catch(() => undefined);
+      .catch(() => setTimeZone(null));
   }, [hotelId]);
 
   useEffect(() => {
@@ -134,7 +134,15 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
     setResult(null);
     setAttempt((n) => n + 1);
   };
-  const today = useCallback(() => todayIn(timeZone), [timeZone]);
+  const today = useMemo(() => (timeZone === undefined ? undefined : () => todayIn(timeZone ?? undefined)), [timeZone]);
+  // Remounting the filters also drops dates typed but never applied.
+  const [filtersKey, setFiltersKey] = useState(0);
+  const clearFilters = () => {
+    setFiltersKey((k) => k + 1);
+    applyFilters({});
+    // This button goes away once rows come back; the remounted form's first field takes focus.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('form[aria-label="Filter reservations"] select')?.focus());
+  };
 
   const loading = navigating || result?.view !== view;
   const error = loading ? undefined : result?.error;
@@ -172,7 +180,7 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
         title={invalid ? "We couldn't use those filters" : "We couldn't load reservations"}
         action={
           invalid ? (
-            <Button size="sm" onClick={() => applyFilters({})}>Clear filters</Button>
+            <Button size="sm" onClick={clearFilters}>Clear filters</Button>
           ) : (
             <Button size="sm" onClick={retry}>Try again</Button>
           )
@@ -201,7 +209,7 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
                 icon="search"
                 title="No reservations match these filters"
                 description="Try another date or status, or clear the filters to see every reservation."
-                actions={<Button onClick={() => applyFilters({})}>Clear filters</Button>}
+                actions={<Button onClick={clearFilters}>Clear filters</Button>}
               />
             ) : (
               <EmptyState
@@ -231,13 +239,14 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
           }
         />
       }
-      toolbar={<ReservationFilters query={shown} serverErrors={fieldErrors(error)} today={today} onApply={applyFilters} />}
+      // `views`, not `toolbar`: that group sizes to its content, so the form reflowed when an error appeared.
+      views={<ReservationFilters key={filtersKey} query={shown} serverErrors={fieldErrors(error)} today={today} todayIsLocal={timeZone === null} onApply={applyFilters} />}
       pagination={
         total && !error ? (
           <Pagination page={shown.page} pageSize={PAGE_SIZE} total={total} onPageChange={(page) => goTo({ ...shown, page })} />
         ) : null
       }
-      drawer={<ReservationDrawer row={drawerRow} open={drawerOpen} onClose={() => setDrawerOpen(false)} />}
+      drawer={<ReservationDrawer row={drawerRow} open={drawerOpen} timeZone={timeZone ?? undefined} onClose={() => setDrawerOpen(false)} />}
     >
       {content}
     </DataTableLayout>

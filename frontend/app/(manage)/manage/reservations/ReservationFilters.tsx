@@ -26,8 +26,10 @@ export type ReservationFiltersProps = {
   query: Filters;
   /** Field messages from a rejected request (GEN-02), keyed by query field. */
   serverErrors: Record<string, string>;
-  /** Today in the hotel's time zone, for "Arriving today". */
-  today: () => string;
+  /** Today in the hotel's time zone, for "Arriving today"; undefined until the hotel loads. */
+  today?: () => string;
+  /** The hotel didn't load, so `today` is the viewer's date. */
+  todayIsLocal?: boolean;
   onApply: (next: Filters) => void;
 };
 
@@ -35,7 +37,7 @@ export type ReservationFiltersProps = {
  * The filters of ListHotelReservationsQueryDto. Status and "Arriving today" apply at once; dates are
  * typed part by part, so they apply together with "Apply dates" (as on the audit log page).
  */
-export function ReservationFilters({ query, serverErrors, today, onApply }: ReservationFiltersProps) {
+export function ReservationFilters({ query, serverErrors, today, todayIsLocal, onApply }: ReservationFiltersProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const applied = draftOf(query);
   const [synced, setSynced] = useState(applied);
@@ -50,7 +52,8 @@ export function ReservationFilters({ query, serverErrors, today, onApply }: Rese
     for (const field of changed) next[field] = applied[field];
     setSynced(applied);
     setDraft(next);
-    setErrors({});
+    // Only a failed "Apply dates" leaves errors; keep the message while the dates are still wrong.
+    setErrors(Object.keys(errors).length > 0 ? check(next) : {});
   }
 
   const edit = (changes: Partial<Draft>) => {
@@ -60,21 +63,27 @@ export function ReservationFilters({ query, serverErrors, today, onApply }: Rese
     if (Object.keys(errors).length > 0) setErrors(check(next));
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const found = check(draft);
+  // Every apply takes the dates in the form too, so nothing on screen is silently left out.
+  const apply = (status: ReservationStatus | undefined, next: Draft) => {
+    const found = check(next);
     setErrors(found);
     if (Object.keys(found).length > 0) {
       focusFirstError(formRef.current);
       return;
     }
-    onApply({ status: query.status, arrival: draft.arrival || undefined, from: draft.from || undefined, to: draft.to || undefined });
+    onApply({ status, arrival: next.arrival || undefined, from: next.from || undefined, to: next.to || undefined });
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    apply(query.status, draft);
   };
 
   const arrivingToday = () => {
-    const day = today();
-    edit({ arrival: day });
-    onApply({ ...query, arrival: day });
+    if (!today) return;
+    const next = { ...draft, arrival: today() };
+    setDraft(next);
+    apply(query.status, next);
   };
 
   const clear = () => {
@@ -97,7 +106,7 @@ export function ReservationFilters({ query, serverErrors, today, onApply }: Rese
           options={STATUS_OPTIONS}
           value={query.status ?? ""}
           error={serverErrors.status}
-          onChange={(e) => onApply({ ...query, status: (e.target.value || undefined) as ReservationStatus | undefined })}
+          onChange={(e) => apply((e.target.value || undefined) as ReservationStatus | undefined, draft)}
         />
         <TextField
           label="Arriving on"
@@ -113,6 +122,7 @@ export function ReservationFilters({ query, serverErrors, today, onApply }: Rese
             startLabel="From"
             endLabel="To"
             allowPast
+            startOptional
             endOptional
             value={{ start: draft.from, end: draft.to }}
             errors={{ start: errors.from ?? serverErrors.from, end: errors.to ?? serverErrors.to }}
@@ -122,7 +132,8 @@ export function ReservationFilters({ query, serverErrors, today, onApply }: Rese
       </div>
       <div className={styles.filterActions}>
         <Button type="submit" variant="secondary" size="sm">Apply dates</Button>
-        <Button variant="ghost" size="sm" iconStart="calendar" onClick={arrivingToday}>Arriving today</Button>
+        <Button variant="ghost" size="sm" iconStart="calendar" onClick={arrivingToday} disabled={!today} aria-describedby={todayIsLocal ? "today-local" : undefined}>Arriving today</Button>
+        {todayIsLocal ? <span id="today-local" className={styles.cellMeta}>Using your date: the hotel&apos;s time zone didn&apos;t load.</span> : null}
         {canClear ? <Button variant="ghost" size="sm" onClick={clear}>Clear filters</Button> : null}
       </div>
     </form>

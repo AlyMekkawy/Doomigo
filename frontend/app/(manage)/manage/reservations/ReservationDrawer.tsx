@@ -5,8 +5,11 @@ import { formatDate, formatTime } from "@/src/lib/format";
 import { plural, type ReservationRow } from "./reservations-query";
 import styles from "./Reservations.module.css";
 
-const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-const when = (instant: string) => `${formatDate(instant, viewerZone())} at ${formatTime(instant, viewerZone())}`;
+// In the hotel's zone like the stay dates; the viewer's (and said so) until the hotel loads.
+function when(instant: string, hotelZone?: string): string {
+  const zone = hotelZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `${formatDate(instant, zone)} at ${formatTime(instant, zone)}, ${hotelZone ? "hotel time" : "your time"}`;
+}
 
 export const guestName = (row: ReservationRow) => row.guest.name ?? "Deleted guest";
 
@@ -20,11 +23,13 @@ export type ReservationDrawerProps = {
   /** The reservation to show; kept while the drawer closes so its text doesn't blank out. */
   row: ReservationRow | null;
   open: boolean;
+  /** The hotel's time zone, once loaded. */
+  timeZone?: string;
   onClose: () => void;
 };
 
 /** A7 row details, read only: the API gives moderators no actions on a reservation (HTL-22). */
-export function ReservationDrawer({ row, open, onClose }: ReservationDrawerProps) {
+export function ReservationDrawer({ row, open, timeZone, onClose }: ReservationDrawerProps) {
   return (
     <Dialog
       open={open && Boolean(row)}
@@ -71,18 +76,18 @@ export function ReservationDrawer({ row, open, onClose }: ReservationDrawerProps
           </div>
           <div>
             <dt>Booked</dt>
-            <dd>{when(row.createdAt)}</dd>
+            <dd>{when(row.createdAt, timeZone)}</dd>
           </div>
           {row.confirmedAt ? (
             <div>
               <dt>Confirmed</dt>
-              <dd>{when(row.confirmedAt)}</dd>
+              <dd>{when(row.confirmedAt, timeZone)}</dd>
             </div>
           ) : null}
           {row.cancelledAt ? (
             <div>
               <dt>Cancelled</dt>
-              <dd>{when(row.cancelledAt)}</dd>
+              <dd>{when(row.cancelledAt, timeZone)}</dd>
             </div>
           ) : null}
         </dl>

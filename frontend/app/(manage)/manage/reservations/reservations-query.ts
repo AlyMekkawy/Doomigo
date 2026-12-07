@@ -63,7 +63,8 @@ export function readReservationsQuery(params: Params): ReservationsQuery {
     arrival: dateParam(params.arrival),
     from,
     to: to && from && to < from ? undefined : to,
-    page: Number.isFinite(page) && page > 1 ? page : 1,
+    // The backend has no page cap; a skip past 2^53 fails every request instead of redirecting.
+    page: page > 1 && Number.isSafeInteger(page * PAGE_SIZE) ? page : 1,
   };
 }
 
@@ -74,8 +75,8 @@ export function reservationsHref({ status, arrival, from, to, page }: Reservatio
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   if (page > 1) params.set("page", String(page));
-  const qs = params.toString();
-  return qs ? `/manage/reservations?${qs}` : "/manage/reservations";
+  // The bare URL opens on stays from today (page.tsx), so "no filters" needs its own marker.
+  return `/manage/reservations?${params.toString() || "view=all"}`;
 }
 
 export const hasFilters = (q: ReservationFilters) => Boolean(q.status || q.arrival || q.from || q.to);
