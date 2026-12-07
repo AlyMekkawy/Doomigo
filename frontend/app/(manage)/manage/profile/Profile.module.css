@@ -13,6 +13,9 @@
 .current { display: flex; flex-direction: column; gap: var(--dg-space-2); align-items: flex-start; }
 .logo { width: 96px; height: 96px; object-fit: contain; background: var(--dg-card); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); padding: var(--dg-space-2); }
 
+/* Shown in the page header when more than one section has edits: each saves on its own. */
+.unsavedNote { display: block; margin-top: var(--dg-space-1); color: var(--dg-warning-fg); font-weight: var(--dg-fw-medium); }
+
 /* Amenities */
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
 .chip { display: inline-flex; align-items: center; gap: var(--dg-space-1); padding-left: var(--dg-space-3); border: 1px solid var(--dg-border-subtle); border-radius: 999px; background: var(--dg-color-surface-muted); font-size: var(--dg-fs-body-sm); }
@@ -28,4 +31,5 @@
 .photo { display: flex; flex-direction: column; border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); overflow: hidden; background: var(--dg-card); }
 .photo img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; }
 .photo[data-removing] img { opacity: 0.4; }
-.photoBar { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); padding: var(--dg-space-2); }
+/* Wraps so "Will be removed" + Keep both fit a 180px tile. */
+.photoBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-2); padding: var(--dg-space-2); }

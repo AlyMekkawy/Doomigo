@@ -35,10 +35,14 @@ const SECTIONS = [
 
 /**
  * The hotel's city as the picker shows it. GET /cities has no lookup by id, so this pages through
- * the hotel's country (a few pages at most) and falls back to the id itself.
+ * the hotel's country (a few pages at most).
+ * shortcut: a city past 500 in its country, or a hotel with no country, shows "Current city"; ask the backend lead for GET /cities/:id or the city name on the hotel.
  */
+const unnamedCity = (id: string, countryCode: string | null): City => ({ id, name: "Current city", countryCode: countryCode ?? "" });
+
 async function findCity(id: string, countryCode: string | null): Promise<City> {
-  const fallback = { id, name: id, countryCode: countryCode ?? "" };
+  const fallback = unnamedCity(id, countryCode);
+  if (!countryCode) return fallback; // paging every city in the world would cost 5 requests and still miss
   for (let page = 1; page <= 5; page++) {
     const res = await api<{ items: City[]; total: number }>("/cities", { query: { countryCode: countryCode ?? undefined, page, limit: 100 } });
     const hit = res.items.find((c) => c.id === id);
@@ -54,12 +58,13 @@ type Load = { state: "loading" } | { state: "ready"; hotel: Hotel; city: City } 
 export function HotelProfile({ hotelId }: { hotelId: string }) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [forbidden, setForbidden] = useState(false);
+  const [renamed, setRenamed] = useState<string>(); // the photos' alt text follows a rename
 
   // The first load starts in "loading"; Retry sets it again before asking.
   const fetchHotel = useCallback(() => {
     api<Hotel>(`/hotels/${hotelId}`)
       .then(async (hotel) => {
-        const city = await findCity(hotel.cityId, hotel.countryCode).catch(() => ({ id: hotel.cityId, name: hotel.cityId, countryCode: hotel.countryCode ?? "" }));
+        const city = await findCity(hotel.cityId, hotel.countryCode).catch(() => unnamedCity(hotel.cityId, hotel.countryCode));
         setLoad({ state: "ready", hotel, city });
       })
       .catch((error: unknown) => setLoad({ state: "error", error }));
@@ -85,9 +90,9 @@ export function HotelProfile({ hotelId }: { hotelId: string }) {
   const onForbidden = () => setForbidden(true);
   return (
     <ProfileFrame title="Hotel profile" meta="What travelers see on your hotel's page and in search results." sections={SECTIONS}>
-      <DetailsSection hotel={load.hotel} city={load.city} onForbidden={onForbidden} />
+      <DetailsSection hotel={load.hotel} city={load.city} onForbidden={onForbidden} onRenamed={setRenamed} />
       <HotelAmenities hotelId={hotelId} initial={load.hotel.amenities} onForbidden={onForbidden} />
-      <HotelPhotos hotelId={hotelId} hotelName={load.hotel.name} initial={load.hotel.images} onForbidden={onForbidden} />
+      <HotelPhotos hotelId={hotelId} hotelName={renamed ?? load.hotel.name} initial={load.hotel.images} onForbidden={onForbidden} />
     </ProfileFrame>
   );
 }
@@ -123,7 +128,7 @@ const STAR_OPTIONS = Array.from({ length: MAX_STARS - MIN_STARS + 1 }, (_, i) =>
 });
 
 /** HTL-01 · Name, address, city, star class and description, saved together as JSON. */
-function DetailsSection({ hotel, city, onForbidden }: { hotel: Hotel; city: City; onForbidden: () => void }) {
+function DetailsSection({ hotel, city, onForbidden, onRenamed }: { hotel: Hotel; city: City; onForbidden: () => void; onRenamed: (name: string) => void }) {
   const { toast } = useToast();
   const setProviderName = useSetProviderName();
   const [saved, setSaved] = useState(() => detailsOf(hotel, city));
@@ -141,7 +146,7 @@ function DetailsSection({ hotel, city, onForbidden }: { hotel: Hotel; city: City
 
   const changes = changesOf(draft, saved, askZone ? zone : "");
   const dirty = Object.keys(changes).length > 0;
-  useLeaveWarning(dirty);
+  useLeaveWarning(DETAILS_ID, dirty);
   const errors: DetailsErrors = {
     name: checkName(draft.name),
     address: checkAddress(draft.address),
@@ -178,14 +183,19 @@ function DetailsSection({ hotel, city, onForbidden }: { hotel: Hotel; city: City
     setSaving(true);
     try {
       const res = await api<Hotel>(`/hotels/${hotel.id}`, { method: "PATCH", body: changes });
-      const next = detailsOf(res, draft.city ?? city);
+      const sentCity = draft.city;
+      const next = detailsOf(res, sentCity ?? city);
       setSaved(next);
-      setDraft(next);
+      // The city picker can't be disabled, so a city picked during the save stays as an unsaved change.
+      setDraft((now) => (now.city?.id === sentCity?.id ? next : { ...next, city: now.city }));
       setTimeZone(res.timeZone);
       setAskZone(false);
       setZone("");
       setSubmitted(false);
-      if (changes.name) setProviderName(res.name);
+      if (changes.name) {
+        setProviderName(res.name);
+        onRenamed(res.name);
+      }
       toast({
         tone: "success",
         title: "Hotel details saved",
@@ -231,7 +241,8 @@ function DetailsSection({ hotel, city, onForbidden }: { hotel: Hotel; city: City
           <Select
             label="Star rating"
             optional
-            placeholder="Not rated"
+            // A rating can't be removed (the PATCH has no way to), so "Not rated" is only offered before one is set.
+            placeholder={saved.stars ? undefined : "Not rated"}
             options={STAR_OPTIONS}
             value={draft.stars}
             onChange={(e) => edit("stars", e.target.value)}

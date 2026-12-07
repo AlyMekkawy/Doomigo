@@ -10,7 +10,8 @@ import styles from "./Profile.module.css";
 
 const SECTION_ID = "amenities";
 const INPUT_ID = "amenity-input";
-const removeId = (amenity: string) => `amenity-remove-${amenity.replace(/[^a-z0-9]+/g, "-")}`;
+// By position: names can be in any script, and two names can differ only in punctuation.
+const removeId = (index: number) => `amenity-remove-${index}`;
 
 /** HTL-01 · The amenity list. A save replaces the whole list; an empty list clears it. */
 export function HotelAmenities({ hotelId, initial, onForbidden }: { hotelId: string; initial: string[]; onForbidden: () => void }) {
@@ -25,7 +26,7 @@ export function HotelAmenities({ hotelId, initial, onForbidden }: { hotelId: str
   // Text typed but not yet added counts: Save adds it.
   const toSave = addAmenity(list, text);
   const dirty = !sameList(toSave, saved);
-  useLeaveWarning(dirty);
+  useLeaveWarning(SECTION_ID, dirty);
   const suggestions = SUGGESTED_AMENITIES.filter((a) => !list.includes(a));
 
   function change(next: string[]) {
@@ -52,8 +53,8 @@ export function HotelAmenities({ hotelId, initial, onForbidden }: { hotelId: str
     const next = list.filter((_, i) => i !== index);
     change(next);
     // Keep focus in the list: the chip that took this place, else the one before, else the text field.
-    const target = next[index] ?? next[index - 1];
-    requestAnimationFrame(() => document.getElementById(target ? removeId(target) : INPUT_ID)?.focus());
+    const target = index < next.length ? index : next.length - 1;
+    requestAnimationFrame(() => document.getElementById(target >= 0 ? removeId(target) : INPUT_ID)?.focus());
   }
 
   function discard() {
@@ -97,7 +98,7 @@ export function HotelAmenities({ hotelId, initial, onForbidden }: { hotelId: str
             {list.map((amenity, i) => (
               <li key={amenity} className={styles.chip}>
                 <span>{amenityLabel(amenity)}</span>
-                <IconButton id={removeId(amenity)} icon="close" size="sm" label={`Remove ${amenity}`} onClick={() => remove(i)} disabled={saving} />
+                <IconButton id={removeId(i)} icon="close" size="sm" label={`Remove ${amenity}`} onClick={() => remove(i)} disabled={saving} />
               </li>
             ))}
           </ul>

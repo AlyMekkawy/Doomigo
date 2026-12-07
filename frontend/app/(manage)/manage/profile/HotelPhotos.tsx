@@ -28,7 +28,7 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
   const room = Math.max(0, MAX_HOTEL_PHOTOS - kept.length);
   const over = kept.length + files.length - MAX_HOTEL_PHOTOS;
   const dirty = removing.length > 0 || files.length > 0;
-  useLeaveWarning(dirty);
+  useLeaveWarning(SECTION_ID, dirty);
 
   function reset() {
     setError(undefined);
@@ -52,6 +52,8 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
     reset();
     if (over > 0) return setError(`A hotel can have at most ${MAX_HOTEL_PHOTOS} photos. Remove ${plural(over, "photo")} or keep fewer new ones.`);
     setSaving(true);
+    // The uploader stays usable during the upload: only what was sent is cleared afterwards.
+    const sent = files;
     const body = new FormData();
     for (const file of files) body.append("photos", file);
     for (const id of removing) body.append("removePhotoIds", id);
@@ -59,7 +61,7 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
       const res = await api<{ images: HotelImage[] }>(`/hotels/${hotelId}`, { method: "PATCH", body });
       setImages(res.images);
       setRemoving([]);
-      setFiles([]);
+      setFiles((now) => now.filter((f) => !sent.includes(f)));
       const parts = [files.length ? `${plural(files.length, "photo")} added` : "", removing.length ? `${plural(removing.length, "photo")} removed` : ""].filter(Boolean);
       toast({ tone: "success", title: "Photos saved", description: parts.join(", ").replace(/^./, (c) => c.toUpperCase()) + "." });
     } catch (err) {

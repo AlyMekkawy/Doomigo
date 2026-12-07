@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ManagementShell } from "@/src/components/shells";
 import type { ManagementRole } from "@/src/config/navigation";
 import { api } from "@/src/lib/api";
@@ -31,13 +31,19 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
   const router = useRouter();
   const role = user.role as ManagementRole;
   const unreadCount = useUnreadCount(true);
-  const [providerName, setProviderName] = useState<string>();
+  const [providerName, setFetchedName] = useState<string>();
+  // Once a page has set the name (M-14 rename), a slow first fetch must not put the old one back.
+  const renamed = useRef(false);
+  const setProviderName = useCallback((name: string) => {
+    renamed.current = true;
+    setFetchedName(name);
+  }, []);
   const [counts, setCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!user.provider) return;
     const path = user.provider.type === "HOTEL" ? `/hotels/${user.provider.id}` : `/airlines/${user.provider.id}`;
-    api<{ name: string }>(path).then((p) => setProviderName(p.name)).catch(() => undefined);
+    api<{ name: string }>(path).then((p) => { if (!renamed.current) setFetchedName(p.name); }).catch(() => undefined);
   }, [user.provider]);
 
   useEffect(() => {

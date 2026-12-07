@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
 import styles from "./SettingsLayout.module.css";
 
-export type SettingsNavItem = { id: string; label: string; href: string; danger?: boolean };
+export type SettingsNavItem = { id: string; label: string; href: string; danger?: boolean; /** The section has edits not saved yet. */ unsaved?: boolean };
 
 export type SettingsLayoutProps = {
   header: ReactNode;
@@ -24,7 +24,10 @@ export function SettingsLayout({ header, sections, activeId, children }: Setting
         <ul>
           {sections.map((s) => (
             <li key={s.id}>
-              <Link href={s.href} aria-current={s.id === activeId ? "page" : undefined} className={cx(styles.link, s.id === activeId && styles.active, s.danger && styles.danger)}>{s.label}</Link>
+              <Link href={s.href} aria-current={s.id === activeId ? "page" : undefined} className={cx(styles.link, s.id === activeId && styles.active, s.danger && styles.danger)}>
+                {s.label}
+                {s.unsaved ? <span className={styles.navUnsaved}>Unsaved</span> : null}
+              </Link>
             </li>
           ))}
         </ul>

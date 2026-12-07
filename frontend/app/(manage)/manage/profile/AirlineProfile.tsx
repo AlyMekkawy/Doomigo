@@ -36,6 +36,7 @@ type Load = { state: "loading" } | { state: "ready"; airline: Airline } | { stat
 export function AirlineProfile({ airlineId }: { airlineId: string }) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [forbidden, setForbidden] = useState(false);
+  const [renamed, setRenamed] = useState<string>(); // the logo's alt text follows a rename
 
   // The first load starts in "loading"; Retry sets it again before asking.
   const fetchAirline = useCallback(() => {
@@ -63,8 +64,8 @@ export function AirlineProfile({ airlineId }: { airlineId: string }) {
 
   return (
     <ProfileFrame title="Airline profile" meta="What travelers see on your flights and in search results." sections={SECTIONS}>
-      <DetailsSection airline={load.airline} onForbidden={() => setForbidden(true)} />
-      <LogoSection airline={load.airline} onForbidden={() => setForbidden(true)} />
+      <DetailsSection airline={load.airline} onForbidden={() => setForbidden(true)} onRenamed={setRenamed} />
+      <LogoSection airline={load.airline} name={renamed ?? load.airline.name} onForbidden={() => setForbidden(true)} />
     </ProfileFrame>
   );
 }
@@ -87,7 +88,7 @@ function changesOf(draft: Details, saved: Details): Partial<Details> {
 }
 
 /** FLT-01 · Name, IATA code and description, saved together as JSON. */
-function DetailsSection({ airline, onForbidden }: { airline: Airline; onForbidden: () => void }) {
+function DetailsSection({ airline, onForbidden, onRenamed }: { airline: Airline; onForbidden: () => void; onRenamed: (name: string) => void }) {
   const { toast } = useToast();
   const setProviderName = useSetProviderName();
   const [saved, setSaved] = useState(() => detailsOf(airline));
@@ -100,7 +101,7 @@ function DetailsSection({ airline, onForbidden }: { airline: Airline; onForbidde
 
   const changes = changesOf(draft, saved);
   const dirty = Object.keys(changes).length > 0;
-  useLeaveWarning(dirty);
+  useLeaveWarning(DETAILS_ID, dirty);
   const errors = checkDetails(draft);
   // What was typed is checked as you go; an empty required field counts once Save was pressed, and
   // a code only once it has its 2 characters, so the first one typed isn't already an error.
@@ -132,7 +133,10 @@ function DetailsSection({ airline, onForbidden }: { airline: Airline; onForbidde
       setSaved(next);
       setDraft(next);
       setSubmitted(false);
-      if (changes.name) setProviderName(next.name);
+      if (changes.name) {
+        setProviderName(next.name);
+        onRenamed(next.name);
+      }
       toast({ tone: "success", title: "Airline details saved" });
     } catch (err) {
       if (isForbidden(err)) return onForbidden();
@@ -191,7 +195,7 @@ function DetailsSection({ airline, onForbidden }: { airline: Airline; onForbidde
 }
 
 /** FLT-01, GEN-08 · One logo. A new one replaces the old; the API has no way to remove it. */
-function LogoSection({ airline, onForbidden }: { airline: Airline; onForbidden: () => void }) {
+function LogoSection({ airline, name, onForbidden }: { airline: Airline; name: string; onForbidden: () => void }) {
   const { toast } = useToast();
   const [logo, setLogo] = useState(airline.logo);
   const [files, setFiles] = useState<File[]>([]);
@@ -200,7 +204,7 @@ function LogoSection({ airline, onForbidden }: { airline: Airline; onForbidden: 
   const [saving, setSaving] = useState(false);
 
   const dirty = files.length > 0;
-  useLeaveWarning(dirty);
+  useLeaveWarning(LOGO_ID, dirty);
 
   function choose(next: File[]) {
     setFiles(next);
@@ -213,12 +217,14 @@ function LogoSection({ airline, onForbidden }: { airline: Airline; onForbidden: 
     if (saving || !files[0]) return;
     setProblem(null);
     setSaving(true);
+    // The uploader stays usable during the upload: only the file that was sent is cleared afterwards.
+    const sent = files[0];
     const body = new FormData();
-    body.set("logo", files[0]);
+    body.set("logo", sent);
     try {
       const next = await api<Airline>(`/airlines/${airline.id}`, { method: "PATCH", body });
       setLogo(next.logo);
-      setFiles([]);
+      setFiles((now) => now.filter((f) => f !== sent));
       toast({ tone: "success", title: logo ? "Logo replaced" : "Logo added" });
     } catch (err) {
       if (isForbidden(err)) return onForbidden();
@@ -245,7 +251,7 @@ function LogoSection({ airline, onForbidden }: { airline: Airline; onForbidden: 
           <div className={styles.current}>
             <span className={styles.currentLabel}>Current logo</span>
             {/* eslint-disable-next-line @next/next/no-img-element -- an uploaded file served by the backend, shown as is */}
-            <img src={logo.url} alt={`${airline.name} logo`} className={styles.logo} />
+            <img src={logo.url} alt={`${name} logo`} className={styles.logo} />
           </div>
         ) : null}
         <ImageUploader
