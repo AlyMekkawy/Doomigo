@@ -31,5 +31,7 @@
 .ticket { display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-3); }
 .ticket p { margin: 0; }
 .stub { display: flex; flex-direction: column; gap: var(--dg-space-2); }
-.reference { font-size: var(--dg-fs-h4); overflow-wrap: anywhere; }
+.reference { font-size: var(--dg-fs-h3); overflow-wrap: anywhere; }
+.trip { font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: 1.25; overflow-wrap: anywhere; }
+.meta { color: var(--dg-text-secondary); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--dg-space-3); }

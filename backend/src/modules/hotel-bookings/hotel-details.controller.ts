@@ -8,11 +8,11 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { GetHotelDetailsQueryDto } from './dto/get-hotel-details-query.dto';
+import { ListHotelReviewsQueryDto } from './dto/list-hotel-reviews-query.dto';
 import {
   HOTEL_REVIEW_DOC,
   HotelBookingsService,
@@ -59,7 +59,7 @@ export class HotelDetailsController {
     summary:
       "A hotel's average rating, number of ratings and reviews, newest first (HTL-24)",
     description:
-      "Public (guests and registered users; no login required). avgRating (one decimal; 0 with no ratings) and reviewCount are the hotel's stored stats, recalculated with every review written, edited or deleted (HTL-23). The reviews are the visible ones, newest first and paginated (GEN-05): a review hidden by an admin (GEN-10) is left out of both the list and the stats, so total equals reviewCount. GEN-10: admins also see every hidden review, and a reviewer their own, flagged isHidden: true (their total can then exceed reviewCount; the stats never count hidden reviews). A rating given without a written review has text null.",
+      "Public (guests and registered users; no login required). avgRating (one decimal; 0 with no ratings) and reviewCount are the hotel's stored stats, recalculated with every review written, edited or deleted (HTL-23). The reviews are the visible ones, newest first and paginated (GEN-05): a review hidden by an admin (GEN-10) is left out of both the list and the stats, so total equals reviewCount. GEN-10: admins also see every hidden review, and a reviewer their own, flagged isHidden: true (their total can then exceed reviewCount; the stats never count hidden reviews). A rating given without a written review has text null. HTL-26: unanswered=true keeps only the reviews the hotel has not replied to (total then counts those; avgRating and reviewCount stay the hotel's).",
   })
   @ApiParam({ name: 'id', description: 'Hotel id' })
   @ApiOkResponse({
@@ -67,14 +67,14 @@ export class HotelDetailsController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: invalid page or limit, or an unknown query parameter.',
+      'VALIDATION_FAILED: invalid page or limit, unanswered other than true or false, or an unknown query parameter.',
   })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: malformed or unknown id, or an inactive hotel.',
   })
   listReviews(
     @Param('id') id: string,
-    @Query() query: PaginationQueryDto,
+    @Query() query: ListHotelReviewsQueryDto,
     @CurrentUser() viewer?: AuthenticatedUser,
   ): Promise<HotelReviewsPage> {
     return this.hotelBookingsService.listHotelReviews(id, query, viewer);

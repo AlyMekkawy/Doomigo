@@ -1,0 +1,50 @@
+/* M-16 · new and edit room: layout for the parts FormSection's two-column field grid doesn't cover. Tokens only. */
+
+/* Span the whole section body instead of one grid column. */
+.full { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-4); min-width: 0; }
+.full:focus { outline: none; }
+.full:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+
+/* Groups the sections so they can be disabled together; they stay items of the layout's column. */
+.fields { display: contents; }
+
+.summary:focus { outline: none; }
+.summary:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+.problemList { margin: var(--dg-space-1) 0 0; padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); }
+
+.ranges { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-4); width: 100%; }
+.range { display: flex; align-items: flex-start; gap: var(--dg-space-2); padding-bottom: var(--dg-space-4); border-bottom: 1px solid var(--dg-border-subtle); scroll-margin-top: 80px; }
+.range:last-child { padding-bottom: 0; border-bottom: 0; }
+.picker { flex: 1; min-width: 0; }
+.remove { flex: none; margin-top: var(--dg-space-6); }
+
+.empty { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.summaryList { grid-column: 1 / -1; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: var(--dg-space-4); }
+.summaryList dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.summaryList dd { margin: 2px 0 0; font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
+
+/* Edit only. */
+.meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); }
+.subheading { margin: var(--dg-space-2) 0 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+
+.runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; width: 100%; }
+.run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-2) var(--dg-space-4); padding: var(--dg-space-3) 0; border-bottom: 1px solid var(--dg-border-subtle); }
+.run:first-child { padding-top: 0; }
+.runInfo { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; }
+.runDates { font-weight: var(--dg-fw-semibold); }
+.runMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); overflow-wrap: anywhere; }
+.runActions { display: flex; gap: var(--dg-space-1); }
+
+.photos { grid-column: 1 / -1; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--dg-space-3); }
+.photo { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--dg-radius-md); background: var(--dg-ink-100); }
+
+.danger { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.dangerTitle { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); color: var(--dg-danger-fg); }
+.dangerRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-3) var(--dg-space-4); }
+.dangerRow > div { flex: 1 1 280px; }
+.dangerRow + .dangerRow { padding-top: var(--dg-space-4); border-top: 1px solid var(--dg-border-subtle); }
+.dangerHeading { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+.dangerText { margin: var(--dg-space-1) 0 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.dialogError { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-danger-fg); font-weight: var(--dg-fw-medium); }

@@ -7,8 +7,8 @@ import { Alert, Button, ButtonLink, ConfirmDialog, DateRangePicker, IconButton, 
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
 import { formatDateRange, formatMoney } from "@/src/lib/format";
-import { checkRanges, parsePriceMinor, PRICE_CURRENCY, rangeNights, type DraftRange, type RangeErrors } from "./room-form";
-import styles from "./NewRoomForm.module.css";
+import { checkPrice, checkRanges, parsePriceMinor, PRICE_CURRENCY, rangeNights, type DraftRange, type RangeErrors } from "../room-form";
+import styles from "../RoomForm.module.css";
 
 /** POST /api/hotels/:id/rooms response (the fields this page reads). */
 type CreatedRoom = {
@@ -40,12 +40,7 @@ const FIELD_LABELS: Record<TextKey | "photos", string> = {
 const RULES: Record<TextKey, (v: string) => string | undefined> = {
   roomNumber: (v) => (v.trim() ? undefined : "Enter the room number or name."),
   roomType: (v) => (v.trim() ? undefined : "Enter the room type, like Double or Suite."),
-  price: (v) => {
-    if (!v.trim()) return "Enter the price per night.";
-    const minor = parsePriceMinor(v);
-    if (minor === null) return "Enter a price like 1250 or 1250.50.";
-    return minor < 1 ? "Enter a price above 0." : undefined;
-  },
+  price: checkPrice,
 };
 
 /**
