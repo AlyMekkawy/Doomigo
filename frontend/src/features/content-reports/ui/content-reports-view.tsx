@@ -2,16 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
+// The sidebar badge lives in the /manage frame, as on develop (M-18 uses the same hook).
+import { useSetSidebarCount } from "@/app/(manage)/manage/ManageFrame";
 import { EmptyState } from "@/src/components/brand";
-import { InboxItem, InboxLayout, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
+import { ErrorState, InboxItem, InboxLayout, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
 import {
-  Alert,
   Button,
   ConfirmDialog,
   SegmentedControl,
   Select,
-  Skeleton,
-  SkeletonGroup,
   Spinner,
   useToast,
   type IconName,
@@ -49,6 +48,8 @@ const listReports = createListContentReportsUseCase(gateway);
 const resolveReport = createResolveContentReportUseCase(gateway);
 
 const LIST_LABEL = "Content reports";
+// "6 Dec 2026": the M-18 list date, kept in UTC like the rest of the admin console.
+const shortDate = (instant: string) => formatDate(instant, "UTC").replace(/^\w+ /, "");
 
 const TYPE_ICON: Record<ReportTargetType, IconName> = {
   BLOG_POST: "blog",
@@ -99,10 +100,28 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
   const [pending, setPending] = useState<ResolutionAction | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [forbidden, setForbidden] = useState(false);
+  const [statusCounts, setStatusCounts] = useState<Partial<Record<ContentReportStatus, number>>>({});
 
   const pendingNext = useRef<PendingNext | null>(null);
   const focusSelected = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const setSidebarCount = useSetSidebarCount();
+  // The report open now, for a decision that settles after the admin moved on (J/K, filter, page).
+  const selectedRef = useRef(selectedId);
+  useEffect(() => {
+    selectedRef.current = selectedId;
+  });
+
+  // Any move by the admin (or the auto-advance itself) cancels a pending auto-advance.
+  const select = useCallback((id: string | null, focus = false) => {
+    pendingNext.current = null;
+    selectedRef.current = id;
+    setSelectedId(id);
+    setNote("");
+    setNoteError(undefined);
+    setDecisionError(null);
+    focusSelected.current = focus;
+  }, []);
 
   useEffect(() => {
     let live = true; // a newer query, refresh or retry makes this answer stale
@@ -120,10 +139,11 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
           const stillThere = data.items.some((r) => r.id === next.resolvedId);
           if (!stillThere) {
             if (next.goneNotice) toast({ title: next.goneNotice, tone: "warning" });
-            setSelectedId(nextSelectionAfter(next.before, data.items, next.resolvedId));
-            focusSelected.current = true;
+            select(nextSelectionAfter(next.before, data.items, next.resolvedId), true);
           }
         }
+        if (query.status === "OPEN") setSidebarCount("openReports", data.total);
+        if (!query.targetType) setStatusCounts((c) => ({ ...c, [query.status]: data.total }));
         setResult({ view, key, data });
       })
       .catch((err: unknown) => {
@@ -141,35 +161,31 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
     return () => {
       live = false;
     };
-  }, [query, view, key, router, toast]);
+  }, [query, view, key, router, toast, select, setSidebarCount]);
 
   const viewLoading = isNavigating || result?.view !== view;
   const refreshing = !viewLoading && result?.key !== key;
-  const error = viewLoading ? undefined : result?.error;
-  const loadedItems = result?.data?.items;
-  const items = useMemo(() => (viewLoading ? [] : (loadedItems ?? [])), [viewLoading, loadedItems]);
-  const total = result?.data?.total;
+  // The answer on screen: this view's, or while it loads the last list (an old error isn't kept).
+  const shown = viewLoading && !result?.data ? null : result;
+  const busy = viewLoading && Boolean(shown);
+  const error = shown?.error;
+  const items = useMemo(() => shown?.data?.items ?? [], [shown]);
+  const total = shown?.data?.total;
   const selected = items.find((r) => r.id === selectedId) ?? null;
 
   // Move focus to the row that just opened (J/K, or the next report after a decision).
   useEffect(() => {
     if (!focusSelected.current || !selected) return;
     focusSelected.current = false;
-    rootRef.current?.querySelector<HTMLElement>('ul [aria-current="true"]')?.focus();
+    const row = rootRef.current?.querySelector<HTMLElement>('ul [aria-current="true"]');
+    if (row && row.offsetParent !== null) row.focus();
+    else document.getElementById(`report-${selected.id}-title`)?.focus();
   }, [selected]);
-
-  const select = useCallback((id: string | null, focus = false) => {
-    setSelectedId(id);
-    setNote("");
-    setNoteError(undefined);
-    setDecisionError(null);
-    focusSelected.current = focus;
-  }, []);
 
   // J/K move through the queue (A9). Not while typing, with a modifier, or while a dialog is open.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (confirmDelete || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target) || document.querySelector("dialog[open]")) return;
       const k = e.key.toLowerCase();
       if ((k !== "j" && k !== "k") || items.length === 0) return;
       const index = items.findIndex((r) => r.id === selectedId);
@@ -181,7 +197,7 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [items, selectedId, confirmDelete, select]);
+  }, [items, selectedId, select]);
 
   const goTo = (next: ListContentReportsQuery) => {
     select(null);
@@ -203,15 +219,19 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
     setPending(action);
     setNoteError(undefined);
     setDecisionError(null);
+    const stillOpen = () => selectedRef.current === report.id;
     try {
       await resolveReport(report.id, action, note);
       toast({ title: RESOLUTION_DONE[action], tone: "success" });
-      setNote("");
-      pendingNext.current = { before: items, resolvedId: report.id };
+      setStatusCounts(({ OPEN }) => ({ OPEN })); // the resolved count grew; it's read again when shown
+      if (stillOpen()) {
+        setNote("");
+        pendingNext.current = { before: items, resolvedId: report.id };
+      }
       refresh();
     } catch (err) {
       if (err instanceof NoteTooLongError) {
-        setNoteError(err.message);
+        if (stillOpen()) setNoteError(err.message);
         return;
       }
       const apiError = toApiError(err);
@@ -219,15 +239,17 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
       if (apiError.status === 403) {
         setForbidden(true);
       } else if (apiError.status === 400) {
-        setNoteError(fieldErrors(apiError).note ?? apiError.message);
+        if (stillOpen()) setNoteError(fieldErrors(apiError).note ?? apiError.message);
       } else if (apiError.status === 404 || apiError.status === 409) {
         // Already resolved, gone, or (409) a now-private itinerary that can only be dismissed.
         setDecisionError({ reportId: report.id, message: apiError.message });
-        pendingNext.current = {
-          before: items,
-          resolvedId: report.id,
-          goneNotice: apiError.status === 404 ? "This report no longer exists" : apiError.message,
-        };
+        if (stillOpen()) {
+          pendingNext.current = {
+            before: items,
+            resolvedId: report.id,
+            goneNotice: apiError.status === 404 ? "This report no longer exists" : apiError.message,
+          };
+        }
         refresh();
       } else {
         setDecisionError({ reportId: report.id, message: apiError.message });
@@ -242,151 +264,111 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
   }
 
   const statusWord = shownQuery.status === "OPEN" ? "open" : "resolved";
+  const about = shownQuery.targetType ? ` about ${TARGET_TYPE_PLURALS[shownQuery.targetType]}` : "";
   let countText = "";
   if (viewLoading) countText = "Loading reports…";
-  else if (total !== undefined) countText = `${total.toLocaleString()} ${statusWord} ${total === 1 ? "report" : "reports"}`;
+  else if (total !== undefined) countText = `${total.toLocaleString("en")} ${statusWord} ${total === 1 ? "report" : "reports"}${about}`;
+  const segmentLabel = (status: ContentReportStatus, label: string) =>
+    statusCounts[status] === undefined ? label : `${label} (${statusCounts[status].toLocaleString("en")})`;
 
-  const listHeader = (
-    <div className={styles.listControls}>
+  // Status and type sit in the header (as in M-18 and M-17), so they stay while the list is empty or failed.
+  const views = (
+    <div className={styles.views}>
       <SegmentedControl<ContentReportStatus>
-        legend="Report status"
+        legend="Show"
         name="report-status"
         options={[
-          { value: "OPEN", label: "Open" },
-          { value: "RESOLVED", label: "Resolved" },
+          { value: "OPEN", label: segmentLabel("OPEN", "Open") },
+          { value: "RESOLVED", label: segmentLabel("RESOLVED", "Resolved") },
         ]}
         value={shownQuery.status}
         onChange={(status) => goTo({ ...shownQuery, status, page: 1 })}
       />
       <Select
         label="Content type"
-        optional
+        required={false}
         options={TYPE_OPTIONS}
         value={shownQuery.targetType ?? ""}
         onChange={(e) =>
           goTo({ ...shownQuery, targetType: (e.target.value || undefined) as ReportTargetType | undefined, page: 1 })
         }
       />
-      <p className={styles.shortcutHint}>
-        Press <kbd>J</kbd> and <kbd>K</kbd> to move through the list.
-      </p>
     </div>
   );
 
-  let list: ReactNode;
-  if (viewLoading || (!result && !error)) {
-    list = (
-      <li>
-        <SkeletonGroup label="Loading reports" className={styles.skeletons}>
-          {Array.from({ length: 5 }, (_, i) => (
-            <span key={i} className={styles.skeletonRow}>
-              <Skeleton width={32} height={32} radius="pill" />
-              <span className={styles.skeletonText}>
-                <Skeleton width="60%" />
-                <Skeleton width="85%" height={10} />
-              </span>
-            </span>
-          ))}
-        </SkeletonGroup>
-      </li>
-    );
+  // Whole-inbox states as in M-18: one loading, error and empty treatment for every A9 inbox.
+  let body: ReactNode;
+  if (!shown) {
+    body = <LoadingState label="Loading reports" />;
   } else if (error) {
-    list = (
-      <li className={styles.listState}>
-        <Alert
-          tone="danger"
-          title="Couldn't load reports"
-          action={
-            <Button size="sm" variant="secondary" onClick={retry}>
-              Try again
-            </Button>
-          }
-        >
-          {error.message}
-        </Alert>
-      </li>
+    body = (
+      <ErrorState
+        scene={error.code === "NETWORK_ERROR" ? "offline" : "serverError"}
+        title="We couldn't load reports"
+        description={error.code === "NETWORK_ERROR" ? error.message : undefined}
+        onRetry={retry}
+      />
     );
   } else if (items.length === 0) {
-    list = (
-      <li className={styles.listState}>
-        {shownQuery.targetType ? (
-          <EmptyState
-            compact
-            icon="flag"
-            title={`No ${statusWord} reports about ${TARGET_TYPE_PLURALS[shownQuery.targetType]}`}
-            description="Other kinds of content may still have reports."
-            actions={
-              <Button variant="secondary" onClick={() => goTo({ ...shownQuery, targetType: undefined, page: 1 })}>
-                Show all content
-              </Button>
-            }
-          />
-        ) : shownQuery.status === "OPEN" ? (
-          <EmptyState
-            compact
-            icon="flag"
-            title="No open reports"
-            description="When travelers report a story, comment, review or itinerary, it appears here."
-          />
-        ) : (
-          <EmptyState compact icon="flag" title="No resolved reports yet" description="Reports you resolve are kept here." />
-        )}
-      </li>
-    );
-  } else {
-    list = items.map((report) => (
-      <InboxItem
-        key={report.id}
-        icon={TYPE_ICON[report.targetType]}
-        title={`${REASON_LABELS[report.reason]} · ${TARGET_TYPE_LABELS[report.targetType]}`}
-        meta={excerptPreview(report.targetExcerpt)}
-        time={formatDate(report.createdAt, "UTC")}
-        selected={report.id === selectedId}
-        onSelect={() => select(report.id)}
-      />
-    ));
-  }
-
-  const detail = selected ? (
-    <ReportDetail report={selected} onBack={() => select(null)} />
-  ) : (
-    <div className={styles.noSelection}>
+    body = shownQuery.targetType ? (
       <EmptyState
         compact
-        icon="inbox"
-        title="Choose a report to review"
-        description="Its content, the reason and your options to resolve it appear here."
+        icon="flag"
+        title={`No ${statusWord} reports about ${TARGET_TYPE_PLURALS[shownQuery.targetType]}`}
+        description="Other kinds of content may still have reports."
+        actions={<Button onClick={() => goTo({ ...shownQuery, targetType: undefined, page: 1 })}>Show all content</Button>}
       />
-    </div>
-  );
-
-  return (
-    <div ref={rootRef} className={styles.page}>
-      <PageHeader
-        density="compact"
-        title="Content reports"
-        meta={
-          <span className={styles.metaRow}>
-            <span role="status">{countText}</span>
-            {refreshing ? <Spinner size={16} label="Updating reports" /> : null}
-          </span>
-        }
-      />
+    ) : shownQuery.status === "OPEN" ? (
+      <EmptyState compact icon="check" title="No open reports" description="When travelers report a story, comment, review or itinerary, it appears here." />
+    ) : (
+      <EmptyState compact icon="flag" title="No resolved reports yet" description="Reports you resolve are kept here." />
+    );
+  } else {
+    const page = shown.data?.page ?? 1;
+    const list = [
+      ...items.map((report) => (
+        <InboxItem
+          key={report.id}
+          icon={TYPE_ICON[report.targetType]}
+          title={`${REASON_LABELS[report.reason]} · ${TARGET_TYPE_LABELS[report.targetType]}`}
+          meta={excerptPreview(report.targetExcerpt)}
+          time={shortDate(report.createdAt)}
+          selected={report.id === selectedId}
+          onSelect={() => select(report.id, true)}
+        />
+      )),
+      ...(total && total > shownQuery.limit
+        ? [
+            <li key="pages" className={styles.pager}>
+              <Pagination page={page} pageSize={shownQuery.limit} total={total} onPageChange={(next) => goTo({ ...shownQuery, page: next })} />
+            </li>,
+          ]
+        : []),
+    ];
+    body = (
       <InboxLayout
         listLabel={LIST_LABEL}
-        listHeader={listHeader}
         list={list}
-        listFooter={
-          !viewLoading && total && total > shownQuery.limit ? (
-            <Pagination
-              page={shownQuery.page}
-              pageSize={shownQuery.limit}
-              total={total}
-              onPageChange={(page) => goTo({ ...shownQuery, page })}
+        detail={
+          selected ? (
+            <ReportDetail
+              report={selected}
+              onBack={() => {
+                const index = items.findIndex((r) => r.id === selected.id);
+                select(null);
+                // Back to the row it came from (on phones the list was hidden until now).
+                requestAnimationFrame(() => rootRef.current?.querySelectorAll("ul > li")[index]?.querySelector<HTMLElement>("button")?.focus());
+              }}
             />
-          ) : null
+          ) : (
+            <EmptyState
+              compact
+              icon="inbox"
+              title="Choose a report"
+              description="Pick a report from the list to see what was reported and resolve it. J and K move through the list."
+            />
+          )
         }
-        detail={detail}
         decision={
           selected?.status === "OPEN" ? (
             <ReportDecisionBar
@@ -406,6 +388,26 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
         }
         hasSelection={Boolean(selected)}
       />
+    );
+  }
+
+  return (
+    <div ref={rootRef} className={styles.page}>
+      <PageHeader
+        density="compact"
+        title="Content reports"
+        meta={
+          <span className={styles.metaRow}>
+            <span role="status">{countText}</span>
+            {refreshing ? <Spinner size={16} label="Updating reports" /> : null}
+          </span>
+        }
+        views={views}
+      />
+      {/* While the next view or page loads, the last list stays on screen (07-motion), marked busy. */}
+      <div className={styles.inbox} aria-busy={busy || undefined}>
+        {body}
+      </div>
       <ConfirmDialog
         open={confirmDelete && Boolean(selected)}
         tone="destructive"

@@ -53,7 +53,6 @@ export function ReportDecisionBar({
       <div className={styles.decisionActions} role="group" aria-label="Resolve this report">
         <Button
           variant="secondary"
-          iconStart="close"
           onClick={() => onDecide("DISMISSED")}
           loading={pending === "DISMISSED"}
           loadingLabel="Dismissing…"
@@ -63,7 +62,6 @@ export function ReportDecisionBar({
         </Button>
         <Button
           variant="secondary"
-          iconStart="eye"
           onClick={() => onDecide("HIDDEN")}
           loading={pending === "HIDDEN"}
           loadingLabel="Hiding…"
@@ -72,7 +70,7 @@ export function ReportDecisionBar({
           Hide content
         </Button>
         <Button
-          variant="danger"
+          variant="secondary" // DESIGN.md: the danger fill is only for the confirm step
           onClick={onRequestDelete}
           loading={pending === "DELETED"}
           loadingLabel="Deleting…"

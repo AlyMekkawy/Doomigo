@@ -96,6 +96,7 @@ describe("helpers", () => {
 
   it("excerptPreview takes the first non-empty line", () => {
     assert.equal(excerptPreview("\n  \nFirst line\nSecond"), "First line");
+    assert.equal(excerptPreview("x".repeat(100)), `${"x".repeat(90)}…`);
   });
 
   it("contextHref links stories and itineraries only", () => {

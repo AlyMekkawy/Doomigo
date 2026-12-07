@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { ManagementShell } from "@/src/components/shells";
 import type { ManagementRole } from "@/src/config/navigation";
 import { api } from "@/src/lib/api";
@@ -9,6 +9,10 @@ import { initials, type SessionUser } from "@/src/lib/auth";
 import { useUnreadCount } from "@/src/lib/session";
 
 const StaffContext = createContext<SessionUser | null>(null);
+const CountsContext = createContext<(key: string, count: number) => void>(() => {});
+
+/** Updates one sidebar badge (e.g. "openReports") when a page changes the number it counts. */
+export const useSetSidebarCount = () => useContext(CountsContext);
 
 /**
  * The signed-in staff member inside /manage pages: role, and for moderators `provider.id`, the hotel
@@ -27,6 +31,7 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
   const unreadCount = useUnreadCount(true);
   const [providerName, setProviderName] = useState<string>();
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const setCount = useCallback((key: string, count: number) => setCounts((prev) => (prev[key] === count ? prev : { ...prev, [key]: count })), []);
 
   useEffect(() => {
     if (!user.provider) return;
@@ -37,10 +42,10 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
   useEffect(() => {
     if (role !== "ADMIN") return;
     api<{ total: number }>("/admin/reports", { query: { status: "OPEN", limit: 1 } })
-      .then((r) => setCounts({ openReports: r.total }))
+      .then((r) => setCount("openReports", r.total))
       .catch(() => undefined);
     // shortcut: no endpoint counts unanswered hotel reviews yet, so the HOTEL_MODERATOR "Reviews" badge stays hidden.
-  }, [role]);
+  }, [role, setCount]);
 
   async function signOut() {
     await api("/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -50,6 +55,7 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
 
   return (
     <StaffContext.Provider value={user}>
+      <CountsContext.Provider value={setCount}>
       <ManagementShell
         role={role}
         user={{ name: user.name, initials: initials(user.name) }}
@@ -60,6 +66,7 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
       >
         {children}
       </ManagementShell>
+      </CountsContext.Provider>
     </StaffContext.Provider>
   );
 }

@@ -36,7 +36,7 @@ export function ReportDetail({ report, onBack }: { report: ContentReport; onBack
 
       <header className={styles.detailHeader}>
         <p className="dg-overline">{typeLabel}</p>
-        <h2 id={`report-${report.id}-title`} className={styles.detailTitle}>
+        <h2 id={`report-${report.id}-title`} className={styles.detailTitle} tabIndex={-1}>
           Reported for {REASON_LABELS[report.reason].toLowerCase()}
         </h2>
         <div className={styles.badges}>
@@ -50,7 +50,7 @@ export function ReportDetail({ report, onBack }: { report: ContentReport; onBack
           Reported {typeLabel.toLowerCase()}
         </h3>
         <blockquote className={styles.excerpt}>
-          {report.targetExcerpt || <span className={styles.muted}>No text was captured.</span>}
+          {report.targetExcerpt || <span className={styles.noText}>No text was captured.</span>}
         </blockquote>
         <p className={styles.caption}>As it read when it was reported. Up to the first 500 characters.</p>
         {href ? (
@@ -67,7 +67,7 @@ export function ReportDetail({ report, onBack }: { report: ContentReport; onBack
         {report.details ? (
           <p className={styles.prose}>{report.details}</p>
         ) : (
-          <p className={styles.muted}>No details given.</p>
+          <p className={styles.noText}>No details given.</p>
         )}
       </section>
 

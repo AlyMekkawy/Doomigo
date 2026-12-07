@@ -10,8 +10,6 @@ export type InboxLayoutProps = {
   listHeader?: ReactNode;
   /** <InboxItem> list (or an EmptyState). */
   list: ReactNode;
-  /** Below the list, e.g. Pagination (it can't go inside the <ul>). */
-  listFooter?: ReactNode;
   /** Selected item detail. Omit for single-pane (consumer notifications). */
   detail?: ReactNode;
   /** Decision bar under the detail: Dismiss · Hide · Delete, or a reply composer. */
@@ -25,14 +23,13 @@ export type InboxLayoutProps = {
  * A9 · Notification & moderation inbox. Master–detail ≥1024; phones push list → detail.
  * After a decision, open the next item automatically. J/K move through the queue.
  */
-export function InboxLayout({ listHeader, list, listFooter, detail, decision, hasSelection = false, listLabel }: InboxLayoutProps) {
+export function InboxLayout({ listHeader, list, detail, decision, hasSelection = false, listLabel }: InboxLayoutProps) {
   const single = !detail;
   return (
     <div className={cx(styles.layout, single && styles.single)} data-open={hasSelection || undefined}>
       <section aria-label={listLabel} className={styles.listPane}>
         {listHeader ? <div className={styles.listHeader}>{listHeader}</div> : null}
         <ul className={styles.list}>{list}</ul>
-        {listFooter ? <div className={styles.listFooter}>{listFooter}</div> : null}
       </section>
       {!single ? (
         <section aria-label="Selected item" className={styles.detailPane}>

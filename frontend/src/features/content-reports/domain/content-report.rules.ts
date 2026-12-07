@@ -129,8 +129,9 @@ export function shortId(id: string): string {
 
 /** First non-empty line of the excerpt, for the list row. */
 export function excerptPreview(excerpt: string): string {
-  const line = excerpt.split(/\r?\n/).find((l) => l.trim().length > 0);
-  return line?.trim() ?? "";
+  const line = excerpt.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? "";
+  // Rows stay about two lines, as in M-18 (90 characters).
+  return line.length > 90 ? `${line.slice(0, 90).trimEnd()}…` : line;
 }
 
 /** Public routes where an admin can see the content in context. Comments and reviews have no route of their own. */

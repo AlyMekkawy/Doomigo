@@ -1,29 +1,29 @@
 .page { display: flex; flex-direction: column; gap: var(--dg-space-4); min-width: 0; }
 .metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
 
-/* List header */
-.listControls { display: flex; flex-direction: column; gap: var(--dg-space-3); }
-.shortcutHint { margin: 0; font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
-.shortcutHint kbd { font-family: var(--dg-font-mono); font-size: var(--dg-fs-caption); padding: 0 var(--dg-space-1); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-xs); background: var(--dg-color-surface-muted); }
-.listState { list-style: none; padding: var(--dg-space-4); }
-.skeletons { display: flex; flex-direction: column; }
-.skeletonRow { display: flex; gap: var(--dg-space-3); align-items: center; padding: var(--dg-space-3) var(--dg-space-4); border-bottom: 1px solid var(--dg-ink-100); }
-.skeletonText { flex: 1; display: flex; flex-direction: column; gap: var(--dg-space-2); }
+/* Header views: status segment + type filter, bottoms aligned. */
+.views { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--dg-space-3) var(--dg-space-5); }
+.inbox { min-width: 0; }
+.inbox[aria-busy] { opacity: .6; transition: opacity var(--dg-dur-quick); }
+.pager { border-top: 1px solid var(--dg-border-subtle); }
 
-/* Detail */
-.noSelection { height: 100%; display: flex; align-items: center; justify-content: center; }
-.detail { display: flex; flex-direction: column; gap: var(--dg-space-5); max-width: 720px; }
+/* Detail: same anatomy and sizes as the M-18 reviews inbox. */
+.detail { display: flex; flex-direction: column; gap: var(--dg-space-4); max-width: 680px; }
 .back { align-self: flex-start; }
 .detailHeader { display: flex; flex-direction: column; gap: var(--dg-space-2); }
 .detailHeader p { margin: 0; }
-.detailTitle { margin: 0; font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.detailTitle { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.detailTitle:focus { outline: none; }
+.detailTitle:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-sm); }
 .badges { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
 .block { display: flex; flex-direction: column; gap: var(--dg-space-2); }
-.blockTitle { margin: 0; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); color: var(--dg-text-secondary); }
-.excerpt { margin: 0; padding: var(--dg-space-3) var(--dg-space-4); border-left: 3px solid var(--dg-border-strong); border-radius: var(--dg-radius-sm); background: var(--dg-color-surface-muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-relaxed); }
+.blockTitle { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+/* Quoted content as a card, like M-18's replies (no side stripe). */
+.excerpt { margin: 0; padding: var(--dg-space-3) var(--dg-space-4); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); background: var(--dg-sand); white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-relaxed); }
 .prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-relaxed); }
 .caption { margin: 0; font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
 .muted { color: var(--dg-text-secondary); }
+.noText { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); font-style: italic; }
 .contextLink { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; color: var(--dg-text-link); font-weight: var(--dg-fw-medium); }
 .contextLink:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--dg-space-2) var(--dg-space-4); margin: 0; font-size: var(--dg-fs-body-sm); }
