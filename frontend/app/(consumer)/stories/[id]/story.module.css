@@ -1,0 +1,64 @@
+/* A5 at prose width: the whole story reads in one 68ch column. */
+.page {
+  box-sizing: content-box;
+  max-width: var(--dg-container-prose);
+  margin-inline: auto;
+  padding: var(--dg-space-12) clamp(16px, 4vw, 40px) var(--dg-space-16);
+  font-size: var(--dg-fs-body-lg);
+}
+
+/* Like toggle: the heart fills while liked. */
+.liked svg { fill: currentColor; }
+.likeCount { display: inline-flex; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+/* Gallery: the first photo leads, the rest pair up below it. */
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--dg-space-2); }
+.lead, .photo { display: block; width: 100%; object-fit: cover; background: var(--dg-color-bg-sunken); }
+.lead { grid-column: 1 / -1; aspect-ratio: 16 / 10; }
+.photo { aspect-ratio: 4 / 3; }
+.single { grid-template-columns: minmax(0, 1fr); }
+
+/* Story body: plain text, paragraphs from blank lines, single line breaks kept. */
+.body { display: flex; flex-direction: column; gap: var(--dg-space-5); }
+.body p { margin: 0; line-height: var(--dg-lh-relaxed); white-space: pre-line; overflow-wrap: anywhere; }
+
+.tags { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.tags a {
+  display: inline-flex; align-items: center; min-height: var(--dg-tap-min); padding: 0 var(--dg-space-4); box-sizing: border-box;
+  border-radius: var(--dg-radius-pill); background: var(--dg-color-surface-muted); color: var(--dg-text-primary);
+  font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); text-decoration: none;
+}
+.tags a:hover { background: var(--dg-ink-200); }
+
+.itinerary { display: flex; align-items: center; gap: var(--dg-space-4); }
+.itineraryText { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.itineraryText :global(.dg-overline) { color: var(--dg-text-secondary); }
+.itinerary .itineraryText a { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); font-size: var(--dg-fs-body); text-decoration: none; }
+.itinerary:hover .itineraryText a { text-decoration: underline; }
+
+/* Comments: back at body size, separated by hairlines. */
+.comments { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; font-size: var(--dg-fs-body); }
+.comment { display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-5) 0; border-top: 1px solid var(--dg-border-subtle); }
+.comment:last-child { border-bottom: 1px solid var(--dg-border-subtle); }
+.commentHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-1) var(--dg-space-3); }
+.commentAuthor { font-weight: var(--dg-fw-semibold); color: var(--dg-text-primary); }
+.commentBody { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.editForm { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.row { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.muted { margin: 0; color: var(--dg-text-secondary); font-size: var(--dg-fs-body-sm); }
+.more { align-self: flex-start; }
+
+.commentForm { display: flex; flex-direction: column; gap: var(--dg-space-3); font-size: var(--dg-fs-body); }
+.post { align-self: flex-start; }
+.signIn {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-4);
+  padding: var(--dg-space-5); border-radius: var(--dg-radius-lg); background: var(--dg-color-bg-sunken); font-size: var(--dg-fs-body);
+}
+.signIn p { margin: 0; }
+
+.error { margin: 0; color: var(--dg-danger-fg); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); }
+
+@media (max-width: 639px) {
+  .gallery { grid-template-columns: minmax(0, 1fr); }
+  .post, .more { align-self: stretch; }
+}

@@ -166,6 +166,25 @@ describe('POST / DELETE /api/posts/:id/like (e2e)', () => {
     ).toBe(2);
   });
 
+  it('tells each viewer on the post page whether they liked it (likedByMe)', async () => {
+    const id = await insertPost();
+    const page = (cookie?: string) => {
+      const req = http().get(`/api/posts/${id.toString()}`);
+      return cookie ? req.set('Cookie', cookie) : req;
+    };
+
+    expect((await page()).body.likedByMe).toBe(false);
+    expect((await page(jane)).body.likedByMe).toBe(false);
+
+    await like(id, jane);
+    expect((await page(jane)).body.likedByMe).toBe(true);
+    expect((await page(sam)).body.likedByMe).toBe(false);
+    expect((await page()).body.likedByMe).toBe(false);
+
+    await unlike(id, jane);
+    expect((await page(jane)).body.likedByMe).toBe(false);
+  });
+
   it('lets the author like their own post', async () => {
     const id = await insertPost();
     const res = await like(id, await login('author@example.com'));

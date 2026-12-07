@@ -9,8 +9,8 @@ import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } fr
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney } from "@/src/lib/format";
 import {
-  FAILED_GRACE_MS, outcomeOf, POLL_FOR_MS, POLL_MS, SETTLED, tripSummary,
-  type Booking, type BookingStatus, type Outcome, type PaymentView,
+  bookingKind, FAILED_GRACE_MS, outcomeOf, paymentType, POLL_FOR_MS, POLL_MS, SETTLED,
+  type BookingStatus, type Outcome, type PaymentView,
 } from "../payment";
 import { lastStep, NotFound, OutcomeHeading, StateScreen, STEPS } from "../shared";
 import type { Target } from "../PayStep";
@@ -28,12 +28,16 @@ type BookingState = { status: BookingStatus; bookingReference: string | null };
 /** The server's current word on this payment; without a payment id, on the booking itself. */
 async function readState({ type, bookingId }: Target, paymentId: string | null): Promise<Snapshot | "not-found"> {
   if (!paymentId) {
-    const booking = await api<BookingState>(`/${type}-bookings/${bookingId}`);
-    return { outcome: outcomeOf({ status: null, booking }), reference: booking.bookingReference, failureReason: null, amount: null };
+    const booking = await api<BookingState & { pendingChange?: unknown }>(`/${bookingKind(type)}-bookings/${bookingId}`);
+    // A flight change still waiting is unpaid, whatever the (confirmed) booking says.
+    const outcome = type === "flight-change" && booking.pendingChange ? "waiting" : outcomeOf({ status: null, booking });
+    return { outcome, reference: booking.bookingReference, failureReason: null, amount: null };
   }
   const payment = await api<PaymentView>(`/payments/${paymentId}`);
   // A payment for some other booking must never be shown as this one's.
-  if (payment.bookingId !== bookingId || payment.bookingType !== type.toUpperCase()) return "not-found";
+  // shortcut: a change's payment names the change, not the booking, and no API reads a change by id, so
+  // only its type is checked (the API still only shows the traveler their own); check the id if one appears.
+  if ((type !== "flight-change" && payment.bookingId !== bookingId) || payment.bookingType !== paymentType(type)) return "not-found";
   // Only the payment is polled: reading the booking itself would expire an overdue hold at once, and
   // a payment made in its last seconds would be refunded while its webhook was still on the way.
   const { booking } = payment;
@@ -137,9 +141,12 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
       {children}
     </TransactionShell>
   );
-  const booking = `/bookings/${type}/${bookingId}`;
+  const kind = bookingKind(type);
+  const change = type === "flight-change";
+  const booking = `/bookings/${kind}/${bookingId}`;
   const pay = `/pay/${type}/${bookingId}`;
-  const search = type === "flight" ? { href: "/flights", action: "Search flights" } : { href: "/hotels", action: "Search hotels" };
+  const notMade = change ? "The change wasn't made: your booking stays on its current flight." : "The booking wasn't confirmed.";
+  const search = change ? { href: booking, action: "View booking" } : kind === "flight" ? { href: "/flights", action: "Search flights" } : { href: "/hotels", action: "Search hotels" };
 
   if (snapshot === "not-found") return <NotFound type={type} />;
   if (!snapshot) {
@@ -154,8 +161,8 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "confirmed") {
     return shell(
       <div className={styles.done}>
-        <div className={styles.doneHead}>
-          <OutcomeHeading title="Your booking is confirmed" />
+        <div className={styles.doneHead} role="status">
+          <h1 className={styles.doneTitle}>{change ? "Your flight is changed" : "Your booking is confirmed"}</h1>
           <p>We&apos;ve sent the details to your notifications.</p>
         </div>
         <TicketCard
@@ -174,7 +181,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
         </TicketCard>
         <div className={styles.actions}>
           <ButtonLink href={booking} variant="primary">View booking</ButtonLink>
-          {type === "flight" ? (
+          {kind === "flight" ? (
             // A file download from the API, not a page: a plain link with the session cookie.
             <a className={buttonClassName({ variant: "secondary" })} href={`/api/flight-bookings/${bookingId}/e-ticket`} download>
               <Icon name="file" />
@@ -190,13 +197,13 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "refunding") {
     return (
       <StateScreen type={type} icon="hourglass" title="Your payment arrived after the hold ended"
-        description={`The booking wasn't confirmed. ${amount ? `Your ${amount}` : "Your payment"} is being refunded in full automatically, and we'll notify you.`} {...search} />
+        description={`${notMade} ${amount ? `Your ${amount}` : "Your payment"} is being refunded in full automatically, and we'll notify you.`} {...search} />
     );
   }
   if (outcome === "expired") {
     return (
       <StateScreen type={type} icon="hourglass" title="This hold has ended"
-        description="The booking wasn't confirmed. If your card was charged, it's refunded in full automatically." {...search} />
+        description={`${notMade} If your card was charged, it's refunded in full automatically.`} {...search} />
     );
   }
   if (outcome === "cancelled") {
@@ -205,7 +212,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "failed" && (elapsed >= FAILED_GRACE_MS || stopped)) {
     return (
       <StateScreen type={type} icon="warning" title="Your payment didn't go through"
-        description={`${failureReason ? `${failureReason.replace(/\.?$/, ".")} ` : ""}Your booking isn't confirmed. You can try again until the hold ends.`} href={pay} action="Try again" />
+        description={`${failureReason ? `${failureReason.replace(/\.?$/, ".")} ` : ""}${change ? "Your flight isn't changed yet." : "Your booking isn't confirmed."} You can try again until the hold ends.`} href={pay} action="Try again" />
     );
   }
 

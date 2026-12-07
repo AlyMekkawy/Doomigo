@@ -166,7 +166,7 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, isHidden, itinerary: { id, title } | null, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt, isHidden }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. commentCount counts visible comments only. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null.',
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, isHidden, itinerary: { id, title } | null, likedByMe, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt, isHidden }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. commentCount counts visible comments only. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null. likedByMe (BLG-06) is whether the signed-in viewer has liked the post; false for guests.',
   })
   @ApiBadRequestResponse({
     description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
@@ -207,7 +207,7 @@ export class BlogController {
   })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else\'s private one, or its owner is deactivated).',
+      "NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else's private one, or its owner is deactivated).",
   })
   update(
     @Param('id') id: string,
