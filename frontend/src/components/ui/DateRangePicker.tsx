@@ -15,6 +15,8 @@ export type DateRangePickerProps = {
   onChange: (value: DateRange) => void;
   /** One date only (one-way flights): the end field is hidden and stays "". */
   single?: boolean;
+  /** The start date may be left empty (a filter with an open start). */
+  startOptional?: boolean;
   /** The end date may be left empty (round trip toggled off, open range). */
   endOptional?: boolean;
   /** Allow dates before today (analytics, history). Off by default: travel can't start in the past. */
@@ -35,7 +37,7 @@ const today = () => new Date().toLocaleDateString("en-CA");
  */
 export function DateRangePicker({
   legend, startLabel = "Start date", endLabel = "End date", value, onChange,
-  single, endOptional, allowPast, max, errors = {}, className,
+  single, startOptional, endOptional, allowPast, max, errors = {}, className,
 }: DateRangePickerProps) {
   const min = allowPast ? undefined : today();
 
@@ -46,6 +48,7 @@ export function DateRangePicker({
         <TextField
           label={startLabel}
           type="date"
+          optional={startOptional}
           min={min}
           max={max}
           value={value.start}

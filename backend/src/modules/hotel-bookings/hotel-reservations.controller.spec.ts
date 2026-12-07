@@ -49,6 +49,7 @@ describe('HotelReservationsController', () => {
       status: BookingStatus.CONFIRMED,
       from: '2026-12-01',
       to: '2026-12-31',
+      checkInDate: '2026-12-03',
       page: 1,
       limit: 10,
     } as const;
