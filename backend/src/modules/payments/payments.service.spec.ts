@@ -315,6 +315,30 @@ describe('PaymentsService (PAY-01)', () => {
       expect(body.code).toBe('PAYMENT_IN_PROGRESS');
       expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
     });
+
+    it('never replaces a SUCCEEDED payment whose booking is not confirmed yet', async () => {
+      const latest = stored(PaymentStatus.SUCCEEDED);
+      handlerMocks.getPayable.mockResolvedValue({
+        amountMinor: 20000,
+        currency: 'USD',
+        holdExpiresAt,
+        latestPaymentId: latest._id,
+      });
+      paymentModel.findById.mockReturnValue(chain(latest));
+      const service = await build();
+
+      const { status, body } = await errorOf(
+        service.startPayment(BookingType.HOTEL, bookingId, userId),
+      );
+
+      expect(status).toBe(409);
+      expect(body).toMatchObject({
+        code: 'PAYMENT_IN_PROGRESS',
+        details: { paymentId: [latest._id.toString()] },
+      });
+      expect(paymentModel.create).not.toHaveBeenCalled();
+      expect(handlerMocks.claimPayment).not.toHaveBeenCalled();
+    });
   });
 
   describe('retryPayment', () => {

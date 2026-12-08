@@ -1,0 +1,44 @@
+.page { display: flex; flex-direction: column; gap: var(--dg-space-4); min-width: 0; }
+.metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+
+/* Header views: status segment + type filter, bottoms aligned. */
+.views { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--dg-space-3) var(--dg-space-5); }
+.inbox { min-width: 0; }
+.inbox[aria-busy] { opacity: .6; transition: opacity var(--dg-dur-quick); }
+.pager { border-top: 1px solid var(--dg-border-subtle); }
+
+/* Detail: same anatomy and sizes as the M-18 reviews inbox. */
+.detail { display: flex; flex-direction: column; gap: var(--dg-space-4); max-width: 680px; }
+.back { align-self: flex-start; }
+.detailHeader { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.detailHeader p { margin: 0; }
+.detailTitle { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.detailTitle:focus { outline: none; }
+.detailTitle:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-sm); }
+.badges { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.block { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.blockTitle { margin: 0; font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+/* Quoted content as a card, like M-18's replies (no side stripe). */
+.excerpt { margin: 0; padding: var(--dg-space-3) var(--dg-space-4); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); background: var(--dg-sand); white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-relaxed); }
+.prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-relaxed); }
+.caption { margin: 0; font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.muted { color: var(--dg-text-secondary); }
+.noText { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); font-style: italic; }
+.contextLink { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; color: var(--dg-text-link); font-weight: var(--dg-fw-medium); }
+.contextLink:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--dg-space-2) var(--dg-space-4); margin: 0; font-size: var(--dg-fs-body-sm); }
+.facts dt { color: var(--dg-text-secondary); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Decision bar (inside InboxLayout's sticky decision region) */
+.decisionBar { flex: 1; display: flex; flex-direction: column; gap: var(--dg-space-3); min-width: 0; }
+.decisionActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dg-space-2); }
+
+@media (min-width: 1024px) {
+  .back { display: none; }
+}
+@media (max-width: 599px) {
+  .facts { grid-template-columns: minmax(0, 1fr); gap: var(--dg-space-1); }
+  .facts dd { margin-bottom: var(--dg-space-2); }
+  .decisionActions > * { flex: 1 1 100%; }
+}

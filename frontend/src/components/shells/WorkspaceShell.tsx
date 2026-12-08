@@ -8,8 +8,8 @@ import { SkipLink } from "./SkipLink";
 import shell from "./Shell.module.css";
 import styles from "./WorkspaceShell.module.css";
 
-export type SaveStatus = "saved" | "saving" | "offline" | "error";
-const SAVE_TEXT: Record<SaveStatus, string> = { saved: "Saved", saving: "Saving…", offline: "Offline — changes will sync", error: "Couldn’t save — retrying" };
+export type SaveStatus = "saved" | "unsaved" | "saving" | "offline" | "error";
+const SAVE_TEXT: Record<SaveStatus, string> = { saved: "Saved", unsaved: "Not saved", saving: "Saving…", offline: "Offline — changes will sync", error: "Couldn’t save — retrying" };
 
 export type WorkspaceShellProps = {
   /** The document being edited (canvas). */
@@ -21,7 +21,7 @@ export type WorkspaceShellProps = {
   backHref: string;
   backLabel: string;
   saveStatus: SaveStatus;
-  /** e.g. "just now", "2 min ago". */
+  /** Shown after "Saved" or "Not saved", e.g. "just now", "text kept in this tab". */
   savedAgo?: string;
   /** Right side of the bar: visibility badge, undo, Preview (ghost), Publish (primary). */
   actions: ReactNode;
@@ -58,8 +58,8 @@ export function WorkspaceShell({
         <span className={styles.divider} aria-hidden="true" />
         <div className={styles.title}><span className="dg-overline">{kind}</span><span className={styles.titleText}>{title}</span></div>
         <span role="status" className={cx(styles.save, styles[saveStatus])}>
-          <Icon name={saveStatus === "saved" ? "check" : saveStatus === "saving" ? "clock" : saveStatus === "offline" ? "cloudOff" : "warning"} size={16} />
-          {SAVE_TEXT[saveStatus]}{saveStatus === "saved" && savedAgo ? ` · ${savedAgo}` : ""}
+          <Icon name={saveStatus === "saved" ? "check" : saveStatus === "unsaved" ? "pen" : saveStatus === "saving" ? "clock" : saveStatus === "offline" ? "cloudOff" : "warning"} size={16} />
+          {SAVE_TEXT[saveStatus]}{(saveStatus === "saved" || saveStatus === "unsaved") && savedAgo ? ` · ${savedAgo}` : ""}
         </span>
         <div className={styles.actions}>{actions}</div>
       </header>

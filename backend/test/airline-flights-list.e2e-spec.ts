@@ -122,7 +122,7 @@ describe('Airline flight list (e2e)', () => {
   });
 
   it.each([
-    ['SCHEDULED', ['NL2', 'NL1']],
+    ['SCHEDULED', ['NL1', 'NL2']], // soonest departure first: what leaves next
     ['DEPARTED', ['NL3']],
     ['CANCELLED', ['NL4']],
   ])('filters by the shown status %s', async (status, numbers) => {

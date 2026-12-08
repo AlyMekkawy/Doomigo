@@ -49,7 +49,7 @@ export interface FlightPoliciesView extends PoliciesViewBase {
     airlineName: string;
     cancellation: {
       refundable: boolean;
-      tiers: { daysBeforeDeparture: number; refundPercent: number }[];
+      tiers: { daysBeforeDeparture: number; refundPercent: number; flatFeeMinor: number }[];
     };
     baggage: {
       extraBagPriceMinor: number | null;
@@ -78,7 +78,7 @@ export interface HotelPoliciesView extends PoliciesViewBase {
     houseRules: string | null;
     cancellation: {
       refundable: boolean;
-      tiers: { daysBeforeCheckIn: number; refundPercent: number }[];
+      tiers: { daysBeforeCheckIn: number; refundPercent: number; flatFeeMinor: number }[];
     };
   };
 }
