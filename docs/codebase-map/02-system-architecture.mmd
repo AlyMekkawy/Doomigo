@@ -1,0 +1,36 @@
+flowchart TD
+  subgraph browser[Browser]
+    UI[Consumer and management UI]
+    Cookies[(httpOnly cookies)]
+  end
+  subgraph next[Next.js - port 3001]
+    Pages[Pages and layouts]
+    Proxy[proxy.ts route gate]
+    Rewrite[API and uploads rewrites]
+    ServerAPI[serverApi]
+  end
+  subgraph nest[NestJS - port 3000 default]
+    HTTP[Controllers - guards - validation]
+    Services[Domain services]
+    Jobs[In-process schedules]
+    Static[Static uploads handler]
+  end
+  UI -->|navigate| Proxy
+  Proxy --> Pages
+  Pages -->|render| UI
+  Cookies -->|included on requests| UI
+  UI -->|fetch /api| Rewrite
+  Rewrite -->|HTTP /api| HTTP
+  Pages --> ServerAPI
+  ServerAPI -->|direct HTTP and forwarded cookies| HTTP
+  HTTP --> Services
+  Jobs --> Services
+  Services --> Mongo[(MongoDB replica set)]
+  Services --> Disk[(Backend upload directory)]
+  UI -->|image /uploads| Rewrite
+  Rewrite --> Static
+  Static --> Disk
+  Services --> Stripe([Stripe test API])
+  Stripe -.->|HTTP webhook| HTTP
+  Services --> Mail([SMTP or Ethereal])
+  Services --> FX([Public FX API])
