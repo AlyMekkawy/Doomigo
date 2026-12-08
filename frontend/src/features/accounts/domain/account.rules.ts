@@ -82,6 +82,8 @@ export type ActionCopy = {
   confirmLabel: string;
   busyLabel: string;
   doneTitle: string;
+  /** A 409 on suspend or reactivate: someone else already put it in that state. Reset has no 409. */
+  conflictTitle?: string;
   destructive: boolean;
   /** Suspend and reactivate take an optional audit reason; reset takes no body. */
   takesReason: boolean;
@@ -101,6 +103,7 @@ export function actionCopy(row: Pick<AccountRow, "name">, action: AccountAction)
         confirmLabel: "Suspend account",
         busyLabel: "Suspending…",
         doneTitle: `${row.name} suspended`,
+        conflictTitle: `${row.name} is already suspended`,
         destructive: true,
         takesReason: true,
       };
@@ -111,6 +114,7 @@ export function actionCopy(row: Pick<AccountRow, "name">, action: AccountAction)
         confirmLabel: "Reactivate account",
         busyLabel: "Reactivating…",
         doneTitle: `${row.name} reactivated`,
+        conflictTitle: `${row.name} is already active`,
         destructive: false,
         takesReason: true,
       };

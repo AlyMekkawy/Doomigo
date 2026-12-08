@@ -98,11 +98,20 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
   const tablePanelId = useId();
   const searchInputId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // The applied search changed (Back, a sidebar link, Clear filters): show it in the box.
   if ((query.search ?? "") !== syncedSearch) {
     setSyncedSearch(query.search ?? "");
     setSearch(query.search ?? "");
+  }
+
+  // A fresh list answer: keep the open drawer in step with its row (another admin may have changed it).
+  const [syncedData, setSyncedData] = useState(result?.data);
+  if (result?.data !== syncedData) {
+    setSyncedData(result?.data);
+    const fresh = opened && result?.data?.items.find((r) => r.id === opened.id);
+    if (fresh) setOpened(fresh);
   }
 
   useEffect(() => {
@@ -178,6 +187,14 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
     if (!row || row.id !== temporary?.id) setTemporary(null);
   }
 
+  // The drawer's row may have left this view (suspended on the Active tab): the native dialog would
+  // hand focus back to a removed row button, so land on the table instead.
+  function closeDrawer() {
+    const gone = opened && !rows.some((r) => r.id === opened.id);
+    openAccount(null);
+    if (gone) requestAnimationFrame(() => panelRef.current?.focus());
+  }
+
   function requestAction(account: AccountRow, action: AccountAction) {
     setPending({ account, action });
     setReason("");
@@ -215,15 +232,25 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
         // Both refusals use code FORBIDDEN. The page never offers actions on admin accounts, so on any
         // other row a 403 means the signed-in user is no longer an admin.
         setPending(null);
+        openAccount(null);
         if (account.role === "ADMIN") toast({ tone: "warning", title: "Administrator accounts can't be changed here" });
         else setForbidden(true);
-      } else if (apiError.status === 400) {
-        setReasonError(fieldErrors(apiError).reason ?? apiError.message);
-      } else if (apiError.status === 404 || apiError.status === 409) {
-        // Someone else changed it first (409), or it's gone or deactivated (404): show the list as it is now.
+      } else if (apiError.status === 401) {
+        router.replace(`/sign-in?next=${encodeURIComponent(view)}`);
+      } else if (apiError.status === 400 && copy.takesReason && fieldErrors(apiError).reason) {
+        setReasonError(fieldErrors(apiError).reason);
+      } else if (apiError.status === 409 && action !== "reset") {
+        // Someone else got there first: it is already in the wanted state. Keep the drawer, showing the truth.
         setPending(null);
-        setOpened(null);
-        toast({ tone: "warning", title: apiError.status === 404 ? "This account can't be changed any more" : apiError.message });
+        const status = action === "suspend" ? "SUSPENDED" : "ACTIVE";
+        setOpened((current) => (current?.id === account.id ? { ...current, status } : current));
+        toast({ tone: "info", title: copy.conflictTitle ?? apiError.message, description: "Someone else changed it first." });
+        refresh();
+      } else if (apiError.status === 404) {
+        // Gone or deactivated: closing also forgets a temporary password shown for it.
+        setPending(null);
+        closeDrawer();
+        toast({ tone: "warning", title: `${account.name} can't be changed any more`, description: "The list has been updated." });
         refresh();
       } else {
         setDialogError(apiError.message);
@@ -311,6 +338,7 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
           </form>
           <Select
             label="Role"
+            optional
             className={styles.roleFilter}
             options={ROLE_OPTIONS}
             value={shownQuery.role ?? ""}
@@ -319,7 +347,7 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
         </div>
       }
       pagination={
-        !viewLoading && total && total > shownQuery.limit ? (
+        !viewLoading && total !== undefined && total > shownQuery.limit ? (
           <Pagination page={shownQuery.page} pageSize={shownQuery.limit} total={total} onPageChange={(page) => goTo({ ...shownQuery, page })} />
         ) : null
       }
@@ -328,7 +356,7 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
           <AccountDrawer
             account={opened}
             temporaryPassword={opened && temporary?.id === opened.id ? temporary.password : null}
-            onClose={() => openAccount(null)}
+            onClose={closeDrawer}
             onRequestAction={requestAction}
           />
           <ConfirmDialog
@@ -336,43 +364,43 @@ export function AccountsView({ query }: { query: ListAccountsQuery }) {
             tone={copy?.destructive ? "destructive" : "neutral"}
             kicker={pending ? ROLE_LABELS[pending.account.role] : undefined}
             title={copy?.title ?? ""}
-            body={
-              copy ? (
-                <>
-                  <ul className={styles.effects}>
-                    {copy.effects.map((effect) => (
-                      <li key={effect}>{effect}</li>
-                    ))}
-                  </ul>
-                  {copy.takesReason ? (
-                    <TextArea
-                      label="Reason"
-                      optional
-                      rows={3}
-                      maxLength={MAX_REASON_LENGTH}
-                      hint={`${reason.length}/${MAX_REASON_LENGTH}`}
-                      help="Kept in the audit log only. The person never sees it."
-                      value={reason}
-                      error={reasonError}
-                      onChange={(e) => {
-                        setReason(e.target.value);
-                        setReasonError(undefined);
-                      }}
-                    />
-                  ) : null}
-                </>
-              ) : null
-            }
             confirmLabel={copy?.confirmLabel ?? "Confirm"}
             busyLabel={copy?.busyLabel}
             error={dialogError}
             onCancel={() => setPending(null)}
             onConfirm={confirmAction}
-          />
+          >
+            {/* Children, not body: body renders in a <p>, which can't hold a list or a field. */}
+            {copy ? (
+              <>
+                <ul className={styles.effects}>
+                  {copy.effects.map((effect) => (
+                    <li key={effect}>{effect}</li>
+                  ))}
+                </ul>
+                {copy.takesReason ? (
+                  <TextArea
+                    label="Reason"
+                    optional
+                    rows={3}
+                    maxLength={MAX_REASON_LENGTH}
+                    hint={`${reason.length}/${MAX_REASON_LENGTH}`}
+                    help="Kept in the audit log only. The person never sees it."
+                    value={reason}
+                    error={reasonError}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      setReasonError(undefined);
+                    }}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </ConfirmDialog>
         </>
       }
     >
-      <div id={tablePanelId} role="tabpanel" aria-labelledby={`${tablePanelId}-tab-${activeTab}`}>
+      <div ref={panelRef} tabIndex={-1} id={tablePanelId} role="tabpanel" aria-labelledby={`${tablePanelId}-tab-${activeTab}`}>
         {error ? (
           <Alert
             tone="danger"

@@ -57,6 +57,8 @@ describe("actions", () => {
   it("actionCopy names the person and says whether a reason is taken", () => {
     const s = actionCopy({ name: "Mona Adel" }, "suspend");
     assert.equal(s.title, "Suspend Mona Adel?");
+    assert.equal(s.conflictTitle, "Mona Adel is already suspended");
+    assert.equal(actionCopy({ name: "Mona Adel" }, "reactivate").conflictTitle, "Mona Adel is already active");
     assert.ok(s.effects.some((e) => e.includes("bookings stay valid")));
     assert.equal(s.takesReason, true);
     assert.equal(actionCopy({ name: "Mona Adel" }, "reset").takesReason, false);

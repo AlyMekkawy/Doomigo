@@ -30,8 +30,9 @@ export function AccountDrawer({ account, temporaryPassword, onClose, onRequestAc
       footer={
         account ? (
           <>
-            <Button variant="secondary" onClick={onClose}>Close</Button>
-            {actions.includes("reset") ? (
+            <Button variant="secondary" onClick={onClose}>{temporaryPassword ? "Done" : "Close"}</Button>
+            {/* Hidden while a new password shows: another reset would silently invalidate it. */}
+            {actions.includes("reset") && !temporaryPassword ? (
               <Button variant="secondary" iconStart="lock" onClick={() => onRequestAction(account, "reset")}>
                 Reset password
               </Button>
@@ -42,7 +43,7 @@ export function AccountDrawer({ account, temporaryPassword, onClose, onRequestAc
               </Button>
             ) : null}
             {actions.includes("suspend") ? (
-              <Button variant="danger" iconStart="ban" onClick={() => onRequestAction(account, "suspend")}>
+              <Button variant="secondary" iconStart="ban" onClick={() => onRequestAction(account, "suspend")}>
                 Suspend
               </Button>
             ) : null}
