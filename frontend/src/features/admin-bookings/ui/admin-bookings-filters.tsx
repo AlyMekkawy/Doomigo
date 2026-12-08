@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button, DateRangePicker, Select } from "@/src/components/ui";
 import { STATUS_DISPLAY } from "@/src/lib/status";
 import {
@@ -34,6 +34,7 @@ export function AdminBookingsFilters({ query, serverErrors, onApply }: AdminBook
   const [synced, setSynced] = useState(applied);
   const [dates, setDates] = useState(applied);
   const [errors, setErrors] = useState<DateFilterErrors>({});
+  const ref = useRef<HTMLDivElement>(null);
 
   // The applied dates changed (Back, Clear filters): show them.
   if (applied.start !== synced.start || applied.end !== synced.end) {
@@ -61,9 +62,10 @@ export function AdminBookingsFilters({ query, serverErrors, onApply }: AdminBook
   const datesChanged = dates.start !== applied.start || dates.end !== applied.end;
 
   return (
-    <div className={styles.filters}>
+    <div ref={ref} className={styles.filters}>
       <Select
         label="Status"
+        optional
         className={styles.statusFilter}
         options={STATUS_OPTIONS}
         value={query.status ?? ""}
@@ -71,7 +73,7 @@ export function AdminBookingsFilters({ query, serverErrors, onApply }: AdminBook
       />
       <form className={styles.dateForm} onSubmit={applyDates} noValidate>
         <DateRangePicker
-          legend="Booked between"
+          legend="Booked between (UTC)"
           startLabel="From"
           endLabel="To"
           value={dates}
@@ -89,7 +91,14 @@ export function AdminBookingsFilters({ query, serverErrors, onApply }: AdminBook
         </Button>
       </form>
       {hasBookingFilters(query) ? (
-        <Button variant="ghost" onClick={() => onApply({ page: 1, limit: query.limit, type: query.type })}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            onApply({ page: 1, limit: query.limit, type: query.type });
+            // This button disappears once nothing is left to clear.
+            ref.current?.querySelector("select")?.focus();
+          }}
+        >
           Clear filters
         </Button>
       ) : null}

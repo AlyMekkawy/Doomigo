@@ -98,7 +98,8 @@ export function buildAdminBookingsHref(query: ListAdminBookingsQuery): string {
   return qs ? `${ADMIN_BOOKINGS_PATH}?${qs}` : ADMIN_BOOKINGS_PATH;
 }
 
-export const hasBookingFilters = (q: ListAdminBookingsQuery) => Boolean(q.type || q.status || q.from || q.to);
+// The type is a tab, not a filter: Clear filters keeps it.
+export const hasBookingFilters = (q: ListAdminBookingsQuery) => Boolean(q.status || q.from || q.to);
 
 export function lastBookingsPage(total: number, limit: number): number {
   return Math.min(MAX_BOOKINGS_PAGE, Math.max(1, Math.ceil(total / limit)));

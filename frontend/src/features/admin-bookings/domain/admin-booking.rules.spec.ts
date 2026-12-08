@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildAdminBookingsHref,
+  hasBookingFilters,
   isCalendarDate,
   lastBookingsPage,
   normalizeAdminBookingsQuery,
@@ -82,6 +83,11 @@ describe("dates", () => {
 });
 
 describe("labels", () => {
+  it("hasBookingFilters ignores the type tab", () => {
+    assert.equal(hasBookingFilters({ page: 1, limit: 10, type: "HOTEL" }), false);
+    assert.equal(hasBookingFilters({ page: 1, limit: 10, type: "HOTEL", status: "CONFIRMED" }), true);
+  });
+
   it("providerNames joins unique names", () => {
     assert.equal(providerNames({ providers: [{ id: "1", name: "Doomigo Air" }, { id: "1", name: "Doomigo Air" }] }), "Doomigo Air");
     assert.equal(providerNames({ providers: [] }), "—");

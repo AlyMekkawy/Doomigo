@@ -22,7 +22,8 @@
 
 /* Table cells */
 .cellStack { display: flex; flex-direction: column; line-height: var(--dg-lh-snug); min-width: 0; }
-.cellMeta { color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); overflow-wrap: anywhere; }
+.cellMeta { color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
 .muted { color: var(--dg-text-secondary); }
 .providerCell { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
 .typeIcon { color: var(--dg-text-secondary); flex: none; }
@@ -39,6 +40,7 @@
 .segment { display: flex; flex-direction: column; gap: 2px; }
 .segmentTop { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); align-items: baseline; }
 .lineRow { display: flex; justify-content: space-between; gap: var(--dg-space-3); }
+.lineRow > :last-child { white-space: nowrap; }
 
 @media (max-width: 640px) {
   .statusFilter, .dateForm, .datePicker { width: 100%; }

@@ -11,9 +11,11 @@ import { formatDate, formatMoney } from "@/src/lib/format";
 import { createGetBookingDetailUseCase } from "../application/get-booking-detail.use-case";
 import { createListAdminBookingsUseCase } from "../application/list-admin-bookings.use-case";
 import {
+  BOOKINGS_PAGE_SIZE,
   buildAdminBookingsHref,
   hasBookingFilters,
   lastBookingsPage,
+  MAX_BOOKINGS_PAGE,
   providerNames,
   travelDates,
 } from "../domain/admin-booking.rules";
@@ -43,9 +45,17 @@ const COLUMNS: Column<AdminBookingRow>[] = [
     id: "reference",
     header: "Reference",
     primary: true,
-    width: "150px",
+    width: "140px",
     cell: (row) =>
-      row.reference ? <span className="dg-mono">{row.reference}</span> : <span className={styles.muted}>Not confirmed</span>,
+      row.reference ? (
+        <span className="dg-mono">{row.reference}</span>
+      ) : (
+        <>
+          <span className={styles.muted}>Not confirmed</span>
+          {/* Several rows can say "Not confirmed": tell their open buttons apart for screen readers. */}
+          <span className="dg-sr-only">, {row.user?.name ?? "deleted user"}, booked {formatDate(row.bookedAt, "UTC")}</span>
+        </>
+      ),
   },
   {
     id: "traveler",
@@ -55,7 +65,7 @@ const COLUMNS: Column<AdminBookingRow>[] = [
       row.user ? (
         <span className={styles.cellStack}>
           <span>{row.user.name}</span>
-          <span className={styles.cellMeta}>{row.user.email}</span>
+          <span className={styles.cellMeta} title={row.user.email}>{row.user.email}</span>
         </span>
       ) : (
         <span className={styles.muted}>Deleted user</span>
@@ -72,7 +82,21 @@ const COLUMNS: Column<AdminBookingRow>[] = [
       </span>
     ),
   },
-  { id: "dates", header: "Travel dates", width: "260px", cell: (row) => <span className="dg-tnum">{travelDates(row)}</span> },
+  {
+    id: "dates",
+    header: "Travel dates",
+    width: "260px",
+    // Wrap only at the arrow, never inside a date or time.
+    cell: (row) => {
+      const [start, end] = travelDates(row).split(" → ");
+      return (
+        <span className="dg-tnum">
+          <span className={styles.nowrap}>{start}</span>
+          {end ? <> <span className={styles.nowrap}>→ {end}</span></> : null}
+        </span>
+      );
+    },
+  },
   {
     id: "amount",
     header: "Amount",
@@ -81,7 +105,7 @@ const COLUMNS: Column<AdminBookingRow>[] = [
     cell: (row) => <span className="dg-tnum">{formatMoney(row.amount.totalMinor, row.amount.currency)}</span>,
   },
   { id: "status", header: "Status", width: "160px", cell: (row) => <StatusBadge kind="booking" status={row.status} /> },
-  { id: "booked", header: "Booked", align: "end", width: "140px", cell: (row) => formatDate(row.bookedAt, "UTC") },
+  { id: "booked", header: "Booked", align: "end", width: "150px", cell: (row) => <span className={styles.nowrap}>{formatDate(row.bookedAt, "UTC")}</span> },
 ];
 
 /** What one fetch returned; `view` is the URL it answers. */
@@ -165,8 +189,10 @@ export function AdminBookingsView({ query }: { query: ListAdminBookingsQuery }) 
   if (isLoading) countText = "Loading bookings…";
   else if (total !== undefined) countText = `${total.toLocaleString()} ${total === 1 ? "booking" : "bookings"}`;
 
-  // A 400 comes from the date filters: show it on the fields, not as a failed page.
-  const filterErrors = error?.status === 400 ? fieldErrors(error) : {};
+  // A 400 on the date filters shows on the fields; any other failure is a failed page.
+  const allFieldErrors = error?.status === 400 ? fieldErrors(error) : {};
+  const filterErrors = { from: allFieldErrors.from, to: allFieldErrors.to };
+  const dateError = Boolean(filterErrors.from || filterErrors.to);
   const filtered = hasBookingFilters(shownQuery);
   const activeTab = TYPE_VIEWS.findIndex((v) => v.type === shownQuery.type);
 
@@ -213,11 +239,11 @@ export function AdminBookingsView({ query }: { query: ListAdminBookingsQuery }) 
       }
       toolbar={<AdminBookingsFilters query={shownQuery} serverErrors={filterErrors} onApply={goTo} />}
       pagination={
-        !isLoading && total && total > shownQuery.limit ? (
+        total !== undefined && total > shownQuery.limit ? (
           <Pagination
             page={shownQuery.page}
             pageSize={shownQuery.limit}
-            total={Math.min(total, 10_000)}
+            total={Math.min(total, MAX_BOOKINGS_PAGE * BOOKINGS_PAGE_SIZE)}
             onPageChange={(page) => goTo({ ...shownQuery, page })}
           />
         ) : null
@@ -225,7 +251,7 @@ export function AdminBookingsView({ query }: { query: ListAdminBookingsQuery }) 
       drawer={<BookingDrawer booking={opened} onClose={() => setOpened(null)} load={getBookingDetail} />}
     >
       <div id={tablePanelId} role="tabpanel" aria-labelledby={`${tablePanelId}-tab-${activeTab}`}>
-        {error && error.status !== 400 ? (
+        {error && !dateError ? (
           <Alert
             tone="danger"
             title="Couldn't load bookings"
@@ -247,17 +273,19 @@ export function AdminBookingsView({ query }: { query: ListAdminBookingsQuery }) 
             loading={isLoading}
             onRowOpen={(row) => setOpened(row)}
             empty={
-              filtered || error ? (
+              dateError ? (
+                <EmptyState
+                  compact
+                  icon="calendar"
+                  title="Fix the dates to see bookings"
+                  description="The date filter above couldn't be used. Change the dates or clear the filters."
+                />
+              ) : filtered || error ? (
                 <EmptyState
                   compact
                   icon="ticket"
                   title="No bookings match these filters"
-                  description="Try another status or date range, or clear the filters."
-                  actions={
-                    <Button variant="secondary" onClick={() => goTo({ page: 1, limit: shownQuery.limit })}>
-                      Clear filters
-                    </Button>
-                  }
+                  description="Try another status or date range, or clear the filters above."
                 />
               ) : (
                 <EmptyState

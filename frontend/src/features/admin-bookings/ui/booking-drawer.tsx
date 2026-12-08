@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Dialog, SkeletonGroup, SkeletonText, StatusBadge } from "@/src/components/ui";
 import { ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
@@ -41,6 +41,13 @@ export type BookingDrawerProps = {
 export function BookingDrawer({ booking, onClose, load }: BookingDrawerProps) {
   const [result, setResult] = useState<Load | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // A new open (or close) starts from the skeleton, not the last row's answer or error.
+  const [loadedFor, setLoadedFor] = useState(booking);
+  if (booking !== loadedFor) {
+    setLoadedFor(booking);
+    setResult(null);
+  }
 
   useEffect(() => {
     if (!booking) return;
@@ -66,12 +73,12 @@ export function BookingDrawer({ booking, onClose, load }: BookingDrawerProps) {
       onClose={onClose}
       placement="right"
       size="md"
-      title={booking ? (booking.reference ?? "Booking not confirmed yet") : "Booking"}
+      title={booking ? (booking.reference ?? "Unconfirmed booking") : "Booking"}
       description={booking ? `${TYPE_LABELS[booking.type]} booking · ${providerNames(booking)}` : undefined}
       footer={<Button variant="secondary" onClick={onClose}>Close</Button>}
     >
       {booking ? (
-        <div className={styles.drawerBody}>
+        <div ref={bodyRef} tabIndex={-1} className={styles.drawerBody}>
           <dl className={styles.drawerGrid}>
             <Item label="Status"><StatusBadge kind="booking" status={booking.status} /></Item>
             <Item label="Total"><span className="dg-tnum">{formatMoney(booking.amount.totalMinor, booking.amount.currency)}</span></Item>
@@ -98,7 +105,16 @@ export function BookingDrawer({ booking, onClose, load }: BookingDrawerProps) {
               title="Couldn't load the booking details"
               action={
                 current.error.status === 404 || current.error.status === 403 ? undefined : (
-                  <Button size="sm" variant="secondary" onClick={() => { setResult(null); setAttempt((n) => n + 1); }}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setResult(null);
+                      setAttempt((n) => n + 1);
+                      // The button unmounts into the skeleton: keep focus inside the open drawer.
+                      bodyRef.current?.focus();
+                    }}
+                  >
                     Try again
                   </Button>
                 )
