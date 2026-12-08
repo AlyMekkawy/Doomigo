@@ -9,8 +9,8 @@ import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } fr
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney } from "@/src/lib/format";
 import {
-  bookingKind, FAILED_GRACE_MS, outcomeOf, paymentType, POLL_FOR_MS, POLL_MS, SETTLED,
-  type BookingStatus, type Outcome, type PaymentView,
+  bookingKind, FAILED_GRACE_MS, outcomeOf, paymentType, POLL_FOR_MS, POLL_MS, SETTLED, tripSummary,
+  type Booking, type BookingStatus, type Outcome, type PaymentView,
 } from "../payment";
 import { lastStep, NotFound, OutcomeHeading, StateScreen, STEPS } from "../shared";
 import type { Target } from "../PayStep";
