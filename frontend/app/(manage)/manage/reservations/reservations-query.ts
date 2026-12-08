@@ -31,6 +31,8 @@ export type ReservationsQuery = {
   arrival?: string;
   from?: string;
   to?: string;
+  /** One booking reference, from M-15's booked nights. */
+  reference?: string;
   page: number;
 };
 
@@ -58,18 +60,21 @@ export function readReservationsQuery(params: Params): ReservationsQuery {
   const page = Number.parseInt(first(params.page) ?? "", 10);
   const from = dateParam(params.from);
   const to = dateParam(params.to);
+  const reference = first(params.reference)?.trim().toUpperCase() ?? "";
   return {
     status: RESERVATION_STATUSES.find((s) => s === status),
     arrival: dateParam(params.arrival),
     from,
     to: to && from && to < from ? undefined : to,
+    reference: /^[A-Z0-9]{6}$/.test(reference) ? reference : undefined,
     // The backend has no page cap; a skip past 2^53 fails every request instead of redirecting.
     page: page > 1 && Number.isSafeInteger(page * PAGE_SIZE) ? page : 1,
   };
 }
 
-export function reservationsHref({ status, arrival, from, to, page }: ReservationsQuery): string {
+export function reservationsHref({ status, arrival, from, to, reference, page }: ReservationsQuery): string {
   const params = new URLSearchParams();
+  if (reference) params.set("reference", reference);
   if (status) params.set("status", status);
   if (arrival) params.set("arrival", arrival);
   if (from) params.set("from", from);
@@ -79,7 +84,7 @@ export function reservationsHref({ status, arrival, from, to, page }: Reservatio
   return `/manage/reservations?${params.toString() || "view=all"}`;
 }
 
-export const hasFilters = (q: ReservationFilters) => Boolean(q.status || q.arrival || q.from || q.to);
+export const hasFilters = (q: ReservationFilters) => Boolean(q.status || q.arrival || q.from || q.to || q.reference);
 
 /** Today as YYYY-MM-DD in a time zone (the hotel's: check-in dates are its local dates). */
 export function todayIn(timeZone?: string): string {

@@ -234,6 +234,7 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
         page: 1,
         limit: 10,
         total: 1,
+        roomTypes: ['DOUBLE'],
         items: [
           {
             roomId: roomId.toString(),
@@ -501,6 +502,35 @@ describe('GET /api/hotels/:id/availability (e2e)', () => {
         roomId.toString(),
       ]);
       expect(JSON.stringify(res.body)).not.toContain('secret');
+    });
+
+    // M-15: the type filter narrows the rows and total; roomTypes lists every active type.
+    it('filters the rooms by type and lists the room types of the hotel', async () => {
+      await insertRoom(hotelId, { roomNumber: '102', roomType: 'SUITE' });
+      await insertRoom(hotelId, {
+        roomNumber: '103',
+        roomType: 'SINGLE',
+        status: 'INACTIVE',
+      });
+
+      const all = await view(range(0, 1));
+      expect(all.body).toMatchObject({
+        total: 2,
+        roomTypes: ['DOUBLE', 'SUITE'],
+      });
+
+      const suites = await view({ ...range(0, 1), roomType: ' SUITE ' });
+      expect(suites.status).toBe(200);
+      expect(suites.body).toMatchObject({
+        total: 1,
+        roomTypes: ['DOUBLE', 'SUITE'],
+      });
+      expect(
+        suites.body.items.map((room: RoomView) => room.roomNumber),
+      ).toEqual(['102']);
+
+      const none = await view({ ...range(0, 1), roomType: 'PENTHOUSE' });
+      expect(none.body).toMatchObject({ total: 0, items: [] });
     });
 
     it('returns an empty room list for a hotel without rooms', async () => {

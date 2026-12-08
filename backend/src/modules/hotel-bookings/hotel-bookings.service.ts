@@ -339,6 +339,8 @@ export interface HotelAvailabilityView extends Paginated<{
   hotelId: string;
   startDate: string;
   endDate: string;
+  // Every type the hotel's active rooms use (M-15's type filter options).
+  roomTypes: string[];
 }
 
 @Injectable()
@@ -771,14 +773,15 @@ export class HotelBookingsService {
   async viewAvailability(
     hotelId: string,
     moderatorUserId: string,
-    { startDate, endDate, page, limit }: GetAvailabilityQueryDto,
+    { startDate, endDate, page, limit, roomType }: GetAvailabilityQueryDto,
   ): Promise<HotelAvailabilityView> {
-    const { rooms, total } = await this.hotelsService.listRoomNights(
+    const { rooms, total, roomTypes } = await this.hotelsService.listRoomNights(
       hotelId,
       moderatorUserId,
       startDate,
       endDate,
       { page, limit },
+      roomType,
     );
 
     const bookingIds = rooms.flatMap((room) =>
@@ -807,6 +810,7 @@ export class HotelBookingsService {
       page,
       limit,
       total,
+      roomTypes,
       items: rooms.map((room) => ({
         roomId: room.roomId,
         roomNumber: room.roomNumber,
@@ -925,7 +929,15 @@ export class HotelBookingsService {
   async listForHotel(
     hotelId: string,
     moderatorUserId: string,
-    { status, from, to, checkInDate, page, limit }: ListHotelReservationsQueryDto,
+    {
+      status,
+      from,
+      to,
+      checkInDate,
+      reference,
+      page,
+      limit,
+    }: ListHotelReservationsQueryDto,
   ): Promise<Paginated<HotelReservationRow>> {
     await this.hotelsService.assertManagedHotel(hotelId, moderatorUserId);
 
@@ -939,6 +951,7 @@ export class HotelBookingsService {
       status: status ?? { $in: [...MODERATOR_VISIBLE_STATUSES] },
       ...(Object.keys(checkIn).length > 0 && { checkInDate: checkIn }),
       ...(from && { checkOutDate: { $gt: from } }),
+      ...(reference && { bookingReference: reference }),
     };
 
     const [rows, total] = await Promise.all([

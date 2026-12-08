@@ -1,4 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
 
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { MAX_AVAILABILITY_RANGE_DAYS } from '../../../config/business.constants';
@@ -7,6 +9,7 @@ import {
   IsCalendarDate,
   IsWithinRange,
 } from '../../hotels/dto/update-room-availability.dto';
+import { trim } from '../../hotels/dto/create-hotel.dto';
 
 // GEN-05: page and limit page the rooms (rows); each room keeps every night of the range.
 export class GetAvailabilityQueryDto extends PaginationQueryDto {
@@ -22,4 +25,16 @@ export class GetAvailabilityQueryDto extends PaginationQueryDto {
   @IsCalendarDate()
   @IsWithinRange()
   endDate: string;
+
+  // M-15's type filter: rooms of this type only, matched as typed on the room (trimmed).
+  @ApiPropertyOptional({
+    example: 'DOUBLE',
+    description:
+      "Only rooms of this type (exact, case-sensitive, as in the response's roomTypes)",
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  roomType?: string;
 }

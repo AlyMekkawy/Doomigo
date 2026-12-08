@@ -1,5 +1,6 @@
 /* M-17 · Reservations: the filter form, table cells and the detail drawer. Tokens only. */
 
+.referenceRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2) var(--dg-space-3); margin: 0; }
 .metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
 
 .filters { display: flex; flex-direction: column; gap: var(--dg-space-3); width: 100%; container-type: inline-size; }

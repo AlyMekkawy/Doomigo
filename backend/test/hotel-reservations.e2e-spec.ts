@@ -328,6 +328,18 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
       expect(ids(await list({ checkInDate: day(5), to: day(4) }))).toEqual([]);
     });
 
+    // M-15 links a booked night to its reservation by reference.
+    it('finds one reservation by its reference, in any case, alongside the other filters', async () => {
+      await insertBooking();
+      const wanted = await insertBooking({ bookingReference: 'DGH4F2' });
+
+      expect(ids(await list({ reference: 'dgh4f2' }))).toEqual([wanted]);
+      expect(
+        ids(await list({ reference: 'DGH4F2', status: 'CANCELLED' })),
+      ).toEqual([]);
+      expect(ids(await list({ reference: 'ZZZ999' }))).toEqual([]);
+    });
+
     it('pages through the reservations (GEN-05)', async () => {
       const all: string[] = [];
       for (let offset = 1; offset <= 5; offset += 1) {
@@ -352,6 +364,7 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
         { checkInDate: '2026-13-01' },
         { limit: 101 },
         { guest: 'x' },
+        { reference: 'DGH-4F' },
       ];
       for (const query of queries) {
         const res = await list(query);
