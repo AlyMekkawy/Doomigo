@@ -906,6 +906,17 @@ Related Requirement: FLT-03, FLT-30, GEN-05, GEN-06
 Prompt: Implement the airline flights list page (/manage/flights, issue #252 / M-10) following the repository's design system, Clean Architecture layering, and atomic commit workflow without committing directly.
 
 How the output was used: Built the airline-flights domain model/rules, application port/use case, DTO mapper and HTTP gateway (with shared typed DomainError and ApiError mapping), FlightStatus badge display entries, DataTableLayout/DataTable UI, dynamic SSR route (/manage/flights with loading/error states), and 14 unit tests; reviewed and committed step by step.
+================================================
+
+Date: 2026-12-01
+Student: Mohab Khaled
+Tool: Claude
+Related Requirement: FLT-03, FLT-04, GEN-06
+
+Prompt: Implement the create new flight page (/manage/flights/new, issue #253 / M-11) following SOLID principles, Clean Architecture layering, the design system, and atomic commits without committing directly.
+
+How the output was used: Built IANA local-time resolution and flight/cabin validation rules (with DST and cross-timezone UTC checks), FlightCreatePort and createFlightWithCabins use case (handling partial cabin failures safely), HTTP gateway extensions for POST /flights and POST /flights/:id/cabins, NewFlightForm and CabinDraftsSection UI using ManagementFormLayout and AirportPicker, dynamic SSR /manage/flights/new route with loading/error states, and 13 new unit tests; reviewed and committed step by step.
+================================================
 Date: 2026-11-30
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -924,6 +935,7 @@ Related Requirement: C-11 My trips (ITN-01, ITN-03)
 Prompt: Implement page C-11 from docs/FRONTEND_PAGES.md (/trips, My trips): plan first, no changes to shared components, all five states, the New trip dialog with field errors, and a destructive delete confirmation.
 
 How the output was used: Plan approved first. Generated four new files in frontend/app/(consumer)/trips/ (page.tsx, MyTrips.tsx, NewTripDialog.tsx, trips.module.css) with no change to src/components, src/lib, src/config or next.config.ts. Decisions: CountrySelect holds one country and fetches per instance, so the dialog uses one shared Select per country row fed by the page's single GET /countries request (which also names the countries on the cards), with a country chosen in one row disabled in the others; visibility is a plain Badge (status.ts has no entry); cards hold buttons (Open planner, Delete) instead of being one link. States: skeleton cards after 300ms, an empty state with Wingo (noTrips) carrying the only New trip action, an error state with retry (offline or server), the card grid with pagination at 10 through ?page=, and a no-access state for a 403 (defensive: the itinerary routes have no 403 today). The New trip dialog validates on blur, shows a linked error summary for two or more errors, maps the API's VALIDATION_FAILED details (title, countryIds, startDate) to the fields, keeps the input when closed, and opens the planner after POST /itineraries. Delete uses a destructive ConfirmDialog (type "delete" only when the trip has days), shows a failure inside it, and treats a 404 as already deleted. Checks: npm run typecheck passed, npm run lint 0 errors (the 93 warnings are all in the vendored .agents/scripts files), npm run build passed. For local testing the backend ran against a throwaway in-memory MongoDB replica set with throwaway environment values (no .env written), after npm install added pdfkit, bidi-js and stripe from the existing lockfile (declared on develop but missing locally; package.json and package-lock.json unchanged). API smoke checks: /api/docs 200, the /api rewrite from port 3001 200, /trips as a guest redirects to /sign-in?next=/trips, the seeded traveler signs in and the seeded trip is listed. Browser checks (the five states, the dialog, delete, keyboard, 390px and 1440px) are left to the student. Known limits: Open planner and the post-create step go to W-01 (/trips/[id]/edit), which is not built yet; the shared Pagination's buttons are 36px, below the project's 44px. Not committed.
+================================================
 Date: 2026-12-01
 Student: Mohab Khaled
 Tool: Claude
@@ -932,6 +944,7 @@ Related Requirement: GEN-07, GEN-05
 Prompt: Implement the admin audit logs page (/manage/audit-logs, issue #256 / M-08) on an independent branch from develop following SOLID principles, Clean Architecture layering, the design system, and atomic commits without committing directly.
 
 How the output was used: Built audit-log domain types, Open/Closed label maps, and URL/filter validators; AuditLogsReadPort and listAuditLogs use case; self-contained audit-log error mapper, DTO mapper, and HTTP gateway for GET /api/admin/audit-logs; AuditLogsView with instant action/target/date filters, collapsible ID filters, right-hand detail drawer, async caching/prefetch, dynamic SSR route (/manage/audit-logs with loading/error states), and 12 unit tests; reviewed and committed step by step.
+================================================
 Date: 2026-11-29
 Student: [add your name]
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -940,6 +953,7 @@ Related Requirement: PAY-01, FLT-23, HTL-17 (with GEN-11, GEN-02, GEN-16)
 Prompt: Travelers pay for a pending flight or hotel booking. URL: /pay/[type]/[bookingId]. File: frontend/app/(checkout)/pay/[type]/[bookingId]/page.tsx. Shell: TransactionShell. (Follow-up decisions: the lead agreed to add the two Stripe packages; test with a simulated Stripe.)
 
 How the output was used: Built page T-04 (Stripe Payment Element, retry and error handling, hold countdown, and a confirmation page that waits for the webhook) and added @stripe/stripe-js and @stripe/react-stripe-js.
+================================================
 Date: 2026-11-29
 Student: Samir Waleed 
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -948,6 +962,7 @@ Related Requirement: PAY-02, FLT-21, HTL-16 (with FLT-09, HTL-10, GEN-02, GEN-06
 Prompt: Travelers review the booking and accept its policies before paying. URL: /book/[type]/[bookingId]/review. File: frontend/app/(checkout)/book/[type]/[bookingId]/review/page.tsx. Shell: TransactionShell. (Follow-up decision: leave shared checkout code unchanged.)
 
 How the output was used: Built page T-03 (flight and hotel review, provider policies in plain sentences, required acceptance checkbox, hold countdown, expired, paid, cancelled and error states).
+================================================
 Date: 2026-11-29
 Student: Khaled Waleeed Abbas
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -956,6 +971,7 @@ Related Requirement: FLT-19, FLT-21, FLT-22 (with FLT-12, FLT-08, FLT-04, GEN-02
 Prompt: Travelers enter passenger details and extra bags for the selected flight. URL: /book/flight/passengers. File: frontend/app/(checkout)/book/flight/passengers/page.tsx. Shell: TransactionShell. (Follow-up decisions: URL parameters match the backend names; the form draft is kept in this tab's sessionStorage.)
 
 How the output was used: Built page T-01 (passenger and extra-bag form with validation, server price summary, price confirmation before the seat hold, error and blocked states, tab-only draft).
+================================================
 Date: 2026-11-29
 Student: Khaled Abbas
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -964,6 +980,7 @@ Related Requirement: BON-02 (with GEN-02 to GEN-05, GEN-16)
 Prompt: Travelers see the hotels and stories they saved. URL: /favourites. File: frontend/app/(consumer)/favourites/page.tsx. Shell: ConsumerShell. (Follow-up decision: the backend saves only hotels and itineraries, so show those.)
 
 How the output was used: Built page C-15 (saved hotel and itinerary cards, type filter, pagination, remove with Undo, loading, empty, error and no-access states) and added a /uploads rewrite so hotel photos load.
+================================================
 Date: 2026-11-29
 Student: Khaled Abbas
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -972,6 +989,7 @@ Related Requirement: GEN-01 (with GEN-02 to GEN-05, GEN-16)
 Prompt: Signed-in users read their notifications and mark them as read. URL: /notifications. File: frontend/app/(consumer)/notifications/page.tsx. Shell: ConsumerShell.
 
 How the output was used: Built page C-16 (list, All/Unread filter, pagination, mark one or all as read, booking links, loading, empty and error states), let InboxItem take a click handler with its link plus a separate action, and made the header's unread badge refresh after marking.
+================================================
 Date: 2026-11-28
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -980,7 +998,7 @@ Related Requirement: BLG-02, BLG-08, BLG-09, GEN-05, GEN-16
 Prompt: Implement the /stories page (C-08 in docs/FRONTEND_PAGES.md): anyone browses and searches published travel stories, in app/(consumer)/stories/page.tsx with ConsumerShell.
 
 How the output was used: Planned first against the blog controller and DTOs, then built the A3 search page with SearchLayout: keyword search (title, tag or author name), tag filter chips taken from the results, story cards (title, author, date, excerpt, tags, like and comment counts, thumbnail), pagination at 10, and loading, error, validation and empty states, with the query, tag and page kept in the URL; added an /uploads rewrite to next.config.ts so post images load. Tested in the browser against the running backend (search, tag filter, no results, an over-long query, an out-of-range page, Back, 390px and 1440px) and fixed the lost search focus and the link-blue card titles it found. Typecheck and lint pass; pagination and thumbnails are unverified because the shared database has only one post. Reviewed before committing.
-
+================================================
 Date: 2026-12-02
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
@@ -989,7 +1007,7 @@ Related Requirement: HTL-03, HTL-04, GEN-08 (with GEN-02, GEN-16)
 Prompt: Hotel moderators add a new room with its price and photos. URL: /manage/rooms/new. File: frontend/app/(manage)/manage/rooms/new/page.tsx. Shell: ManagementShell. (Follow-up decisions: the backend had no way to upload room photos, so add photo support to POST /hotels/:id/rooms the same way hotels do it; show the price without a currency code because the frontend can't know the booking currency; include optional bookable date ranges.)
 
 How the output was used: Planned first against the hotels controller and DTOs, then added optional photos (multipart, JPG or PNG, up to 5) to POST /hotels/:id/rooms with unit and e2e tests and doc updates, and built page M-16 (create half) with ManagementFormLayout: room number, type, beds, guests, price per night, photos and optional non-overlapping date ranges, field-level errors, an error summary, and a retry path when the room is created but a date range fails. Backend hotels unit tests and room e2e tests pass (one existing block/unblock e2e failure is unrelated), and frontend typecheck, lint and build pass; the page was not yet tested in the browser against the shared database. Reviewed before committing.
-
+================================================
 Date: 2026-12-04
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
@@ -1003,6 +1021,7 @@ Related Requirement: FLT-08, FLT-09, HTL-09, HTL-10 (with GEN-02, GEN-16)
 Prompt: implement the frontend for Policies (/manage/policies). Airline and hotel moderators set their baggage, cancellation and booking policies. URL: /manage/policies. File: frontend/app/(manage)/manage/policies/page.tsx. Shell: ManagementShell. (Follow-up decision: test with a mix, saving the hotel times and airline baggage for real and putting the original values back, and intercepting the cancellation-tier saves in the browser so the seeded policies stay intact.)
 
 How the output was used: Planned first against the airline and hotel policy endpoints (no backend change needed), then built page M-13 with SettingsLayout, its content chosen by the moderator's provider: airline extra baggage (price per extra bag and the most extra bags per passenger) and cancellation refunds; hotel check-in and check-out times and cancellation refunds. Each section saves on its own with Discard, an unsaved-changes marker and a leave-page warning, and shows the policy version. The tier editor adds and removes tiers, checks whole numbers, refunds from 0 to 100, different day counts and the airline limits (20 tiers, 3650 days) inline, and previews the refund rule in words. Server field errors land on the matching tier, and 403, deactivated-provider and network errors each have their own message. Tested in the browser against a local backend at 390px and 1440px: real saves of the hotel times and airline baggage, then restored through the API (verified against a snapshot); tier saves, a 400 on one tier and a network failure were intercepted. A tier save through the API would drop the hotel policy's seeded description, so hotel tiers were intercepted too. Fixed the focus after a server error, the update date shown in UTC, and preview wording that the browser test found. Frontend typecheck, lint and build pass.
+================================================
 Date: 2026-12-03
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
@@ -1023,7 +1042,7 @@ Related Requirement: BLG-05, BLG-06, BLG-07, GEN-09, GEN-10
 Prompt: Implement page C-09 (Story) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. The page, at /stories/[id] (frontend/app/(consumer)/stories/[id]/page.tsx, ConsumerShell), must let any visitor read a published story with its images, likes and comments, and let signed-in users like it, comment, edit and delete their own comments, and report the story or a comment. Present an implementation plan before writing code. (Follow-up decision: since GET /api/posts/:id does not indicate whether the current viewer has liked the post, extend the backend response with a likedByMe field, covered by unit and e2e tests, instead of inferring the like state in the frontend.)
 
 How the output was used: Planned first against the blog, comments and reports controllers, then added likedByMe to GET /api/posts/:id with unit and e2e tests, the Swagger description and a SCHEMA.md note, and fixed the blog-detail e2e expectation that already failed on develop (missing itinerary). Built page C-09 with DetailLayout at prose width: title, author link, date, images, body, tags, linked itinerary, an optimistic like toggle, comments oldest first with show more, a comment form with a 500-character counter, editing and deleting your own comments (with confirmation), a report dialog for the story and comments, a hidden-story notice, a sign-in prompt for guests, and a story-specific not-found page. All 12 blog e2e suites and the blog unit tests pass, frontend typecheck and lint pass, and the page was tested in the browser with throwaway accounts (like, comment, edit, delete, report, already reported, 404, 390px and 1440px) that were deleted afterwards. Reviewed before committing.
-
+================================================
 Date: 2026-12-03
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -1032,7 +1051,7 @@ Related Requirement: BLG-01, BLG-04, BLG-08, BLG-10, BLG-13
 Prompt: Implement page W-02 (Story editor) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. Travelers write a new story with images and tags and save it as a draft or publish it, at /stories/new (frontend/app/(workspace)/stories/new/page.tsx, WorkspaceShell). Build both routes of W-02 with one shared editor, /stories/new and /stories/[id]/edit, and present an implementation plan before writing code. (Follow-up request: add an "Edit story" action for the author on the story page, so a saved story can be reopened in the editor.)
 
 How the output was used: Planned first against the post, image, itinerary-link and itinerary-list endpoints (no backend changes needed), then built one browser-only editor used by both routes: title and body with counters, up to 5 lowercase tags, up to 5 JPG or PNG images (existing images removable on the edit page), a picker that links one of the author's itineraries with a note when the trip is private, Save draft and Publish (Update story, Move to drafts and Delete with confirmation once published), a tab-only copy of unsaved text restored after a reload, a leave warning, field errors with focus on the first one, and a save order that creates the story as a draft, uploads images and links the itinerary before publishing, so a story is never published half-finished. Added an author-only Edit story button to the C-09 story page. Frontend typecheck and lint pass, and the editor, the edit button and the linked-itinerary card were tested in the browser with throwaway accounts (empty publish, tags, reload restore, draft, publish, image upload, move to drafts, delete, unknown story, 390px and 1440px) that were deleted afterwards. Reviewed before committing.
-
+================================================
 Date: 2026-12-03
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -1041,7 +1060,7 @@ Related Requirement: BLG-03, BLG-04, GEN-05, GEN-16
 Prompt: Implement page C-14 (My stories) as specified in docs/FRONTEND_PAGES.md, following the frontend design system and the existing backend contract. Travelers manage their own stories, drafts and published, at /stories/mine (frontend/app/(consumer)/stories/mine/page.tsx, ConsumerShell), and present an implementation plan before writing code. (Follow-up decision: add "My stories" to the account menu and point the story editor's back link and post-delete redirect to /stories/mine.)
 
 How the output was used: Planned first against GET /posts/mine and DELETE /posts/:id (no backend changes needed), then built the A4 collection page: one list of the author's stories, newest first, 10 per page with the page in the URL, each card showing the title, a Draft or Published badge, a "Hidden by a moderator" badge when hidden, the started or published date, and like and comment counts, with Edit (opens W-02), View (published and visible stories only) and Delete behind a confirmation dialog that returns focus to the list afterwards. Added loading, empty, error and offline states, a "Write a story" action, a "My stories" entry in the shared account menu, and changed the W-02 editor to return to /stories/mine. Frontend typecheck and lint pass, and the page was tested in the browser with throwaway accounts (13 stories over two pages, badges, dates, counts, edit, view, delete, account menu, editor back link, 390px and 1440px) whose data was deleted afterwards. Reviewed before committing.
-
+================================================
 Date: 2026-12-03
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
@@ -1050,3 +1069,10 @@ Related Requirement: HTL-04, HTL-05, HTL-06 (with GEN-02, GEN-16)
 Prompt: Hotel moderators edit or delete a room. URL: /manage/rooms/[id]. File: frontend/app/(manage)/manage/rooms/[id]/page.tsx. Shell: ManagementShell. (Follow-up decisions: no endpoint returned a single room, so add a moderator-only GET /hotels/:id/rooms/:roomId instead of working around it in the frontend; then redo the task in plan mode, keeping and reviewing the first pass instead of rewriting it, and test it in the browser on a throwaway room.)
 
 How the output was used: Added GET /hotels/:id/rooms/:roomId (the room, deactivated ones included, with the hotel's local today and its nights from today grouped into runs by status) with unit tests and a SCHEMA.md entry, and built page M-16 (edit half) with ManagementFormLayout: beds, guests and price (only changed fields are sent), read-only number, type and photos, the room's existing dates with block (optional reason), unblock (with Undo) and remove, new date ranges checked against each other and the room's existing dates, a danger zone to deactivate or delete the room (typing the room number to confirm), and loading, not-found, no-access, unsaved-changes and partial-save states; moved the room-form helpers and styles so the new-room page shares them. The plan-mode review then fixed fields showing as unsaved after a refresh and dialog text going blank while closing. Backend hotels and hotel-bookings unit tests (343) pass, and frontend typecheck, lint and build pass. Tested in the browser against the shared database on a throwaway room (ZZ-TEST): saving beds, guests and price, the overlap error, adding a range, block, unblock and Undo, remove, the Cancel guard and unload warning, malformed and unknown ids, 390px and 1440px, deactivate and delete; the room was deleted afterwards. Saving and deleting go to /manage/rooms, which isn't built yet.
+================================================
+Date: 2026-12-09
+Student: Aly Moataz
+Tool: Claude Code (Claude Opus 5.5)
+
+Prompt: new branch no upstream, read claude.md and docs mentioned there, then implement #254. use the vercel web guidelines skill
+How the output was used: Plan mode used, then implementation

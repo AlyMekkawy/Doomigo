@@ -74,29 +74,19 @@ export function ManageFrame({ user, children }: { user: SessionUser; children: R
   return (
     <StaffContext.Provider value={user}>
       <ProviderNameContext.Provider value={setProviderName}>
-        <ManagementShell
-          role={role}
-          user={{ name: user.name, initials: initials(user.name) }}
-          providerName={providerName}
-          counts={counts}
-          unreadCount={unreadCount}
-          onSignOut={signOut}
-        >
-          {children}
-        </ManagementShell>
+        <CountsContext.Provider value={setCount}>
+          <ManagementShell
+            role={role}
+            user={{ name: user.name, initials: initials(user.name) }}
+            providerName={providerName}
+            counts={counts}
+            unreadCount={unreadCount}
+            onSignOut={signOut}
+          >
+            {children}
+          </ManagementShell>
+        </CountsContext.Provider>
       </ProviderNameContext.Provider>
-      <CountsContext.Provider value={setCount}>
-      <ManagementShell
-        role={role}
-        user={{ name: user.name, initials: initials(user.name) }}
-        providerName={providerName}
-        counts={counts}
-        unreadCount={unreadCount}
-        onSignOut={signOut}
-      >
-        {children}
-      </ManagementShell>
-      </CountsContext.Provider>
     </StaffContext.Provider>
   );
 }

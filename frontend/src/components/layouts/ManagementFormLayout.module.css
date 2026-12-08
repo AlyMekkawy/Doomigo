@@ -16,6 +16,8 @@
 .sectionBody { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--dg-space-4); }
 .danger { border: 1px solid var(--dg-danger-bg); border-radius: var(--dg-radius-lg); padding: var(--dg-space-5); background: var(--dg-color-surface); }
 .bar { grid-area: bar; position: sticky; bottom: 0; z-index: var(--dg-z-sticky); display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-3); margin: 0 calc(-1 * var(--dg-space-6)); padding: var(--dg-space-3) var(--dg-space-6); background: var(--dg-card); border-top: 1px solid var(--dg-border-subtle); }
+/* A focused field and its error stay clear of the sticky save bar (WCAG 2.4.11). */
+.column :is(input, select, textarea) { scroll-margin-bottom: 7rem; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--dg-fs-body-sm); color: var(--dg-warning-fg); font-weight: var(--dg-fw-medium); }
 .actions { display: flex; gap: var(--dg-space-2); }
 @media (max-width: 1023px) {
