@@ -13,8 +13,10 @@ export type ConfirmDialogProps = {
   onConfirm: () => void | Promise<void>;
   /** Ask the question: "Cancel your Paris booking?" */
   title: ReactNode;
-  /** State the consequence, with numbers: refund amount, what is lost, whether it can be undone. */
-  body: ReactNode;
+  /** State the consequence, with numbers: refund amount, what is lost, whether it can be undone. Plain text: it renders in a <p>. */
+  body?: ReactNode;
+  /** Block content (a list of effects, a reason field) shown below the body. */
+  children?: ReactNode;
   /** Small overline above the title, e.g. the booking reference. */
   kicker?: ReactNode;
   /** Key facts (refund, dates, card) as a two-column list. */
@@ -33,7 +35,7 @@ export type ConfirmDialogProps = {
 
 /** Ask before irreversible or costly actions only. Reversible actions use an Undo toast instead. */
 export function ConfirmDialog({
-  open, onCancel, onConfirm, title, body, kicker, details, tone = "neutral",
+  open, onCancel, onConfirm, title, body, children, kicker, details, tone = "neutral",
   confirmLabel, cancelLabel = "Cancel", busyLabel = "Working…", confirmText, error,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
@@ -65,6 +67,7 @@ export function ConfirmDialog({
         </>
       }
     >
+      {children}
       {details?.length ? (
         <dl className={styles.details}>
           {details.map((d, i) => (
