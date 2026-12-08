@@ -108,7 +108,8 @@ export function mapModeratorError(err: ApiErrorLike, role: ModeratorRole): Mappe
   else if (server.email) fields.email = "Enter an email address like name@example.com.";
   if (server.providerId) {
     const kind = providerTypeFor(role);
-    fields.provider = `This ${kind} isn't active any more. Choose another ${kind}.`;
+    // The backend says the same for a missing, inactive or malformed provider.
+    fields.provider = `This ${kind} can't be used. Choose another ${kind}.`;
   }
   if (server.name) fields.name = server.name;
   if (server.temporaryPassword) fields.temporaryPassword = "Use at least 8 characters, with a letter and a digit.";

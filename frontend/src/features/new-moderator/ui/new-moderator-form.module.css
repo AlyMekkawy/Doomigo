@@ -21,9 +21,9 @@
 .createdTitle:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
 .summaryList { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--dg-space-4); }
 .summaryList dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
-.summaryList dd { margin: 2px 0 0; font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
+.summaryList dd { margin: var(--dg-space-1) 0 0; font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
 .secret { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-3); padding: var(--dg-space-3) var(--dg-space-4); background: var(--dg-color-surface-muted); border: 1px dashed var(--dg-border-strong); border-radius: var(--dg-radius-md); }
-.secretValue { font-family: var(--dg-font-mono); font-size: var(--dg-fs-body-lg); letter-spacing: 0.06em; overflow-wrap: anywhere; }
+.secretValue { font-family: var(--dg-font-mono); font-size: var(--dg-fs-body-lg); overflow-wrap: anywhere; }
 .copied { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
 .createdActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dg-space-2); }
 

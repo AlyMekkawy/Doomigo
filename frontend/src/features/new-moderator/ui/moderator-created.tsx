@@ -55,7 +55,10 @@ export function ModeratorCreated({
           change it the first time they sign in.
         </Alert>
         <div className={styles.secret}>
-          <span className={styles.secretValue} aria-label="Temporary password">{temporaryPassword}</span>
+          <span className={styles.secretValue}>
+            <span className="dg-sr-only">Temporary password: </span>
+            {temporaryPassword}
+          </span>
           <Button size="sm" variant="secondary" onClick={() => void copyPassword()}>
             Copy
           </Button>

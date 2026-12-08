@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { FormSection, ManagementFormLayout, NoAccess, PageHeader, type FormSectionStatus } from "@/src/components/layouts";
 import {
   Alert,
@@ -14,7 +14,7 @@ import {
   TextField,
   useToast,
 } from "@/src/components/ui";
-import { api, ApiError } from "@/src/lib/api";
+import { api, ApiError, redirectingToSignIn } from "@/src/lib/api";
 import { focusFirstError, PASSWORD_HELP } from "@/src/lib/auth";
 import { createCreateModeratorUseCase, ModeratorDraftInvalidError } from "../application/create-moderator.use-case";
 import { createSearchProvidersUseCase } from "../application/search-providers.use-case";
@@ -78,7 +78,8 @@ export function NewModeratorForm() {
   const [showSummary, setShowSummary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [forbidden, setForbidden] = useState(false);
-  const [askDiscard, setAskDiscard] = useState(false);
+  /** Where a guarded link was going, while the discard question is open. */
+  const [leaveTo, setLeaveTo] = useState<string | null>(null);
   const [created, setCreated] = useState<Created | null>(null);
 
   const dirty = Boolean(draft.provider || draft.name || draft.email || draft.temporaryPassword);
@@ -86,11 +87,29 @@ export function NewModeratorForm() {
   useEffect(() => {
     if (!losesWork) return;
     const warn = (event: BeforeUnloadEvent) => {
-      if (!leaving.current) event.preventDefault();
+      if (!leaving.current && !redirectingToSignIn) event.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [losesWork]);
+
+  // Any in-app link (sidebar, header, Cancel) would drop the draft with no prompt: beforeunload
+  // doesn't fire for client-side navigation. Capture on document runs before Next's Link handler.
+  useEffect(() => {
+    if (!(busy || losesWork)) return;
+    const onClick = (event: globalThis.MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = (event.target as Element | null)?.closest?.("a[href]");
+      if (!(link instanceof HTMLAnchorElement) || link.target === "_blank" || link.hasAttribute("download")) return;
+      const url = new URL(link.href, window.location.href);
+      if (url.origin !== window.location.origin || url.pathname === window.location.pathname) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) setLeaveTo(url.pathname + url.search + url.hash);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [busy, losesWork]);
 
   const role = draft.role;
   const search = useCallback((q: string) => searchProviders(role, q), [role]);
@@ -133,13 +152,6 @@ export function NewModeratorForm() {
     setErrors((e) => ({ ...e, temporaryPassword: undefined }));
   }
 
-  function guardLinks(event: MouseEvent<HTMLFormElement>) {
-    if (!(busy || losesWork) || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!(event.target as Element).closest(`a[href="${CANCEL_HREF}"]`)) return;
-    event.preventDefault();
-    if (!busy) setAskDiscard(true);
-  }
-
   function showErrors(found: ModeratorErrors, form: HTMLFormElement, other: string | null) {
     const count = Object.values(found).filter(Boolean).length;
     setFormError(other);
@@ -173,8 +185,10 @@ export function NewModeratorForm() {
       if (apiError.code === "SESSION_EXPIRED") return; // api() is already sending the admin to sign in
       const mapped = mapModeratorError(apiError, role);
       if (mapped.forbidden) return setForbidden(true);
-      setErrors(mapped.fields);
-      showErrors(mapped.fields, form, mapped.formError);
+      // The role picker has no inline error slot: a role error reads in the form-level alert.
+      const { role: roleError, ...fields } = mapped.fields;
+      setErrors(fields);
+      showErrors(fields, form, [mapped.formError, roleError].filter(Boolean).join(" ") || null);
     } finally {
       setBusy(false);
     }
@@ -200,7 +214,6 @@ export function NewModeratorForm() {
     <>
       <ManagementFormLayout
         onSubmit={onSubmit}
-        onClickCapture={guardLinks}
         aria-label="New moderator"
         header={<PageHeader density="compact" title="New moderator" meta="Create an account that manages one hotel or airline." />}
         sections={sections}
@@ -335,12 +348,12 @@ export function NewModeratorForm() {
         </fieldset>
       </ManagementFormLayout>
       <ConfirmDialog
-        open={askDiscard}
-        onCancel={() => setAskDiscard(false)}
+        open={leaveTo !== null}
+        onCancel={() => setLeaveTo(null)}
         onConfirm={() => {
           leaving.current = true;
-          setAskDiscard(false);
-          router.push(CANCEL_HREF);
+          setLeaveTo(null);
+          if (leaveTo) router.push(leaveTo);
         }}
         title="Discard this moderator?"
         body="The details you entered won't be saved."
