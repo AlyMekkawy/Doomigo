@@ -2,6 +2,7 @@
 // Run: npm run check:lib   (Node runs the TypeScript directly)
 import assert from "node:assert/strict";
 import { safeNext } from "./auth.ts";
+import { summariseBudget } from "./itinerary.ts";
 import { formatDate, formatDateRange, formatDuration, formatLocalTime, formatMoney, formatTime, minutesBetween } from "./format.ts";
 
 // formatMoney: minor units, currency code + grouped number, decimals only when needed.
@@ -33,6 +34,26 @@ assert.equal(safeNext("/bookings"), "/bookings");
 assert.equal(safeNext("/trips/42/edit?tab=budget#day-2"), "/trips/42/edit?tab=budget#day-2");
 for (const unsafe of [undefined, "", "bookings", "//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)", "/sign-in?next=/x"]) {
   assert.equal(safeNext(unsafe), null, `should reject ${String(unsafe)}`);
+}
+
+// summariseBudget: every amount counted once, per line and currency, never converted.
+{
+  const day = (activities: { cost: { amountMinor: number; currency: string } | null }[], entries: { category: "FOOD" | "ACCOMMODATION"; amountMinor: number; currency: string }[]) => ({
+    id: "d", dayNumber: 1, date: "2026-03-12", cityId: "cairo", notes: null,
+    activities: activities.map((a, i) => ({ id: `a${i}`, title: "x", description: null, startTime: null, images: [], ...a })),
+    budgetEntries: entries.map((e, i) => ({ id: `b${i}`, description: null, ...e })),
+  });
+  const s = summariseBudget({
+    days: [
+      day([{ cost: { amountMinor: 55000, currency: "EGP" } }, { cost: null }], [{ category: "ACCOMMODATION", amountMinor: 720000, currency: "EGP" }]),
+      day([{ cost: { amountMinor: 3000, currency: "USD" } }], [{ category: "FOOD", amountMinor: 40000, currency: "EGP" }]),
+    ],
+    transportCosts: [{ id: "t", fromCityId: "cairo", toCityId: "luxor", dayId: null, mode: "FLIGHT", description: null, amountMinor: 320000, currency: "EGP" }],
+  });
+  assert.deepEqual(s.totals, [{ currency: "EGP", amountMinor: 1135000 }, { currency: "USD", amountMinor: 3000 }]);
+  assert.deepEqual(s.lines.map((l) => l.line), ["ACCOMMODATION", "TRAVEL", "ACTIVITIES", "FOOD"]);
+  assert.deepEqual(s.lines.find((l) => l.line === "ACTIVITIES")!.amounts, [{ currency: "EGP", amountMinor: 55000 }, { currency: "USD", amountMinor: 3000 }]);
+  assert.deepEqual(summariseBudget({ days: [], transportCosts: [] }), { totals: [], lines: [] });
 }
 
 console.log("lib checks passed");

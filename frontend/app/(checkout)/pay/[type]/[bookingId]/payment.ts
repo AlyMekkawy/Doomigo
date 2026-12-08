@@ -15,7 +15,7 @@ export type FlightBooking = Common & {
   /** A FLT-27 change waiting for payment; there is at most one. */
   pendingChange?: { id: string; amountDueMinor: number; currency: string; holdExpiresAt: string | null; paymentStatus: PaymentStatus | null } | null;
 };
-export type HotelBooking = Common & { hotel: { name: string | null }; checkInDate: string; nightCount: number; rooms: unknown[] };
+export type HotelBooking = Common & { hotel: { name: string | null }; checkInDate: string; checkOutDate: string; nightCount: number; rooms: unknown[] };
 export type Booking = { type: "flight" | "flight-change"; data: FlightBooking } | { type: "hotel"; data: HotelBooking };
 
 /** Which booking API a pay type reads: a flight change lives on its flight booking. */

@@ -1,0 +1,43 @@
+.groups { display: flex; flex-direction: column; gap: var(--dg-space-10); }
+.group { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+
+.groupHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--dg-space-2); }
+.groupHead h2 { margin: 0; font-size: var(--dg-fs-h2); font-weight: var(--dg-fw-semibold); letter-spacing: -0.02em; line-height: var(--dg-lh-snug); }
+.groupHead p { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+/* The flight-path signature as a day timeline: a 2px dash ahead. */
+.timeline { list-style: none; margin: 0 0 0 7px; padding: 0 0 0 var(--dg-space-6); border-left: 2px dashed var(--dg-ink-500); display: flex; flex-direction: column; gap: var(--dg-space-4); }
+
+.dayTitle { margin: 0 0 var(--dg-space-2); font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.dayTitle span { font-weight: var(--dg-fw-regular); color: var(--dg-text-secondary); }
+
+.activities { list-style: none; margin: 0; padding: 0; }
+.activities li { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) auto; gap: var(--dg-space-4); align-items: baseline; padding: 10px 0; border-top: 1px solid var(--dg-ink-100); }
+.time { color: var(--dg-text-secondary); font-variant-numeric: tabular-nums; }
+.what { min-width: 0; display: flex; flex-direction: column; }
+.title { font-weight: var(--dg-fw-medium); }
+.desc { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.cost { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.empty, .notes { margin: var(--dg-space-2) 0 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.cityTotal { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); font-variant-numeric: tabular-nums; }
+
+/* Day budget entries (ITN-12): the source of the budget card's lines, so the money traces back to the plan. */
+.budgeted { margin: var(--dg-space-2) 0 0; padding-top: var(--dg-space-3); border-top: 1px solid var(--dg-ink-100); display: flex; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-4); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.budgetedLabel { font-weight: var(--dg-fw-semibold); color: var(--dg-text-primary); }
+.budgetItem .cost { color: var(--dg-text-primary); }
+.notes { padding-top: var(--dg-space-3); border-top: 1px solid var(--dg-ink-100); }
+
+.transfer { display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-4) var(--dg-space-6); background: var(--dg-color-bg-sunken); border-radius: var(--dg-radius-lg); }
+.route { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--dg-space-4); align-items: center; }
+.place { font-weight: var(--dg-fw-semibold); }
+.path { position: relative; height: 20px; display: flex; align-items: center; justify-content: center; }
+.path::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px dashed var(--dg-ink-500); }
+.plane { position: relative; transform: rotate(45deg); background: var(--dg-color-bg-sunken); padding: 0 4px; box-sizing: content-box; }
+.transferMeta { margin: 0; display: flex; justify-content: space-between; gap: var(--dg-space-3); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.transferCost { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+@media (max-width: 479px) {
+  .timeline { padding-left: var(--dg-space-4); }
+  /* Cost stays on the title row; only the description wraps underneath. */
+  .activities li { grid-template-columns: 3rem minmax(0, 1fr) auto; gap: var(--dg-space-3); }
+}

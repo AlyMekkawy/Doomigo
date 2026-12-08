@@ -57,6 +57,7 @@ export const STATUS_DISPLAY = {
     BLOCKED: { label: "Blocked", tone: "neutral", icon: "ban" },
     HELD: { label: "Awaiting payment", tone: "warning", icon: "clock" },
     BOOKED: { label: "Booked", tone: "info", icon: "calendar" },
+  },
   flight: {
     SCHEDULED: { label: "Scheduled", tone: "info", icon: "plane" },
     DEPARTED: { label: "Departed", tone: "neutral", icon: "check" },
