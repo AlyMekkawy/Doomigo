@@ -71,6 +71,7 @@ export function ProviderCreated({
           <Button variant="secondary" iconStart="plus" onClick={onAddAnother}>
             Add another provider
           </Button>
+          {/* shortcut: M-04 has no agreed way to preselect the provider; pass its type and id once that page defines one. */}
           <ButtonLink href="/manage/accounts/new" variant="primary" iconEnd="chevronRight">
             Add a moderator for it
           </ButtonLink>

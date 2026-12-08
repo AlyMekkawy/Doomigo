@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { FormSection, ManagementFormLayout, NoAccess, PageHeader, type FormSectionStatus } from "@/src/components/layouts";
 import {
   Alert,
@@ -14,7 +14,6 @@ import {
   Select,
   TextArea,
   TextField,
-  useToast,
 } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
@@ -107,7 +106,6 @@ const status = (bad: boolean, done: boolean): FormSectionStatus => (bad ? "error
  */
 export function NewProviderForm({ initialType }: { initialType: ProviderType }) {
   const router = useRouter();
-  const { toast } = useToast();
   const summaryRef = useRef<HTMLDivElement>(null);
   const formErrorRef = useRef<HTMLDivElement>(null);
   const leaving = useRef(false);
@@ -121,19 +119,35 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
   const [showSummary, setShowSummary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [forbidden, setForbidden] = useState(false);
-  const [askDiscard, setAskDiscard] = useState(false);
+  const [leaveTo, setLeaveTo] = useState<string | null>(null); // where a guarded link was going
   const [created, setCreated] = useState<{ provider: CreatedProvider; cityName?: string } | null>(null);
 
   const dirty = isHotelDirty(hotel) || isAirlineDirty(airline);
   const losesWork = dirty && !created;
   useEffect(() => {
-    if (!losesWork) return;
+    if (!losesWork && !busy) return;
     const warn = (event: BeforeUnloadEvent) => {
       if (!leaving.current) event.preventDefault();
     };
+    // Next.js page changes don't fire beforeunload. Capturing on document runs before React's root
+    // listener, so stopping the click here keeps any <Link> (sidebar, header, Cancel) from navigating.
+    const guardLinks = (event: globalThis.MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; // new tab: nothing is lost
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link || link.target === "_blank") return;
+      const to = new URL(link.href, location.href);
+      if (to.origin !== location.origin || to.pathname === location.pathname) return; // section links and other sites
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) setLeaveTo(to.pathname + to.search + to.hash); // mid-save: stay until it settles
+    };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [losesWork]);
+    document.addEventListener("click", guardLinks, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", guardLinks, true);
+    };
+  }, [losesWork, busy]);
 
   if (forbidden) {
     return <NoAccess description="Only administrators can add hotels and airlines." homeHref="/manage" />;
@@ -189,15 +203,8 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
     setType(next);
     setFormError(null);
     setShowSummary(false);
-    router.replace(next === "airline" ? "/manage/providers/new?type=airline" : "/manage/providers/new", { scroll: false });
-  }
-
-  /** Cancel is a link inside the form: ask before it discards a filled-in provider. */
-  function guardLinks(event: MouseEvent<HTMLFormElement>) {
-    if (!(busy || losesWork) || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!(event.target as Element).closest(`a[href="${CANCEL_HREF}"]`)) return;
-    event.preventDefault();
-    if (!busy) setAskDiscard(true);
+    // Keeps ?type= shareable without re-rendering the page on the server (which could reset both drafts).
+    window.history.replaceState(null, "", next === "airline" ? "/manage/providers/new?type=airline" : "/manage/providers/new");
   }
 
   function showErrors(fields: Record<string, string | undefined>, form: HTMLFormElement, other: string | null) {
@@ -229,8 +236,6 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
       setHotelErrors({});
       setAirlineErrors({});
       setShowSummary(false);
-      const name = result.type === "hotel" ? result.hotel.name : result.airline.name;
-      toast({ tone: "success", title: `${name} was created` });
       setCreated({ provider: result, cityName: result.type === "hotel" ? hotel.city?.name : undefined });
     } catch (err) {
       if (err instanceof ProviderDraftInvalidError) {
@@ -242,6 +247,7 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
       const apiError =
         err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again.");
       if (apiError.code === "SESSION_EXPIRED") return; // api() is already sending the admin to sign in
+      if (apiError.status === 401) return router.replace(`/sign-in?next=${encodeURIComponent(location.pathname + location.search)}`); // any other 401: signed out too
       const mapped = type === "hotel" ? mapHotelError(apiError) : mapAirlineError(apiError);
       if (mapped.forbidden) return setForbidden(true);
       if (type === "hotel") setHotelErrors(mapped.fields as FieldErrors<HotelField>);
@@ -297,7 +303,6 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
     <>
       <ManagementFormLayout
         onSubmit={onSubmit}
-        onClickCapture={guardLinks}
         aria-label="New provider"
         header={
           <PageHeader
@@ -544,12 +549,12 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
         </fieldset>
       </ManagementFormLayout>
       <ConfirmDialog
-        open={askDiscard}
-        onCancel={() => setAskDiscard(false)}
+        open={leaveTo !== null}
+        onCancel={() => setLeaveTo(null)}
         onConfirm={() => {
           leaving.current = true;
-          setAskDiscard(false);
-          router.push(CANCEL_HREF);
+          setLeaveTo(null);
+          if (leaveTo) router.push(leaveTo);
         }}
         title="Discard this provider?"
         body="The details and files you entered won't be saved."
