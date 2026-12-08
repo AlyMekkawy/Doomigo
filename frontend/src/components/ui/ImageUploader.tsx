@@ -29,6 +29,12 @@ export function ImageUploader({ label, help, value, onChange, max = 5, error }: 
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [rejected, setRejected] = useState<string[]>([]);
+  // Once the chosen files are cleared (saved, discarded, removed), old refusals no longer apply.
+  const [hadFiles, setHadFiles] = useState(value.length > 0);
+  if (hadFiles !== value.length > 0) {
+    setHadFiles(value.length > 0);
+    if (!value.length) setRejected([]);
+  }
   const previews = useMemo(() => value.map((file) => URL.createObjectURL(file)), [value]);
   useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
 

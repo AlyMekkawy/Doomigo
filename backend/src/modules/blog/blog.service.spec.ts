@@ -3,6 +3,7 @@ import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 
+import { Role } from '../../common/enums/shared.enums';
 import { StorageService } from '../../common/media/storage.service';
 import { Visibility } from '../itineraries/itineraries.enums';
 import { ItinerariesService } from '../itineraries/itineraries.service';
@@ -95,6 +96,7 @@ describe('BlogService', () => {
     create: jest.fn(),
     deleteOne: jest.fn(),
     deleteMany: jest.fn(),
+    exists: jest.fn(),
   };
   const storageService = { delete: jest.fn() };
   const session = {
@@ -561,6 +563,60 @@ describe('BlogService', () => {
         'moderation.isHidden': false,
       });
       expect(result.comments).toMatchObject({ page: 2, limit: 5, total: 12 });
+    });
+
+    describe('likedByMe (BLG-06)', () => {
+      const viewerId = new Types.ObjectId();
+      const viewer = { id: viewerId.toString(), role: Role.TRAVELER };
+      const arrangeLike = (like: unknown) =>
+        likeModel.exists.mockReturnValue({
+          exec: jest.fn().mockResolvedValue(like),
+        });
+
+      it('is false for a guest, without looking up a like', async () => {
+        const found = post();
+        arrangePage(found);
+
+        const result = await service.getPublished(found._id.toString(), {
+          page: 1,
+          limit: 10,
+        });
+
+        expect(result.likedByMe).toBe(false);
+        expect(likeModel.exists).not.toHaveBeenCalled();
+      });
+
+      it("is true when the viewer's like exists", async () => {
+        const found = post();
+        arrangePage(found);
+        arrangeLike({ _id: new Types.ObjectId() });
+
+        const result = await service.getPublished(
+          found._id.toString(),
+          { page: 1, limit: 10 },
+          viewer,
+        );
+
+        expect(likeModel.exists).toHaveBeenCalledWith({
+          postId: found._id,
+          userId: viewerId,
+        });
+        expect(result.likedByMe).toBe(true);
+      });
+
+      it('is false when the viewer has not liked the post', async () => {
+        const found = post();
+        arrangePage(found);
+        arrangeLike(null);
+
+        const result = await service.getPublished(
+          found._id.toString(),
+          { page: 1, limit: 10 },
+          viewer,
+        );
+
+        expect(result.likedByMe).toBe(false);
+      });
     });
 
     it('shows a deactivated or missing commenter as Deleted user with no id (ACC-12)', async () => {

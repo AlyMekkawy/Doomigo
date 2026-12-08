@@ -33,3 +33,5 @@
 .icon.sm { width: 36px; }
 
 .button:disabled { background: var(--dg-ink-100); color: var(--dg-text-disabled); border-color: transparent; cursor: not-allowed; transform: none; }
+/* A disabled ghost (a dead "Next page") must not gain a fill: it would look more active than the live one. */
+.ghost:disabled { background: transparent; }

@@ -789,16 +789,68 @@ describe('HotelsService', () => {
         hotelId: hotelObjectId,
         ...dto,
         currency: 'USD',
+        images: [],
       });
       expect(room).toEqual({
         id: roomId.toString(),
         hotelId,
         ...dto,
         currency: 'USD',
+        images: [],
         status: RoomStatus.ACTIVE,
         createdAt: now,
         updatedAt: now,
       });
+    });
+
+    it('stores sniffed photos with the room and never returns the storage key (GEN-08)', async () => {
+      storageService.save.mockResolvedValue({ url: '/api/uploads/r.png', storageKey: 'r.png' });
+      roomModel.create.mockImplementation((fields: Record<string, unknown>) =>
+        Promise.resolve({ _id: new Types.ObjectId(), ...fields, status: RoomStatus.ACTIVE }),
+      );
+
+      const room = await service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]);
+
+      expect(storageService.save).toHaveBeenCalledWith(PNG, ImageMimeType.PNG);
+      expect(roomModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          images: [
+            expect.objectContaining({
+              url: '/api/uploads/r.png',
+              storageKey: 'r.png',
+              mimeType: ImageMimeType.PNG,
+              sizeBytes: PNG.length,
+            }),
+          ],
+        }),
+      );
+      expect(room.images).toEqual([
+        expect.objectContaining({ url: '/api/uploads/r.png', mimeType: ImageMimeType.PNG }),
+      ]);
+      expect(room.images[0]).not.toHaveProperty('storageKey');
+    });
+
+    it('stores nothing when a photo is not a JPG or PNG', async () => {
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [
+          { buffer: PNG },
+          { buffer: Buffer.from('not an image') },
+        ]),
+      ).rejects.toMatchObject({
+        response: { code: 'VALIDATION_FAILED', details: { photos: expect.any(Array) } },
+      });
+      expect(storageService.save).not.toHaveBeenCalled();
+      expect(roomModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects more photos than the limit before storing any', async () => {
+      const photos = Array.from({ length: MAX_IMAGES_PER_ENTITY + 1 }, () => ({ buffer: PNG }));
+
+      await expect(service.createRoom(hotelId, moderatorId, dto, photos)).rejects.toMatchObject({
+        response: { statusCode: 400, code: 'IMAGE_LIMIT_REACHED' },
+      });
+      expect(storageService.save).not.toHaveBeenCalled();
+      expect(roomModel.create).not.toHaveBeenCalled();
     });
 
     it('reports a duplicate room number as ROOM_NUMBER_TAKEN', async () => {
@@ -807,6 +859,17 @@ describe('HotelsService', () => {
       await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
         response: { statusCode: 409, code: 'ROOM_NUMBER_TAKEN' },
       });
+    });
+
+    it('deletes the stored photos when the room number is taken', async () => {
+      storageService.save.mockResolvedValue({ url: '/api/uploads/r.png', storageKey: 'r.png' });
+      storageService.delete.mockResolvedValue(undefined);
+      roomModel.create.mockRejectedValue({ code: 11000 });
+
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]),
+      ).rejects.toMatchObject({ response: { code: 'ROOM_NUMBER_TAKEN' } });
+      expect(storageService.delete).toHaveBeenCalledWith('r.png');
     });
 
     it('rethrows other failures', async () => {
@@ -819,9 +882,12 @@ describe('HotelsService', () => {
     it("rejects a moderator of another hotel before creating anything", async () => {
       usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
 
-      await expect(service.createRoom(hotelId, moderatorId, dto)).rejects.toMatchObject({
+      await expect(
+        service.createRoom(hotelId, moderatorId, dto, [{ buffer: PNG }]),
+      ).rejects.toMatchObject({
         response: { statusCode: 403, code: 'FORBIDDEN' },
       });
+      expect(storageService.save).not.toHaveBeenCalled();
       expect(roomModel.create).not.toHaveBeenCalled();
     });
 
@@ -1028,6 +1094,83 @@ describe('HotelsService', () => {
       await expect(
         service.updateRoom(hotelId, roomId, moderatorId, { bedCount: 2 }),
       ).rejects.toMatchObject({ response: { statusCode: 404 } });
+    });
+  });
+
+  describe('getManagedRoom (GET /api/hotels/:id/rooms/:roomId, HTL-05)', () => {
+    const hotelObjectId = new Types.ObjectId();
+    const hotelId = hotelObjectId.toString();
+    const roomObjectId = new Types.ObjectId();
+    const roomId = roomObjectId.toString();
+    const moderatorId = new Types.ObjectId().toString();
+    const stored = {
+      _id: roomObjectId,
+      hotelId: hotelObjectId,
+      roomNumber: '101',
+      roomType: 'DOUBLE',
+      bedCount: 2,
+      maxOccupancy: 3,
+      basePriceMinor: 15000,
+      currency: 'USD',
+      images: [],
+      status: RoomStatus.INACTIVE,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    beforeEach(() => {
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      model.findOne.mockReturnValue(queryChain({ _id: hotelObjectId, timeZone: 'Africa/Cairo' }));
+      roomModel.findOne.mockReturnValue(queryChain(stored));
+    });
+
+    it("returns the room, deactivated included, with its nights from the hotel's today as runs", async () => {
+      availabilityModel.find.mockReturnValue(
+        queryChain([
+          { localDate: '2099-01-01', status: AvailabilityStatus.AVAILABLE },
+          { localDate: '2099-01-02', status: AvailabilityStatus.AVAILABLE },
+          { localDate: '2099-01-03', status: AvailabilityStatus.BOOKED },
+          { localDate: '2099-01-04', status: AvailabilityStatus.BLOCKED, blockedReason: 'Paint' },
+          { localDate: '2099-01-05', status: AvailabilityStatus.BLOCKED, blockedReason: 'Repairs' },
+          { localDate: '2099-01-07', status: AvailabilityStatus.AVAILABLE },
+        ]),
+      );
+
+      const room = await service.getManagedRoom(hotelId, roomId, moderatorId);
+
+      expect(roomModel.findOne).toHaveBeenCalledWith({ _id: roomId, hotelId: hotelObjectId, deletedAt: null });
+      const [filter] = availabilityModel.find.mock.calls[0] as [{ roomId: Types.ObjectId; localDate: { $gte: string } }];
+      expect(filter.roomId).toEqual(roomObjectId);
+      expect(filter.localDate.$gte).toBe(room.today);
+      expect(room.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(room).toEqual(
+        expect.objectContaining({ id: roomId, roomNumber: '101', status: RoomStatus.INACTIVE, basePriceMinor: 15000 }),
+      );
+      expect(room.dateRanges).toEqual([
+        { startDate: '2099-01-01', endDate: '2099-01-02', nightCount: 2, status: AvailabilityStatus.AVAILABLE, blockedReason: null },
+        { startDate: '2099-01-03', endDate: '2099-01-03', nightCount: 1, status: AvailabilityStatus.BOOKED, blockedReason: null },
+        { startDate: '2099-01-04', endDate: '2099-01-04', nightCount: 1, status: AvailabilityStatus.BLOCKED, blockedReason: 'Paint' },
+        { startDate: '2099-01-05', endDate: '2099-01-05', nightCount: 1, status: AvailabilityStatus.BLOCKED, blockedReason: 'Repairs' },
+        { startDate: '2099-01-07', endDate: '2099-01-07', nightCount: 1, status: AvailabilityStatus.AVAILABLE, blockedReason: null },
+      ]);
+    });
+
+    it('rejects another hotel moderator, a malformed id and an unknown or deleted room', async () => {
+      usersService.findAssignedProviderId.mockResolvedValue(new Types.ObjectId().toString());
+      await expect(service.getManagedRoom(hotelId, roomId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 403 },
+      });
+
+      usersService.findAssignedProviderId.mockResolvedValue(hotelId);
+      await expect(service.getManagedRoom(hotelId, 'not-an-id', moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
+
+      roomModel.findOne.mockReturnValue(queryChain(null));
+      await expect(service.getManagedRoom(hotelId, roomId, moderatorId)).rejects.toMatchObject({
+        response: { statusCode: 404 },
+      });
+      expect(availabilityModel.find).not.toHaveBeenCalled();
     });
   });
 

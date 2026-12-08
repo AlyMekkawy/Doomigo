@@ -14,6 +14,9 @@ export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | 
 export type AccountStatus = "ACTIVE" | "SUSPENDED" | "DEACTIVATED";
 export type ReportStatus = "OPEN" | "RESOLVED";
 export type BlogPostStatus = "DRAFT" | "PUBLISHED";
+/** backend hotels.enums.ts RoomStatus and AvailabilityStatus. */
+export type RoomStatus = "ACTIVE" | "INACTIVE";
+export type RoomNightStatus = "AVAILABLE" | "BLOCKED" | "HELD" | "BOOKED";
 export type FlightStatus = "SCHEDULED" | "DEPARTED" | "CANCELLED";
 
 export const STATUS_DISPLAY = {
@@ -45,6 +48,16 @@ export const STATUS_DISPLAY = {
     DRAFT: { label: "Draft", tone: "neutral", icon: "pen" },
     PUBLISHED: { label: "Published", tone: "success", icon: "check" },
   },
+  room: {
+    ACTIVE: { label: "Active", tone: "success", icon: "check" },
+    INACTIVE: { label: "Deactivated", tone: "neutral", icon: "ban" },
+  },
+  roomNight: {
+    AVAILABLE: { label: "Open", tone: "success", icon: "check" },
+    BLOCKED: { label: "Blocked", tone: "neutral", icon: "ban" },
+    HELD: { label: "Awaiting payment", tone: "warning", icon: "clock" },
+    BOOKED: { label: "Booked", tone: "info", icon: "calendar" },
+  },
   flight: {
     SCHEDULED: { label: "Scheduled", tone: "info", icon: "plane" },
     DEPARTED: { label: "Departed", tone: "neutral", icon: "check" },
@@ -56,6 +69,8 @@ export const STATUS_DISPLAY = {
   account: Record<AccountStatus, StatusDisplay>;
   report: Record<ReportStatus, StatusDisplay>;
   blogPost: Record<BlogPostStatus, StatusDisplay>;
+  room: Record<RoomStatus, StatusDisplay>;
+  roomNight: Record<RoomNightStatus, StatusDisplay>;
   flight: Record<FlightStatus, StatusDisplay>;
 };
 

@@ -1,0 +1,51 @@
+.page { display: flex; flex-direction: column; gap: var(--dg-space-8); }
+.section { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.sectionHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--dg-space-2); }
+.sectionTitle { margin: 0; font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); }
+.more { display: inline-flex; align-items: center; min-height: var(--dg-tap-min); font-weight: var(--dg-fw-semibold); }
+
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--dg-space-4); align-items: start; }
+.figure { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-5); }
+.tileLabel, .tileNote { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+/* Paid / awaiting / cancelled are parts of Bookings, so they sit inside its card, each a way into the list. */
+.breakdown { list-style: none; margin: var(--dg-space-3) 0 0; padding: 0; border-top: 1px solid var(--dg-border-subtle); }
+.breakdown li { display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-3); min-height: var(--dg-tap-min); border-bottom: 1px solid var(--dg-ink-100); font-variant-numeric: tabular-nums; }
+.breakdown li:last-child { border-bottom: 0; }
+.breakdown a { font-weight: var(--dg-fw-medium); }
+/* Money like "EGP 1,284,500" stays on one line; the size steps down before it would wrap. */
+.tileValue { font-size: clamp(1.375rem, 1.1rem + 0.6vw, var(--dg-fs-h2)); font-weight: var(--dg-fw-semibold); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.attention { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--dg-space-4); }
+.attentionCard { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-4); padding: var(--dg-space-5); }
+.attentionIcon { flex: none; width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--dg-ink-100); color: var(--dg-text-primary); }
+.warn { background: var(--dg-warning-bg); color: var(--dg-warning-fg); }
+.attentionText { flex: 1 1 160px; margin: 0; display: flex; flex-direction: column; }
+.attentionText span { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.quick { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--dg-space-4); }
+/* .quick raises specificity over the global ".dg-root a" link colour: these are cards, not inline links. */
+.quick .quickLink { display: flex; align-items: center; gap: var(--dg-space-3); min-height: 72px; padding: var(--dg-space-4); box-sizing: border-box; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); color: var(--dg-text-primary); text-decoration: none; transition: box-shadow var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out); }
+.quick .quickLink:hover { box-shadow: var(--dg-shadow-2); border-color: var(--dg-ink-300); color: var(--dg-text-primary); }
+
+.tableBox { overflow-x: auto; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); }
+.table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: var(--dg-fs-body-sm); }
+.tableBox:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.table th { text-align: left; padding: var(--dg-space-3) var(--dg-space-4); font-weight: var(--dg-fw-semibold); color: var(--dg-text-secondary); background: var(--dg-ink-100); }
+.table td { padding: var(--dg-space-3) var(--dg-space-4); border-top: 1px solid var(--dg-border-subtle); }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Phones: each row becomes a card of label/value pairs, so status and totals are never cut off (A7). */
+@media (max-width: 639px) {
+  .tableBox { overflow: visible; background: transparent; border: 0; }
+  .table { min-width: 0; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .table, .table tbody, .table tr, .table td { display: block; }
+  .table tr { margin-bottom: var(--dg-space-3); padding: var(--dg-space-2) var(--dg-space-4); background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-md); }
+  .table td { display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-4); padding: var(--dg-space-2) 0; border-top: 0; text-align: right; }
+  .table td + td { border-top: 1px solid var(--dg-ink-100); }
+  .table td::before { content: attr(data-label); flex: none; color: var(--dg-text-secondary); font-weight: var(--dg-fw-semibold); text-align: left; }
+}
+.nowrap { white-space: nowrap; }
+.mono { font-family: var(--dg-font-mono); font-weight: 600; }
+.muted { color: var(--dg-text-secondary); }

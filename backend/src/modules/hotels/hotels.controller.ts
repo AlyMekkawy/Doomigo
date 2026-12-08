@@ -42,7 +42,7 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateHotelDto, CreateHotelRequestBody } from './dto/create-hotel.dto';
 import { CreateRoomAvailabilityDto } from './dto/create-room-availability.dto';
-import { CreateRoomDto } from './dto/create-room.dto';
+import { CreateRoomDto, CreateRoomRequestBody } from './dto/create-room.dto';
 import { GetAvailableRoomsQueryDto } from './dto/get-available-rooms-query.dto';
 import { UpdateRoomAvailabilityDto } from './dto/update-room-availability.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
@@ -55,6 +55,7 @@ import type {
   HotelPhotoFile,
   HotelPoliciesResponse,
   HotelResponse,
+  ManagedRoomResponse,
   RoomAvailabilityRangeResponse,
   RoomAvailabilityStatusResponse,
   RoomAvailabilityUpdateResponse,
@@ -177,15 +178,19 @@ export class HotelsController {
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.HOTEL_MODERATOR)
+  @UseInterceptors(ImageFilesInterceptor(PHOTOS_FIELD, MAX_IMAGES_PER_ENTITY))
+  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiBody({ type: CreateRoomRequestBody })
   @ApiOperation({ summary: 'Add a room to the moderator-assigned hotel (HTL-03)' })
   @ApiCreatedResponse({
     description:
-      'Returns the room: { id, hotelId, roomNumber, roomType, bedCount, maxOccupancy, basePriceMinor, currency, status, createdAt, updatedAt }. The currency is always the booking currency; the room starts ACTIVE.',
+      'Returns the room: { id, hotelId, roomNumber, roomType, bedCount, maxOccupancy, basePriceMinor, currency, images, status, createdAt, updatedAt }. The currency is always the booking currency; the room starts ACTIVE. Photos are optional (multipart "photos" field, GEN-08).',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: missing or invalid field; bedCount and maxOccupancy must be integers of at least 1, basePriceMinor an integer greater than 0.',
+      'VALIDATION_FAILED: missing or invalid field; bedCount and maxOccupancy must be integers of at least 1, basePriceMinor an integer greater than 0; unsupported photo content (JPG or PNG only) or more than 5 photos (details.photos).',
   })
+  @ApiPayloadTooLargeResponse({ description: 'FILE_TOO_LARGE: a photo exceeds 5 MB.' })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({
     description:
@@ -201,12 +206,13 @@ export class HotelsController {
     @Param('id') id: string,
     @CurrentUser() moderator: AuthenticatedUser,
     @Body() dto: CreateRoomDto,
+    @UploadedFiles() photos?: HotelPhotoFile[],
   ): Promise<CreatedRoomResponse> {
-    return this.hotelsService.createRoom(id, moderator.id, dto);
+    return this.hotelsService.createRoom(id, moderator.id, dto, photos ?? []);
   }
 
   // HTL-15 (Project Description §8.5). Public: guests and registered users. A static "available"
-  // segment; no GET /hotels/:id/rooms/:roomId exists, so it cannot be read as a room id.
+  // segment, declared before GET :id/rooms/:roomId so it is never read as a room id.
   @Get(':id/rooms/available')
   @ApiOperation({
     summary: "A hotel's rooms free for the whole stay (HTL-15)",
@@ -235,6 +241,36 @@ export class HotelsController {
       query.page,
       query.limit,
     );
+  }
+
+  // Declared after GET :id/rooms/available (see above).
+  @Get(':id/rooms/:roomId')
+  @ApiCookieAuth(ACCESS_COOKIE_NAME)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.HOTEL_MODERATOR)
+  @ApiOperation({
+    summary:
+      'One room of the moderator-assigned hotel, for editing it (HTL-05, HTL-06)',
+  })
+  @ApiOkResponse({
+    description:
+      "Returns the room { id, hotelId, roomNumber, roomType, bedCount, maxOccupancy, basePriceMinor, currency, images, status, createdAt, updatedAt } with today (YYYY-MM-DD in the hotel's time zone) and dateRanges: [{ startDate, endDate, nightCount, status, blockedReason }], its nights from today onward as runs of consecutive dates sharing a status (AVAILABLE, BLOCKED, HELD or BOOKED) and blocked reason, both ends included. Deactivated rooms (status INACTIVE) are returned too.",
+  })
+  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiForbiddenResponse({
+    description:
+      'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',
+  })
+  @ApiNotFoundResponse({
+    description:
+      "NOT_FOUND: the moderator's assigned hotel is inactive, or the room is unknown, in another hotel or deleted.",
+  })
+  getRoom(
+    @Param('id') id: string,
+    @Param('roomId') roomId: string,
+    @CurrentUser() moderator: AuthenticatedUser,
+  ): Promise<ManagedRoomResponse> {
+    return this.hotelsService.getManagedRoom(id, roomId, moderator.id);
   }
 
   @Patch(':id/rooms/:roomId')

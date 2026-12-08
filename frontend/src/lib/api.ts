@@ -58,6 +58,12 @@ export async function readResponse<T>(res: Response): Promise<T> {
  * httpOnly session cookies travel with it. Server Components use serverApi() from api.server.ts.
  * A 401 SESSION_EXPIRED sends the user to sign in again and back here afterwards (ACC-06, ACC-10).
  */
+/**
+ * True once an expired session is being sent to sign in. A dirty form's beforeunload handler
+ * checks it so the forced redirect doesn't ask "Leave site?" (the draft can't be saved anyway).
+ */
+export let redirectingToSignIn = false;
+
 export async function api<T = void>(path: string, init: ApiInit = {}): Promise<T> {
   let res: Response;
   try {
@@ -70,6 +76,7 @@ export async function api<T = void>(path: string, init: ApiInit = {}): Promise<T
   } catch (err) {
     if (err instanceof ApiError && err.code === "SESSION_EXPIRED" && !init.noRedirect && typeof window !== "undefined") {
       const here = window.location.pathname + window.location.search;
+      redirectingToSignIn = true;
       // A full load on purpose: it drops client state that belonged to the expired session.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(`/sign-in?reason=expired&next=${encodeURIComponent(here)}`);

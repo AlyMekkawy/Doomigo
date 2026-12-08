@@ -4,21 +4,28 @@ import {
   DEFAULT_FLIGHTS_LIMIT,
   DEFAULT_FLIGHTS_PAGE,
   MAX_FLIGHTS_LIMIT,
+  extractFlightSearchParam,
   formatAirportTimeLabel,
   formatFlightRoute,
   isFlightEditable,
+  matchesFlightNumber,
   normalizeAirlineFlightsQuery,
+  normalizeFlightNumberQuery,
   summarizeCabinSeats,
 } from "./flight.rules.ts";
 import type { CabinInventory } from "./flight.types.ts";
 
 describe("normalizeAirlineFlightsQuery", () => {
-  it("uses defaults when search params are empty", () => {
+  it("uses defaults when search params are empty: the Scheduled view", () => {
     assert.deepEqual(normalizeAirlineFlightsQuery({}), {
-      status: undefined,
+      status: "SCHEDULED",
       page: DEFAULT_FLIGHTS_PAGE,
       limit: DEFAULT_FLIGHTS_LIMIT,
     });
+  });
+
+  it("reads status=ALL as no status filter", () => {
+    assert.equal(normalizeAirlineFlightsQuery({ status: "all" }).status, undefined);
   });
 
   it("normalizes valid lowercase status and positive page/limit", () => {
@@ -31,7 +38,7 @@ describe("normalizeAirlineFlightsQuery", () => {
   it("ignores invalid status, non-positive page, and clamps limit", () => {
     assert.deepEqual(
       normalizeAirlineFlightsQuery({ status: ["UNKNOWN"], page: "-2", limit: "500" }),
-      { status: undefined, page: DEFAULT_FLIGHTS_PAGE, limit: MAX_FLIGHTS_LIMIT },
+      { status: "SCHEDULED", page: DEFAULT_FLIGHTS_PAGE, limit: MAX_FLIGHTS_LIMIT },
     );
   });
 });
@@ -80,7 +87,7 @@ describe("summarizeCabinSeats", () => {
   });
 });
 
-describe("flight display and editability helpers", () => {
+describe("flight display and search helpers", () => {
   it("formats flight route and airport timezone label", () => {
     assert.equal(
       formatFlightRoute({ originAirportId: "CAI", destinationAirportId: "LHR" }),
@@ -96,5 +103,14 @@ describe("flight display and editability helpers", () => {
     assert.equal(isFlightEditable("SCHEDULED"), true);
     assert.equal(isFlightEditable("DEPARTED"), false);
     assert.equal(isFlightEditable("CANCELLED"), false);
+  });
+
+  it("normalizes and matches flight numbers case-insensitively", () => {
+    assert.equal(normalizeFlightNumberQuery(" dg302 "), "DG302");
+    assert.equal(extractFlightSearchParam({ q: [" dg302 "] }), "DG302");
+    assert.equal(extractFlightSearchParam({ q: "   " }), undefined);
+    assert.equal(matchesFlightNumber({ flightNumber: "DG302" }, "dg302"), true);
+    assert.equal(matchesFlightNumber({ flightNumber: "DG302" }, "302"), true);
+    assert.equal(matchesFlightNumber({ flightNumber: "MS777" }, "DG302"), false);
   });
 });

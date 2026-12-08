@@ -1,0 +1,49 @@
+/* M-06 · Providers list. Tokens only. Tabs and search mirror the airline flights list. */
+.metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.errorBanner { margin-bottom: var(--dg-space-3); }
+
+.tabs { display: flex; gap: var(--dg-space-6); border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); overflow-x: auto; scrollbar-width: none; }
+.tab {
+  display: inline-flex; align-items: center; min-height: var(--dg-tap-min); padding: 0 var(--dg-space-1); margin-bottom: -1px;
+  border: 0; border-bottom: var(--dg-border-w-strong) solid transparent; background: none;
+  font: var(--dg-fw-medium) var(--dg-fs-body-sm)/1 var(--dg-font-sans); color: var(--dg-text-secondary);
+  white-space: nowrap; cursor: pointer;
+  transition: color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out);
+}
+.tab:hover { color: var(--dg-text-primary); }
+.tab:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.tabActive { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); border-bottom-color: var(--dg-action-primary); }
+
+.toolbarRow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--dg-space-3); min-width: 0; }
+.searchForm { display: flex; align-items: center; gap: var(--dg-space-2); flex-wrap: nowrap; max-width: 100%; }
+.searchInput {
+  width: 260px; min-width: 0; min-height: var(--dg-tap-min); box-sizing: border-box; padding: 0 var(--dg-space-3);
+  background: var(--dg-color-surface); color: var(--dg-text-primary);
+  border: var(--dg-border-w) solid var(--dg-border-control); border-radius: var(--dg-radius-md);
+  font: var(--dg-fw-regular) var(--dg-fs-body)/1.4 var(--dg-font-sans); /* inputs never below 16px (03-typography) */
+  transition: border-color var(--dg-dur-quick) var(--dg-ease-out);
+}
+.searchInput::placeholder { color: var(--dg-text-secondary); }
+.searchInput:hover { border-color: var(--dg-midnight-800); }
+.searchInput:focus-visible { border-color: var(--dg-focus); }
+.typeFilter { min-width: 180px; }
+
+.typeCell { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.typeIcon { color: var(--dg-text-secondary); flex: none; }
+.muted { color: var(--dg-text-secondary); }
+
+/* Drawer */
+.drawerGrid { margin: 0; display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.drawerItem dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.drawerItem dd { margin: var(--dg-space-1) 0 0; overflow-wrap: anywhere; }
+.drawerLink { display: inline-flex; align-items: center; min-height: var(--dg-tap-min); color: var(--dg-text-link); font-weight: var(--dg-fw-medium); }
+.inactiveNote { margin-top: var(--dg-space-2); }
+
+/* Confirm dialog body */
+.effects { margin: var(--dg-space-2) 0 var(--dg-space-4); padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); }
+
+@media (max-width: 640px) {
+  .searchForm { flex-wrap: wrap; width: 100%; }
+  .searchInput { width: 100%; }
+  .typeFilter { width: 100%; }
+}

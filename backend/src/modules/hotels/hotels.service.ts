@@ -106,6 +106,7 @@ export interface CreatedRoomResponse {
   maxOccupancy: number;
   basePriceMinor: number;
   currency: string;
+  images: HotelImageResponse[];
   status: RoomStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -113,6 +114,20 @@ export interface CreatedRoomResponse {
 
 export interface UpdatedRoomResponse extends CreatedRoomResponse {
   repricedNights: number;
+}
+
+// A run of consecutive nights with the same status (and reason, when blocked); both ends included.
+export interface RoomDateRange {
+  startDate: string;
+  endDate: string;
+  nightCount: number;
+  status: AvailabilityStatus;
+  blockedReason: string | null;
+}
+
+export interface ManagedRoomResponse extends CreatedRoomResponse {
+  today: string;
+  dateRanges: RoomDateRange[];
 }
 
 export interface RoomAvailabilityUpdateResponse {
@@ -397,6 +412,7 @@ const toRoomResponse = (room: RoomDocument): CreatedRoomResponse => {
     maxOccupancy: room.maxOccupancy,
     basePriceMinor: room.basePriceMinor,
     currency: room.currency,
+    images: (room.images ?? []).map(toImageResponse),
     status: room.status,
     createdAt,
     updatedAt,
@@ -410,6 +426,40 @@ export const todayInZone = (timeZone: string, now = new Date()): string =>
     month: '2-digit',
     day: '2-digit',
   }).format(now);
+
+const nextDate = (date: string): string =>
+  new Date(Date.parse(date) + MS_PER_DAY).toISOString().slice(0, 10);
+
+type RoomNight = Pick<RoomDateRange, 'status'> & {
+  localDate: string;
+  blockedReason?: string | null;
+};
+
+// Date-ordered nights → runs of consecutive dates that share a status and blocked reason.
+export const toDateRanges = (nights: RoomNight[]): RoomDateRange[] => {
+  const ranges: RoomDateRange[] = [];
+  for (const { localDate, status, blockedReason = null } of nights) {
+    const last = ranges[ranges.length - 1];
+    if (
+      last &&
+      last.status === status &&
+      last.blockedReason === (blockedReason ?? null) &&
+      nextDate(last.endDate) === localDate
+    ) {
+      last.endDate = localDate;
+      last.nightCount += 1;
+    } else {
+      ranges.push({
+        startDate: localDate,
+        endDate: localDate,
+        nightCount: 1,
+        status,
+        blockedReason: blockedReason ?? null,
+      });
+    }
+  }
+  return ranges;
+};
 
 export const countNights = ({ checkInDate, checkOutDate }: HotelStay): number =>
   (Date.parse(checkOutDate) - Date.parse(checkInDate)) / MS_PER_DAY;
@@ -632,14 +682,20 @@ export class HotelsService {
   }
 
   // HTL-03: the room number is unique per hotel; the unique index settles races.
+  // GEN-08: optional photos are checked before anything is stored, and stored files are
+  // deleted again if the room cannot be saved.
   async createRoom(
     hotelId: string,
     moderatorUserId: string,
     dto: CreateRoomDto,
+    photos: HotelPhotoFile[] = [],
   ): Promise<CreatedRoomResponse> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    const sniffedPhotos = this.sniffPhotos(photos);
 
+    const stored: StoredFile[] = [];
     try {
+      const images = await this.storePhotos(sniffedPhotos, stored);
       const room = await this.roomModel.create({
         hotelId: hotel._id,
         roomNumber: dto.roomNumber,
@@ -648,9 +704,11 @@ export class HotelsService {
         maxOccupancy: dto.maxOccupancy,
         basePriceMinor: dto.basePriceMinor,
         currency: getBookingCurrency(),
+        images,
       });
       return toRoomResponse(room);
     } catch (error) {
+      await this.deleteStoredFiles(stored.map((file) => file.storageKey));
       if ((error as { code?: number })?.code === MONGO_DUPLICATE_KEY) {
         throw roomNumberTaken();
       }
@@ -725,6 +783,33 @@ export class HotelsService {
       priceMinor: room.basePriceMinor,
       currency: room.currency,
     };
+  }
+
+  // HTL-05 / HTL-06: one room of the moderator's hotel for its edit page, deactivated ones
+  // included (they can still be deleted), with its nights from today in the hotel's zone as
+  // runs. Deleted rooms, unknown ids and rooms of another hotel -> 404.
+  async getManagedRoom(
+    hotelId: string,
+    roomId: string,
+    moderatorUserId: string,
+  ): Promise<ManagedRoomResponse> {
+    const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
+    if (!isValidObjectId(roomId)) throw roomNotFound();
+
+    const room = await this.roomModel
+      .findOne({ _id: roomId, hotelId: hotel._id, deletedAt: null })
+      .exec();
+    if (!room) throw roomNotFound();
+
+    const today = todayInZone(hotel.timeZone);
+    const nights = await this.availabilityModel
+      .find({ roomId: room._id, localDate: { $gte: today } })
+      .sort({ localDate: 1 })
+      .select({ localDate: 1, status: 1, blockedReason: 1 })
+      .lean<RoomNight[]>()
+      .exec();
+
+    return { ...toRoomResponse(room), today, dateRanges: toDateRanges(nights) };
   }
 
   // HTL-05: beds, occupancy and price. A price change reaches only nights from today that

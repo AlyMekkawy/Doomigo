@@ -40,7 +40,7 @@
 | `sizeBytes` | number | ✓ | `<= MAX_IMAGE_BYTES` (5 MB, GEN-08) |
 | `uploadedAt` | Date | ✓ | |
 
-Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities and hotels may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
+Image files are **never** stored in MongoDB. They go through `StorageService` (local disk or a cloud bucket). Upload validation: MIME sniffing on the actual bytes (not the extension) plus a size check (GEN-08). Posts, activities, hotels and rooms may each have at most `MAX_IMAGES_PER_ENTITY` images; airline logos are limited to 1 image.
 
 **`Moderation`** (`_id: false`), used on BlogPost, Comment, Review
 | Field | Type | Default |
@@ -846,6 +846,10 @@ Indexes: `{ cityId: 1, isActive: 1 }`, `{ name: 'text', description: 'text' }`, 
 | `status` | enum `ACTIVE \| INACTIVE` | ✓ | `ACTIVE` | |
 | `deletedAt` | Date \| null | | null | |
 
+`POST /hotels/:id/rooms` (HTL-03) takes JSON, or multipart/form-data with optional `photos` (GEN-08: JPG/PNG, ≤ 5 MB, ≤ `MAX_IMAGES_PER_ENTITY`) stored in `images`; numeric fields sent as multipart strings are converted. Stored files are deleted again if the room can't be saved (e.g. `ROOM_NUMBER_TAKEN`). The response includes `images`.
+
+`GET /hotels/:id/rooms/:roomId` (HTL-05, HTL-06), hotel moderator of that hotel only (ACC-11 as for the other room routes): the room as `POST` returns it, `INACTIVE` rooms included and deleted ones a 404, plus `today` (the hotel's local date) and `dateRanges: [{ startDate, endDate, nightCount, status, blockedReason }]`, its nights from `today` onward as runs of consecutive dates with the same `status` (`AVAILABLE | BLOCKED | HELD | BOOKED`) and `blockedReason`. Declared after `GET /hotels/:id/rooms/available`, so that segment is never read as a room id. Feeds the M-16 edit page.
+
 `PATCH /hotels/:id/rooms/:roomId` (HTL-05) edits `bedCount`, `maxOccupancy` and `basePriceMinor` (at least one). A new price is also applied to the room's `AVAILABLE`/`BLOCKED` nights from today onward; `HELD`/`BOOKED` and past nights keep their price, so existing reservations are unaffected.
 
 `PATCH /hotels/:id/rooms/:roomId { status: 'INACTIVE' }` (HTL-06, sent alone) deactivates a room: 409 `ROOM_HAS_FUTURE_BOOKINGS` if it has `HELD`/`BOOKED` nights from today onward, otherwise `status = INACTIVE` (availability rows are kept). Inactive rooms are excluded from search and can no longer be edited or given availability. There is no reactivation route yet.
@@ -928,7 +932,7 @@ A transient error that outlasts `withTransaction`'s retries → 409 `CONFLICT` (
 
 Ties are broken by `_id`. The `{ userId: 1, createdAt: -1 }` index narrows each query to the user's reservations.
 
-**`GET /api/hotels/:id/reservations`** (HTL-22), hotel moderator only (`JwtAuthGuard`, `RolesGuard`, `HOTEL_MODERATOR`), served by `hotel-bookings` (`HotelReservationsController`, `HotelBookingsService.listForHotel`) because the reservations belong to it. ACC-11 through `HotelsService.assertManagedHotel`: a hotel other than the assigned one (or a malformed id) → 403 `FORBIDDEN`; the assigned hotel deactivated → 404 `NOT_FOUND`. Query `status?` (`CONFIRMED | COMPLETED | CANCELLED`), `from?` / `to?` (`YYYY-MM-DD`, `to >= from`), `page` / `limit` (GEN-05). Only booked reservations are shown: `PENDING_PAYMENT` and `EXPIRED` never are. `from` / `to` keep stays with a night in the range: `checkInDate <= to` and `checkOutDate > from`. Sorted by `checkInDate`, then `_id`, ascending (the `{ hotelId, checkInDate }` index). Returns `Paginated<{ id, bookingReference, status, guest: { id, name }, guestCount, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, createdAt, confirmedAt, cancelledAt }>`. The guest is the booker's name only (`UsersService.findPublicAuthorsByIds`), never the email; a deactivated guest keeps their name since the stay is real.
+**`GET /api/hotels/:id/reservations`** (HTL-22), hotel moderator only (`JwtAuthGuard`, `RolesGuard`, `HOTEL_MODERATOR`), served by `hotel-bookings` (`HotelReservationsController`, `HotelBookingsService.listForHotel`) because the reservations belong to it. ACC-11 through `HotelsService.assertManagedHotel`: a hotel other than the assigned one (or a malformed id) → 403 `FORBIDDEN`; the assigned hotel deactivated → 404 `NOT_FOUND`. Query `status?` (`CONFIRMED | COMPLETED | CANCELLED`), `from?` / `to?` (`YYYY-MM-DD`, `to >= from`), `checkInDate?` (`YYYY-MM-DD`: only the stays that check in that day, the arrivals; it combines with the other filters), `page` / `limit` (GEN-05). Only booked reservations are shown: `PENDING_PAYMENT` and `EXPIRED` never are. `from` / `to` keep stays with a night in the range: `checkInDate <= to` and `checkOutDate > from`. Sorted by `checkInDate`, then `_id`, ascending (the `{ hotelId, checkInDate }` index). Returns `Paginated<{ id, bookingReference, status, guest: { id, name }, guestCount, rooms: [{ roomId, roomNumber, roomType, adults, childAges }], checkInDate, checkOutDate, nightCount, createdAt, confirmedAt, cancelledAt }>`. The guest is the booker's name only (`UsersService.findPublicAuthorsByIds`), never the email; a deactivated guest keeps their name since the stay is real.
 
 **Transitions**
 - **Expiry sweep** (HTL-18, `HOLD_SWEEP_CRON`; also on read and before a new hold): for each booking `PENDING_PAYMENT` with `holdExpiresAt <= now`, run a transaction: conditional status → `EXPIRED`, then set its `HELD` rows (by `bookingId`) back to `AVAILABLE` with `bookingId = null` and `heldUntil = null`. Only the call whose conditional update matched releases, so a reservation is released once. After commit, `PaymentsService.onBookingExpired(HOTEL, id)` (PAY-01 placeholder: cancel the PaymentIntent). No notification (GEN-01 does not list expiry).
@@ -976,6 +980,7 @@ View (POST, PATCH, booking details): `{ id, hotelBookingId, hotelId, rating, tex
 **`GET /api/hotels/:id/reviews?page=&limit=`** (HTL-24 "view a hotel's average rating, number of ratings and reviews (newest first, paginated)"), public (guests and registered users), served by `hotel-bookings` (`HotelDetailsController`, `HotelBookingsService.listHotelReviews`), which owns reviews. An unknown, malformed or deactivated hotel → 404 `NOT_FOUND`, as `GET /api/hotels/:id` (ACC-15); invalid `page` / `limit` or an unknown parameter → 400. Returns `{ hotelId, avgRating, reviewCount, items: [{ id, rating, text, authorName, createdAt, editedAt, replies: [{ id, text, createdAt }] }], page, limit, total }`:
 - `avgRating` / `reviewCount` are the hotel's stored stats (recomputed with every review write, above; `HotelsService.findActiveSummariesByIds`).
 - `items` are the visible reviews (`moderation.isHidden: false`; a hidden one is in neither the list nor the stats, so for guests and other users `total = reviewCount`; GEN-10: an admin also gets every hidden review and a reviewer their own, each flagged `isHidden: true`, so their `total` can be higher, see §0 `Moderation`), sorted `createdAt` then `_id`, descending (the `{ hotelId, 'moderation.isHidden', createdAt }` index). A rating-only review has `text: null`. The author is shown by name only, "Deleted user" when deactivated (ACC-12); never the email.
+- `unanswered=true` (optional, `true` / `false` only, else 400) keeps only the reviews the hotel has not replied to (`'replies.0': { $exists: false }`, so a missing and an empty `replies` both count), for the moderator's reviews inbox (HTL-26, M-18). `total` then counts those reviews; `avgRating` and `reviewCount` stay the hotel's.
 - The same reviews (the same private `listVisibleReviews`) are also embedded in `GET /api/hotels/:id` as `reviews`.
 
 **`POST /api/reviews/:id/reply`** (HTL-26 "allow a hotel moderator to reply to a review"), hotel moderator only (`JwtAuthGuard`, `RolesGuard`, `HOTEL_MODERATOR`): no session → 401, a traveler or admin → 403. Body `{ text }`: trimmed, 1..`MAX_REVIEW_REPLY_LENGTH` (1000) characters; unknown fields → 400. Rules (`HotelBookingsService.replyToReview`):
@@ -1017,7 +1022,7 @@ Stripe → ours: `requires_payment_method` / `requires_confirmation` / `requires
 **Stripe (test mode only).** `STRIPE_SECRET_KEY` (must start `sk_test_`), `STRIPE_WEBHOOK_SECRET` (`whsec_`), `STRIPE_PUBLISHABLE_KEY` (`pk_test_`, returned to the frontend). Without the secret key the client (`STRIPE_CLIENT`, `payments/stripe.provider.ts`) is null and every payment route answers 503 `PAYMENTS_UNAVAILABLE`.
 
 **`POST /api/payments` (PAY-01)**, traveler, verified email (`JwtAuthGuard`, `RolesGuard`, `EmailVerifiedGuard`). Body `{ bookingType: FLIGHT | HOTEL | FLIGHT_CHANGE, bookingId }`; nothing else (an amount → 400). `FLIGHT_CHANGE` pays a FLT-27 change's fare difference: `bookingId` is the change id (§5.9).
-1. `getPayable` (above). If the booking's latest payment is `PENDING` or `PROCESSING` → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
+1. `getPayable` (above). If the booking's latest payment is `PENDING`, `PROCESSING` or `SUCCEEDED` (paid, not confirmed yet) → 409 `PAYMENT_IN_PROGRESS` with `details.paymentId`. A `FAILED` latest payment has its PaymentIntent cancelled first; if Stripe reports it processing or succeeded → 409 `PAYMENT_IN_PROGRESS` (never charge twice).
 2. Insert the Payment (`PENDING`, `attemptNumber` = attempts so far + 1, `idempotencyKey = randomUUID()`), **then** `claimPayment`. Inserting first means a parallel start that reads the new `latestPaymentId` always finds an open payment. The loser's payment becomes `CANCELED` → 409 `PAYMENT_IN_PROGRESS`.
 3. `paymentIntents.create({ amount, currency (lowercase), automatic_payment_methods, metadata: { paymentId, bookingType, bookingId } }, { idempotencyKey })`. If Stripe fails: the payment → `FAILED` and 502 `PAYMENT_PROVIDER_ERROR`.
 4. Store `stripePaymentIntentId`; `booking.paymentStatus = PENDING`.
@@ -1273,6 +1278,7 @@ Indexes: `{ postId: 1, createdAt: 1 }`, `{ authorUserId: 1 }`
 `postId` (✓) · `userId` (✓) · `createdAt`
 - `POST /posts/:id/like` is idempotent. On a duplicate key, return 200 with the current state and do **not** increment `likeCount`.
 - `DELETE` decrements the count only if a document was actually deleted.
+- `GET /posts/:id` returns `likedByMe`: whether the signed-in viewer has a like on the post (one lookup on the unique `{ postId, userId }` index), `false` for guests. The post page uses it to start the like toggle in the right state (BLG-06).
 
 Indexes: `{ postId: 1, userId: 1 }` unique, `{ userId: 1, createdAt: -1 }`
 
@@ -1342,7 +1348,7 @@ Every transaction is wrapped in `withTransaction` (`src/common/database/with-tra
 | Tag | Topic                                                                            |
 | --- | -------------------------------------------------------------------------------- |
 | 1   | Booking currency                                                                 |
-| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity or hotel; 1 airline logo (GEN-08) |
+| 2   | Image size and count limits — **resolved**: 5 MB each; 5 per post, activity, hotel or room; 1 airline logo (GEN-08) |
 | 3   | Cancellation-policy shape and refund rule                                        |
 | 4   | Baggage-policy shape: per cabin or per airline                                   |
 | 5   | Hold durations (flight, hotel)                                                   |

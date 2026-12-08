@@ -108,6 +108,9 @@ export interface PostDetail {
   // BLG-13: the linked itinerary, only while it is PUBLIC (ITN-20) and its owner is not
   // deactivated (ACC-12); otherwise null.
   itinerary: { id: string; title: string } | null;
+  // BLG-06: whether the signed-in viewer has liked the post, so the like toggle starts in the
+  // right state. Always false for guests.
+  likedByMe: boolean;
   // GEN-05: comments are paginated, oldest first (BLG-05: chronological order).
   comments: Paginated<PostPageComment>;
 }
@@ -636,7 +639,7 @@ export class BlogService {
       postId: post._id,
       ...hiddenItemsFilter(viewer, 'authorUserId'),
     };
-    const [comments, commentTotal, linked] = await Promise.all([
+    const [comments, commentTotal, linked, likedByMe] = await Promise.all([
       this.commentModel
         .find(commentFilter)
         .sort({ createdAt: 1, _id: 1 })
@@ -655,6 +658,15 @@ export class BlogService {
       post.itineraryId
         ? this.itinerariesService.findLinkSummary(post.itineraryId.toString())
         : Promise.resolve(null),
+      viewer
+        ? this.likeModel
+            .exists({
+              postId: post._id,
+              userId: new Types.ObjectId(viewer.id),
+            })
+            .exec()
+            .then((like) => like !== null)
+        : Promise.resolve(false),
     ]);
 
     // One user lookup covers the commenters and the linked itinerary's owner.
@@ -693,6 +705,7 @@ export class BlogService {
       commentCount: post.commentCount,
       isHidden,
       itinerary,
+      likedByMe,
       comments: {
         items: comments.map((comment): PostPageComment => ({
           id: comment._id.toString(),
