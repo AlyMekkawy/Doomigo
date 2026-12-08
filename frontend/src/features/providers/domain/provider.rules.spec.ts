@@ -62,6 +62,8 @@ describe("helpers", () => {
     assert.ok(off.effects.some((e) => e.includes("confirmed bookings stay valid")));
     const on = statusChangeCopy({ name: "Doomigo Air", type: "airline" }, "reactivate");
     assert.equal(on.doneTitle, "Doomigo Air reactivated");
+    assert.equal(off.conflictTitle, "Nile Palace was already deactivated");
+    assert.equal(on.conflictTitle, "Doomigo Air was already active");
     assert.ok(on.effects[0].startsWith("Its flights"));
   });
 });

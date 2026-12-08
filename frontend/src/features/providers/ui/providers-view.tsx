@@ -116,11 +116,20 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
   const tablePanelId = useId();
   const searchInputId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // The applied search changed (Back, a sidebar link, Clear filters): show it in the box.
   if ((query.q ?? "") !== syncedQ) {
     setSyncedQ(query.q ?? "");
     setSearch(query.q ?? "");
+  }
+
+  // A fresh list answer: keep the open drawer in step with its row (another admin may have changed it).
+  const [syncedData, setSyncedData] = useState(result?.data);
+  if (result?.data !== syncedData) {
+    setSyncedData(result?.data);
+    const fresh = opened && result?.data?.items.find((r) => r.id === opened.id);
+    if (fresh) setOpened(fresh);
   }
 
   useEffect(() => {
@@ -168,6 +177,14 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
     });
   };
   const refresh = () => setVersion((v) => v + 1);
+
+  // The drawer's row may have left this view (deactivated on the Active tab, or deleted): the
+  // native dialog would hand focus back to a removed row button, so land on the table instead.
+  function closeDrawer() {
+    const gone = opened && !rows.some((r) => r.id === opened.id && r.type === opened.type);
+    setOpened(null);
+    if (gone) requestAnimationFrame(() => panelRef.current?.focus());
+  }
   const retry = () => {
     setResult(null);
     refresh();
@@ -217,16 +234,23 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
       }
       const apiError = toApiError(err);
       if (apiError.code === "SESSION_EXPIRED") return;
-      if (apiError.status === 403) {
+      if (apiError.status === 401) {
+        router.replace(`/sign-in?next=${encodeURIComponent(view)}`);
+      } else if (apiError.status === 403) {
         setPending(null);
         setForbidden(true);
       } else if (apiError.status === 400) {
         setReasonError(fieldErrors(apiError).reason ?? apiError.message);
-      } else if (apiError.status === 404 || apiError.status === 409) {
-        // Someone else changed it first (409) or it no longer exists (404): show the list as it is now.
+      } else if (apiError.status === 409) {
+        // Someone else got there first: it is already in the wanted state. Keep the drawer, showing the truth.
         setPending(null);
-        setOpened(null);
-        toast({ tone: "warning", title: apiError.status === 404 ? "This provider no longer exists" : apiError.message });
+        setOpened((current) => (current?.id === provider.id ? { ...current, isActive: action === "reactivate" } : current));
+        toast({ tone: "info", title: copy.conflictTitle, description: "Someone else changed it first." });
+        refresh();
+      } else if (apiError.status === 404) {
+        setPending(null);
+        closeDrawer();
+        toast({ tone: "warning", title: `${provider.name} no longer exists`, description: "The list has been updated." });
         refresh();
       } else {
         setDialogError(apiError.message);
@@ -315,6 +339,7 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
           </form>
           <Select
             label="Type"
+            optional
             className={styles.typeFilter}
             options={TYPE_OPTIONS}
             value={shownQuery.type ?? ""}
@@ -323,7 +348,7 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
         </div>
       }
       pagination={
-        !viewLoading && total && total > shownQuery.limit ? (
+        !viewLoading && total !== undefined && total > shownQuery.limit ? (
           <Pagination
             page={shownQuery.page}
             pageSize={shownQuery.limit}
@@ -334,7 +359,7 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
       }
       drawer={
         <>
-          <ProviderDrawer provider={opened} onClose={() => setOpened(null)} onRequestChange={requestChange} />
+          <ProviderDrawer provider={opened} onClose={closeDrawer} onRequestChange={requestChange} />
           <ConfirmDialog
             open={Boolean(pending)}
             tone={pending?.action === "deactivate" ? "destructive" : "neutral"}
@@ -374,7 +399,7 @@ export function ProvidersView({ query }: { query: ListProvidersQuery }) {
         </>
       }
     >
-      <div id={tablePanelId} role="tabpanel" aria-labelledby={`${tablePanelId}-tab-${STATUS_VIEWS.findIndex((v) => v.status === shownQuery.status)}`}>
+      <div ref={panelRef} tabIndex={-1} id={tablePanelId} role="tabpanel" aria-labelledby={`${tablePanelId}-tab-${STATUS_VIEWS.findIndex((v) => v.status === shownQuery.status)}`}>
         {error ? (
           <Alert
             tone="danger"

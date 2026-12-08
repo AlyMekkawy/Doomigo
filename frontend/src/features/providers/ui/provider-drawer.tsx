@@ -29,7 +29,7 @@ export function ProviderDrawer({ provider, onClose, onRequestChange }: ProviderD
           <>
             <Button variant="secondary" onClick={onClose}>Close</Button>
             {provider.isActive ? (
-              <Button variant="danger" onClick={() => onRequestChange(provider, "deactivate")}>
+              <Button variant="secondary" onClick={() => onRequestChange(provider, "deactivate")}>
                 Deactivate {PROVIDER_KIND_LABELS[provider.type].toLowerCase()}
               </Button>
             ) : (
@@ -49,16 +49,8 @@ export function ProviderDrawer({ provider, onClose, onRequestChange }: ProviderD
               <dd><Badge tone={status.tone}>{status.label}</Badge></dd>
             </div>
             <div className={styles.drawerItem}>
-              <dt>Type</dt>
-              <dd>{PROVIDER_KIND_LABELS[provider.type]}</dd>
-            </div>
-            <div className={styles.drawerItem}>
               <dt>Added</dt>
               <dd>{provider.createdAt ? formatDate(provider.createdAt, "UTC") : "Not recorded"}</dd>
-            </div>
-            <div className={styles.drawerItem}>
-              <dt>{PROVIDER_KIND_LABELS[provider.type]} id</dt>
-              <dd className="dg-mono">{provider.id}</dd>
             </div>
             {provider.type === "hotel" && provider.isActive ? (
               <div className={styles.drawerItem}>

@@ -74,6 +74,8 @@ export type StatusChangeCopy = {
   confirmLabel: string;
   busyLabel: string;
   doneTitle: string;
+  /** A 409: the provider was already in the wanted state. */
+  conflictTitle: string;
 };
 
 /** What the confirmation says, from the backend's documented effects (ACC-15). */
@@ -92,6 +94,7 @@ export function statusChangeCopy(row: Pick<ProviderRow, "name" | "type">, action
       confirmLabel: `Deactivate ${kind}`,
       busyLabel: "Deactivating…",
       doneTitle: `${row.name} deactivated`,
+      conflictTitle: `${row.name} was already deactivated`,
     };
   }
   return {
@@ -104,5 +107,6 @@ export function statusChangeCopy(row: Pick<ProviderRow, "name" | "type">, action
     confirmLabel: `Reactivate ${kind}`,
     busyLabel: "Reactivating…",
     doneTitle: `${row.name} reactivated`,
+    conflictTitle: `${row.name} was already active`,
   };
 }
