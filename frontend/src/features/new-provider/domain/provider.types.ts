@@ -14,8 +14,13 @@ export type HotelDraft = {
   /** "" (not rated) or "1".."5". */
   starRating: string;
   description: string;
-  /** Comma-separated, as typed. */
-  amenities: string;
+  /** Already normalised (see normalizeAmenity), in the order added. */
+  amenities: string[];
+  /** Typed in the amenity field but not added yet: creating adds it. */
+  amenityText: string;
+  /** Asked for only when the server can't tell the city's time zone; "" otherwise. */
+  askZone: boolean;
+  timeZone: string;
   photos: File[];
 };
 
@@ -35,6 +40,7 @@ export type HotelField =
   | "starRating"
   | "description"
   | "amenities"
+  | "timeZone"
   | "photos";
 export type AirlineField = "name" | "code" | "description" | "logo";
 

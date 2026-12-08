@@ -8,7 +8,7 @@ import {
   mapAirlineError,
   mapHotelError,
   normalizeProviderType,
-  parseAmenities,
+  addAmenity,
   validateAirline,
   validateHotel,
 } from "./provider.rules.ts";
@@ -24,10 +24,11 @@ describe("normalizeProviderType", () => {
   });
 });
 
-describe("parseAmenities", () => {
-  it("trims, lowercases, drops blanks and de-duplicates", () => {
-    assert.deepEqual(parseAmenities(" WiFi, pool,, wifi ,Gym "), ["wifi", "pool", "gym"]);
-    assert.deepEqual(parseAmenities("  "), []);
+describe("addAmenity", () => {
+  it("normalises like the backend and adds each amenity once", () => {
+    assert.deepEqual(addAmenity(["wifi"], "  Air   Conditioning "), ["wifi", "air conditioning"]);
+    assert.deepEqual(addAmenity(["wifi"], "WiFi"), ["wifi"]);
+    assert.deepEqual(addAmenity(["wifi"], "  "), ["wifi"]);
   });
 });
 
@@ -65,7 +66,8 @@ describe("form data", () => {
       name: " Nile Palace ",
       address: "1 Corniche",
       city: cairo,
-      amenities: "wifi, Pool",
+      amenities: ["wifi"],
+      amenityText: " Pool ",
     });
     assert.equal(body.get("name"), "Nile Palace");
     assert.equal(body.get("cityId"), "cairo");
@@ -85,16 +87,23 @@ describe("form data", () => {
 
 describe("error mapping", () => {
   it("puts a taken airline code on the code field", () => {
-    const mapped = mapAirlineError({ status: 409, code: "AIRLINE_CODE_TAKEN", message: "taken" });
-    assert.ok(mapped.fields.code);
+    const mapped = mapAirlineError({ status: 409, code: "AIRLINE_CODE_TAKEN", message: "taken" }, "ms");
+    assert.equal(mapped.fields.code, "Another airline already uses MS. Check the code.");
     assert.equal(mapped.formError, null);
   });
 
-  it("puts an unknown city or time zone on the city field", () => {
+  it("puts an unknown city on the city field and a missing time zone on the time zone field", () => {
     const details = { cityId: ["City does not exist"] };
     assert.ok(mapHotelError({ status: 400, code: "VALIDATION_FAILED", message: "x", details }).fields.city);
     const tz = { timeZone: ["No time zone"] };
-    assert.ok(mapHotelError({ status: 400, code: "VALIDATION_FAILED", message: "x", details: tz }).fields.city);
+    assert.ok(mapHotelError({ status: 400, code: "VALIDATION_FAILED", message: "x", details: tz }).fields.timeZone);
+  });
+
+  it("asks for a time zone only once the server couldn't find one, and sends it", () => {
+    const draft = { ...emptyHotelDraft(), name: "Nile Palace", address: "1 Corniche", city: cairo };
+    assert.equal(validateHotel(draft).timeZone, undefined);
+    assert.ok(validateHotel({ ...draft, askZone: true }).timeZone);
+    assert.equal(buildHotelFormData({ ...draft, askZone: true, timeZone: "Africa/Cairo" }).get("timeZone"), "Africa/Cairo");
   });
 
   it("puts a too-large file on the upload field", () => {

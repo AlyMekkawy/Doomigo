@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { FormSection, ManagementFormLayout, NoAccess, PageHeader, type FormSectionStatus } from "@/src/components/layouts";
 import {
   Alert,
@@ -9,6 +9,7 @@ import {
   ButtonLink,
   CityPicker,
   ConfirmDialog,
+  IconButton,
   ImageUploader,
   SegmentedControl,
   Select,
@@ -21,14 +22,18 @@ import { createCreateProviderUseCase, ProviderDraftInvalidError } from "../appli
 import {
   AIRLINE_DESCRIPTION_MAX,
   AIRLINE_LOGO_MAX,
-  AIRLINE_NAME_MAX,
   AIRLINE_RULES,
+  addAmenity,
+  amenityLabel,
   emptyAirlineDraft,
   emptyHotelDraft,
   HOTEL_PHOTOS_MAX,
   HOTEL_RULES,
   mapAirlineError,
   mapHotelError,
+  normalizeAmenity,
+  SUGGESTED_AMENITIES,
+  zoneLabel,
 } from "../domain/provider.rules";
 import type {
   AirlineDraft,
@@ -47,6 +52,10 @@ const createProvider = createCreateProviderUseCase(createProvidersHttpGateway(ap
 
 const CANCEL_HREF = "/manage";
 
+/** The text fields kept in this tab while the admin signs in again (files can't be stored). */
+const DRAFT_KEY = "doomigo:new-provider";
+type KeptDraft = { hotel: HotelDraft; airline: AirlineDraft; hadFiles: boolean };
+
 const HOTEL_IDS: Record<HotelField, string> = {
   name: "hotel-name",
   address: "hotel-address",
@@ -56,6 +65,7 @@ const HOTEL_IDS: Record<HotelField, string> = {
   starRating: "hotel-stars",
   description: "hotel-description",
   amenities: "hotel-amenities",
+  timeZone: "hotel-time-zone",
   photos: "hotel-photos",
 };
 const HOTEL_LABELS: Record<HotelField, string> = {
@@ -67,6 +77,7 @@ const HOTEL_LABELS: Record<HotelField, string> = {
   starRating: "Star rating",
   description: "Description",
   amenities: "Amenities",
+  timeZone: "Time zone",
   photos: "Photos",
 };
 const AIRLINE_IDS: Record<AirlineField, string> = {
@@ -84,15 +95,13 @@ const AIRLINE_LABELS: Record<AirlineField, string> = {
 /** File fields are a wrapper <div>, not an input, so focusFirstError can't reach them. */
 const UPLOAD_FIELDS = new Set<string>(["photos", "logo"]);
 
-const STAR_OPTIONS = [
-  { value: "", label: "Not rated" },
-  ...[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: `${n} ${n === 1 ? "star" : "stars"}` })),
-];
+// "Not rated" is the Select's placeholder, as on M-14.
+const STAR_OPTIONS = [1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: `${n} ${n === 1 ? "star" : "stars"}` }));
 
 function isHotelDirty(d: HotelDraft): boolean {
   const empty = emptyHotelDraft();
   return Boolean(
-    d.name || d.address || d.city || d.description || d.amenities || d.starRating || d.photos.length ||
+    d.name || d.address || d.city || d.description || d.amenities.length || d.amenityText.trim() || d.timeZone || d.starRating || d.photos.length ||
       d.checkInTime !== empty.checkInTime || d.checkOutTime !== empty.checkOutTime,
   );
 }
@@ -149,6 +158,29 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
     };
   }, [losesWork, busy]);
 
+  const [restored, setRestored] = useState<string | null>(null);
+  // Read after the first paint, so the server and first client render agree (as M-16 does).
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      let kept: KeptDraft | null = null;
+      try {
+        kept = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? "null") as KeptDraft | null;
+        sessionStorage.removeItem(DRAFT_KEY);
+      } catch {
+        return; // storage unavailable: nothing was kept
+      }
+      if (!kept) return;
+      setHotel({ ...emptyHotelDraft(), ...kept.hotel, photos: [] });
+      setAirline({ ...emptyAirlineDraft(), ...kept.airline, logo: [] });
+      setRestored(kept.hadFiles ? "We kept what you typed before you were signed out. Choose the photos or logo again." : "We kept what you typed before you were signed out.");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const zones = useMemo(
+    () => (hotel.askZone ? Intl.supportedValuesOf("timeZone").map((z) => ({ value: z, label: zoneLabel(z) })) : []),
+    [hotel.askZone],
+  );
+
   if (forbidden) {
     return <NoAccess description="Only administrators can add hotels and airlines." homeHref="/manage" />;
   }
@@ -170,7 +202,9 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
 
   // ---- field binding --------------------------------------------------------------------------
   const setHotelField = <K extends keyof HotelDraft>(field: K, value: HotelDraft[K]) => {
-    const next = { ...hotel, [field]: value };
+    // A new city has its own time zone: stop asking for one (as M-14 does).
+    const next = field === "city" ? { ...hotel, city: value as HotelDraft["city"], askZone: false, timeZone: "" } : { ...hotel, [field]: value };
+    if (field === "city" && hotelErrors.timeZone) setHotelErrors((e) => ({ ...e, timeZone: undefined }));
     setHotel(next);
     // Once a field shows an error, re-check it as it changes.
     if (hotelErrors[field as HotelField]) {
@@ -247,8 +281,18 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
       const apiError =
         err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again.");
       if (apiError.code === "SESSION_EXPIRED") return; // api() is already sending the admin to sign in
-      if (apiError.status === 401) return router.replace(`/sign-in?next=${encodeURIComponent(location.pathname + location.search)}`); // any other 401: signed out too
-      const mapped = type === "hotel" ? mapHotelError(apiError) : mapAirlineError(apiError);
+      if (apiError.status === 401) {
+        try {
+          const kept: KeptDraft = { hotel: { ...hotel, photos: [] }, airline: { ...airline, logo: [] }, hadFiles: hotel.photos.length + airline.logo.length > 0 };
+          sessionStorage.setItem(DRAFT_KEY, JSON.stringify(kept));
+        } catch {
+          // Storage unavailable: the draft can't be kept.
+        }
+        leaving.current = true;
+        return router.replace(`/sign-in?next=${encodeURIComponent(location.pathname + location.search)}`); // any other 401: signed out too
+      }
+      const mapped = type === "hotel" ? mapHotelError(apiError) : mapAirlineError(apiError, airline.code);
+      if (type === "hotel" && "timeZone" in mapped.fields) setHotel((h) => ({ ...h, askZone: true }));
       if (mapped.forbidden) return setForbidden(true);
       if (type === "hotel") setHotelErrors(mapped.fields as FieldErrors<HotelField>);
       else setAirlineErrors(mapped.fields as FieldErrors<AirlineField>);
@@ -267,7 +311,7 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
             id: "hotel-details",
             label: "Details",
             status: status(
-              Boolean(hotelErrors.name || hotelErrors.address || hotelErrors.city),
+              Boolean(hotelErrors.name || hotelErrors.address || hotelErrors.city || hotelErrors.timeZone),
               Boolean(hotel.name.trim() && hotel.address.trim() && hotel.city),
             ),
           },
@@ -279,7 +323,7 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
           {
             id: "hotel-about",
             label: "About",
-            status: status(Boolean(hotelErrors.description || hotelErrors.amenities), Boolean(hotel.description.trim() || hotel.amenities.trim())),
+            status: status(Boolean(hotelErrors.description || hotelErrors.amenities), Boolean(hotel.description.trim() || hotel.amenities.length)),
           },
           { id: "hotel-photos-section", label: "Photos", status: status(Boolean(hotelErrors.photos), hotel.photos.length > 0) },
         ]
@@ -335,6 +379,12 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
               </ul>
             </Alert>
           </div>
+        ) : null}
+
+        {restored ? (
+          <Alert tone="info" title="Your details are back">
+            {restored}
+          </Alert>
         ) : null}
 
         {formError ? (
@@ -395,6 +445,20 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                   help="The country and the hotel's time zone come from the city."
                   onChange={(city) => setHotelField("city", city)}
                 />
+                {hotel.askZone ? (
+                  <Select
+                    id={HOTEL_IDS.timeZone}
+                    label={HOTEL_LABELS.timeZone}
+                    placeholder="Choose a time zone"
+                    options={zones}
+                    value={hotel.timeZone}
+                    error={hotelErrors.timeZone}
+                    onChange={(e) => {
+                      setHotel((h) => ({ ...h, timeZone: e.target.value }));
+                      setHotelErrors((er) => ({ ...er, timeZone: undefined }));
+                    }}
+                  />
+                ) : null}
               </FormSection>
 
               <FormSection id="hotel-stay" title="Check-in and rating" description="Times are local to the hotel.">
@@ -425,6 +489,8 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                   label={HOTEL_LABELS.starRating}
                   name="starRating"
                   optional
+                  placeholder="Not rated"
+                  help="A star rating can be changed later but not removed."
                   options={STAR_OPTIONS}
                   value={hotel.starRating}
                   error={hotelErrors.starRating}
@@ -439,23 +505,21 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                     label={HOTEL_LABELS.description}
                     name="description"
                     optional
-                    rows={4}
+                    rows={5}
                     value={hotel.description}
                     error={hotelErrors.description}
                     onChange={(e) => setHotelField("description", e.target.value)}
                     className={styles.wideField}
                   />
-                  <TextField
+                  <AmenityInput
                     id={HOTEL_IDS.amenities}
-                    label={HOTEL_LABELS.amenities}
-                    name="amenities"
-                    optional
-                    autoComplete="off"
-                    help="Separate with commas, like wifi, pool, parking."
-                    value={hotel.amenities}
+                    list={hotel.amenities}
+                    text={hotel.amenityText}
                     error={hotelErrors.amenities}
-                    onChange={(e) => setHotelField("amenities", e.target.value)}
-                    className={styles.wideField}
+                    onChange={({ list, text }) => {
+                      setHotel((h) => ({ ...h, amenities: list, amenityText: text }));
+                      if (hotelErrors.amenities) setHotelErrors((e) => ({ ...e, amenities: undefined }));
+                    }}
                   />
                 </div>
               </FormSection>
@@ -463,8 +527,8 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
               <FormSection id="hotel-photos-section" title="Photos" description="Optional. The hotel's moderator can add more later.">
                 <div id={HOTEL_IDS.photos} tabIndex={-1} className={styles.full}>
                   <ImageUploader
-                    label="Hotel photos"
-                    help={`Up to ${HOTEL_PHOTOS_MAX} JPG or PNG photos, 5 MB each.`}
+                    label="Add photos"
+                    help={`Up to ${HOTEL_PHOTOS_MAX} JPG or PNG photos, 5 MB each. The first one is shown in search results.`}
                     value={hotel.photos}
                     onChange={(files) => {
                       setHotelField("photos", files);
@@ -484,7 +548,6 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                   label={AIRLINE_LABELS.name}
                   name="name"
                   autoComplete="off"
-                  maxLength={AIRLINE_NAME_MAX}
                   value={airline.name}
                   error={airlineErrors.name}
                   onChange={(e) => setAirlineField("name", e.target.value)}
@@ -501,7 +564,7 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                   autoCapitalize="characters"
                   spellCheck={false}
                   maxLength={2}
-                  help="The 2-character IATA code, like MS. It must be unique."
+                  help="The 2-character IATA code at the start of its flight numbers."
                   value={airline.code}
                   error={airlineErrors.code}
                   onChange={(e) => setAirlineField("code", e.target.value.toUpperCase())}
@@ -518,9 +581,8 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
                     label={AIRLINE_LABELS.description}
                     name="description"
                     optional
-                    rows={4}
-                    maxLength={AIRLINE_DESCRIPTION_MAX}
-                    hint={`${airline.description.length}/${AIRLINE_DESCRIPTION_MAX}`}
+                    rows={5}
+                    hint={`${airline.description.trim().length.toLocaleString("en")} / ${AIRLINE_DESCRIPTION_MAX.toLocaleString("en")}`}
                     value={airline.description}
                     error={airlineErrors.description}
                     onChange={(e) => setAirlineField("description", e.target.value)}
@@ -532,8 +594,8 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
               <FormSection id="airline-logo-section" title="Logo" description="Optional. The airline's moderator can change it later.">
                 <div id={AIRLINE_IDS.logo} tabIndex={-1} className={styles.full}>
                   <ImageUploader
-                    label="Airline logo"
-                    help="One JPG or PNG image, up to 5 MB."
+                    label="Logo"
+                    help="One JPG or PNG image, up to 5 MB. A square image works best."
                     value={airline.logo}
                     onChange={(files) => {
                       setAirlineField("logo", files);
@@ -563,5 +625,99 @@ export function NewProviderForm({ initialType }: { initialType: ProviderType }) 
         cancelLabel="Keep editing"
       />
     </>
+  );
+}
+
+// By position: names can be in any script, and two names can differ only in punctuation.
+const removeAmenityId = (index: number) => `amenity-remove-${index}`;
+
+/**
+ * Amenity chips with an Add field and one-click suggestions, as on M-14's edit page (HotelAmenities.tsx),
+ * so an admin and a moderator add amenities the same way. Text typed but not added is sent on create.
+ * shortcut: a copy of M-14's markup; make one shared component once develop is merged into this branch.
+ */
+function AmenityInput({ id, list, text, error, onChange }: {
+  id: string;
+  list: string[];
+  text: string;
+  error?: string;
+  onChange: (next: { list: string[]; text: string }) => void;
+}) {
+  const [note, setNote] = useState<string>();
+  const suggestions = SUGGESTED_AMENITIES.filter((a) => !list.includes(a));
+
+  function addTyped() {
+    const amenity = normalizeAmenity(text);
+    if (!amenity) return setNote("Type an amenity first, like rooftop terrace.");
+    setNote(list.includes(amenity) ? `${amenityLabel(amenity)} is already on the list.` : undefined);
+    onChange({ list: addAmenity(list, amenity), text: "" });
+  }
+
+  // Enter adds the amenity instead of submitting the whole form.
+  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    addTyped();
+  }
+
+  function remove(index: number) {
+    const next = list.filter((_, i) => i !== index);
+    onChange({ list: next, text });
+    // Keep focus in the list: the chip that took this place, else the one before, else the text field.
+    const target = index < next.length ? index : next.length - 1;
+    requestAnimationFrame(() => document.getElementById(target >= 0 ? removeAmenityId(target) : id)?.focus());
+  }
+
+  return (
+    <div className={styles.amenities}>
+      {list.length ? (
+        <ul className={styles.chips} aria-label="Amenities added">
+          {list.map((amenity, i) => (
+            <li key={amenity} className={styles.chip}>
+              <span>{amenityLabel(amenity)}</span>
+              <IconButton id={removeAmenityId(i)} icon="close" size="sm" label={`Remove ${amenity}`} onClick={() => remove(i)} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <div className={styles.addAmenity}>
+        <TextField
+          id={id}
+          label="Add an amenity"
+          optional
+          autoComplete="off"
+          placeholder="e.g. rooftop terrace"
+          value={text}
+          onChange={(e) => {
+            onChange({ list, text: e.target.value });
+            setNote(undefined);
+          }}
+          onKeyDown={onKeyDown}
+          help={note}
+          error={error}
+        />
+        <Button iconStart="plus" onClick={addTyped} className={styles.addButton}>
+          Add
+        </Button>
+      </div>
+
+      {suggestions.length ? (
+        <div className={styles.suggestions}>
+          <span className={styles.suggestionsLabel} id={`${id}-suggestions`}>
+            Common amenities
+          </span>
+          <ul aria-labelledby={`${id}-suggestions`}>
+            {suggestions.map((amenity) => (
+              <li key={amenity}>
+                <Button size="sm" variant="ghost" iconStart="plus" onClick={() => onChange({ list: addAmenity(list, amenity), text })}>
+                  {amenityLabel(amenity)}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 }

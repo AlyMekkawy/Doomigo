@@ -34,7 +34,10 @@ export function emptyHotelDraft(): HotelDraft {
     checkOutTime: DEFAULT_CHECK_OUT,
     starRating: "",
     description: "",
-    amenities: "",
+    amenities: [],
+    amenityText: "",
+    askZone: false,
+    timeZone: "",
     photos: [],
   };
 }
@@ -43,39 +46,59 @@ export function emptyAirlineDraft(): AirlineDraft {
   return { name: "", code: "", description: "", logo: [] };
 }
 
-/** "WiFi, pool,  wifi" → ["wifi", "pool"]: trimmed, lowercased and de-duplicated like the backend. */
-export function parseAmenities(text: string): string[] {
-  const items = text
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-  return [...new Set(items)];
+// shortcut: copied from M-14's profile-form.ts (develop) so create and edit treat amenities alike;
+// move both into one shared module once develop is merged into this branch.
+/** As the backend stores them: trimmed, lowercased, blanks dropped, each once. */
+export function normalizeAmenity(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+export function addAmenity(list: string[], text: string): string[] {
+  const amenity = normalizeAmenity(text);
+  return amenity && !list.includes(amenity) ? [...list, amenity] : list;
+}
+
+/** Common amenities offered as one-click suggestions; any other text can be typed. */
+export const SUGGESTED_AMENITIES = ["wifi", "pool", "breakfast", "parking", "gym", "spa", "restaurant", "air conditioning", "airport shuttle", "pet friendly"];
+
+/** "air conditioning" → "Air conditioning", for display only. */
+export const amenityLabel = (amenity: string) => amenity.charAt(0).toUpperCase() + amenity.slice(1);
+
+/** "Africa/Cairo" → "Africa/Cairo" with spaces for underscores, as M-14 shows zones. */
+export const zoneLabel = (zone: string) => zone.replace(/_/g, " ");
+
+// Wording shared with M-14's edit page (profile-form.ts, HotelProfile.tsx), so create and edit agree.
+const NAME_REQUIRED = "Enter the name travelers see.";
+const CITY_REQUIRED = "Choose the city the hotel is in.";
+const STARS_INVALID = "Choose from 1 to 5 stars.";
+const CODE_REQUIRED = "Enter the 2-character airline code, like MS.";
+const CODE_INVALID = "Use exactly 2 letters or digits, like MS or 9W.";
+const checkCode = (code: string) => (!code.trim() ? CODE_REQUIRED : AIRLINE_CODE.test(code.trim()) ? undefined : CODE_INVALID);
+
 export const HOTEL_RULES: Record<HotelField, (d: HotelDraft) => string | undefined> = {
-  name: (d) => (d.name.trim() ? undefined : "Enter the hotel's name."),
+  name: (d) => (d.name.trim() ? undefined : NAME_REQUIRED),
   address: (d) => (d.address.trim() ? undefined : "Enter the street address."),
-  city: (d) => (d.city ? undefined : "Choose the city from the list."),
+  city: (d) => (d.city ? undefined : CITY_REQUIRED),
   checkInTime: (d) => (LOCAL_TIME.test(d.checkInTime) ? undefined : "Enter a check-in time, like 14:00."),
   checkOutTime: (d) => (LOCAL_TIME.test(d.checkOutTime) ? undefined : "Enter a check-out time, like 12:00."),
   starRating: (d) =>
-    d.starRating === "" || /^[1-5]$/.test(d.starRating) ? undefined : "Choose a rating from 1 to 5 stars, or Not rated.",
+    d.starRating === "" || /^[1-5]$/.test(d.starRating) ? undefined : STARS_INVALID,
   description: () => undefined,
   amenities: () => undefined,
+  timeZone: (d) => (d.askZone && !d.timeZone ? "Choose the hotel's time zone." : undefined),
   photos: (d) => (d.photos.length <= HOTEL_PHOTOS_MAX ? undefined : `Add at most ${HOTEL_PHOTOS_MAX} photos.`),
 };
 
 export const AIRLINE_RULES: Record<AirlineField, (d: AirlineDraft) => string | undefined> = {
   name: (d) => {
     const name = d.name.trim();
-    if (!name) return "Enter the airline's name.";
+    if (!name) return NAME_REQUIRED;
     return name.length > AIRLINE_NAME_MAX ? `Keep the name to ${AIRLINE_NAME_MAX} characters or fewer.` : undefined;
   },
-  code: (d) =>
-    AIRLINE_CODE.test(d.code.trim()) ? undefined : "Enter the 2-character IATA code, letters or digits, like MS.",
+  code: (d) => checkCode(d.code),
   description: (d) =>
     d.description.trim().length > AIRLINE_DESCRIPTION_MAX
-      ? `Keep the description to ${AIRLINE_DESCRIPTION_MAX} characters or fewer.`
+      ? `Keep the description to ${AIRLINE_DESCRIPTION_MAX.toLocaleString("en")} characters or fewer.`
       : undefined,
   logo: (d) => (d.logo.length <= AIRLINE_LOGO_MAX ? undefined : "Add one logo only."),
 };
@@ -102,7 +125,8 @@ export function buildHotelFormData(draft: HotelDraft): FormData {
   body.set("checkOutTime", draft.checkOutTime);
   if (draft.starRating) body.set("starRating", draft.starRating);
   if (draft.description.trim()) body.set("description", draft.description.trim());
-  for (const amenity of parseAmenities(draft.amenities)) body.append("amenities", amenity);
+  for (const amenity of addAmenity(draft.amenities, draft.amenityText)) body.append("amenities", amenity);
+  if (draft.askZone && draft.timeZone) body.set("timeZone", draft.timeZone);
   for (const photo of draft.photos) body.append("photos", photo);
   return body;
 }
@@ -143,27 +167,28 @@ export function mapHotelError(err: ApiErrorLike): MappedProviderError<HotelField
   if (err.status === 403) return { fields: {}, formError: null, forbidden: true };
   const server = firstMessages(err.details);
   const fields: FieldErrors<HotelField> = {};
-  if (server.name) fields.name = "Enter the hotel's name.";
+  if (server.name) fields.name = NAME_REQUIRED;
   if (server.address) fields.address = "Enter the street address.";
-  if (server.cityId) fields.city = "We don't know this city. Choose one from the list.";
-  else if (server.timeZone) fields.city = "We couldn't work out this city's time zone. Choose another city or ask the team to add it.";
+  if (server.cityId) fields.city = "This city isn't in our list any more. Choose another one.";
+  // The city has no time zone on record: the form then asks for one (as M-14 does).
+  else if (server.timeZone) fields.timeZone = "We don't know this city's time zone. Choose the hotel's time zone.";
   if (server.checkInTime) fields.checkInTime = "Enter a check-in time, like 14:00.";
   if (server.checkOutTime) fields.checkOutTime = "Enter a check-out time, like 12:00.";
-  if (server.starRating) fields.starRating = "Choose a rating from 1 to 5 stars, or Not rated.";
+  if (server.starRating) fields.starRating = STARS_INVALID;
   if (server.description) fields.description = server.description;
-  if (server.amenities) fields.amenities = "Separate amenities with commas, and leave none blank.";
+  if (server.amenities) fields.amenities = "Some amenities couldn't be used. Remove them and add them again.";
   if (err.code === "FILE_TOO_LARGE") fields.photos = FILE_TOO_LARGE;
   else if (server.photos) fields.photos = "Some photos couldn't be used. Choose up to 5 JPG or PNG photos, 5 MB each.";
   const formError = Object.keys(fields).length ? null : err.message;
   return { fields, formError, forbidden: false };
 }
 
-export function mapAirlineError(err: ApiErrorLike): MappedProviderError<AirlineField> {
+export function mapAirlineError(err: ApiErrorLike, code = ""): MappedProviderError<AirlineField> {
   if (err.status === 403) return { fields: {}, formError: null, forbidden: true };
   const server = firstMessages(err.details);
   const fields: FieldErrors<AirlineField> = {};
-  if (err.code === "AIRLINE_CODE_TAKEN") fields.code = "Another airline already uses this code. Check the code and try again.";
-  else if (server.code) fields.code = "Enter the 2-character IATA code, letters or digits, like MS.";
+  if (err.code === "AIRLINE_CODE_TAKEN") fields.code = `Another airline already uses ${code.trim().toUpperCase() || "this code"}. Check the code.`;
+  else if (server.code) fields.code = CODE_INVALID;
   if (server.name) fields.name = server.name;
   if (server.description) fields.description = server.description;
   if (err.code === "FILE_TOO_LARGE") fields.logo = FILE_TOO_LARGE;

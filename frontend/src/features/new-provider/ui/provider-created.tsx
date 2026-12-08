@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { PageHeader } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink } from "@/src/components/ui";
+import { amenityLabel, zoneLabel } from "../domain/provider.rules";
 import type { CreatedProvider } from "../domain/provider.types";
 import styles from "./new-provider-form.module.css";
 
@@ -23,7 +24,11 @@ export function ProviderCreated({
   onAddAnother: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headingRef.current?.focus(), []);
+  // The form was scrolled; start the result at the top, with focus on what happened.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const name = created.type === "hotel" ? created.hotel.name : created.airline.name;
   const kind = created.type === "hotel" ? "hotel" : "airline";
@@ -36,7 +41,7 @@ export function ProviderCreated({
           {name} was created
         </h2>
         <Alert tone="success" title={`The ${kind} is ready`}>
-          Next, add a {kind} moderator account linked to it, so someone can manage{" "}
+          Next, add {kind === "airline" ? "an airline" : "a hotel"} moderator account linked to it, so someone can manage{" "}
           {created.type === "hotel" ? "its rooms and reservations" : "its flights"}.
         </Alert>
 
@@ -45,14 +50,14 @@ export function ProviderCreated({
             <div><dt>Name</dt><dd>{created.hotel.name}</dd></div>
             <div><dt>Address</dt><dd>{created.hotel.address}</dd></div>
             <div><dt>City</dt><dd>{cityName ?? created.hotel.cityId} · {created.hotel.countryCode}</dd></div>
-            <div><dt>Time zone</dt><dd>{created.hotel.timeZone}</dd></div>
+            <div><dt>Time zone</dt><dd>{zoneLabel(created.hotel.timeZone)}</dd></div>
             <div><dt>Check-in</dt><dd className="dg-tnum">{created.hotel.checkInTime}</dd></div>
             <div><dt>Check-out</dt><dd className="dg-tnum">{created.hotel.checkOutTime}</dd></div>
             <div><dt>Rating</dt><dd>{stars(created.hotel.starRating)}</dd></div>
-            <div><dt>Photos</dt><dd className="dg-tnum">{created.hotel.imageCount}</dd></div>
+            <div><dt>Photos</dt><dd className="dg-tnum">{created.hotel.imageCount || "None"}</dd></div>
             <div className={styles.wide}>
               <dt>Amenities</dt>
-              <dd>{created.hotel.amenities.length ? created.hotel.amenities.join(", ") : "None listed"}</dd>
+              <dd>{created.hotel.amenities.length ? created.hotel.amenities.map(amenityLabel).join(", ") : "None listed"}</dd>
             </div>
           </dl>
         ) : (
