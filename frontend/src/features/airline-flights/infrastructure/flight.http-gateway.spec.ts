@@ -11,6 +11,7 @@ import {
 import {
   createAirlineFlightsHttpGateway,
   createFlightCreateHttpGateway,
+  createFlightEditHttpGateway,
 } from "./flight.http-gateway.ts";
 
 function fakeApiError(status: number, code: string, message: string, details?: unknown) {
@@ -127,5 +128,63 @@ describe("createFlightCreateHttpGateway", () => {
         }),
       (err: unknown) => err instanceof ConflictError && err.code === "FLIGHT_NUMBER_TAKEN",
     );
+  });
+});
+
+describe("createFlightEditHttpGateway", () => {
+  const airport = (code: string) => ({
+    code,
+    name: `${code} airport`,
+    city: { id: "c1", name: "City" },
+    country: { code: "EG", name: "Egypt" },
+  });
+
+  it("maps GET /flights/:id airports with each side's time zone", async () => {
+    let calledPath = "";
+    const gateway = createFlightEditHttpGateway(async (path) => {
+      calledPath = path;
+      return { ...sampleFlightDto, originAirport: airport("CAI"), destinationAirport: airport("LHR") } as never;
+    });
+    const flight = await gateway.getFlight("flt 1");
+    assert.equal(calledPath, "/flights/flt%201");
+    assert.equal(flight.originAirport.iataCode, "CAI");
+    assert.equal(flight.originAirport.timeZone, "Africa/Cairo");
+    assert.equal(flight.destinationAirport.timeZone, "Europe/London");
+  });
+
+  it("PATCHes only the given fields", async () => {
+    let init: { method?: string; body?: unknown } | undefined;
+    const gateway = createFlightEditHttpGateway(async (_path, i) => {
+      init = i;
+      return sampleFlightDto as never;
+    });
+    await gateway.updateFlight("flt-1", { departureLocal: "2026-11-20T11:00" });
+    assert.equal(init?.method, "PATCH");
+    assert.deepEqual(init?.body, { departureLocal: "2026-11-20T11:00" });
+  });
+
+  it("cancels with confirm, sends a trimmed reason, and drops a blank one", async () => {
+    const bodies: unknown[] = [];
+    const gateway = createFlightEditHttpGateway(async (path, i) => {
+      assert.equal(path, "/flights/flt-1/cancel");
+      bodies.push(i?.body);
+      return { flight: { ...sampleFlightDto, status: "CANCELLED" }, cancelledBookings: 2, expiredBookings: 1 } as never;
+    });
+    const result = await gateway.cancelFlight("flt-1", "  Aircraft unavailable ");
+    await gateway.cancelFlight("flt-1", "   ");
+    assert.deepEqual(bodies, [{ confirm: true, reason: "Aircraft unavailable" }, { confirm: true }]);
+    assert.equal(result.flight.status, "CANCELLED");
+    assert.equal(result.cancelledBookings, 2);
+  });
+
+  it("maps a 409 to ConflictError with its code", async () => {
+    const gateway = createFlightEditHttpGateway(async () => {
+      throw fakeApiError(409, "FLIGHT_HAS_BOOKINGS", "Has bookings");
+    });
+    await assert.rejects(gateway.updateFlight("flt-1", { originAirportId: "ALX" }), (err) => {
+      assert.ok(err instanceof ConflictError);
+      assert.equal(err.code, "FLIGHT_HAS_BOOKINGS");
+      return true;
+    });
   });
 });

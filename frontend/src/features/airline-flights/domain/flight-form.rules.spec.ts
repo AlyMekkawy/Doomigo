@@ -3,12 +3,15 @@ import { describe, it } from "node:test";
 import {
   nextAvailableCabinClass,
   parsePriceToMinor,
+  priceInputFromMinor,
+  seatsTaken,
   validateCabinDrafts,
+  validateFlightEdit,
   validateFlightFormDraft,
   type CabinFormDraft,
   type FlightFormDraft,
 } from "./flight-form.rules.ts";
-import { resolveLocalDateTimeUtcMs } from "./flight-time.ts";
+import { flightMinutes, resolveLocalDateTimeUtcMs } from "./flight-time.ts";
 
 const NOW_MS = Date.parse("2026-11-01T10:00:00.000Z");
 
@@ -138,5 +141,97 @@ describe("cabin validation and price parsing", () => {
       nextAvailableCabinClass(["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"]),
       null,
     );
+  });
+});
+
+describe("validateFlightEdit (FLT-05)", () => {
+  const nowMs = Date.UTC(2027, 0, 1);
+  const cabin = {
+    id: "cab-1",
+    cabinClass: "ECONOMY" as const,
+    capacity: 150,
+    seatsAvailable: 120,
+    priceMinor: 25000,
+    currency: "USD",
+    freeBagCount: 1,
+    maxWeightKgPerBag: 23,
+  };
+  const flight = {
+    id: "flt-1",
+    airlineId: "air-1",
+    flightNumber: "MS777",
+    originAirportId: "CAI",
+    destinationAirportId: "LHR",
+    departureLocal: "2027-03-10T10:00",
+    arrivalLocal: "2027-03-10T13:30",
+    originTimeZone: "Africa/Cairo",
+    destinationTimeZone: "Europe/London",
+    departureUtcOffset: "+02:00",
+    arrivalUtcOffset: "+00:00",
+    departureLocalDate: "2027-03-10",
+    departureUtc: "2027-03-10T08:00:00.000Z",
+    arrivalUtc: "2027-03-10T13:30:00.000Z",
+    status: "SCHEDULED" as const,
+    cabins: [cabin],
+    lastScheduleChangeAt: null,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const base = {
+    originAirport: { iataCode: "CAI", timeZone: "Africa/Cairo" },
+    destinationAirport: { iataCode: "LHR", timeZone: "Europe/London" },
+    departureLocal: flight.departureLocal,
+    arrivalLocal: flight.arrivalLocal,
+    cabins: {},
+  };
+
+  it("returns an empty patch when nothing changed", () => {
+    assert.deepEqual(validateFlightEdit(flight, base, { nowMs }).patch, {});
+  });
+
+  it("sends only the changed time", () => {
+    const res = validateFlightEdit(flight, { ...base, arrivalLocal: "2027-03-10T14:00" }, { nowMs });
+    assert.deepEqual(res.patch, { arrivalLocal: "2027-03-10T14:00" });
+  });
+
+  it("rejects an arrival before departure once the schedule changes", () => {
+    const res = validateFlightEdit(flight, { ...base, arrivalLocal: "2027-03-10T07:00" }, { nowMs });
+    assert.equal(res.patch, undefined);
+    assert.ok(res.errors.arrivalLocal);
+  });
+
+  it("does not re-check unchanged past times on a fare-only edit", () => {
+    const res = validateFlightEdit(
+      flight,
+      { ...base, cabins: { "cab-1": { capacity: "150", price: "199.5" } } },
+      { nowMs: Date.UTC(2028, 0, 1) },
+    );
+    assert.deepEqual(res.patch, { cabins: [{ cabinId: "cab-1", priceMinor: 19950 }] });
+  });
+
+  it("blocks seats below booked plus held (30 here)", () => {
+    const res = validateFlightEdit(flight, { ...base, cabins: { "cab-1": { capacity: "29", price: "250" } } }, { nowMs });
+    assert.equal(res.patch, undefined);
+    assert.match(res.cabinErrors["cab-1"].capacity ?? "", /30 seats are booked or held/);
+    const ok = validateFlightEdit(flight, { ...base, cabins: { "cab-1": { capacity: "30", price: "250" } } }, { nowMs });
+    assert.deepEqual(ok.patch, { cabins: [{ cabinId: "cab-1", capacity: 30 }] });
+  });
+
+  it("formats saved fares for the input", () => {
+    assert.equal(priceInputFromMinor(25000), "250");
+    assert.equal(priceInputFromMinor(19950), "199.50");
+    assert.equal(seatsTaken(cabin), 30);
+  });
+});
+
+describe("flightMinutes (GEN-06)", () => {
+  it("compares each local time in its own zone", () => {
+    // Cairo is UTC+2 and London UTC+0 in March 2027: 10:00 CAI to 14:00 LHR is 6h.
+    assert.equal(flightMinutes("2027-03-10T10:00", "Africa/Cairo", "2027-03-10T14:00", "Europe/London"), 360);
+  });
+  it("is null until both zones and times are known, and negative when arrival is first", () => {
+    assert.equal(flightMinutes("2027-03-10T10:00", undefined, "2027-03-10T14:00", "Europe/London"), null);
+    assert.equal(flightMinutes("", "Africa/Cairo", "2027-03-10T14:00", "Europe/London"), null);
+    assert.equal(flightMinutes("2027-03-10T10:00", "Africa/Cairo", "2027-03-10T07:00", "Europe/London"), -60);
   });
 });

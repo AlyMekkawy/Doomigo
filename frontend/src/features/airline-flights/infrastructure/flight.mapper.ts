@@ -3,6 +3,8 @@ import type {
   AirlineFlightsPage,
   CabinClass,
   CabinInventory,
+  FlightAirport,
+  FlightDetails,
   FlightStatus,
 } from "../domain/flight.types.ts";
 
@@ -91,5 +93,34 @@ export function mapPaginatedFlightsDto(dto: PaginatedFlightsDto): AirlineFlights
     page: dto.page,
     limit: dto.limit,
     total: dto.total,
+  };
+}
+
+type FlightDetailsAirportDto = {
+  code: string;
+  name: string;
+  city: { id: string; name: string };
+  country: { code: string; name: string };
+};
+
+export type FlightDetailsDto = FlightResponseDto & {
+  originAirport: FlightDetailsAirportDto;
+  destinationAirport: FlightDetailsAirportDto;
+};
+
+const mapAirport = (dto: FlightDetailsAirportDto, timeZone: string): FlightAirport => ({
+  iataCode: dto.code,
+  name: dto.name,
+  city: dto.city,
+  country: dto.country,
+  timeZone,
+});
+
+/** Maps GET /flights/:id into FlightDetails; each airport takes its flight-side time zone. */
+export function mapFlightDetailsDto(dto: FlightDetailsDto): FlightDetails {
+  return {
+    ...mapFlightDto(dto),
+    originAirport: mapAirport(dto.originAirport, dto.originTimeZone),
+    destinationAirport: mapAirport(dto.destinationAirport, dto.destinationTimeZone),
   };
 }

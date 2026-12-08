@@ -86,3 +86,16 @@ export function resolveLocalDateTimeUtcMs(
   if (matches.length === 0) return { ok: false, reason: "SKIPPED_DST" };
   return { ok: true, utcMs: matches[0].getTime() };
 }
+
+/** Minutes from a local departure to a local arrival, each in its airport's zone; null until both resolve. */
+export function flightMinutes(
+  departureLocal: string,
+  originTimeZone: string | undefined,
+  arrivalLocal: string,
+  destinationTimeZone: string | undefined,
+): number | null {
+  if (!originTimeZone || !destinationTimeZone) return null;
+  const dep = resolveLocalDateTimeUtcMs(departureLocal, originTimeZone);
+  const arr = resolveLocalDateTimeUtcMs(arrivalLocal, destinationTimeZone);
+  return dep.ok && arr.ok ? Math.round((arr.utcMs - dep.utcMs) / 60_000) : null;
+}

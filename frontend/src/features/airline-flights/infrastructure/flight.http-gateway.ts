@@ -3,17 +3,23 @@ import { mapApiErrorToDomain } from "../../../shared/http/map-api-error.ts";
 import type {
   AirlineFlightsReadPort,
   FlightCreatePort,
+  FlightEditPort,
 } from "../application/flight.port.ts";
 import type {
   AirlineFlight,
   AirlineFlightsPage,
   CreateCabinInput,
   CreateFlightInput,
+  FlightCancellation,
+  FlightDetails,
   ListAirlineFlightsQuery,
+  UpdateFlightInput,
 } from "../domain/flight.types.ts";
 import {
+  mapFlightDetailsDto,
   mapFlightDto,
   mapPaginatedFlightsDto,
+  type FlightDetailsDto,
   type FlightResponseDto,
   type PaginatedFlightsDto,
 } from "./flight.mapper.ts";
@@ -71,6 +77,44 @@ export function createFlightCreateHttpGateway(request: HttpRequest): FlightCreat
         `/flights/${encodeURIComponent(flightId)}/cabins`,
         input,
       );
+    },
+  };
+}
+
+/** HTTP adapter for FlightEditPort (GET and PATCH /flights/:id, POST /flights/:id/cancel). */
+export function createFlightEditHttpGateway(request: HttpRequest): FlightEditPort {
+  const path = (flightId: string) => `/flights/${encodeURIComponent(flightId)}`;
+  return {
+    async getFlight(flightId: string): Promise<FlightDetails> {
+      try {
+        return mapFlightDetailsDto(await request<FlightDetailsDto>(path(flightId)));
+      } catch (err) {
+        throw mapApiErrorToDomain(err);
+      }
+    },
+    async updateFlight(flightId: string, input: UpdateFlightInput): Promise<AirlineFlight> {
+      try {
+        return mapFlightDto(
+          await request<FlightResponseDto>(path(flightId), { method: "PATCH", body: input }),
+        );
+      } catch (err) {
+        throw mapApiErrorToDomain(err);
+      }
+    },
+    async cancelFlight(flightId: string, reason?: string): Promise<FlightCancellation> {
+      try {
+        const dto = await request<{
+          flight: FlightResponseDto;
+          cancelledBookings: number;
+          expiredBookings: number;
+        }>(`${path(flightId)}/cancel`, {
+          method: "POST",
+          body: { confirm: true, ...(reason?.trim() ? { reason: reason.trim() } : {}) },
+        });
+        return { ...dto, flight: mapFlightDto(dto.flight) };
+      } catch (err) {
+        throw mapApiErrorToDomain(err);
+      }
     },
   };
 }

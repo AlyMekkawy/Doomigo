@@ -1,8 +1,10 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { FormSection } from "@/src/components/layouts";
 import { Alert, Button, Select, TextField } from "@/src/components/ui";
 import {
+  FARE_CURRENCY,
   MAX_BAG_WEIGHT_KG,
   MAX_CABIN_SEATS,
   MAX_FREE_BAGS,
@@ -21,6 +23,13 @@ export type CabinDraftsSectionProps = {
   onBlurField: (key: string, field: CabinFormField) => void;
   onAddCabin: () => void;
   onRemoveCabin: (key: string) => void;
+  /** Saved cabins (edit flight), shown before the new ones. */
+  existing?: ReactNode;
+  /** Classes the flight already has; new cabins can't reuse them. */
+  lockedClasses?: readonly string[];
+  /** Fewest new cabins allowed: 1 when creating a flight, 0 when editing one. */
+  minDrafts?: number;
+  description?: string;
 };
 
 /** Editable cabin rows for flight creation (FLT-04). */
@@ -32,15 +41,19 @@ export function CabinDraftsSection({
   onBlurField,
   onAddCabin,
   onRemoveCabin,
+  existing,
+  lockedClasses = [],
+  minDrafts = 1,
+  description = "Include at least one cabin category (up to four: Economy, Premium Economy, Business, First), each at most once.",
 }: CabinDraftsSectionProps) {
-  const usedClasses = drafts.map((d) => d.cabinClass);
+  const usedClasses = [...lockedClasses, ...drafts.map((d) => d.cabinClass)];
   const canAddMore = nextAvailableCabinClass(usedClasses) !== null;
 
   return (
     <FormSection
       id="cabins"
       title="Cabins & fares"
-      description="Include at least one cabin category (up to four: Economy, Premium Economy, Business, First), each at most once."
+      description={description}
     >
       {listError ? (
         <div className={styles.fullRow}>
@@ -49,13 +62,15 @@ export function CabinDraftsSection({
           </Alert>
         </div>
       ) : null}
+      {existing}
       {drafts.length > 0 ? (
         <div className={styles.cabinList}>
           {drafts.map((draft, idx) => {
             const rowErrors = errorsByKey[draft.key] ?? {};
-            const otherUsed = new Set(
-              drafts.filter((d) => d.key !== draft.key).map((d) => d.cabinClass),
-            );
+            const otherUsed = new Set([
+              ...lockedClasses,
+              ...drafts.filter((d) => d.key !== draft.key).map((d) => d.cabinClass),
+            ]);
             const classOptions = CABIN_CLASS_ORDER.map((c) => ({
               value: c,
               label: CABIN_CLASS_LABELS[c],
@@ -66,7 +81,7 @@ export function CabinDraftsSection({
               <div key={draft.key} className={styles.cabinCard}>
                 <div className={styles.cabinHeader}>
                   <h3 className={styles.cabinTitle}>
-                    Cabin {idx + 1}
+                    Cabin {lockedClasses.length + idx + 1}
                     {draft.cabinClass in CABIN_CLASS_LABELS
                       ? ` · ${CABIN_CLASS_LABELS[draft.cabinClass as keyof typeof CABIN_CLASS_LABELS]}`
                       : ""}
@@ -75,8 +90,8 @@ export function CabinDraftsSection({
                     variant="ghost"
                     size="sm"
                     iconStart="close"
-                    disabled={drafts.length <= 1}
-                    title={drafts.length <= 1 ? "At least one cabin is required" : undefined}
+                    disabled={drafts.length <= minDrafts}
+                    title={drafts.length <= minDrafts ? "At least one cabin is required" : undefined}
                     onClick={() => onRemoveCabin(draft.key)}
                   >
                     Remove
@@ -85,6 +100,7 @@ export function CabinDraftsSection({
                 <div className={styles.cabinGrid}>
                   <div className={styles.cabinClassRow}>
                     <Select
+                      id={`cabinClass-${draft.key}`}
                       label="Cabin class"
                       options={classOptions}
                       value={draft.cabinClass}
@@ -97,6 +113,9 @@ export function CabinDraftsSection({
                   </div>
                   <TextField
                     label="Seats"
+                    id={`capacity-${draft.key}`}
+                    name={`capacity-${draft.key}`}
+                    autoComplete="off"
                     type="number"
                     min={1}
                     max={MAX_CABIN_SEATS}
@@ -110,11 +129,14 @@ export function CabinDraftsSection({
                     }
                   />
                   <TextField
-                    label="Adult fare"
+                    label={`Adult fare (${FARE_CURRENCY})`}
+                    id={`price-${draft.key}`}
+                    name={`price-${draft.key}`}
+                    autoComplete="off"
                     placeholder="e.g. 250"
                     type="number"
-                    min={5}
-                    step={5}
+                    min={0.01}
+                    step={0.01}
                     inputMode="decimal"
                     value={draft.price}
                     error={rowErrors.price}
@@ -125,6 +147,9 @@ export function CabinDraftsSection({
                   />
                   <TextField
                     label="Free bags"
+                    id={`freeBagCount-${draft.key}`}
+                    name={`freeBagCount-${draft.key}`}
+                    autoComplete="off"
                     type="number"
                     min={0}
                     max={MAX_FREE_BAGS}
@@ -139,6 +164,9 @@ export function CabinDraftsSection({
                   />
                   <TextField
                     label="Max bag weight (kg)"
+                    id={`maxWeightKgPerBag-${draft.key}`}
+                    name={`maxWeightKgPerBag-${draft.key}`}
+                    autoComplete="off"
                     type="number"
                     min={0.5}
                     max={MAX_BAG_WEIGHT_KG}

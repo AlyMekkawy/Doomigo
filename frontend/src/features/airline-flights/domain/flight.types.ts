@@ -72,3 +72,34 @@ export type CreateCabinInput = {
   freeBagCount: number;
   maxWeightKgPerBag: number;
 };
+
+/** An airport as GET /flights/:id names it, shaped like the AirportPicker's option. */
+export type FlightAirport = {
+  iataCode: string;
+  name: string;
+  city: { id: string; name: string };
+  country: { code: string; name: string };
+  timeZone: string;
+};
+
+/** GET /flights/:id (FLT-17): the flight plus both airports, used to seed the edit form (M-11). */
+export type FlightDetails = AirlineFlight & {
+  originAirport: FlightAirport;
+  destinationAirport: FlightAirport;
+};
+
+/** PATCH /flights/:id (FLT-05): only the fields that changed. */
+export type UpdateFlightInput = {
+  originAirportId?: string;
+  destinationAirportId?: string;
+  departureLocal?: string;
+  arrivalLocal?: string;
+  cabins?: { cabinId: string; capacity?: number; priceMinor?: number }[];
+};
+
+/** POST /flights/:id/cancel (FLT-06). */
+export type FlightCancellation = {
+  flight: AirlineFlight;
+  cancelledBookings: number;
+  expiredBookings: number;
+};
