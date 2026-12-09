@@ -58,6 +58,15 @@ notifications are both A9. A specialised layout is allowed only when the interac
 existing shell and document it here first.
 
 Specialised regions in use:
+- **Seat map** (T-02 `/book/flight/[bookingId]/seats`): S3 `wide` (no rail). One tab per flight (route + local
+  departure). One card per flight: cabin name and legend, then a "Choosing for" row of passenger chips (`aria-pressed`;
+  infants shown on a lap, no seat), then the cabin drawn nose-left: one line per seat letter, one column per row
+  number, the aisle (carrying the row numbers) between the halves. The cabin scrolls sideways inside the card (a
+  "Later rows" button and edge fade say so); the page never does. `role="grid"` with one Tab stop and arrow keys; taken
+  seats stay focusable (`aria-disabled`) so they are still named; a party seat's label says selecting it picks that
+  passenger. Your party's seats show initials on scarf tints. After a seat is saved the next passenger without one is
+  picked; moving someone who already had a seat offers Undo. A sticky bar under the map holds Back (My bookings), the
+  compact hold countdown, progress, total and "Continue to review"; the page's scroll padding keeps focus clear of it.
 - **Availability calendar** (M-15 `/manage/rooms`): inside A7. Rows are rooms (sticky first column), columns are
   nights (`role="grid"`, one Tab stop, arrow keys); booked, held and blocked nights join into runs. Selected nights
   drive a sticky action bar pinned under the grid, always present so nothing shifts ("Block 4 nights" / "Open 2
