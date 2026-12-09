@@ -137,7 +137,7 @@ export function Pagination({ page, pageSize, total, onPageChange, size = "sm" }:
     onPageChange(to);
   };
   return (
-    <nav ref={navRef} aria-label="Pagination" className={styles.pagination}>
+    <nav ref={navRef} aria-label="Pagination" className={cx(styles.pagination, size === "md" && styles.roomy)}>
       <span>{from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}</span>
       <span className={styles.pages}>
         <IconButton icon="chevronLeft" label="Previous page" size={size} disabled={page <= 1} onClick={() => go(page - 1)} />

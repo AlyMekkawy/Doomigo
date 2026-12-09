@@ -18,6 +18,7 @@
 .open:focus-visible, .sort:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: 4px; }
 .actions { width: 44px; text-align: right; }
 .skel { display: block; height: 10px; width: 70%; border-radius: 4px; background: var(--dg-ink-100); }
+.pagination.roomy { font-size: var(--dg-fs-body-sm); } /* traveler pages: body text, not caption */
 .pagination { display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-3); padding: var(--dg-space-2) var(--dg-space-3); font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
 .pages { display: flex; align-items: center; gap: var(--dg-space-2); }
 @media (max-width: 767px) {

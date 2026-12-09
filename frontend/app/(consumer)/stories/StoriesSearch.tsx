@@ -11,7 +11,7 @@ import { formatDate } from "@/src/lib/format";
 import styles from "./stories.module.css";
 
 // GET /api/posts (blog.controller.ts). The limits mirror the backend's ListPostsQueryDto.
-type PostListItem = {
+export type PostListItem = {
   id: string;
   slug: string;
   title: string;
@@ -212,7 +212,11 @@ function TagFilter({ tags, active, onChange }: { tags: string[]; active: string;
 
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-function StoryCard({ post, tagHref }: { post: PostListItem; tagHref: (tag: string) => string }) {
+/**
+ * A story in a list. `showAuthor={false}` on the author's own page, where the name would link to itself.
+ * Server-rendered lists pass a fixed `timeZone`, so the server and the browser print the same date.
+ */
+export function StoryCard({ post, tagHref, showAuthor = true, timeZone }: { post: PostListItem; tagHref: (tag: string) => string; showAuthor?: boolean; timeZone?: string }) {
   return (
     <li className={styles.item}>
       <Card as="article" interactive padding="none" className={styles.card}>
@@ -226,7 +230,7 @@ function StoryCard({ post, tagHref }: { post: PostListItem; tagHref: (tag: strin
             <Link href={`/stories/${post.id}`} className={stretchedLink}>{post.title}</Link>
           </h2>
           <p className={styles.meta}>
-            <Link href={`/authors/${post.author.id}`} className={styles.raised}>{post.author.name}</Link> · <time dateTime={post.publishedAt}>{formatDate(post.publishedAt, localZone())}</time>
+            {showAuthor ? <><Link href={`/authors/${post.author.id}`} className={styles.raised}>{post.author.name}</Link> · </> : null}<time dateTime={post.publishedAt}>{formatDate(post.publishedAt, timeZone ?? localZone())}</time>
           </p>
           {post.excerpt ? <p className={styles.excerpt}>{post.excerpt}</p> : null}
           {post.tags.length ? (
