@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useOptimistic, useRef, useState, useTransition, type CSSProperties, type KeyboardEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
-import { DataTable, DataTableLayout, NoAccess, PageHeader, Pagination, type Column } from "@/src/components/layouts";
+import { DataTable, DataTableLayout, LoadingState, NoAccess, PageHeader, Pagination, type Column } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink, Dialog, IconButton, Spinner, TextArea, useToast } from "@/src/components/ui";
 import { ApiError, api } from "@/src/lib/api";
 import { cx } from "@/src/lib/cx";
@@ -15,6 +15,8 @@ import {
   PAGE_SIZE,
   SPAN_NIGHTS,
   addDays,
+  availabilityRequest,
+  calendarTabStop,
   cellLabel,
   cellsFor,
   countNights,
@@ -38,10 +40,11 @@ import styles from "./RoomCalendar.module.css";
 /** What one fetch returned; `view` is the request it answers. */
 type Result = { view: string } & ({ data: AvailabilityView; error?: never } | { error: ApiError; data?: never });
 /** The nights a dialog acts on, copied when it opens so a refresh can't change or empty it. */
-type Pending = { kind: "block" | "open"; room: RoomRow; start: string; end: string };
+type Pending = { kind: "block" | "open" | "inspect-block" | "inspect-booking"; room: RoomRow; start: string; end: string; reason?: string | null; reference?: string | null };
 type Row = { room: RoomRow; cells: Cell[] };
 
 const MAX_REASON = 500; // backend MAX_BLOCKED_REASON_LENGTH
+const SELECTION_HELP = "Selection unchanged. Choose nights within the same stretch, or Clear to start again.";
 const asApiError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again."));
 
 /** Copy for a refused change, saying what to do next. */
@@ -70,14 +73,16 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
   const [shown, setShown] = useOptimistic(query);
   const [navigating, startTransition] = useTransition();
   const range = rangeOf(query, today);
-  const request = JSON.stringify([range, query.type, query.page]);
   const [result, setResult] = useState<Result | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const request = availabilityRequest(hotelId, query, today, attempt);
   const [roomTypes, setRoomTypes] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const changing = useRef(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   /** The grid's one Tab stop (roving tabindex); arrows move it. */
   const [active, setActive] = useState<string | null>(null);
@@ -117,26 +122,34 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
 
   // After a change, focus goes back to the first night acted on, once the grid has it again.
   useEffect(() => {
-    if (!focusCell.current || !result?.data) return;
-    document.querySelector<HTMLElement>(`[data-cell="${focusCell.current}"]`)?.focus();
+    if (!focusCell.current || !result?.data || result.view !== request || navigating) return;
+    const key = calendarTabStop(result.data.items, datesIn(range.start, range.end), focusCell.current);
+    if (key) document.querySelector<HTMLElement>(`[data-cell="${key}"]`)?.focus();
     focusCell.current = null;
-  }, [result]);
+  }, [result, request, navigating, range.start, range.end]);
 
   const goTo = (next: RoomsQuery) => {
     setSelection(null);
+    setSelectionNotice(null);
     startTransition(() => {
       setShown(next);
       router.push(roomsHref(next), { scroll: false });
     });
   };
-  const refresh = () => setAttempt((n) => n + 1);
+  const refresh = () => {
+    setSelection(null);
+    setSelectionNotice(null);
+    setAttempt((n) => n + 1);
+  };
 
   const loading = navigating || result?.view !== request;
   const error = loading ? undefined : result?.error;
-  const data = result?.data;
+  const data = loading ? undefined : result?.data;
   const dates = datesIn(range.start, range.end);
   const rows: Row[] = (data?.items ?? []).map((room) => ({ room, cells: cellsFor(room, dates) }));
   const selectedRoom = selection ? data?.items.find((room) => room.roomId === selection.roomId) : undefined;
+  const activeRoom = rows.find((row) => row.cells.some((cell) => `${row.room.roomId}:${cell.date}` === active));
+  const activeBooking = activeRoom?.cells.find((cell) => `${activeRoom.room.roomId}:${cell.date}` === active && cell.kind === "booked");
 
   if (error?.status === 403) {
     return <NoAccess description="Only the moderator of this hotel can manage its rooms." homeHref="/manage" />;
@@ -156,7 +169,13 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
    * stays in the open dialog (or toasts, for the dialog-less unblock).
    */
   async function change(room: RoomRow, start: string, run: () => Promise<unknown>, done: { title: string; description: string; undo: () => Promise<unknown> }) {
+    if (changing.current || !data) return;
+    changing.current = true;
     setBusy(true);
+    if (undoToast.current !== null) {
+      dismiss(undoToast.current);
+      undoToast.current = null;
+    }
     try {
       await run();
       focusCell.current = `${room.roomId}:${start}`;
@@ -170,11 +189,18 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
         action: {
           label: "Undo",
           onAction: () => {
+            if (changing.current) return;
+            changing.current = true;
+            setBusy(true);
             done
               .undo()
               .then(() => toast({ tone: "success", title: "Change undone", description: `Room ${room.roomNumber} is back as it was.` }))
               .catch((err: unknown) => toast({ tone: "danger", title: "The change couldn't be undone", description: changeFailure(asApiError(err)) }))
-              .finally(refresh);
+              .finally(() => {
+                changing.current = false;
+                setBusy(false);
+                refresh();
+              });
           },
         },
       });
@@ -184,6 +210,7 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
       else toast({ tone: "danger", title: "The nights couldn't be changed", description: message });
       setSelection(null);
     } finally {
+      changing.current = false;
       setBusy(false);
       refresh();
     }
@@ -192,6 +219,15 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
   function confirmPending() {
     if (!pending) return;
     const { kind, room, start, end } = pending;
+    if (kind === "inspect-booking") return;
+    if (kind === "inspect-block") {
+      if (end < today) return;
+      return change(room, start, () => patch(room.roomId, { startDate: start, endDate: end, status: "AVAILABLE" }), {
+        title: `Room ${room.roomNumber}: ${plural(nightsBetween(start, end), "night", "nights")} unblocked`,
+        description: `${nightsText(start, end)}. Guests can book them again.`,
+        undo: () => patch(room.roomId, { startDate: start, endDate: end, status: "BLOCKED", ...(pending.reason ? { blockedReason: pending.reason } : {}) }),
+      });
+    }
     const nights = nightsText(start, end);
     if (kind === "block") {
       const text = reason.trim();
@@ -208,39 +244,29 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
     });
   }
 
-  /** Unblocking is reversible, so it acts at once with Undo (09-components), as on the room's page. */
-  function unblockRun(room: RoomRow, cells: Cell[], index: number) {
-    if (busy) return;
-    const run = runAround(cells, index);
-    const start = run.start < today ? today : run.start;
-    const why = cells[index].reason;
-    void change(room, start, () => patch(room.roomId, { startDate: start, endDate: run.end, status: "AVAILABLE" }), {
-      title: `Room ${room.roomNumber}: ${plural(nightsBetween(start, run.end), "night", "nights")} unblocked`,
-      description: `${nightsText(start, run.end)}. Guests can book them again.`,
-      undo: () => patch(room.roomId, { startDate: start, endDate: run.end, status: "BLOCKED", ...(why ? { blockedReason: why } : {}) }),
-    });
-  }
-
-  /** A click or Enter/Space on a night. Booked nights are links, so only the keyboard routes here. */
-  function act(row: Row, index: number, fromKeyboard: boolean) {
+  /** Inspect occupied nights without changing inventory; select open or not bookable nights. */
+  function act(row: Row, index: number) {
+    if (busy || loading) return;
     const cell = row.cells[index];
-    if (cell.kind === "booked") {
-      if (fromKeyboard) router.push(`/manage/reservations?reference=${cell.reference}`);
+    if (cell.kind === "booked" || cell.kind === "blocked") {
+      const run = runAround(row.cells, index);
+      setPending({ kind: cell.kind === "booked" ? "inspect-booking" : "inspect-block", room: row.room, start: cell.kind === "blocked" && run.start < today && run.end >= today ? today : run.start, end: run.end, reason: cell.reason, reference: cell.reference });
       return;
     }
     if (cell.date < today || cell.kind === "held") return;
-    if (cell.kind === "blocked") return unblockRun(row.room, row.cells, index);
     if (undoToast.current !== null) {
       dismiss(undoToast.current);
       undoToast.current = null;
     }
-    setSelection((current) => nextSelection(current, row.room.roomId, row.cells, cell.date));
+    const next = nextSelection(selection, row.room.roomId, row.cells, cell.date);
+    setSelectionNotice(next === selection && selection ? SELECTION_HELP : null);
+    setSelection(next);
   }
 
   /** Grid keys: arrows move (Shift+←/→ extends a selection), Home/End go to the row's ends, Enter/Space act. */
   function onGridKey(event: KeyboardEvent<HTMLTableElement>) {
     const from = (event.target as HTMLElement).closest<HTMLElement>("[data-cell]");
-    if (!from) return;
+    if (!from || loading) return;
     const r = Number(from.dataset.row);
     const c = Number(from.dataset.col);
     let [nr, nc] = [r, c];
@@ -257,23 +283,25 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
     }
     else if ((event.key === "Enter" || event.key === " ") && c > 0) {
       event.preventDefault();
-      act(rows[r], c - 1, true);
+      act(rows[r], c - 1);
       return;
     } else return;
     event.preventDefault();
     nr = Math.max(0, Math.min(rows.length - 1, nr));
     nc = Math.max(0, Math.min(dates.length, nc));
     const row = rows[nr];
-    if (event.shiftKey && nr === r && c > 0 && nc > 0) {
-      setSelection((current) => extendSelection(current, row.room.roomId, row.cells, dates[c - 1], dates[nc - 1]));
+    if (!busy && event.shiftKey && nr === r && c > 0 && nc > 0) {
+      const next = extendSelection(selection, row.room.roomId, row.cells, dates[c - 1], dates[nc - 1]);
+      const target = dates[nc - 1];
+      setSelectionNotice(next === selection && selection && (target < selection.start || target > selection.end) ? SELECTION_HELP : null);
+      setSelection(next);
     }
     const key = nc === 0 ? `${row.room.roomId}:room` : `${row.room.roomId}:${dates[nc - 1]}`;
     setActive(key);
     document.querySelector<HTMLElement>(`[data-cell="${key}"]`)?.focus();
   }
 
-  const firstKey = rows[0] ? `${rows[0].room.roomId}:room` : null;
-  const inGrid = active && rows.some((row) => active.startsWith(`${row.room.roomId}:`)) ? active : firstKey;
+  const inGrid = calendarTabStop(data?.items ?? [], dates, active);
   const tabStop = (key: string) => (key === inGrid ? 0 : -1);
 
   const meta = loading ? (
@@ -292,10 +320,10 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
   const viewBar = (
     <div className={styles.viewBar}>
       <nav aria-label="View" className={styles.views}>
-        <Link href={roomsHref({ ...shown, view: "calendar" })} aria-current={shown.view === "calendar" ? "page" : undefined} className={styles.view} scroll={false} onClick={() => setSelection(null)}>
+        <Link href={roomsHref({ ...shown, view: "calendar" })} aria-current={shown.view === "calendar" ? "page" : undefined} className={styles.view} scroll={false} onClick={() => { setSelection(null); setSelectionNotice(null); }}>
           Calendar
         </Link>
-        <Link href={roomsHref({ ...shown, view: "list" })} aria-current={shown.view === "list" ? "page" : undefined} className={styles.view} scroll={false} onClick={() => setSelection(null)}>
+        <Link href={roomsHref({ ...shown, view: "list" })} aria-current={shown.view === "list" ? "page" : undefined} className={styles.view} scroll={false} onClick={() => { setSelection(null); setSelectionNotice(null); }}>
           Room list
         </Link>
       </nav>
@@ -319,7 +347,9 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
   );
 
   let content;
-  if (error?.status === 404) {
+  if (loading) {
+    content = <LoadingState label="Loading rooms" />;
+  } else if (error?.status === 404) {
     content = <EmptyState compact icon="hotel" title="Your hotel isn't active" description="An admin has deactivated your hotel, so its rooms can't be shown. Contact an admin if you think this is a mistake." />;
   } else if (error) {
     content = (
@@ -350,11 +380,11 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
             </li>
           ))}
         </ul>
-        <div className={cx(styles.scroller, loading && styles.stale)} aria-busy={loading}>
+        <div className={styles.scroller}>
           <table className={styles.grid} role="grid" aria-multiselectable="true" style={{ "--nights": dates.length } as CSSProperties} onKeyDown={onGridKey}>
             <caption className="dg-sr-only">
               {/* formatDate, not formatDateRange: Intl range spacing differs between Node and browsers, which broke hydration. */}
-              Room status per night, {formatDate(range.start)} to {formatDate(range.end)}. Arrow keys move between nights; Enter selects, unblocks or opens a booking; Shift with left or right arrow extends a selection.
+              Room status per night, {formatDate(range.start)} to {formatDate(range.end)}. Arrow keys move between nights; Enter selects or shows details; Shift with left or right arrow extends a selection.
             </caption>
             <colgroup>
               <col className={styles.roomCol} />
@@ -390,7 +420,7 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
                       const selectable = !past && (cell.kind === "open" || cell.kind === "none");
                       const selected = selection?.roomId === room.roomId && cell.date >= selection.start && cell.date <= selection.end;
                       const key = `${room.roomId}:${cell.date}`;
-                      const label = cellLabel(room.roomNumber, cell, past, selected) + (cell.kind === "blocked" && !past ? ". Press Enter to unblock" : "");
+                      const label = cellLabel(room.roomNumber, cell, past, selected) + (cell.kind === "blocked" ? ". Press Enter to view block details" : "");
                       // A blocked run that began in the past shows its label again on today's night.
                       const labelled = cell.runStart || (cell.kind === "blocked" && index > 0 && cells[index - 1].date < today && !past);
                       // The label may spill over the rest of its run, never past it.
@@ -398,16 +428,16 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
                       const run = cx(styles.run, cell.runStart && styles.runStart, cell.runEnd && styles.runEnd);
                       const text = cell.kind === "booked" ? cell.reference : cell.kind === "held" ? "Held" : cell.kind === "blocked" ? (cell.reason ?? "Blocked") : null;
                       const runLabel = labelled && text ? (
-                        <span className={styles.runLabel} style={{ "--run": runNights } as CSSProperties} title={cell.kind === "blocked" ? text : undefined}>
+                        <span className={styles.runLabel} style={{ "--run": runNights } as CSSProperties} title={text}>
                           {cell.kind === "booked" ? <span className="dg-mono" translate="no">{text}</span> : text}
                         </span>
                       ) : null;
                       let body;
                       if (cell.kind === "booked") {
                         body = (
-                          <Link href={`/manage/reservations?reference=${cell.reference}`} tabIndex={-1} aria-hidden="true" className={cx(run, styles.booked)}>
+                          <span aria-hidden="true" className={cx(run, styles.booked, styles.actionable)}>
                             {runLabel}
-                          </Link>
+                          </span>
                         );
                       } else if (cell.kind === "held") body = <span aria-hidden="true" className={cx(run, styles.held)}>{runLabel}</span>;
                       else if (cell.kind === "blocked") body = <span aria-hidden="true" className={cx(run, styles.blocked, !past && styles.actionable)}>{runLabel}</span>;
@@ -423,7 +453,7 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
                           data-col={index + 1}
                           tabIndex={tabStop(key)}
                           onFocus={() => setActive(key)}
-                          onClick={() => act(row, index, false)}
+                          onClick={() => act(row, index)}
                           className={cx(styles.night, past && styles.past, isWeekend(cell.date) && styles.weekendCol, cell.date === today && styles.todayCol, selected && styles.selected)}
                         >
                           {body}
@@ -449,19 +479,22 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
           {selection && selectedRoom ? (
             <>
               <strong>Room {selectedRoom.roomNumber}</strong> · {nightsText(selection.start, selection.end)}
+              {selectionNotice ? <span className={styles.selectionNotice}>{selectionNotice}</span> : null}
             </>
-          ) : (
-            "Select a first and a last night to block open nights or open not bookable ones. Select a block to unblock it, or a booking to open it."
+          ) : activeBooking ? null : (
+            "Select nights within one open or not bookable stretch. Select a block or booking for details."
           )}
+          {activeBooking && activeRoom ? <span className={styles.selectionNotice}>Room {activeRoom.room.roomNumber} · Booking <span className="dg-mono" translate="no">{activeBooking.reference}</span>. Press Enter or tap the night for details.</span> : null}
         </p>
         {selection && selectedRoom ? (
           <div className={styles.actionButtons}>
-            <Button size="sm" variant="ghost" onClick={() => setSelection(null)}>Clear</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setSelection(null); setSelectionNotice(null); }}>Clear</Button>
             <Button
               size="sm"
               variant="strong"
               iconStart={selection.kind === "open" ? "ban" : "plus"}
               aria-haspopup="dialog"
+              disabled={busy || loading}
               onClick={() => setPending({ kind: selection.kind === "open" ? "block" : "open", room: selectedRoom, start: selection.start, end: selection.end })}
             >
               {selection.kind === "open" ? `Block ${plural(nightsSelected, "night", "nights")}` : `Open ${plural(nightsSelected, "night", "nights")}`}
@@ -472,7 +505,17 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
     ) : null;
 
   const isBlock = pending?.kind === "block";
+  const isUnblock = pending?.kind === "inspect-block";
+  const isBooking = pending?.kind === "inspect-booking";
+  const inspecting = isUnblock || isBooking;
+  const pendingAction = isUnblock ? "Unblock" : isBlock ? "Block" : "Open";
   const pendingNights = pending ? nightsBetween(pending.start, pending.end) : 0;
+  let pendingHint = "Guests can book them at the room's current price. Change single nights' prices on the room's page.";
+  if (isBlock) pendingHint = "Guests can't book blocked nights. You can unblock them at any time.";
+  else if (isBooking) pendingHint = "Open the reservation to view its details.";
+  else if (isUnblock) pendingHint = pending && pending.end < today
+    ? "These nights are in the past and can't be changed."
+    : "Unblock only these shown nights to let guests book them again.";
   return (
     <DataTableLayout
       header={<PageHeader density="compact" title="Rooms & availability" meta={meta} actions={<ButtonLink href="/manage/rooms/new" variant="primary" iconStart="plus" size="sm">Add room</ButtonLink>} />}
@@ -495,21 +538,27 @@ export function RoomCalendar({ hotelId, query, today }: { hotelId: string; query
         }}
         dismissible={!busy}
         size="sm"
-        title={pending ? `${isBlock ? "Block" : "Open"} ${plural(pendingNights, "night", "nights")} in room ${pending.room.roomNumber}?` : ""}
-        description={pending ? `${nightsText(pending.start, pending.end)}. ${isBlock ? "Guests can't book blocked nights. You can unblock them at any time." : "Guests can book them at the room's current price. Change single nights' prices on the room's page."}` : undefined}
+        title={pending ? inspecting ? `Room ${pending.room.roomNumber}: ${isBooking ? "booking" : "blocked nights"}` : `${pendingAction} ${plural(pendingNights, "night", "nights")} in room ${pending.room.roomNumber}?` : ""}
+        description={pending ? `${nightsText(pending.start, pending.end)}. ${pendingHint}` : undefined}
         footer={
           dialogError ? (
             <Button variant="strong" onClick={closeDialog}>Choose other nights</Button>
           ) : (
             <>
-              <Button variant="ghost" onClick={closeDialog} disabled={busy}>Cancel</Button>
-              <Button variant="strong" loading={busy} loadingLabel={isBlock ? "Blocking…" : "Opening…"} onClick={() => void confirmPending()}>
-                {isBlock ? `Block ${plural(pendingNights, "night", "nights")}` : `Open ${plural(pendingNights, "night", "nights")}`}
-              </Button>
+              <Button variant="ghost" onClick={closeDialog} disabled={busy}>{inspecting ? "Close" : "Cancel"}</Button>
+              {isBooking ? (
+                <ButtonLink variant="strong" href={`/manage/reservations?reference=${encodeURIComponent(pending?.reference ?? "")}`}>View reservation</ButtonLink>
+              ) : (
+                <Button variant="strong" loading={busy} disabled={loading || (isUnblock && !!pending && pending.end < today)} loadingLabel={isUnblock ? "Unblocking…" : isBlock ? "Blocking…" : "Opening…"} onClick={() => void confirmPending()}>
+                  {pendingAction} {plural(pendingNights, "night", "nights")}
+                </Button>
+              )}
             </>
           )
         }
       >
+        {isUnblock && !dialogError ? <p className={styles.detailText}><strong>Reason</strong>{"\n"}{pending?.reason ?? "No reason provided."}</p> : null}
+        {isBooking ? <p className={styles.detailText}>Reservation <span className="dg-mono" translate="no">{pending?.reference}</span></p> : null}
         {isBlock && !dialogError ? (
           <TextArea
             id="block-reason"

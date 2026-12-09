@@ -1095,3 +1095,23 @@ Related Requirement: HTL-04, HTL-06, HTL-08 (with HTL-22, GEN-02, GEN-16)
 Prompt: /impeccable critique webpage created on this branch, then "run them all" (every fix the critique recommended, P1 to P3, with the toolbar brought back to the approved comp).
 
 How the output was used: The critique (two independent reviews: a design review and an automated detector with browser scans) scored the M-15 page 24/40 and listed the fixes. Applied all of them: a failed block (a guest booking the nights meanwhile) now keeps its dialog readable with a "Choose other nights" button; the selection's action moved to a bar pinned under the grid that is always there, so clicking no longer shifts the grid onto the wrong room; a server/browser date-format difference that broke React hydration was removed; dialogs and toasts state the nights ("3 nights: Tue 15 Dec 2026 to Thu 17 Dec 2026") so ranges can't be read as check-in to check-out; block, unblock and open each offer Undo, and unblock acts at once as on the room's page; the grid has one Tab stop with arrow keys and Shift+arrow to extend; the toolbar is one compact row as in the comp, and works at 390px; today's column, weekend columns, contrast of small labels, long reasons and the Room list links were polished; the Reservations deep link got a way back to Rooms & availability. Frontend typecheck, lint, tests and build pass; each fix was checked in a headless browser against a fake backend (no shared database) at 1440px and 390px. Reviewed before committing.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: HTL-04, HTL-06, HTL-08, GEN-16; ticket #221
+
+Prompt: Implement the approved ticket #221 gap-fix plan on a new local branch without an upstream.
+
+How the output was used: Kept the existing rooms page and fixed stale availability appearing under newly selected dates, refreshes accepting the previous response, and the calendar losing its Tab entry point when its active date disappears. Reused LoadingState, guarded concurrent availability changes including Undo, restored focus after refresh, and added request-identity and keyboard regressions. All six calendar tests, 170 frontend tests, typecheck, lint (existing bundled-tool warnings), and production build pass; the build required network access for Google Fonts. Isolated headless Edge checks with a fake API verified slow and out-of-order responses, keyboard selection, block, unblock, Undo, refresh focus, error/retry, and no page overflow at 320, 390, 768 and 1280 pixels. Impeccable found no issues in the changed UI files. No shared database was used; no commit or push was made.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: HTL-04, HTL-06, HTL-08, GEN-16; ticket #221
+
+Prompt: Fix all P1 and P2 findings from the Rooms & availability Impeccable critique, using harden, adapt and polish as needed.
+
+How the output was used: Reused the shared detail dialog to inspect blocked reasons and exact visible dates before an explicit Unblock action, and to show full booking references with a reservation link. Bounded every calendar run label with intentional truncation, exposed full booking references on focus, preserved invalid range selections with live feedback, and gave phone date fields full rows and 44px controls. Updated the calendar design guidance and selection regressions. Six calendar tests, 170 frontend tests, typecheck, lint and production build pass; lint retains existing bundled-tool warnings. Isolated headless Edge checks at 320/390/768/1280 verified synthesized touch inspection without mutation, explicit unblock, Undo, full reference disclosure, Escape/focus return, mouse and keyboard selection rejection, delayed/out-of-order responses, error/retry, full phone dates, 44px controls and no horizontal page overflow. Physical phones, real screen readers and live backend behavior were not tested. No commit or push was made.

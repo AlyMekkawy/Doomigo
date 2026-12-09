@@ -2,6 +2,8 @@
 
 .metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
 .dialogError { margin: 0; color: var(--dg-danger-fg); font-size: var(--dg-fs-body-sm); }
+.detailText { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.selectionNotice { display: block; margin-top: var(--dg-space-1); font-weight: var(--dg-fw-medium); }
 
 /* One row, as in the comp: views on the left, the range and type on the right. */
 .viewBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-3) var(--dg-space-4); border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); padding-bottom: var(--dg-space-3); }
@@ -35,7 +37,6 @@ select.compact { cursor: pointer; max-width: 14rem; }
 
 /* The grid scrolls sideways inside its card; the room column stays put, and scroll-padding keeps a focused night clear of it. */
 .scroller { overflow-x: auto; scroll-padding-inline-start: var(--room-col, 182px); background: var(--dg-card); border: var(--dg-border-w) solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); transition: opacity var(--dg-dur-quick) var(--dg-ease-out); }
-.stale { opacity: 0.6; }
 /* Fixed layout: every night is equally wide, and run labels spill over their run instead of widening a column. */
 .grid { --room-col: 182px; border-collapse: separate; border-spacing: 0; font-size: var(--dg-fs-caption); table-layout: fixed; width: max(100%, calc(var(--room-col) + var(--nights) * 56px)); }
 .grid col.roomCol { width: var(--room-col); }
@@ -82,11 +83,10 @@ select.compact { cursor: pointer; max-width: 14rem; }
 .runStart.runEnd { width: calc(100% - 6px); }
 /* The label spills over the rest of its run, above the next nights, and is cut with an ellipsis at the run's end. */
 .runLabel { flex: none; position: relative; z-index: 1; box-sizing: border-box; padding-left: 6px; font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold); }
-/* Reasons and "Held" stop at the run's end (100% is the first night's width); references are never cut. */
-:is(.held, .blocked) > .runLabel { max-width: calc(var(--run) * (100% + 3px) - 8px); overflow: hidden; text-overflow: ellipsis; }
-.booked { background: var(--dg-midnight-800); }
-.grid a.booked { color: var(--dg-paper); text-decoration: none; }
-.grid a.booked:hover { background: var(--dg-midnight-600); }
+/* All labels stop within their run; full references and reasons are available in details. */
+.runLabel { max-width: calc(var(--run) * (100% + 3px) - 8px); overflow: hidden; text-overflow: ellipsis; }
+.booked { background: var(--dg-midnight-800); color: var(--dg-paper); }
+.night:hover > .booked { background: var(--dg-midnight-600); }
 /* Held text darkened from amber so it holds 4.5:1 on the darker stripe. */
 .held { background-image: repeating-linear-gradient(135deg, var(--dg-amber-100) 0 5px, color-mix(in srgb, var(--dg-amber-100), var(--dg-amber-700) 12%) 5px 10px); color: color-mix(in srgb, var(--dg-amber-700), var(--dg-midnight-900) 40%); }
 .blocked { background-image: repeating-linear-gradient(135deg, var(--dg-ink-200) 0 4px, var(--dg-sand) 4px 9px); color: var(--dg-text-primary); }
@@ -101,7 +101,7 @@ select.compact { cursor: pointer; max-width: 14rem; }
   transition: background-color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out);
 }
 .actionBarActive { background: var(--dg-sky-100); border-color: color-mix(in srgb, var(--dg-sky-100), var(--dg-sky-700) 30%); }
-.actionText { margin: 0; flex: 1 1 18rem; min-width: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.actionText { margin: 0; flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
 .actionBarActive .actionText { color: var(--dg-text-primary); }
 .actionButtons { display: flex; gap: var(--dg-space-2); }
 
@@ -118,15 +118,17 @@ select.compact { cursor: pointer; max-width: 14rem; }
   .grid { --room-col: 112px; }
   .roomHead, .roomCell { padding-inline: var(--dg-space-3); }
   .controls { margin-left: 0; width: 100%; }
-  /* Arrows either side of both dates in one row; each label sits over its input. */
-  .rangeGroup { width: 100%; display: grid; grid-template-columns: auto 1fr 1fr auto; align-items: end; }
-  .rangeGroup .inline { flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+  /* Full date rows keep native date segments readable, including their year. */
+  .rangeGroup { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+  .rangeGroup .inline { display: grid; grid-template-columns: var(--dg-space-12) minmax(0, 1fr); grid-column: 1 / -1; min-width: 0; }
   .rangeGroup .compact { width: 100%; min-width: 0; }
-  .rangeGroup > button { margin-bottom: 0; }
-  .rangeProblem { grid-column: 1 / -1; }
+  .rangeGroup > button:first-child { grid-row: 3; grid-column: 1; justify-self: start; }
+  .rangeGroup > button:last-child { grid-row: 3; grid-column: 2; justify-self: end; }
+  .rangeProblem { grid-row: 4; grid-column: 1 / -1; }
   .controls > .inline { width: 100%; }
   .controls > .inline select { flex: 1; max-width: none; }
-  .compact { font-size: var(--dg-fs-body); } /* 16px: keeps iOS from zooming the page on focus */
+  .compact { min-height: calc(var(--dg-space-10) + var(--dg-space-1)); font-size: var(--dg-fs-body); } /* 16px: avoids iOS focus zoom */
+  .view, .roomLink, .actionButtons > *, .rangeGroup > button { min-height: calc(var(--dg-space-10) + var(--dg-space-1)); min-width: calc(var(--dg-space-10) + var(--dg-space-1)); }
   .rangeProblem { text-align: left; }
 }
 
