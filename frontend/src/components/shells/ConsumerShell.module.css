@@ -1,6 +1,7 @@
 .shell { min-height: 100svh; display: flex; flex-direction: column; }
 .shell > main { flex: 1; }
-.compact { position: sticky; top: 0; z-index: var(--dg-z-sticky); }
+/* Overlay layer: the header's menus must open above page sticky bars and dropdowns. */
+.compact { position: sticky; top: 0; z-index: var(--dg-z-overlay); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-6); min-height: 72px; padding: 0 clamp(16px, 4vw, 40px) 14px; box-sizing: border-box; max-width: calc(var(--dg-container-app) + 80px); margin: 0 auto; padding-top: 14px; }
 .left { display: flex; align-items: center; gap: var(--dg-space-8); min-width: 0; }
 .nav { display: flex; gap: var(--dg-space-6); }

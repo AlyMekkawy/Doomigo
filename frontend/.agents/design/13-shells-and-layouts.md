@@ -66,6 +66,14 @@ Specialised regions in use:
   Incompatible range extensions preserve the selection and explain why. Phone date controls use full rows.
   Calendar and Room list are URL views (links with
   `aria-current`) in A7's `views` row, sharing the range and type controls.
+- **Analytics overview** (M-02 `/manage/analytics`): page header → filter card (period with "Apply dates" and a
+  fixed Clear filters slot on the first row; provider type, booking status and provider in equal columns below, applied at
+  once; all in the URL; phones fold the card behind a "Filters" toggle) → five figure tiles (two per row on phones) → one
+  stacked bar of paid, pending, cancelled and expired holds told apart by fill and hatch, with a legend of words and counts
+  and a text summary as its accessible name → A7's `DataTable` + `Pagination` of providers. Expired is shown as Bookings
+  minus the three API counts, so rows add up; each revenue bar is the provider's share of all revenue kept, so bars compare
+  across pages. While new figures load, the old ones dim (`aria-busy`) and a status line announces the result; a failed
+  load keeps the filters and shows an `Alert` with Try again, which returns focus to the figures.
 
 ## 3. Shared page anatomy
 `PageHeader`: breadcrumb (depth ≥ 2; S4 shows it in the top bar instead) → h1 → meta → actions (max one primary)

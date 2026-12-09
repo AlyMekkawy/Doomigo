@@ -14,7 +14,8 @@
 .meText { display: flex; flex-direction: column; font-size: var(--dg-fs-caption); color: var(--dg-paper); min-width: 0; }
 .meText span { color: #9AA3B8; }
 .column { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.topbar { position: sticky; top: 0; z-index: var(--dg-z-sticky); display: flex; align-items: center; gap: var(--dg-space-4); min-height: 56px; padding: 0 var(--dg-space-5); background: var(--dg-card); border-bottom: 1px solid var(--dg-border-subtle); }
+/* Overlay layer, not sticky: its account and notification menus must open above page sticky bars and dropdowns. */
+.topbar { position: sticky; top: 0; z-index: var(--dg-z-overlay); display: flex; align-items: center; gap: var(--dg-space-4); min-height: 56px; padding: 0 var(--dg-space-5); background: var(--dg-card); border-bottom: 1px solid var(--dg-border-subtle); }
 .menuBtn { display: none; }
 .crumbs { flex: 1; min-width: 0; }
 .crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); white-space: nowrap; overflow: hidden; }
