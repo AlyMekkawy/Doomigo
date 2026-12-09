@@ -75,6 +75,17 @@ export function rangeOf(query: Pick<RoomsQuery, "from" | "to">, today: string): 
   return { start, end: query.to ?? addDays(start, SPAN_NIGHTS - 1) };
 }
 
+/** A refresh must invalidate the previous answer even when its URL hasn't changed. */
+export function availabilityRequest(hotelId: string, query: RoomsQuery, today: string, attempt: number): string {
+  return JSON.stringify([hotelId, rangeOf(query, today), query.type, query.page, attempt]);
+}
+
+/** Keep the grid's one Tab stop on a cell that is actually rendered. */
+export function calendarTabStop(rooms: RoomRow[], dates: string[], active: string | null): string | null {
+  const exists = rooms.some((room) => active === `${room.roomId}:room` || dates.some((date) => active === `${room.roomId}:${date}`));
+  return exists ? active : rooms[0] ? `${rooms[0].roomId}:room` : null;
+}
+
 export function datesIn(start: string, end: string): string[] {
   const out: string[] = [];
   for (let date = start; date <= end; date = addDays(date, 1)) out.push(date);
@@ -126,17 +137,19 @@ export type Selection = { roomId: string; kind: "open" | "none"; start: string; 
 /**
  * A click on an open or empty night from today on. Clicking a night of the same room and kind grows
  * the selection to it, if every night between is the same kind; a click inside the selection clears it;
- * anything else starts over at that night. Works the same by mouse, touch and keyboard.
+ * an incompatible stretch preserves the selection; another room starts over. Works by mouse, touch and keyboard.
  */
 export function nextSelection(current: Selection | null, roomId: string, cells: Cell[], date: string): Selection | null {
   const cell = cells.find((c) => c.date === date);
   if (!cell || (cell.kind !== "open" && cell.kind !== "none")) return current;
   const kind = cell.kind;
-  if (current && current.roomId === roomId && current.kind === kind) {
+  if (current && current.roomId === roomId) {
+    if (current.kind !== kind) return current;
     if (date >= current.start && date <= current.end) return null;
     const start = date < current.start ? date : current.start;
     const end = date > current.end ? date : current.end;
     if (cells.every((c) => c.date < start || c.date > end || c.kind === kind)) return { roomId, kind, start, end };
+    return current;
   }
   return { roomId, kind, start: date, end: date };
 }
@@ -173,7 +186,7 @@ export const nightLabel = (date: string) => DAY.format(new Date(`${date}T00:00:0
 export function cellLabel(roomNumber: string, cell: Cell, past: boolean, selected: boolean): string {
   const state = {
     open: "open for booking",
-    booked: `booked ${cell.reference}, open the reservation`,
+    booked: `booked ${cell.reference}, view booking details`,
     held: "held, payment pending",
     blocked: cell.reason ? `blocked: ${cell.reason}` : "blocked",
     none: "not bookable",

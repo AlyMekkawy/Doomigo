@@ -61,7 +61,10 @@ Specialised regions in use:
 - **Availability calendar** (M-15 `/manage/rooms`): inside A7. Rows are rooms (sticky first column), columns are
   nights (`role="grid"`, one Tab stop, arrow keys); booked, held and blocked nights join into runs. Selected nights
   drive a sticky action bar pinned under the grid, always present so nothing shifts ("Block 4 nights" / "Open 2
-  nights"); reversible changes act with an Undo toast. Calendar and Room list are URL views (links with
+  nights"); reversible changes act with an Undo toast. Activating a block or booking opens its details without
+  changing inventory: full reason/reference and visible dates, then an explicit Unblock or View reservation action.
+  Incompatible range extensions preserve the selection and explain why. Phone date controls use full rows.
+  Calendar and Room list are URL views (links with
   `aria-current`) in A7's `views` row, sharing the range and type controls.
 
 ## 3. Shared page anatomy
