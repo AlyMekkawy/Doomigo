@@ -1174,3 +1174,23 @@ Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-28 (with GEN-06, GEN-16)
 Prompt: "/impeccable critique webpage created on this branch" for the T-02 Choose seats page, then: fix all P1, P2 and minor findings; move the passengers into a chip row above a full-width map; Back goes to My bookings; no "same seats on return" or "seat us together" helpers.
 How the output was used: The critique (27/40) was saved under .impeccable/critique. Fixes kept in SeatStep.tsx/.module.css: passengers became "Choosing for" chips inside the map card (child's age from the booking's date of birth via the existing ageOn); the cabin was tightened, with an edge fade and a "Later rows" button (desktop); the hold countdown moved into the sticky bar (HoldTimer gained a compact form), with Back to My bookings; page scroll padding keeps focused seats clear of the bar (checked at 390px: 0px covered); party seats lost aria-pressed and say what selecting them does; moving a seated passenger shows a toast with Undo; state screens focus without scrolling; the exit message now points to My bookings. The earlier TransactionShell wide-status change was reverted as unused. The design doc's seat-map entry was updated. Verified with typecheck, lint, npm test (187 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: ITN-01, ITN-05, ITN-07, ITN-08, ITN-09, ITN-10, ITN-12, ITN-14, ITN-16, ITN-18, ITN-20, ITN-25, ITN-26; ticket #219
+
+Prompt: Implement #219 using the Vercel Web Interface Guidelines skill on a new branch without an upstream.
+
+How the output was used: Built W-01 at /trips/[id]/edit using the existing WorkspaceShell, shared controls and backend contracts: editable trip settings, grouped days, drag and keyboard reorder, activities and photos, expenses, transport connectors, budget conversion and rate date, booking links, visibility, read-only preview and PDF export. Exported DayGroups for read-only reuse; added controlled keyboard-accessible workspace panels and honest save-error text while preserving existing shell defaults. Included app tests in the default test command and documented the planner region. All 197 tests, typecheck, lint and production build pass (lint retains existing bundled-tool warnings). Headless Edge checks against the real Nest API and disposable in-memory MongoDB verified saves, photo uploads, server field errors, hotel booking link/unlink, budget/transport, visibility/PDF, day CRUD/reorder, phone panels and no overflow at 320/390/768/1440px. An independent Impeccable finish review identified dirty-dialog dismissal, repeated outline jumps and transport placement/fallback; fixed and verified all three, with a ship verdict limited to those corrections. Test data and uploaded photos were deleted and test services stopped. Physical phones and real screen readers were not tested. No backend contract changes, commit or push.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Codex
+Related Requirement: ITN-05, ITN-08, ITN-10, ITN-14, ITN-16, GEN-16; ticket #219
+
+Prompt: Implement all itinerary-planner critique fixes and run the applicable Impeccable workflows.
+
+How the output was used: Applied distill, clarify, harden, adapt and polish guidance. Replaced repeated maintenance/reorder controls with labeled Options menus that preserve keyboard focus and stay inside their scroll container; made the phone primary action add an activity to the current day and removed duplicate primary actions, including the empty state. Added current-day tracking/aria-current and short outline descriptions, corrected creation/editing titles with day context, and defaulted transport to the next city group and its boundary day (explicit destination placeholder for one-city plans). Named and enlarged the mobile back/panel controls and raised small shell text to the design floor. Added regressions and updated planner guidance. All 200 tests, typecheck, lint and production build pass; full lint retains existing bundled-tool warnings. Isolated headless Edge fixtures verified all five findings at 320/390/768/1440px, keyboard menus/focus return, scrolling/current-day actions, transport payload, empty-state primary action and menu bounds. No shared backend was used for this UI-fix pass. Physical devices and real screen readers were not tested. No commit or push.
