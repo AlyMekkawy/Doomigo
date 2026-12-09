@@ -58,6 +58,15 @@ notifications are both A9. A specialised layout is allowed only when the interac
 existing shell and document it here first.
 
 Specialised regions in use:
+- **Itinerary planner** (W-01 `/trips/[id]/edit`): inside S5 WorkspaceShell. A city-group canvas sits between
+  the day outline and Budget/Bookings panel. Phone panel controls retain every action; outline links return to
+  the canvas and focus the selected day. The outline marks the current visible day and shows a short note or
+  activity description. Options menus contain edit/delete and Move up/down actions; phone Plan/Details panels
+  offer Add activity for the current day, while Days offers a single Add day action. Days also support drag.
+  Transport defaults use consecutive city groups, not consecutive days. Transport entries connect city
+  groups once; unmatched or legacy costs remain visible in Other transport costs. Shared dialogs edit one
+  entity at a time, protect dirty drafts on dismissal, and keep failed-save input. Public previews reuse
+  `DayGroups` without editing callbacks or private booking references.
 - **Seat map** (T-02 `/book/flight/[bookingId]/seats`): S3 `wide` (no rail). One tab per flight (route + local
   departure). One card per flight: cabin name and legend, then a "Choosing for" row of passenger chips (`aria-pressed`;
   infants shown on a lap, no seat), then the cabin drawn nose-left: one line per seat letter, one column per row

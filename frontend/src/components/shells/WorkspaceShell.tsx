@@ -9,6 +9,7 @@ import shell from "./Shell.module.css";
 import styles from "./WorkspaceShell.module.css";
 
 export type SaveStatus = "saved" | "unsaved" | "saving" | "offline" | "error";
+export type WorkspacePanel = "canvas" | "outline" | "context";
 const SAVE_TEXT: Record<SaveStatus, string> = { saved: "Saved", unsaved: "Not saved", saving: "Saving…", offline: "Offline — changes will sync", error: "Couldn’t save — retrying" };
 
 export type WorkspaceShellProps = {
@@ -33,6 +34,9 @@ export type WorkspaceShellProps = {
   contextLabel?: string;
   /** Phone bottom bar actions (e.g. Add activity + Publish). */
   mobileActions?: ReactNode;
+  activePanel?: WorkspacePanel;
+  onPanelChange?: (panel: WorkspacePanel) => void;
+  saveErrorLabel?: string;
 };
 
 /**
@@ -42,9 +46,11 @@ export type WorkspaceShellProps = {
  */
 export function WorkspaceShell({
   children, kind, title, backHref, backLabel, saveStatus, savedAgo, actions,
-  outline, outlineLabel = "Outline", context, contextLabel = "Details", mobileActions,
+  outline, outlineLabel = "Outline", context, contextLabel = "Details", mobileActions, activePanel, onPanelChange, saveErrorLabel,
 }: WorkspaceShellProps) {
-  const [panel, setPanel] = useState<"canvas" | "outline" | "context">("canvas");
+  const [innerPanel, setInnerPanel] = useState<WorkspacePanel>("canvas");
+  const panel = activePanel ?? innerPanel;
+  const setPanel = (next: WorkspacePanel) => { setInnerPanel(next); onPanelChange?.(next); };
   const segments = [
     { id: "canvas" as const, label: kind === "Story" ? "Write" : "Plan" },
     ...(outline ? [{ id: "outline" as const, label: outlineLabel }] : []),
@@ -54,20 +60,26 @@ export function WorkspaceShell({
     <div className={styles.shell}>
       <SkipLink />
       <header className={styles.bar}>
-        <Link href={backHref} className={styles.back}><Icon name="chevronLeft" size={16} /><span>{backLabel}</span></Link>
+        <Link href={backHref} className={styles.back} aria-label={backLabel}><Icon name="chevronLeft" size={16} /><span>{backLabel}</span></Link>
         <span className={styles.divider} aria-hidden="true" />
         <div className={styles.title}><span className="dg-overline">{kind}</span><span className={styles.titleText}>{title}</span></div>
         <span role="status" className={cx(styles.save, styles[saveStatus])}>
           <Icon name={saveStatus === "saved" ? "check" : saveStatus === "unsaved" ? "pen" : saveStatus === "saving" ? "clock" : saveStatus === "offline" ? "cloudOff" : "warning"} size={16} />
-          {SAVE_TEXT[saveStatus]}{(saveStatus === "saved" || saveStatus === "unsaved") && savedAgo ? ` · ${savedAgo}` : ""}
+          {saveStatus === "error" && saveErrorLabel ? saveErrorLabel : SAVE_TEXT[saveStatus]}{(saveStatus === "saved" || saveStatus === "unsaved") && savedAgo ? ` · ${savedAgo}` : ""}
         </span>
         <div className={styles.actions}>{actions}</div>
       </header>
 
       {segments.length > 1 ? (
-        <div className={styles.segments} role="tablist" aria-label="Workspace panels">
+        <div className={styles.segments} role="group" aria-label="Workspace panels" onKeyDown={(event) => {
+          const index = segments.findIndex((segment) => segment.id === panel);
+          const next = event.key === "ArrowRight" ? (index + 1) % segments.length : event.key === "ArrowLeft" ? (index + segments.length - 1) % segments.length : event.key === "Home" ? 0 : event.key === "End" ? segments.length - 1 : -1;
+          if (next < 0) return;
+          event.preventDefault(); setPanel(segments[next].id);
+          event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
+        }}>
           {segments.map((s) => (
-            <button key={s.id} type="button" role="tab" aria-selected={panel === s.id} className={cx(styles.segment, panel === s.id && styles.segmentOn)} onClick={() => setPanel(s.id)}>{s.label}</button>
+            <button key={s.id} type="button" aria-pressed={panel === s.id} className={cx(styles.segment, panel === s.id && styles.segmentOn)} onClick={() => setPanel(s.id)}>{s.label}</button>
           ))}
         </div>
       ) : null}
