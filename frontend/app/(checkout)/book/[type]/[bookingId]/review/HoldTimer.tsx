@@ -38,8 +38,8 @@ export function useHoldRemaining(holdExpiresAt: string, onElapsed: () => void): 
   return new Date(holdExpiresAt).getTime() - now;
 }
 
-/** The shell's hold status (rail on desktop, above the content on phones). */
-export function HoldTimer({ remaining, what }: { remaining: number; what: "seats" | "rooms" }) {
+/** The shell's hold status (rail on desktop, above the content on phones). `compact` is the one-line form for a sticky bar. */
+export function HoldTimer({ remaining, what, compact = false, className }: { remaining: number; what: "seats" | "rooms"; compact?: boolean; className?: string }) {
   // Screen readers hear only these two moments, not every second.
   const announcement = remaining <= 0 ? "" : remaining <= 60_000 ? "Less than 1 minute left to pay." : remaining <= 300_000 ? "Less than 5 minutes left to pay." : "";
   // Screen readers skip a live region's first content, so it mounts empty and the text is set after:
@@ -49,15 +49,19 @@ export function HoldTimer({ remaining, what }: { remaining: number; what: "seats
     if (live.current) live.current.textContent = announcement;
   }, [announcement]);
   return (
-    <div className={styles.timer}>
+    <div className={className ?? styles.timer}>
       <Icon name="hourglass" size={20} />
       <p role="timer">
-        {remaining > 0 ? (
+        {remaining > 0 && compact ? (
+          <>
+            {what === "seats" ? "Seats" : "Rooms"} held for <strong className="dg-tnum">{formatCountdown(remaining)}</strong>
+          </>
+        ) : remaining > 0 ? (
           <>
             We&apos;re holding your {what} for <strong className="dg-tnum">{formatCountdown(remaining)}</strong>. Complete payment to keep them.
           </>
         ) : (
-          "Checking whether your hold has ended…"
+          compact ? "Checking your hold…" : "Checking whether your hold has ended…"
         )}
       </p>
       <span ref={live} className="dg-sr-only" aria-live="polite" />

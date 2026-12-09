@@ -1,0 +1,131 @@
+.page { display: flex; flex-direction: column; gap: var(--dg-space-6); }
+/* Keyboard focus and scrollIntoView stop short of the sticky bar (2.4.11). */
+:global(html):has(.page) { scroll-padding-bottom: 7.5rem; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: var(--dg-space-4); }
+.titles { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.title { margin: 0; font-size: var(--dg-fs-h1); font-weight: var(--dg-fw-medium); letter-spacing: -0.03em; line-height: 1.1; text-wrap: balance; }
+.lead { margin: 0; color: var(--dg-text-secondary); text-wrap: pretty; }
+.h2 { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.hint { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); line-height: 1.5; text-wrap: pretty; }
+
+.tabs { display: flex; flex-direction: column; gap: var(--dg-space-5); }
+.tabLabel { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.25; }
+.tabWhen { font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-text-secondary); }
+
+/* Choosing for: chips above the map, so the person being seated is always beside the seats. */
+.people { display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.whoTitle { margin: 0; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); color: var(--dg-text-secondary); }
+.chips { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.person {
+  display: flex; align-items: center; gap: var(--dg-space-2); min-height: var(--dg-tap-min); padding: var(--dg-space-1) var(--dg-space-3) var(--dg-space-1) var(--dg-space-1); box-sizing: border-box;
+  border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-pill); background: var(--dg-color-surface);
+  font: inherit; font-size: var(--dg-fs-body-sm); text-align: left; color: var(--dg-text-primary); cursor: pointer;
+  transition: border-color var(--dg-dur-quick) var(--dg-ease-out), box-shadow var(--dg-dur-quick) var(--dg-ease-out);
+}
+button.person:hover { border-color: var(--dg-ink-500); }
+/* The chosen passenger: a heavier frame, plus aria-pressed for screen readers. */
+.person[aria-pressed="true"] { border-color: var(--dg-midnight-800); box-shadow: inset 0 0 0 1px var(--dg-midnight-800); }
+.person:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.lap { border-style: dashed; border-color: var(--dg-ink-300); background: transparent; color: var(--dg-text-secondary); cursor: default; }
+.dot { flex: none; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--dg-ink-100); color: var(--dg-text-primary); font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-bold); }
+.personText { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.personName { font-weight: var(--dg-fw-semibold); color: var(--dg-text-primary); overflow-wrap: anywhere; }
+.personType { font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.personSeat { font-family: var(--dg-font-mono); font-weight: var(--dg-fw-semibold); color: var(--dg-text-primary); }
+
+/* Party tints: scarf inks, midnight text (02-color). */
+.tint0 { background: var(--dg-scarf-500); }
+.tint1 { background: var(--dg-scarf-400); }
+.tint2 { background: var(--dg-scarf-100); }
+
+/* Seat map card */
+.mapCard { min-width: 0; display: flex; flex-direction: column; gap: var(--dg-space-4); padding: var(--dg-space-5); background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); }
+.mapHead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--dg-space-3); }
+.mapTitles { display: flex; flex-direction: column; min-width: 0; }
+.flightLine { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-4); font-size: var(--dg-fs-body-sm); color: var(--dg-midnight-600); }
+.legend li { display: flex; align-items: center; gap: var(--dg-space-2); }
+.swatch { width: 24px; height: 24px; font: var(--dg-fw-bold) 0.625rem/1 var(--dg-font-sans); color: var(--dg-text-primary); box-sizing: border-box; border-radius: 6px 6px var(--dg-radius-xs) var(--dg-radius-xs); display: inline-flex; align-items: center; justify-content: center; }
+
+.scrollWrap { position: relative; }
+.scroll { overflow-x: auto; padding-bottom: var(--dg-space-2); overscroll-behavior-x: contain; scroll-padding-inline: var(--dg-space-8) 136px; } /* end: clear of the Later rows pill */
+/* More rows to the right: a fade over the cut edge and a way there. Hidden (not removed) at the end, so nothing shifts. */
+.scrollWrap::after { content: ""; position: absolute; inset-block: 0 var(--dg-space-2); right: 0; width: 72px; background: linear-gradient(to right, transparent, var(--dg-color-surface)); pointer-events: none; opacity: 0; transition: opacity var(--dg-dur-quick) var(--dg-ease-out); }
+.hasLater::after { opacity: 1; }
+.later {
+  position: absolute; z-index: 2; right: var(--dg-space-2); top: 50%; transform: translateY(-50%); visibility: hidden;
+  display: inline-flex; align-items: center; gap: var(--dg-space-1); min-height: var(--dg-tap-min); padding: 0 var(--dg-space-3);
+  border: 1px solid var(--dg-midnight-800); border-radius: var(--dg-radius-pill); background: var(--dg-color-surface); box-shadow: var(--dg-shadow-2);
+  font: var(--dg-fw-semibold) var(--dg-fs-body-sm)/1 var(--dg-font-sans); color: var(--dg-text-primary); cursor: pointer;
+}
+.hasLater .later { visibility: visible; }
+.later:hover { background: var(--dg-sky-100); }
+.later:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.plane { display: flex; align-items: stretch; min-width: max-content; }
+.nose { flex: none; width: 44px; border-radius: 60px 0 0 60px; background: var(--dg-sand); display: flex; align-items: center; justify-content: center; }
+.nose span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dg-text-secondary); }
+.tail { flex: none; width: 20px; border-radius: 0 var(--dg-radius-md) var(--dg-radius-md) 0; background: var(--dg-sand); }
+.cabin { display: flex; flex-direction: column; gap: 4px; padding: 12px var(--dg-space-3); background: var(--dg-color-bg); border-block: 1px solid var(--dg-border-subtle); }
+.line { display: flex; align-items: center; gap: 4px; }
+.letter { flex: none; width: 18px; font-family: var(--dg-font-mono); font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold); color: var(--dg-text-secondary); }
+/* The aisle carries the row numbers, under each seat column. */
+.aisle { display: flex; gap: 4px; height: 24px; align-items: center; padding-left: 22px; }
+.aisle span { flex: none; width: var(--dg-tap-min); text-align: center; font-size: var(--dg-fs-caption); font-variant-numeric: tabular-nums; color: var(--dg-text-secondary); }
+.gap { flex: none; width: var(--dg-tap-min); height: var(--dg-tap-min); }
+
+/* Seats: 44px targets (2.5.8), seat-back shape. */
+.seat, .free {
+  background: var(--dg-color-surface); border: 1px solid var(--dg-ink-500);
+}
+.seat {
+  flex: none; width: var(--dg-tap-min); height: var(--dg-tap-min); padding: 0; box-sizing: border-box;
+  border-radius: 10px 10px 6px 6px; display: inline-flex; align-items: center; justify-content: center;
+  font: var(--dg-fw-bold) var(--dg-fs-caption)/1 var(--dg-font-sans); color: var(--dg-text-primary); cursor: pointer; touch-action: manipulation;
+  transition: background-color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out), opacity var(--dg-dur-quick) var(--dg-ease-out);
+}
+.seat:hover { background: var(--dg-sky-100); border-color: var(--dg-midnight-800); }
+.seat:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; position: relative; z-index: 1; }
+.taken, .seat.taken, .seat.taken:hover { background: var(--dg-ink-200); border-color: transparent; color: var(--dg-text-secondary); cursor: not-allowed; }
+.party, .seat.party { border: 2px solid var(--dg-midnight-800); }
+.seat.party.tint0, .seat.party.tint0:hover { background: var(--dg-scarf-500); }
+.seat.party.tint1, .seat.party.tint1:hover { background: var(--dg-scarf-400); }
+.seat.party.tint2, .seat.party.tint2:hover { background: var(--dg-scarf-100); }
+/* The chosen passenger's own seat: a ring of paper then midnight, so it reads even beside the other party seats. */
+.seat.mine { box-shadow: 0 0 0 2px var(--dg-color-surface), 0 0 0 4px var(--dg-midnight-800); }
+.saving { opacity: 0.55; cursor: progress; }
+@media (prefers-reduced-motion: reduce) { .seat, .person, .scrollWrap::after { transition: none; } }
+
+/* Progress, total and the step's action, pinned to the bottom while the map scrolls. */
+.bar {
+  position: sticky; bottom: var(--dg-space-3); z-index: var(--dg-z-sticky);
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; grid-template-areas: "back hold progress total next"; align-items: center; gap: var(--dg-space-2) var(--dg-space-5);
+  padding: var(--dg-space-3) var(--dg-space-5); background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); box-shadow: var(--dg-shadow-2);
+}
+.back { grid-area: back; }
+/* The hold, always in view but calm: an amber icon, not an amber banner. */
+.hold { grid-area: hold; display: flex; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); white-space: nowrap; }
+.hold svg { flex: none; color: var(--dg-warning-fg); }
+.hold p { margin: 0; }
+.hold strong { color: var(--dg-text-primary); }
+.progress { grid-area: progress; margin: 0; text-wrap: pretty; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.progress strong { color: var(--dg-text-primary); }
+.total { grid-area: total; display: flex; flex-direction: column; align-items: flex-end; font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.total strong { font-size: var(--dg-fs-h4); color: var(--dg-text-primary); font-variant-numeric: tabular-nums; }
+.next { grid-area: next; white-space: nowrap; }
+
+@media (max-width: 767px) {
+  .title { font-size: var(--dg-fs-h2); }
+  .mapCard { padding: var(--dg-space-4); }
+  /* One compact bar: count over total on the left, the action on the right, so the map stays in view. */
+  :global(html):has(.page) { scroll-padding-bottom: 9rem; }
+  .bar { bottom: var(--dg-space-2); grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "hold hold hold" "back progress next" "back total next"; gap: 0 var(--dg-space-2); padding: var(--dg-space-2) var(--dg-space-3) var(--dg-space-2) var(--dg-space-1); }
+  .hold { padding: 0 0 var(--dg-space-2) var(--dg-space-3); margin-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border-subtle); font-size: var(--dg-fs-caption); }
+  .back { padding-inline: var(--dg-space-3); }
+  /* Phones swipe; the pill would cover seats. The fade still says there's more. */
+  .later { display: none; }
+  .scroll { scroll-padding-inline: var(--dg-space-8); }
+  .progress { font-size: var(--dg-fs-caption); }
+  .total { flex-direction: row; align-items: baseline; gap: var(--dg-space-2); }
+  /* Shorter labels on phones; screen readers still hear the full ones. */
+  .more { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
