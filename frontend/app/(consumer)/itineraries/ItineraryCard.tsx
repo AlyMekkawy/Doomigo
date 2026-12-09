@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Fragment } from "react";
 import { Card, Icon, Skeleton, SkeletonGroup, stretchedLink } from "@/src/components/ui";
 import { cx } from "@/src/lib/cx";
+import { formatDate } from "@/src/lib/format";
 import { daysLabel } from "./itinerary-query";
 import styles from "./itineraries.module.css";
 
@@ -24,7 +25,7 @@ export type ItineraryResult = {
  * The heading comes first in the source, so a screen reader meets the title first. The countries
  * still show above it, as the card's overline.
  */
-export function ItineraryCard({ itinerary, countryName }: { itinerary: ItineraryResult; countryName: (code: string) => string }) {
+export function ItineraryCard({ itinerary, countryName, showAuthor = true, showStart = false }: { itinerary: ItineraryResult; countryName: (code: string) => string; showAuthor?: boolean; showStart?: boolean }) {
   return (
     <Card as="article" interactive padding="comfortable" className={styles.card}>
       <h2 className={styles.cardTitle}>
@@ -43,7 +44,10 @@ export function ItineraryCard({ itinerary, countryName }: { itinerary: Itinerary
         <span className={styles.days}>
           <Icon name="calendar" size={16} />
           {daysLabel(itinerary.dayCount)}
+          {/* A plain date, shown as written (no time zone), so it's the same on the server and in the browser. */}
+          {showStart ? <> · from <time dateTime={itinerary.startDate}>{formatDate(itinerary.startDate)}</time></> : null}
         </span>
+        {showAuthor ? (
         <span className={styles.byline}>
           <span>by</span>
           {/* The ring goes on the name, not the padded 44px link, so it doesn't cover the title. */}
@@ -51,6 +55,7 @@ export function ItineraryCard({ itinerary, countryName }: { itinerary: Itinerary
             <span className={styles.authorName}>{itinerary.author.name}</span>
           </Link>
         </span>
+        ) : null}
       </p>
     </Card>
   );

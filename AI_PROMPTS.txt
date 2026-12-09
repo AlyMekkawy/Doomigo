@@ -1194,3 +1194,19 @@ Related Requirement: ITN-05, ITN-08, ITN-10, ITN-14, ITN-16, GEN-16; ticket #219
 Prompt: Implement all itinerary-planner critique fixes and run the applicable Impeccable workflows.
 
 How the output was used: Applied distill, clarify, harden, adapt and polish guidance. Replaced repeated maintenance/reorder controls with labeled Options menus that preserve keyboard focus and stay inside their scroll container; made the phone primary action add an activity to the current day and removed duplicate primary actions, including the empty state. Added current-day tracking/aria-current and short outline descriptions, corrected creation/editing titles with day context, and defaulted transport to the next city group and its boundary day (explicit destination placeholder for one-city plans). Named and enlarged the mobile back/panel controls and raised small shell text to the design floor. Added regressions and updated planner guidance. All 200 tests, typecheck, lint and production build pass; full lint retains existing bundled-tool warnings. Isolated headless Edge fixtures verified all five findings at 320/390/768/1440px, keyboard menus/focus return, scrolling/current-day actions, transport payload, empty-state primary action and menu bounds. No shared backend was used for this UI-fix pass. Physical devices and real screen readers were not tested. No commit or push.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-12 (page C-10)
+Prompt: "new branch, no upstream, implement ticket #242 / use the vercel web app guidelines skill, refer to agents.md as an index of documentation". Asked how to page the stories and public itineraries (the API shares one page for both lists); chose two tabs, each with its own page.
+How the output was used: Built /authors/[id] (page.tsx, AuthorView.tsx, not-found.tsx, author.module.css) and src/features/authors/domain/author-page.ts with a spec. The server page calls GET /authors/:id once per list page (cached, so one call when the pages match) and GET /countries; tabs switch without refetching and keep the tab in the URL; each list has its own Pagination, past-the-end and empty states, plus a whole-page empty state and a 404 page. StoryCard (exported) and ItineraryCard gained showAuthor; StoryCard gained timeZone so server-rendered dates match the browser; makeCountryName was exported. Reviewed with the web-design-guidelines skill. Verified with typecheck, lint, npm test (191 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-12 (page C-10)
+Prompt: "/impeccable critique webpage created on this branch" for the author page (26/36), then "run them all" with these choices: all P1–P3 fixes, a row of trips above the stories instead of tabs, and a travel-footprint header.
+How the output was used: The author page now leads with "Public itineraries" (with start dates) above "Stories", each with its own page in the URL; the tabs and the ?show parameter were removed. The header has an initials stamp, a "Stories / name" breadcrumb (no overline), "Joined …" and "Has planned trips to …" built from the newest public trips (footprint helper with tests). After a page change focus moves to that section's heading and the range is announced; past-the-end links go to the last page; the newest story leads page 1. Shared fixes: PageHeader titles and breadcrumbs wrap long names, and the md Pagination uses 14px text. Verified with typecheck, lint, npm test, check:lib, and a live build against a stub backend at 1440px and 390px.

@@ -41,7 +41,7 @@ function urlCity(cityId: string | undefined, found: City | null): City | null {
 }
 
 /** Country names from the reference list; a code the list lacks shows the browser's name for it. */
-function makeCountryName(countries: Country[] | null) {
+export function makeCountryName(countries: Country[] | null) {
   const names = new Map(countries?.map((c) => [c.code, c.name]));
   let regions: Intl.DisplayNames | null = null;
   try {
