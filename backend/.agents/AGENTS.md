@@ -1,11 +1,11 @@
 # Doomigo Agent Guide
 
-**Before making any change, read [`.agents/ARCHITECTURE.md`](.agents/ARCHITECTURE.md) and check your work against it.** It defines module ownership, dependency rules, API contracts, security rules, booking and payment invariants, and the design decisions still open. This file covers how to work in the repository: process, testing, and Git.
+**Before backend planning or editing, read the relevant sections of [backend architecture](../../docs/ARCHITECTURE.md) and check your work against them.** It defines module ownership, dependency rules, API contracts, security rules, booking and payment invariants, and the design decisions still open. This file covers how to work in the repository: process, testing, and Git. Paths in prose are repository-relative; Markdown links resolve from this file. See the [root agent guide](../../AGENTS.md) for other areas.
 
 ## Project rules
 
 - **Milestone 1:** backend and Swagger API, **20 November 2026**. **Milestone 2:** frontend and integration, **11 December 2026**.
-- **Source of truth:** the official requirements workbook, including IDs, mandatory/bonus status, acceptance criteria, and dependencies. The project PDF provides architectural and API scope. Where `.agents/ARCHITECTURE.md` or this file conflicts with a requirement, **raise the conflict; do not silently change a requirement**.
+- **Source of truth:** the official requirements workbook, including IDs, mandatory/bonus status, acceptance criteria, and dependencies. The project PDF provides architectural and API scope. Where `docs/ARCHITECTURE.md` or this file conflicts with a requirement, **raise the conflict; do not silently change a requirement**.
 - **Traceability:** refer to requirement IDs (e.g., `ACC-04`, `FLT-22`) in issue/PR descriptions, API documentation, and relevant changes.
 - **AI use:** document materially contributing prompts in the root `AI_PROMPTS.txt`; never disclose secrets to agents.
 
@@ -13,7 +13,7 @@
 
 **Before editing:**
 
-1. Read `.agents/ARCHITECTURE.md`, the relevant issue, the specific workbook requirement/acceptance criteria available to you, and the owning module's existing code.
+1. Read the relevant sections of [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), [docs/SCHEMA.md](../../docs/SCHEMA.md) and [docs/requirements.md](../../docs/requirements.md), the relevant issue, the specific workbook requirement/acceptance criteria available to you, and the owning module's existing code.
 2. Identify the authoritative module for each entity you will read or modify. Check adjacent services and DTOs before adding new versions.
 3. Identify any cross-module contract changes and flag them before coding; do not redesign boundaries silently.
 

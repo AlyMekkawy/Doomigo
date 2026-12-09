@@ -1,5 +1,7 @@
 # Doomigo Backend
 
+For the repository documentation index and task-specific reading paths, see the [root README](../README.md#documentation) and [root agent guide](../AGENTS.md).
+
 REST API for Doomigo, a travel planning and booking platform. It's a single NestJS modular monolith on MongoDB Atlas (Mongoose). The Next.js frontend is a separate app.
 
 **Status:** accounts and admin, airline and airport reference data, hotel profiles and rooms, blog (posts and comments) and itineraries (with days) are implemented. Bookings, payments, likes, reports and the remaining itinerary features are not built yet; see requirements.md for the full list.
@@ -110,6 +112,6 @@ Each entity has one owning module. Other modules go through its exported service
 
 ## Before you contribute
 
-- Read [ARCHITECTURE.md](../.agents/ARCHITECTURE.md) for module boundaries and booking and payment rules.
-- Read [AGENTS.md](../.agents/AGENTS.md) for the Git workflow, testing checklist and definition of done.
+- Read [ARCHITECTURE.md](../docs/ARCHITECTURE.md) for module boundaries and booking and payment rules.
+- Read [backend working instructions](.agents/AGENTS.md) for the Git workflow, testing checklist and definition of done.
 - Don't run destructive tests or fixture resets against the shared Atlas database.
