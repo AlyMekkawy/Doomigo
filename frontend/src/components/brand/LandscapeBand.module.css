@@ -11,7 +11,9 @@
 .hero { --scape-h: max(288px, 30vw); min-height: 640px; }
 .hero .content { padding-bottom: calc(var(--scape-h) + var(--dg-space-3)); }
 
-.strip { min-height: 64px; }
+/* The strip is a header: its account and notification menus drop below it, so it must not clip them.
+   Its scape is a fixed 22px at full width and never overflows. */
+.strip { min-height: 64px; overflow: visible; }
 .strip .scape { height: 22px; }
 .strip .art { display: none; }
 

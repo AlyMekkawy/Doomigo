@@ -1115,3 +1115,33 @@ Related Requirement: HTL-04, HTL-06, HTL-08, GEN-16; ticket #221
 Prompt: Fix all P1 and P2 findings from the Rooms & availability Impeccable critique, using harden, adapt and polish as needed.
 
 How the output was used: Reused the shared detail dialog to inspect blocked reasons and exact visible dates before an explicit Unblock action, and to show full booking references with a reservation link. Bounded every calendar run label with intentional truncation, exposed full booking references on focus, preserved invalid range selections with live feedback, and gave phone date fields full rows and 44px controls. Updated the calendar design guidance and selection regressions. Six calendar tests, 170 frontend tests, typecheck, lint and production build pass; lint retains existing bundled-tool warnings. Isolated headless Edge checks at 320/390/768/1280 verified synthesized touch inspection without mutation, explicit unblock, Undo, full reference disclosure, Escape/focus return, mouse and keyboard selection rejection, delayed/out-of-order responses, error/retry, full phone dates, 44px controls and no horizontal page overflow. Physical phones, real screen readers and live backend behavior were not tested. No commit or push was made.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BON-01 (with GEN-05, GEN-16); page M-02, ticket #220
+
+Prompt: new branch, implement #220, read claude.md / agents.md first (at root) then the corresponding matching documentation. Then read the #220 ticket to know what you're implementing. Use the vercel web guidelines skill as you're working
+
+How the output was used: Built the admin Analytics page (/manage/analytics) on the existing GET /api/admin/analytics endpoint, with no backend change. Filters for period, provider type, booking status and provider are kept in the URL; the period defaults to the last 30 days in Cairo time, the same window as the Overview, and clearing both dates shows all time. The page shows five figure tiles, a stacked bar of paid, pending and cancelled bookings (hatch and words as well as colour, with expired holds shown when the total includes them), and a provider table sorted by revenue kept with inline bars and 10 rows a page. Loading, empty, error-with-retry and no-access states are included. URL rules have unit tests. Typecheck, lint, the frontend tests and the production build pass. A headless browser against a fake backend (no shared database) checked the filters, provider search, pagination, all-time, zero bookings, a failed load and its retry, at 1440px and 390px. Reviewed before committing.
+
+================================================
+Date: 2026-12-09
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BON-01 (with GEN-05, GEN-14 to GEN-17); page M-02, ticket #220
+
+Prompt: /impeccable critique webpage created on this branch, then "run them all" (every fix the critique recommended, P1 to P3; derived Expired column; no period presets). Also: "some ui elements in some pages overshadow the profile when expanding the icon in the header... if you find the issue fix it".
+
+How the output was used: The critique (a design review and an automated detector with browser scans, run separately) scored the Analytics page 28/40. Applied all fixes:
+- Revenue bars now show each provider's share of all revenue kept, so they compare across pages.
+- The period sentence is correct for unpaid bookings and reads properly for open-ended periods.
+- An Expired column (bookings minus paid, pending and cancelled) makes rows add up.
+- The filter card is two clean rows with a fixed slot for Clear filters, so fields no longer shrink.
+- A start date in the future is caught.
+- On phones the filters fold behind a toggle, tiles sit two per row, and revenue comes first in each card.
+- The pager buttons are 44px.
+- After Try again, focus returns to the figures and each result is announced.
+
+The header bug was real. The traveler header strip clipped its own Account and Notifications menus (overflow hidden on a 72px band), so clicks on lower items like "Sign out" landed on the page underneath. The strip no longer clips. All three shell headers now sit above page sticky bars and dropdowns. A browser check confirmed "Sign out" is clickable after the fix and not before it. Typecheck, lint, the frontend tests and the production build pass; checked in a headless browser against a fake backend (no shared database) at 1440, 1024 and 390px. Reviewed before committing.
