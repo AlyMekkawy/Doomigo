@@ -1,5 +1,7 @@
 # Doomigo frontend
 
+For the repository documentation index, see the [root README](../README.md#documentation). Agents start with [frontend/AGENTS.md](AGENTS.md), which points to the existing product, design and working instructions.
+
 Next.js App Router application with TypeScript. Requires Node.js 20.9+.
 
 From this directory:
