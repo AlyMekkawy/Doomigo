@@ -1,0 +1,18 @@
+sequenceDiagram
+  actor Traveler
+  participant UI as HotelsPage and HotelSearch
+  participant API as HotelSearchController
+  participant Service as HotelsService
+  participant Ref as ReferenceDataService
+  participant DB as MongoDB
+  Traveler->>UI: Submit location, dates, guests, rooms
+  UI->>API: await GET /api/hotels/search
+  API->>Service: searchHotels validated criteria
+  Service->>Ref: resolve city or country
+  Service->>DB: active hotels and qualifying night aggregation
+  Service->>Service: capacity and inclusive price filters
+  Service->>DB: rating/name candidates
+  Service->>Service: order then page
+  Service->>DB: page hotel documents
+  Service-->>UI: items, pricePerNightMinor, freeRoomCount, total
+  UI-->>Traveler: cards or validation/empty/error state

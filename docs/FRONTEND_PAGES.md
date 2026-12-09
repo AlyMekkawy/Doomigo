@@ -442,7 +442,7 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 - **Route:** `app/(manage)/manage/rooms/page.tsx` · hotel moderator
 - **Design:** `docs/frontend-designs/RoomCalendar.dc.html`
 - **Requirements:** HTL-04, HTL-06, HTL-08
-- **API:** `GET /hotels/:id/availability?startDate&endDate&page` (rooms × nights with `status` AVAILABLE, BOOKED with `reservationReference` (null while pending), or BLOCKED with `blockedReason`; nights with no availability are omitted), `POST` and `PATCH /hotels/:id/rooms/:roomId/availability`, `DELETE /hotels/:id/rooms/:roomId`
+- **API:** `GET /hotels/:id/availability?startDate&endDate&roomType&page` (`roomTypes` lists the hotel's active room types for the filter; rooms × nights with `status` AVAILABLE, BOOKED with `reservationReference` (null while pending), or BLOCKED with `blockedReason`; nights with no availability are omitted), `POST` and `PATCH /hotels/:id/rooms/:roomId/availability`, `DELETE /hotels/:id/rooms/:roomId`
 - **Build:** tabs for Calendar and Room list. A date-range control with previous and next two weeks, and a room-type filter. The grid has a sticky room column and one column per night, with weekends tinted. Booked runs show the reference on their first night and link to the reservation. Held (pending payment) runs are amber-striped, blocked runs are hatched with the reason, and nights with no availability are dashed. There is a legend, and every cell has a text `aria-label`. Select free nights, then "Block dates" in a dialog; show the API's overlap error inline. 10 rooms per page. "Add room" → M-16. The grid scrolls horizontally on small screens.
 
 ### M-16 · Create or edit room
@@ -454,7 +454,7 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 ### M-17 · Reservations
 - **Route:** `app/(manage)/manage/reservations/page.tsx` · A7 · hotel moderator
 - **Requirements:** HTL-22
-- **API:** `GET /hotels/:id/reservations`
+- **API:** `GET /hotels/:id/reservations` (`?reference=` finds one reservation; M-15 links booked nights to it)
 - **Build:** guest, dates, rooms, status; filters from the query DTO.
 
 ### M-18 · Reviews

@@ -1,0 +1,133 @@
+/* M-15 · Rooms and availability: the rooms × nights grid (RoomCalendar.dc.html). Tokens only. */
+
+.metaRow { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.dialogError { margin: 0; color: var(--dg-danger-fg); font-size: var(--dg-fs-body-sm); }
+
+/* One row, as in the comp: views on the left, the range and type on the right. */
+.viewBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-3) var(--dg-space-4); border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); padding-bottom: var(--dg-space-3); }
+.views { display: flex; gap: var(--dg-space-5); }
+.view { display: inline-flex; align-items: center; min-height: 40px; padding: 0 2px; border-bottom: 2px solid transparent; font-weight: var(--dg-fw-medium); white-space: nowrap; transition: color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out); }
+/* `.viewBar a.…` outranks the global `.dg-root a` link colour. */
+.viewBar a.view { color: var(--dg-text-secondary); text-decoration: none; }
+.viewBar a.view:hover { color: var(--dg-text-primary); }
+.viewBar a.view[aria-current="page"] { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); border-bottom-color: var(--dg-scarf-500); }
+.view:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.controls { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2) var(--dg-space-4); }
+.rangeGroup { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2); }
+.inline { display: inline-flex; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); color: var(--dg-text-primary); }
+.compact {
+  min-height: 36px; box-sizing: border-box; padding: 0 var(--dg-space-2);
+  background: var(--dg-color-surface); color: var(--dg-text-primary);
+  border: var(--dg-border-w) solid var(--dg-border-control); border-radius: var(--dg-radius-md);
+  font: var(--dg-fw-regular) var(--dg-fs-body-sm)/1.3 var(--dg-font-sans);
+  transition: border-color var(--dg-dur-quick) var(--dg-ease-out), box-shadow var(--dg-dur-quick) var(--dg-ease-out);
+}
+select.compact { cursor: pointer; max-width: 14rem; }
+.compact:hover { border-color: var(--dg-midnight-800); }
+.compact:focus-visible { outline: none; border-color: var(--dg-focus); box-shadow: 0 0 0 3px rgba(37, 99, 168, .35); }
+.compact[aria-invalid="true"] { border: 2px solid var(--dg-danger-fg); }
+.rangeProblem { flex-basis: 100%; margin: 0; text-align: right; color: var(--dg-danger-fg); font-size: var(--dg-fs-body-sm); }
+
+.calendar { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2) var(--dg-space-5); font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.legend li { display: flex; align-items: center; gap: var(--dg-space-2); }
+.swatch { width: 22px; height: 16px; border-radius: var(--dg-radius-xs); flex: none; }
+
+/* The grid scrolls sideways inside its card; the room column stays put, and scroll-padding keeps a focused night clear of it. */
+.scroller { overflow-x: auto; scroll-padding-inline-start: var(--room-col, 182px); background: var(--dg-card); border: var(--dg-border-w) solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); transition: opacity var(--dg-dur-quick) var(--dg-ease-out); }
+.stale { opacity: 0.6; }
+/* Fixed layout: every night is equally wide, and run labels spill over their run instead of widening a column. */
+.grid { --room-col: 182px; border-collapse: separate; border-spacing: 0; font-size: var(--dg-fs-caption); table-layout: fixed; width: max(100%, calc(var(--room-col) + var(--nights) * 56px)); }
+.grid col.roomCol { width: var(--room-col); }
+
+.roomHead, .roomCell { position: sticky; left: 0; text-align: left; padding: var(--dg-space-2) var(--dg-space-4); border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); }
+.roomHead { z-index: 3; background: var(--dg-sand); }
+.roomCell { z-index: 2; background: var(--dg-card); font-weight: var(--dg-fw-regular); }
+.roomLink { display: inline-flex; flex-direction: column; border-radius: var(--dg-radius-xs); }
+/* `a.roomLink` outranks the global `.dg-root a` link colour; the same quiet link in both views. */
+:is(.grid, .list) a.roomLink { color: var(--dg-text-primary); text-decoration: none; }
+.roomLink > :first-child { font-weight: var(--dg-fw-semibold); }
+.roomLink:hover > :first-child { text-decoration: underline; text-underline-offset: 3px; }
+.roomType { color: var(--dg-text-secondary); overflow-wrap: anywhere; }
+
+.nightHead { background: var(--dg-sand); padding: var(--dg-space-2) 0; border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); border-left: var(--dg-border-w) solid var(--dg-border-subtle); font-weight: var(--dg-fw-medium); }
+.nightHead > span { display: block; text-align: center; }
+.weekend { background: color-mix(in srgb, var(--dg-sand), var(--dg-amber-700) 6%); }
+.weekday { color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); }
+.day { font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); }
+/* Today: an orange marker under the date and a light column, both kept clear of text contrast. */
+.today { box-shadow: inset 0 -3px 0 var(--dg-scarf-500); }
+.today .weekday { color: var(--dg-text-primary); font-weight: var(--dg-fw-semibold); }
+
+.night { position: relative; padding: 4px 0; height: 44px; border-bottom: var(--dg-border-w) solid var(--dg-border-subtle); outline: none; }
+.weekendCol { background: color-mix(in srgb, var(--dg-card), var(--dg-sand) 55%); }
+.todayCol { background: color-mix(in srgb, var(--dg-card), var(--dg-sky-100) 70%); }
+.night > * { display: flex; align-items: center; width: 100%; height: 36px; box-sizing: border-box; white-space: nowrap; touch-action: manipulation; }
+.night:focus-visible { box-shadow: inset 0 0 0 2px var(--dg-focus); z-index: 1; }
+.actionable { cursor: pointer; }
+
+/* Open: an empty, clickable night; selected nights fill with the selection colour. */
+.open { border-left: var(--dg-border-w) solid var(--dg-border-subtle); }
+.night:hover > .open.actionable { background: var(--dg-success-bg); }
+.none { height: 34px; width: calc(100% - 6px); margin: 0 3px; border: var(--dg-border-w) dashed var(--dg-ink-300); border-radius: var(--dg-radius-sm); }
+.night:hover > .none.actionable { border-color: var(--dg-ink-500); }
+.selected > .open, .selected > .none { background: var(--dg-sky-100); box-shadow: inset 0 0 0 2px var(--dg-sky-700); border-color: transparent; }
+.past > * { opacity: 0.55; }
+.past > .booked { opacity: 0.8; }
+
+/* Runs: one shape across the nights of a booking, hold or block; the label rides on its first night. */
+.run { margin: 0; padding: 0; border-radius: 0; }
+.runStart { border-top-left-radius: var(--dg-radius-sm); border-bottom-left-radius: var(--dg-radius-sm); margin-left: 3px; width: calc(100% - 3px); }
+.runEnd { border-top-right-radius: var(--dg-radius-sm); border-bottom-right-radius: var(--dg-radius-sm); margin-right: 3px; width: calc(100% - 3px); }
+.runStart.runEnd { width: calc(100% - 6px); }
+/* The label spills over the rest of its run, above the next nights, and is cut with an ellipsis at the run's end. */
+.runLabel { flex: none; position: relative; z-index: 1; box-sizing: border-box; padding-left: 6px; font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold); }
+/* Reasons and "Held" stop at the run's end (100% is the first night's width); references are never cut. */
+:is(.held, .blocked) > .runLabel { max-width: calc(var(--run) * (100% + 3px) - 8px); overflow: hidden; text-overflow: ellipsis; }
+.booked { background: var(--dg-midnight-800); }
+.grid a.booked { color: var(--dg-paper); text-decoration: none; }
+.grid a.booked:hover { background: var(--dg-midnight-600); }
+/* Held text darkened from amber so it holds 4.5:1 on the darker stripe. */
+.held { background-image: repeating-linear-gradient(135deg, var(--dg-amber-100) 0 5px, color-mix(in srgb, var(--dg-amber-100), var(--dg-amber-700) 12%) 5px 10px); color: color-mix(in srgb, var(--dg-amber-700), var(--dg-midnight-900) 40%); }
+.blocked { background-image: repeating-linear-gradient(135deg, var(--dg-ink-200) 0 4px, var(--dg-sand) 4px 9px); color: var(--dg-text-primary); }
+.night:hover > .blocked.actionable { filter: brightness(0.96); }
+
+/* Always present (no layout shift) and pinned to the bottom of the screen: the how-to, or the selection and its action. */
+.actionBar {
+  position: sticky; bottom: var(--dg-space-3); z-index: 4; margin-top: var(--dg-space-3);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-2) var(--dg-space-4);
+  min-height: 52px; box-sizing: border-box; padding: var(--dg-space-2) var(--dg-space-4);
+  background: var(--dg-card); border: var(--dg-border-w) solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); box-shadow: var(--dg-shadow-2);
+  transition: background-color var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out);
+}
+.actionBarActive { background: var(--dg-sky-100); border-color: color-mix(in srgb, var(--dg-sky-100), var(--dg-sky-700) 30%); }
+.actionText { margin: 0; flex: 1 1 18rem; min-width: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.actionBarActive .actionText { color: var(--dg-text-primary); }
+.actionButtons { display: flex; gap: var(--dg-space-2); }
+
+.list { padding-top: var(--dg-space-1); }
+
+.swatchOpen { background: var(--dg-card); border: var(--dg-border-w) solid var(--dg-ink-300); }
+.swatchBooked { background: var(--dg-midnight-800); }
+.swatchHeld { background-image: repeating-linear-gradient(135deg, var(--dg-amber-100) 0 5px, color-mix(in srgb, var(--dg-amber-100), var(--dg-amber-700) 12%) 5px 10px); }
+.swatchBlocked { background-image: repeating-linear-gradient(135deg, var(--dg-ink-200) 0 4px, var(--dg-sand) 4px 9px); }
+.swatchNone { border: var(--dg-border-w) dashed var(--dg-ink-300); }
+
+/* Phones: a narrower room column leaves room for nights beside it; controls take full rows. */
+@media (max-width: 599px) {
+  .grid { --room-col: 112px; }
+  .roomHead, .roomCell { padding-inline: var(--dg-space-3); }
+  .controls { margin-left: 0; width: 100%; }
+  /* Arrows either side of both dates in one row; each label sits over its input. */
+  .rangeGroup { width: 100%; display: grid; grid-template-columns: auto 1fr 1fr auto; align-items: end; }
+  .rangeGroup .inline { flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+  .rangeGroup .compact { width: 100%; min-width: 0; }
+  .rangeGroup > button { margin-bottom: 0; }
+  .rangeProblem { grid-column: 1 / -1; }
+  .controls > .inline { width: 100%; }
+  .controls > .inline select { flex: 1; max-width: none; }
+  .compact { font-size: var(--dg-fs-body); } /* 16px: keeps iOS from zooming the page on focus */
+  .rangeProblem { text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) { .scroller, .view, .compact, .actionBar { transition: none; } }

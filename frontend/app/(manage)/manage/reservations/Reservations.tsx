@@ -1,10 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useOptimistic, useState, useTransition } from "react";
+import { useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DataTable, DataTableLayout, NoAccess, PageHeader, Pagination, type Column } from "@/src/components/layouts";
-import { Alert, Button, Spinner, StatusBadge } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, Spinner, StatusBadge } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
 import { formatDateRange } from "@/src/lib/format";
 import { ReservationDrawer, guestName } from "./ReservationDrawer";
@@ -84,6 +84,9 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
   const [timeZone, setTimeZone] = useState<string | null>(); // undefined while loading, null if it failed
   const [drawerRow, setDrawerRow] = useState<ReservationRow | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // A drawer opened by a link has no opener to return focus to (see closeDrawer).
+  const autoOpened = useRef(false);
+  const backLink = useRef<HTMLAnchorElement>(null);
 
   // Check-in dates are the hotel's local dates, so "today" is the hotel's. "Arriving today" waits for
   // it; if it fails, the viewer's today is used and the filters say so.
@@ -95,8 +98,8 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
 
   useEffect(() => {
     let live = true; // a newer URL or a retry makes this answer stale
-    const { status, arrival, from, to, page } = query;
-    api<ReservationsPage>(`/hotels/${hotelId}/reservations`, { query: { status, checkInDate: arrival, from, to, page, limit: PAGE_SIZE } })
+    const { status, arrival, from, to, reference, page } = query;
+    api<ReservationsPage>(`/hotels/${hotelId}/reservations`, { query: { status, checkInDate: arrival, from, to, reference, page, limit: PAGE_SIZE } })
       .then((data) => {
         if (!live) return;
         const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
@@ -106,6 +109,12 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
           return;
         }
         setResult({ view, data });
+        // A link from a booked night (M-15) opens that reservation straight away.
+        if (reference && data.items.length === 1) {
+          setDrawerRow(data.items[0]);
+          setDrawerOpen(true);
+          autoOpened.current = true;
+        }
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -122,6 +131,17 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
       live = false;
     };
   }, [hotelId, query, view, attempt, router]);
+
+  // Closing a drawer that a link opened lands on the way back to the calendar, at the top of the page.
+  const closeDrawer = () => {
+    setDrawerOpen(false);
+    if (!autoOpened.current) return;
+    autoOpened.current = false;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0 });
+      backLink.current?.focus({ preventScroll: true });
+    });
+  };
 
   const goTo = (next: ReservationsQuery) => {
     startTransition(() => {
@@ -158,7 +178,11 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
     ? "Loading reservations…"
     : total === undefined
       ? ""
-      : filtered
+      : query.reference
+        ? total === 0
+          ? "No reservation has this reference"
+          : plural(total, "reservation", "reservations")
+        : filtered
         ? `${plural(total, "reservation", "reservations")} ${total === 1 ? "matches" : "match"} these filters`
         : plural(total, "reservation", "reservations");
 
@@ -240,13 +264,26 @@ export function Reservations({ hotelId, query }: { hotelId: string; query: Reser
         />
       }
       // `views`, not `toolbar`: that group sizes to its content, so the form reflowed when an error appeared.
-      views={<ReservationFilters key={filtersKey} query={shown} serverErrors={fieldErrors(error)} today={today} todayIsLocal={timeZone === null} onApply={applyFilters} />}
+      views={
+        <>
+          {shown.reference ? (
+            <p className={styles.referenceRow}>
+              <span>
+                Showing reservation <span className="dg-mono" translate="no">{shown.reference}</span>
+              </span>
+              <ButtonLink href="/manage/reservations" size="sm" variant="ghost">Show all reservations</ButtonLink>
+              <ButtonLink ref={backLink} href="/manage/rooms" size="sm" variant="ghost" iconStart="chevronLeft">Rooms &amp; availability</ButtonLink>
+            </p>
+          ) : null}
+          <ReservationFilters key={filtersKey} query={shown} serverErrors={fieldErrors(error)} today={today} todayIsLocal={timeZone === null} onApply={applyFilters} />
+        </>
+      }
       pagination={
         total && !error ? (
           <Pagination page={shown.page} pageSize={PAGE_SIZE} total={total} onPageChange={(page) => goTo({ ...shown, page })} />
         ) : null
       }
-      drawer={<ReservationDrawer row={drawerRow} open={drawerOpen} timeZone={timeZone ?? undefined} onClose={() => setDrawerOpen(false)} />}
+      drawer={<ReservationDrawer row={drawerRow} open={drawerOpen} timeZone={timeZone ?? undefined} onClose={closeDrawer} />}
     >
       {content}
     </DataTableLayout>

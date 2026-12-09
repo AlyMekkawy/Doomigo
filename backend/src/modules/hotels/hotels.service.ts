@@ -975,7 +975,12 @@ export class HotelsService {
     startDate: string,
     endDate: string,
     { page, limit }: { page: number; limit: number },
-  ): Promise<{ rooms: ManagedRoomAvailability[]; total: number }> {
+    roomType?: string,
+  ): Promise<{
+    rooms: ManagedRoomAvailability[];
+    total: number;
+    roomTypes: string[];
+  }> {
     const hotel = await this.findManagedHotel(hotelId, moderatorUserId);
 
     // GEN-05: one page of rooms (rows), in natural room-number order ("2" before "10", which a
@@ -985,7 +990,11 @@ export class HotelsService {
       .select({ roomNumber: 1, roomType: 1 })
       .lean<{ _id: Types.ObjectId; roomNumber: string; roomType: string }[]>()
       .exec();
-    const rooms = allRooms
+    // M-15's type filter, applied before paging so `total` counts only the matching rooms.
+    const matching = roomType
+      ? allRooms.filter((room) => room.roomType === roomType)
+      : allRooms;
+    const rooms = matching
       .sort(
         (a, b) =>
           a.roomNumber.localeCompare(b.roomNumber, undefined, {
@@ -1037,7 +1046,11 @@ export class HotelsService {
         roomType: room.roomType,
         nights: nightsByRoom.get(room._id.toString()) ?? [],
       })),
-      total: allRooms.length,
+      total: matching.length,
+      // Every type the hotel's active rooms use, for the filter's options.
+      roomTypes: [...new Set(allRooms.map((room) => room.roomType))].sort(
+        (a, b) => a.localeCompare(b),
+      ),
     };
   }
 
@@ -2110,7 +2123,14 @@ export class HotelsService {
     const hotels = await this.hotelModel
       .find()
       .select({ name: 1, isActive: 1, createdAt: 1 })
-      .lean<{ _id: Types.ObjectId; name: string; isActive: boolean; createdAt?: Date }[]>()
+      .lean<
+        {
+          _id: Types.ObjectId;
+          name: string;
+          isActive: boolean;
+          createdAt?: Date;
+        }[]
+      >()
       .exec();
     return hotels.map((h) => ({
       id: h._id.toString(),

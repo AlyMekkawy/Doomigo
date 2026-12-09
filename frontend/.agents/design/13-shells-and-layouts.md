@@ -57,6 +57,13 @@ notifications are both A9. A specialised layout is allowed only when the interac
 (seat map, itinerary planner canvas, availability calendar, analytics overview) — build it as a region inside an
 existing shell and document it here first.
 
+Specialised regions in use:
+- **Availability calendar** (M-15 `/manage/rooms`): inside A7. Rows are rooms (sticky first column), columns are
+  nights (`role="grid"`, one Tab stop, arrow keys); booked, held and blocked nights join into runs. Selected nights
+  drive a sticky action bar pinned under the grid, always present so nothing shifts ("Block 4 nights" / "Open 2
+  nights"); reversible changes act with an Undo toast. Calendar and Room list are URL views (links with
+  `aria-current`) in A7's `views` row, sharing the range and type controls.
+
 ## 3. Shared page anatomy
 `PageHeader`: breadcrumb (depth ≥ 2; S4 shows it in the top bar instead) → h1 → meta → actions (max one primary)
 → views (Tabs/segments). `density="compact"` in S4. States (A10) replace an archetype's content region, never the
