@@ -1,12 +1,12 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Wingo } from "@/src/components/brand";
 import { ConsumerShell } from "@/src/components/shells";
 import { VerifyEmailBanner } from "@/src/components/layouts";
 import { ButtonLink } from "@/src/components/ui";
-import { initials } from "@/src/lib/auth";
+import { homeFor, initials } from "@/src/lib/auth";
 import { useSession, useUnreadCount } from "@/src/lib/session";
 import styles from "./home.module.css";
 
@@ -15,6 +15,11 @@ export default function ConsumerLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { user, signOut } = useSession();
   const unreadCount = useUnreadCount(Boolean(user));
+
+  // Staff have their own home (ACC-04): a signed-in admin or moderator who lands on / goes there.
+  useEffect(() => {
+    if (isHome && user && homeFor(user.role) !== "/") router.replace(homeFor(user.role));
+  }, [isHome, user, router]);
 
   return (
     <ConsumerShell

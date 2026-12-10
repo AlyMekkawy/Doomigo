@@ -44,7 +44,9 @@ export function SignInForm({ next, expired = false }: { next?: string; expired?:
     setBusy(true);
     try {
       const user = await api<SessionUser>("/auth/login", { body: values });
-      router.replace(safeNext(next) ?? homeFor(user.role));
+      // The header's Sign in link passes the page it was on; from / that means the role's own home.
+      const target = safeNext(next);
+      router.replace(target && target !== "/" ? target : homeFor(user.role));
       router.refresh();
     } catch (err) {
       setBusy(false);
