@@ -1210,3 +1210,43 @@ Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-12 (page C-10)
 Prompt: "/impeccable critique webpage created on this branch" for the author page (26/36), then "run them all" with these choices: all P1–P3 fixes, a row of trips above the stories instead of tabs, and a travel-footprint header.
 How the output was used: The author page now leads with "Public itineraries" (with start dates) above "Stories", each with its own page in the URL; the tabs and the ?show parameter were removed. The header has an initials stamp, a "Stories / name" breadcrumb (no overline), "Joined …" and "Has planned trips to …" built from the newest public trips (footprint helper with tests). After a page change focus moves to that section's heading and the range is announced; past-the-end links go to the last page; the newest story leads page 1. Shared fixes: PageHeader titles and breadcrumbs wrap long names, and the md Pagination uses 14px text. Verified with typecheck, lint, npm test, check:lib, and a live build against a stub backend at 1440px and 390px.
+
+================================================
+Date: 2026-12-10
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: BLG-01, BLG-02, BLG-03, BLG-04, BLG-05, BLG-06, BLG-07, BLG-09, BLG-12 (pages C-08, C-09, C-10, C-14, W-02)
+Prompt: "create a new branch feat/rendering-modes and for each page, create an unauthored commit ... make each page use the rendering mode specified for it", after agreeing per page: published blog ISR refreshed on edit, lists and searches SSR, author page SSR (its paging lives in the URL query), My stories SSR, the editor SSR + client components, likes and comments as client components. Asked for a docs table of every page and its rendering technique.
+How the output was used: Published stories (/stories/[id]) are now ISR: built on first visit with a 5-minute fallback, fetched with a new cookie-free publicApi, and rebuilt on demand by a storyChanged server action that the editor and My stories call after saving, publishing, unpublishing or deleting. Likes and comments reload in the browser after the page loads, since a shared page can't hold per-user state; a hidden story is now "not found" on its public page for everyone (accepted). The stories search and My stories fetch on the server and re-render on navigation instead of fetching in client effects; server-rendered dates use one fixed time zone to avoid hydration mismatches. Added docs/RENDERING.md and linked it from the page plan and README. Verified with typecheck, lint (0 errors) and the production build route table (/stories/[id] is ISR, the other blog routes are dynamic). Not tested against a live backend.
+
+================================================
+Date: 2026-12-10
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ITN-21, ITN-01, ITN-05 (pages C-06, C-07, W-01)
+Prompt: "lets work on iteneraries, go ahead. plan mode incase theres anything important i neede to decide. Dont forget the ai prompts", after discussing that the public itinerary should not be ISR because a cached copy could keep showing a trip its owner made private.
+How the output was used: The public itinerary (/itineraries/[id]) stays server-rendered per request so the backend checks visibility every time; only reference data is cached, through a new reference.server.ts (countries and city names, a day, via publicApi with revalidate). The itinerary search now runs on the server: URL correction and past-the-end pages redirect on the server, and the loading skeleton and plane loader follow the navigation instead of a client fetch. The planner (/trips/[id]/edit) receives the trip and its city names from the server, so it opens filled in and shows 403/404 without a spinner; edits still save and refetch in the browser. RENDERING.md now lists every route's current and target mode; the page plan and the frontend agent guide tell agents to follow it and when to use serverApi or publicApi. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
+
+================================================
+Date: 2026-12-10
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-11, FLT-12, FLT-15, FLT-17, FLT-23, FLT-25, FLT-26, FLT-28, HTL-11, HTL-12, HTL-20, HTL-21, HTL-23, PAY-03 (pages C-02, C-03, C-04, C-12, C-13)
+Prompt: "now flights, hotels and bookings, lets discuss ... Suggest why one *wouldn't* be ssr", then "ok go ahead, plan mode for any decisions". Decided in plan mode: keep the checkout steps (T-01 to T-05) as a server role check plus client components, and don't cache airline baggage and cancellation policies on flight details.
+How the output was used: Flight and hotel search are server-rendered with streamed results: the page starts the search without awaiting it, the client reads the promise with use() inside Suspense so the form shows at once, and later searches run as transitions that keep the last results on screen; hotel past-the-end pages and retries follow the server. Flight details, My bookings and both booking-details pages load their data on the server (with a sign-in redirect for an ended session and server redirects for past-the-end pages); retries, cancellation quotes, cancelling and reviews stay in the browser. Added useViewerZone so hold-expiry times print the same on the server and in the browser before switching to the viewer's zone. RENDERING.md records every mode, including why checkout stays client-side. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
+
+================================================
+Date: 2026-12-10
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: ACC-02, ACC-04, ACC-05, ACC-07, ACC-07a, ACC-10, BON-02, GEN-01 (pages A-01 to A-05, C-01, C-15, C-16, C-17)
+Prompt: "now the accounts ... sign in, register, verify email, forgot password, reset password. OBVIOUS all SSR. right? ... /favourites - I dont see why not ISR ... cant we just check before serving the cached response that the user is logged in?", then "ok go ahead, plan mode obviously".
+How the output was used: Learned that the auth pages have no data, so they should be static rather than SSR, and that ISR for /favourites or /notifications would share one user's cached page with every visitor (being signed in is not the same as being that user). Sign-in, verify-email and reset-password are now static: the query is read in the browser inside Suspense, with the form (sign-in) or a loading state (the token pages) in the static HTML. Saved and Notifications load each view on the server (sign-in redirect for an ended session, server redirect for past-the-end pages, cached country names for saved itineraries); removing, undoing and marking as read still run and refetch in the browser. Notification times take the viewer's zone from useViewerZone so server and browser render the same first. RENDERING.md records each mode and why. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table (auth pages and home static; saved, notifications and settings dynamic). Not tested against a live backend.
+
+================================================
+Date: 2026-12-10
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-09, GEN-10 (management pages M-01 to M-18, page C-09)
+Prompt: "now the management pages, lets discuss / is there even anything to change?", then "ok go ahead, plan mode for any decisions". Chose to refresh every cached story page when a comment is moderated, since a report only carries the comment's id.
+How the output was used: Kept the client-loaded staff pages (accounts, all bookings, providers, content reports, audit logs, policies, provider profile, reviews, room edit and the create forms) as a server role check plus client components on purpose: they are internal, interactive and partly built on browser-side use-cases, and every page already checks the role on the server. Found that content reports (M-07) was built but didn't refresh the cached story pages, so a hidden or deleted story stayed visible for up to 5 minutes; resolving a story report as hidden or deleted now calls storyChanged, and a comment report calls a new admin-only allStoriesChanged server action. RENDERING.md lists every management page, corrects the old "M-07 not built" note and marks the unbuilt M-12 manifest. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build (/stories/[id] still ISR). Not tested against a live backend.
