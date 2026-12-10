@@ -2,16 +2,25 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { ApiError } from "@/src/lib/api";
-import { serverApi } from "@/src/lib/api.server";
+import { publicApi } from "@/src/lib/api.server";
 import { StoryView, type PostDetail } from "./StoryView";
 
 type Props = { params: Promise<{ id: string }> };
 
-// One backend call per request, shared by generateMetadata and the page. The visitor's cookies
-// are forwarded, so likedByMe and the author's or an admin's view of a hidden post are right.
+// C-09 renders with ISR (docs/RENDERING.md): each story is built on its first visit as a signed-out
+// visitor and shared. storyChanged() (src/lib/revalidate.ts) rebuilds it after an edit; the timer
+// catches changes made elsewhere, such as a moderator hiding it. A hidden story is "not found" here.
+export const revalidate = 300;
+
+export function generateStaticParams() {
+  return [];
+}
+
+// One backend call per render, shared by generateMetadata and the page. likedByMe is always false
+// here; StoryView loads the visitor's own like state after mount.
 const getPost = cache(async (id: string): Promise<PostDetail | null> => {
   try {
-    return await serverApi<PostDetail>(`/posts/${encodeURIComponent(id)}`);
+    return await publicApi<PostDetail>(`/posts/${encodeURIComponent(id)}`);
   } catch (err) {
     if (err instanceof ApiError && err.code === "NOT_FOUND") return null;
     throw err;

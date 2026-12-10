@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import { PageHeader } from "@/src/components/layouts";
 import { ButtonLink } from "@/src/components/ui";
-import { StoriesSearch, StoriesSkeleton } from "./StoriesSearch";
+import { ApiError } from "@/src/lib/api";
+import { serverApi } from "@/src/lib/api.server";
+import { PAGE_SIZE, StoriesSearch, readFilters, type PostListItem, type StoriesResult } from "./StoriesSearch";
 import styles from "./stories.module.css";
 
 export const metadata: Metadata = {
@@ -10,8 +11,22 @@ export const metadata: Metadata = {
   description: "Read travel stories from other Doomigo travelers. Search by title, tag or author.",
 };
 
-// C-08 · BLG-02, BLG-09. The search reads the URL, so it renders inside Suspense (useSearchParams).
-export default function StoriesPage() {
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+// C-08 · BLG-02, BLG-09. Dynamic SSR (docs/RENDERING.md): every search is its own URL, so the server
+// runs it on each request and the client renders the result.
+export default async function StoriesPage({ searchParams }: Props) {
+  const filters = readFilters(await searchParams);
+  let result: StoriesResult;
+  try {
+    const data = await serverApi<{ items: PostListItem[]; page: number; limit: number; total: number }>("/posts", {
+      query: { q: filters.q, tag: filters.tag, page: filters.page, limit: PAGE_SIZE },
+    });
+    result = { data };
+  } catch (err) {
+    const e = err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again.");
+    result = { error: { status: e.status, code: e.code, message: e.message, details: e.details } };
+  }
   return (
     <div className={styles.page}>
       <PageHeader
@@ -19,9 +34,7 @@ export default function StoriesPage() {
         meta="Trips other travelers wrote about. Search by title, tag or author."
         actions={<ButtonLink href="/stories/new" iconStart="pen">Write a story</ButtonLink>}
       />
-      <Suspense fallback={<StoriesSkeleton />}>
-        <StoriesSearch />
-      </Suspense>
+      <StoriesSearch filters={filters} result={result} />
     </div>
   );
 }

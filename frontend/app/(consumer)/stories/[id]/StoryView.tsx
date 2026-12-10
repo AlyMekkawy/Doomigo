@@ -72,6 +72,30 @@ export function StoryView({ post }: { post: PostDetail }) {
   const [report, setReport] = useState<ReportTarget | null>(null);
 
   const limit = post.comments.limit;
+
+  // The page is cached for everyone (ISR), so likes and comments are reloaded here: the like state is
+  // the visitor's own, and the counts move faster than the cache. A failure keeps the cached values.
+  const [fresh, setFresh] = useState(false);
+  const viewerId = user === undefined ? undefined : (user?.id ?? null);
+  useEffect(() => {
+    if (viewerId === undefined) return;
+    let live = true;
+    api<PostDetail>(`/posts/${post.id}`, { query: { limit }, noRedirect: true })
+      .then((latest) => {
+        if (!live) return;
+        setLiked(latest.likedByMe);
+        setLikeCount(latest.likeCount);
+        setComments(latest.comments.items);
+        setTotal(latest.comments.total);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (live) setFresh(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [post.id, limit, viewerId]);
   // Paged by how many are loaded, not a page counter: deleting one shifts the rest back a place on the
   // server, so the next unseen comment is on page floor(loaded / limit) + 1 (overlap is dropped by id).
   const hasMore = comments.length < total;
@@ -146,7 +170,7 @@ export function StoryView({ post }: { post: PostDetail }) {
       {user === null ? (
         <ButtonLink href={signInHref} iconStart="heart">{likeLabel}</ButtonLink>
       ) : (
-        <Button iconStart="heart" aria-pressed={liked} onClick={toggleLike} disabled={user === undefined} className={cx(liked && styles.liked)}>
+        <Button iconStart="heart" aria-pressed={liked} onClick={toggleLike} disabled={user === undefined || !fresh} className={cx(liked && styles.liked)}>
           {likeLabel}
         </Button>
       )}
