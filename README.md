@@ -22,6 +22,7 @@ Team name: **ahahaha**
 | [Backend architecture](docs/ARCHITECTURE.md) | Backend module ownership, dependency rules, API conventions and invariants |
 | [Schema contract](docs/SCHEMA.md) | MongoDB collections, fields and persistence rules; also relevant to frontend integration |
 | [Frontend page plan](docs/FRONTEND_PAGES.md) | Frontend page specifications, assignments and implementation workflow |
+| [Rendering modes](docs/RENDERING.md) | How each frontend page renders: ISR, dynamic SSR or Client Components |
 | [Product context](frontend/.agents/PRODUCT.md) | Intended users, product purpose, constraints and principles |
 | [Design context](frontend/.agents/DESIGN.md) | Established visual identity and durable design decisions |
 | [Design guidelines](frontend/.agents/design/GUIDELINES.md) | Index of detailed UI, accessibility and interaction guidance |

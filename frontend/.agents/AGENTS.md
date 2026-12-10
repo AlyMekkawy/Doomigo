@@ -69,6 +69,10 @@ Question the user for a solution instead of assuming.
   frontend assumptions without explicit approval.
 - Respect the existing mascot and visual assets.
 - Preserve accessibility and responsive behavior.
+- Render each page with the mode listed for it in
+  [docs/RENDERING.md](../../docs/RENDERING.md): `serverApi` for
+  per-request data, `publicApi` for cached or shared data, and
+  never read cookies, headers or `searchParams` on an ISR page.
 - Assume the user has no context, nor knowledge of the implementation, Treat him as such.
 
 ## Completion
