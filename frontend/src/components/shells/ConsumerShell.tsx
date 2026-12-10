@@ -61,7 +61,6 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
       </div>
       <div className={styles.actions}>
         <IconButton icon="menu" label="Open navigation" className={styles.mobileMenu} aria-expanded={navigationOpen} aria-controls={navigationId} aria-haspopup="dialog" onClick={() => setNavigationOpen(true)} />
-        <Link href="/search" className={styles.iconLink} aria-label="Search"><Icon name="search" /></Link>
         {user ? (
           <>
             <Link href="/favourites" className={cx(styles.iconLink, styles.hideSm)} aria-label="Saved"><Icon name="heart" /></Link>
