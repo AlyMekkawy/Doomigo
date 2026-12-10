@@ -3,7 +3,8 @@ import { PageHeader } from "@/src/components/layouts";
 import { ButtonLink } from "@/src/components/ui";
 import { ApiError } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
-import { PAGE_SIZE, StoriesSearch, readFilters, type PostListItem, type StoriesResult } from "./StoriesSearch";
+import { StoriesSearch, type PostListItem, type StoriesResult } from "./StoriesSearch";
+import { PAGE_SIZE, readFilters } from "./stories-query";
 import styles from "./stories.module.css";
 
 export const metadata: Metadata = {

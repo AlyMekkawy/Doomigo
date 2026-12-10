@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ApiError } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
-import { MyStories, PAGE_SIZE, pageHref, type MyStoriesResult } from "./MyStories";
+import { MyStories, type MyStoriesResult } from "./MyStories";
+import { PAGE_SIZE, pageHref } from "./my-stories-query";
 
 export const metadata: Metadata = { title: "My stories | Doomigo" };
 
