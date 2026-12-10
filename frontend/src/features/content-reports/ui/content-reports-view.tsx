@@ -17,6 +17,7 @@ import {
 } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
+import { allStoriesChanged, storyChanged } from "@/src/lib/revalidate";
 import { createListContentReportsUseCase } from "../application/list-content-reports.use-case";
 import { createResolveContentReportUseCase, NoteTooLongError } from "../application/resolve-content-report.use-case";
 import {
@@ -222,6 +223,10 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
     const stillOpen = () => selectedRef.current === report.id;
     try {
       await resolveReport(report.id, action, note);
+      // Hidden or deleted content must leave the cached story pages (C-09, ISR) at once, not when their
+      // timer runs out. A failure here falls back to that timer.
+      if (action !== "DISMISSED" && report.targetType === "BLOG_POST") await storyChanged(report.targetId).catch(() => {});
+      if (action !== "DISMISSED" && report.targetType === "COMMENT") await allStoriesChanged().catch(() => {});
       toast({ title: RESOLUTION_DONE[action], tone: "success" });
       setStatusCounts(({ OPEN }) => ({ OPEN })); // the resolved count grew; it's read again when shown
       if (stillOpen()) {

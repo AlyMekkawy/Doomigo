@@ -14,3 +14,12 @@ export async function storyChanged(postId: string): Promise<void> {
   if (!OBJECT_ID.test(postId) || !(await getSession())) return;
   revalidatePath(`/stories/${postId}`);
 }
+
+/**
+ * Marks every cached story page stale, each rebuilt on its next visit. For moderating a comment: a report
+ * only carries the comment's id, and no endpoint says which story it belongs to. Admins only.
+ */
+export async function allStoriesChanged(): Promise<void> {
+  if ((await getSession())?.role !== "ADMIN") return;
+  revalidatePath("/stories/[id]", "page");
+}

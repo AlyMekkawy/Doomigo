@@ -8,8 +8,8 @@ import { StoryView, type PostDetail } from "./StoryView";
 type Props = { params: Promise<{ id: string }> };
 
 // C-09 renders with ISR (docs/RENDERING.md): each story is built on its first visit as a signed-out
-// visitor and shared. storyChanged() (src/lib/revalidate.ts) rebuilds it after an edit; the timer
-// catches changes made elsewhere, such as a moderator hiding it. A hidden story is "not found" here.
+// visitor and shared. storyChanged() (src/lib/revalidate.ts) rebuilds it after an edit or a moderator's
+// hide or delete (M-07); the timer is the fallback if that call fails. A hidden story is "not found" here.
 export const revalidate = 300;
 
 export function generateStaticParams() {
