@@ -1,12 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, InboxItem, InboxLayout, LoadingState, PageHeader, Pagination } from "@/src/components/layouts";
 import { Button, ButtonLink, SegmentedControl, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { refreshUnreadCount } from "@/src/lib/session";
+import { useViewerZone } from "@/src/lib/useViewerZone";
 import { bookingHref, notificationIcon, notificationTime, type Notification } from "./notification-display";
 import styles from "./NotificationsInbox.module.css";
 
@@ -14,6 +15,11 @@ type Filter = "all" | "unread";
 type Page = { items: Notification[]; page: number; limit: number; total: number };
 /** What one fetch returned; `view` says which filter and page it answers. */
 type Result = { view: string } & ({ data: Page; unreadCount: number; error?: never } | { error: ApiError; data?: never });
+/** What the server page loaded (page.tsx): the page and the unread count, or the error as plain data. */
+export type InboxInitial = { data: Page; unreadCount: number } | { error: { status: number; code: string; message: string } };
+
+const toResult = (initial: InboxInitial, view: string): Result =>
+  "data" in initial ? { view, ...initial } : { view, error: new ApiError(initial.error.status, initial.error.code, initial.error.message) };
 
 function pageHref(page: number, filter: Filter): string {
   const query = new URLSearchParams();
@@ -23,12 +29,26 @@ function pageHref(page: number, filter: Filter): string {
   return qs ? `/notifications?${qs}` : "/notifications";
 }
 
-/** C-16 · Notifications (GEN-01). The filter and page live in the URL. */
-export function NotificationsInbox({ page, filter }: { page: number; filter: Filter }) {
+/**
+ * C-16 · Notifications (GEN-01). The filter and page live in the URL.
+ * Dynamic SSR + Client Components (docs/RENDERING.md), not ISR: the URL is the same for everyone but each
+ * inbox is its own, and the system adds to it at any time. The server loads each view; marking as read
+ * refetches here.
+ */
+export function NotificationsInbox({ page, filter, initial }: { page: number; filter: Filter; initial: InboxInitial }) {
   const router = useRouter();
   const { toast } = useToast();
+  const zone = useViewerZone();
   const view = pageHref(page, filter);
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<Result | null>(() => toResult(initial, view));
+  // A filter or page change re-renders the server page: take its answer.
+  const [seen, setSeen] = useState(initial);
+  if (seen !== initial) {
+    setSeen(initial);
+    setResult(toResult(initial, view));
+  }
+  const [navigating, startTransition] = useTransition();
+  const go = (href: string, options?: { scroll: boolean }) => startTransition(() => router.push(href, options));
   const [version, setVersion] = useState(0);
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const [markingAll, setMarkingAll] = useState(false);
@@ -39,7 +59,9 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
+  // The server loaded this view; this runs after marking as read or "Try again".
   useEffect(() => {
+    if (version === 0) return;
     let live = true; // a newer filter, page or reload makes this answer stale
     Promise.all([
       api<Page>("/notifications", { query: { page, unread: filter === "unread" ? true : undefined } }),
@@ -141,7 +163,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
   // While the next filter or page loads, keep the last list on screen (07-motion) so the pager and
   // the focused control stay put; the list is marked busy until the new answer arrives.
   const shown = current ?? (result?.data ? result : null);
-  const busy = !current && !!shown;
+  const busy = navigating || (!current && !!shown);
   const unreadCount = shown?.data ? shown.unreadCount : undefined;
 
   function list(data: Page) {
@@ -154,7 +176,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
               icon="bell"
               title="You're all caught up"
               description="You have no unread notifications."
-              actions={<Button onClick={() => router.push(pageHref(1, "all"))}>Show all notifications</Button>}
+              actions={<Button onClick={() => go(pageHref(1, "all"))}>Show all notifications</Button>}
             />
           ) : (
             <EmptyState
@@ -176,7 +198,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
           icon={notificationIcon(n.type)}
           title={n.title}
           meta={n.message}
-          time={notificationTime(n.createdAt)}
+          time={notificationTime(n.createdAt, zone)}
           unread={unread}
           href={bookingHref(n)}
           // Opening an unread notification's booking also marks it as read.
@@ -223,7 +245,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
           { value: "unread", label: "Unread" },
         ]}
         value={filter}
-        onChange={(next) => router.push(pageHref(1, next), { scroll: false })}
+        onChange={(next) => go(pageHref(1, next), { scroll: false })}
         className={styles.filter}
       />
       <div ref={listRef} tabIndex={-1} className={styles.list} aria-busy={busy || undefined}>
@@ -248,7 +270,7 @@ export function NotificationsInbox({ page, filter }: { page: number; filter: Fil
           page={shown.data.page}
           pageSize={shown.data.limit}
           total={shown.data.total}
-          onPageChange={(next) => router.push(pageHref(next, filter))}
+          onPageChange={(next) => go(pageHref(next, filter))}
         />
       ) : null}
     </div>

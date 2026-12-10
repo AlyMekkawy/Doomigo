@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useOptimistic, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { CollectionGrid, CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
 import { Button, ButtonLink, SegmentedControl, useToast } from "@/src/components/ui";
@@ -13,6 +13,11 @@ export type Filter = "all" | "hotel" | "itinerary";
 type Page = { items: Favourite[]; page: number; limit: number; total: number };
 /** What one fetch returned; `view` says which filter and page it answers. */
 type Result = { view: string } & ({ data: Page; error?: never } | { error: ApiError; data?: never });
+/** What the server page loaded (page.tsx): the page of saved items, or the error as plain data. */
+export type SavedInitial = { data: Page } | { error: { status: number; code: string; message: string } };
+
+const toResult = (initial: SavedInitial, view: string): Result =>
+  "data" in initial ? { view, data: initial.data } : { view, error: new ApiError(initial.error.status, initial.error.code, initial.error.message) };
 
 const API_TYPE = { all: undefined, hotel: "HOTEL", itinerary: "ITINERARY" } as const;
 const FILTERS = [
@@ -34,32 +39,38 @@ const keyOf = (f: Favourite) => `${f.targetType}:${f.targetId}`;
 /** Only a dropped connection or a server fault can succeed on a second try. */
 const canRetry = (err: ApiError) => err.status === 0 || err.status >= 500;
 
-/** C-15 · Saved hotels and itineraries (BON-02). The filter and page live in the URL. */
-export function SavedList({ page, filter }: { page: number; filter: Filter }) {
+/**
+ * C-15 · Saved hotels and itineraries (BON-02). The filter and page live in the URL.
+ * Dynamic SSR + Client Components (docs/RENDERING.md), not ISR: the URL is the same for every traveler
+ * but the list is each one's own. The server loads each view; removing and undoing refetch here.
+ */
+export function SavedList({ page, filter, initial, countries }: { page: number; filter: Filter; initial: SavedInitial; countries: [string, string][] }) {
   const router = useRouter();
   const { toast } = useToast();
   const view = pageHref(page, filter);
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<Result | null>(() => toResult(initial, view));
+  // A filter or page change re-renders the server page: take its answer.
+  const [seen, setSeen] = useState(initial);
+  if (seen !== initial) {
+    setSeen(initial);
+    setResult(toResult(initial, view));
+  }
   const [version, setVersion] = useState(0);
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
-  const [countryNames, setCountryNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const countryNames = useMemo<ReadonlyMap<string, string>>(() => new Map(countries), [countries]);
   const inFlight = useRef(new Set<string>());
   const contentRef = useRef<HTMLDivElement>(null);
   /** Grid index of the card whose removal the server just confirmed; focus moves to the card now in its place. */
   const focusAfter = useRef<number | null>(null);
   // The segment moves on tap, before the server answers (07-motion: "did that work?").
   const [shownFilter, setShownFilter] = useOptimistic(filter);
-  const [, startTransition] = useTransition();
+  const [navigating, startTransition] = useTransition();
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
+  // The server loaded this view; this runs after a remove, an undo or "Try again".
   useEffect(() => {
-    api<{ code: string; name: string }[]>("/countries")
-      .then((list) => setCountryNames(new Map(list.map((c) => [c.code, c.name]))))
-      .catch(() => undefined); // the cards just leave the country line out
-  }, []);
-
-  useEffect(() => {
+    if (version === 0) return;
     let live = true; // a newer filter, page or reload makes this answer stale
     api<Page>("/favourites", { query: { page, type: API_TYPE[filter] } })
       .then((data) => {
@@ -157,7 +168,7 @@ export function SavedList({ page, filter }: { page: number; filter: Filter }) {
   // While the next filter or page loads, keep the last grid on screen, marked busy, so the pager and
   // the focused control stay put instead of the whole grid becoming a spinner.
   const shown = current ?? (result?.data ? result : null);
-  const busy = !current && !!shown;
+  const busy = navigating || (!current && !!shown);
 
   if (current?.error?.status === 403) {
     return <NoAccess title="Saved is for traveler accounts" description="Only travelers can save hotels and itineraries." />;

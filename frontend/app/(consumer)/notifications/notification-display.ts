@@ -46,9 +46,11 @@ export function bookingHref({ payload }: Notification): string | undefined {
   return kind ? `/bookings/${kind}/${encodeURIComponent(payload.bookingId)}` : undefined;
 }
 
-/** In the viewer's own time zone: "14:35" today, "Tue 3 Mar" this year, "Tue 3 Mar 2025" before that. */
-export function notificationTime(createdAt: string, now: Date = new Date()): string {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/**
+ * In the given time zone (the viewer's, from useViewerZone): "14:35" today, "Tue 3 Mar" this year,
+ * "Tue 3 Mar 2025" before that.
+ */
+export function notificationTime(createdAt: string, timeZone: string, now: Date = new Date()): string {
   const day = formatDate(createdAt, timeZone);
   const today = formatDate(now, timeZone);
   if (day === today) return formatTime(createdAt, timeZone);

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { AuthCard } from "@/src/components/layouts";
 import { Button, TextField } from "@/src/components/ui";
@@ -93,4 +93,10 @@ export function SignInForm({ next, expired = false }: { next?: string; expired?:
       <Button type="submit" variant="primary" fullWidth loading={busy} loadingLabel="Signing in…">Sign in</Button>
     </AuthCard>
   );
+}
+
+/** The form with its ?next= and ?reason= read in the browser, so the page itself can be static (docs/RENDERING.md). */
+export function SignInFromQuery() {
+  const query = useSearchParams();
+  return <SignInForm next={query.get("next") ?? undefined} expired={query.get("reason") === "expired"} />;
 }
