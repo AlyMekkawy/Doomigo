@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, ButtonLink, Card, Checkbox, RadioGroup, TextField } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, Card, Checkbox, RadioGroup, RouteName, routeText, TextField, useAirports } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import {
@@ -79,6 +79,7 @@ function Loaded({ bookingId }: { bookingId: string }) {
 
 function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string }) {
   const router = useRouter();
+  const airports = useAirports();
   // Fixed at mount: a leg leaving while the page is open must not empty this under the state below.
   // The API refuses a departed leg (FLIGHT_DEPARTED), and describe() explains it.
   const [upcoming] = useState(() => booking.segments.filter((s) => !hasDeparted(s)));
@@ -200,7 +201,7 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
     );
   }
 
-  const route = `${segment.flight.originAirportId} → ${segment.flight.destinationAirportId}`;
+  const route = routeText(airports, segment.flight.originAirportId, segment.flight.destinationAirportId);
 
   if (quote) {
     const { from, to } = quote;
@@ -301,7 +302,7 @@ function ChangeForm({ booking, viewHref }: { booking: Booking; viewHref: string 
           <RadioGroup
             legend="Which flight do you want to change?" value={direction}
             onChange={(d) => { const next = upcoming.find((s) => s.direction === d); setDirection(d); if (next) setDate(localDate(next.flight.departure.local)); setFound(null); }}
-            options={upcoming.map((s) => ({ value: s.direction, label: DIRECTION_LABEL[s.direction], description: `${s.flight.originAirportId} → ${s.flight.destinationAirportId} · ${formatDate(s.flight.departure.local)} at ${formatLocalTime(s.flight.departure.local)}` }))}
+            options={upcoming.map((s) => ({ value: s.direction, label: DIRECTION_LABEL[s.direction], description: `${routeText(airports, s.flight.originAirportId, s.flight.destinationAirportId)} · ${formatDate(s.flight.departure.local)} at ${formatLocalTime(s.flight.departure.local)}` }))}
           />
         ) : (
           <Card className={styles.block}><h2>Your current flight</h2><FlightLine segment={segment} /></Card>
@@ -350,7 +351,7 @@ function FlightLine({ segment }: { segment: Segment }) {
   const { flight } = segment;
   return (
     <p>
-      <strong>{flight.originAirportId} → {flight.destinationAirportId}</strong>
+      <strong><RouteName from={flight.originAirportId} to={flight.destinationAirportId} /></strong>
       <span>{formatDate(flight.departure.local)} · {formatLocalTime(flight.departure.local)} → {formatLocalTime(flight.arrival.local)}</span>
       <span>{flight.airline.name} · {flight.flightNumber} · {CABIN_LABEL[segment.cabin.cabinClass] ?? segment.cabin.cabinClass}</span>
     </p>

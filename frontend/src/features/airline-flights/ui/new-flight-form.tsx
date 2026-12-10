@@ -429,7 +429,7 @@ export function NewFlightForm() {
               error={flightErrors.departureLocal}
               help={
                 originAirport
-                  ? `Local clock in ${originAirport.iataCode} (${originAirport.timeZone})`
+                  ? `Local clock at ${originAirport.name} (${originAirport.iataCode}, ${originAirport.timeZone})`
                   : "Pick a departure airport to confirm its time zone."
               }
               onBlur={() => validateSingleFlightField("departureLocal")}
@@ -452,7 +452,7 @@ export function NewFlightForm() {
               error={flightErrors.arrivalLocal}
               help={
                 destAirport
-                  ? `Local clock in ${destAirport.iataCode} (${destAirport.timeZone})`
+                  ? `Local clock at ${destAirport.name} (${destAirport.iataCode}, ${destAirport.timeZone})`
                   : "Pick an arrival airport to confirm its time zone."
               }
               onBlur={() => validateSingleFlightField("arrivalLocal")}

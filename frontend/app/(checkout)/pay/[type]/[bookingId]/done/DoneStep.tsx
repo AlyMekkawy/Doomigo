@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PlaneLoader } from "@/src/components/brand";
 import { LoadingState } from "@/src/components/layouts";
 import { TransactionShell } from "@/src/components/shells";
-import { Button, ButtonLink, buttonClassName, Icon, StatusBadge, TicketCard } from "@/src/components/ui";
+import { Button, ButtonLink, buttonClassName, Icon, routeText, StatusBadge, TicketCard, useAirports } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney } from "@/src/lib/format";
 import {
@@ -51,17 +51,19 @@ async function readState({ type, bookingId }: Target, paymentId: string | null):
 
 /** What was booked, for the ticket. Only read once confirmed: there is no hold left to expire. */
 function BookedTrip({ type, bookingId }: Target) {
-  const [trip, setTrip] = useState<{ title: string; meta: string; line: string } | null>(null);
+  const [data, setData] = useState<Booking["data"] | null>(null);
+  const airports = useAirports();
   useEffect(() => {
     let live = true;
     api<Booking["data"]>(`/${type}-bookings/${bookingId}`)
-      .then((data) => live && setTrip(tripSummary({ type, data } as Booking, formatDate)))
+      .then((found) => live && setData(found))
       .catch(() => undefined); // the ticket still has the reference and amount
     return () => {
       live = false;
     };
   }, [type, bookingId]);
-  if (!trip) return null;
+  if (!data) return null;
+  const trip = tripSummary({ type, data } as Booking, formatDate, (from, to) => routeText(airports, from, to));
   return (
     <>
       <p className={styles.trip}>{trip.title}</p>

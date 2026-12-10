@@ -5,7 +5,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent,
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState } from "@/src/components/layouts";
 import { TransactionShell } from "@/src/components/shells";
-import { ButtonLink, Icon, Tabs, useToast, type IconName } from "@/src/components/ui";
+import { ButtonLink, Icon, RouteName, routeText, Tabs, useAirports, useToast, type Airport, type IconName } from "@/src/components/ui";
 import {
   aisleAfter, initials, nextWithoutSeat, partySeats, seatExists, seatLabel, seated, seatOf, seatSide,
   type Direction, type SeatsView,
@@ -160,6 +160,7 @@ function HeldTimer({ holdExpiresAt, onRecheck }: { holdExpiresAt: string; onRech
 function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck }: PickerProps) {
   const router = useRouter();
   const { toast } = useToast();
+  const airports = useAirports();
   const people = seated(view);
   const [direction, setDirection] = useState<Direction>(view.segments[0]?.direction ?? "OUTBOUND");
   const [who, setWho] = useState<string | null>(() => people.find((p) => !seatOf(p, direction))?.id ?? people[0]?.id ?? null);
@@ -174,7 +175,7 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
   const segmentOf = (d: Direction) => booking.segments.find((s) => s.direction === d);
   const route = (d: Direction) => {
     const s = segmentOf(d);
-    return s ? `${s.flight.originAirportId} → ${s.flight.destinationAirportId}` : d === "OUTBOUND" ? "Outbound" : "Return";
+    return s ? <RouteName from={s.flight.originAirportId} to={s.flight.destinationAirportId} /> : d === "OUTBOUND" ? "Outbound" : "Return";
   };
 
   async function refreshSeats() {
@@ -264,7 +265,7 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
     return (
       <SeatMap
         segment={segment}
-        flightLine={flightLine(segmentOf(d))}
+        flightLine={flightLine(segmentOf(d), airports)}
         view={view}
         who={who}
         saving={saving}
@@ -312,7 +313,7 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
               id: s.direction,
               label: (
                 <span className={styles.tabLabel}>
-                  <span className="dg-mono">{route(s.direction)}</span>
+                  <span>{route(s.direction)}</span>
                   <span className={styles.tabWhen}>{tabWhen(segmentOf(s.direction))}</span>
                 </span>
               ),
@@ -369,11 +370,11 @@ function tabWhen(segment: FlightBooking["segments"][number] | undefined): string
   return `${formatDate(departure.local)} · ${formatLocalTime(departure.local)}`;
 }
 
-/** "EgyptAir MS 799 · Tue 3 Mar 2026 · 09:10 CAI → 13:55 CDG (local times)". */
-function flightLine(segment: FlightBooking["segments"][number] | undefined): string {
+/** "EgyptAir MS 799 · Tue 3 Mar 2026 · 🇪🇬 Cairo International Airport (CAI) → 🇫🇷 Charles de Gaulle Airport (CDG) · 09:10 → 13:55 (local times)". */
+function flightLine(segment: FlightBooking["segments"][number] | undefined, airports: Map<string, Airport> | null): string {
   if (!segment) return "";
   const { flight } = segment;
-  return `${flight.airline.name} ${flight.flightNumber} · ${formatDate(flight.departure.local)} · ${formatLocalTime(flight.departure.local)} ${flight.originAirportId} → ${formatLocalTime(flight.arrival.local)} ${flight.destinationAirportId} (local times)`;
+  return `${flight.airline.name} ${flight.flightNumber} · ${formatDate(flight.departure.local)} · ${routeText(airports, flight.originAirportId, flight.destinationAirportId)} · ${formatLocalTime(flight.departure.local)} → ${formatLocalTime(flight.arrival.local)} (local times)`;
 }
 
 type PassengersProps = { view: SeatsView; direction: Direction; who: string | null; onPick: (id: string) => void; tint: (id: string) => string; ageOf: (id: string) => number | undefined };

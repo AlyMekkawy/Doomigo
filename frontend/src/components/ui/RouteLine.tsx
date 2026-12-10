@@ -1,9 +1,12 @@
+"use client";
+
 import { cx } from "@/src/lib/cx";
+import { AirportName, airportText, useAirports } from "./AirportName";
 import { Icon } from "./Icon";
 import styles from "./RouteLine.module.css";
 
 export type RouteLineProps = {
-  /** IATA codes. */
+  /** IATA codes; shown as airport names (code in small type) once loaded. */
   from: string;
   to: string;
   /** Local departure/arrival times, 24h ("08:15"). */
@@ -20,12 +23,13 @@ export type RouteLineProps = {
 
 /** The flight-path signature for a single leg. */
 export function RouteLine({ from, to, departs, arrives, arrivesDaysLater = 0, summary, travelled, className }: RouteLineProps) {
+  const airports = useAirports();
   const later = arrivesDaysLater > 0 ? `, arriving ${arrivesDaysLater === 1 ? "the next day" : `${arrivesDaysLater} days later`}` : "";
   return (
     <div className={cx(styles.route, className)}>
       <div className={styles.end}>
         {departs ? <span className={styles.time}>{departs}</span> : null}
-        <span className={styles.code}>{from}</span>
+        <span className={styles.place}><AirportName code={from} /></span>
       </div>
       <div className={styles.middle}>
         {summary ? <span className={styles.summary}>{summary}</span> : null}
@@ -35,9 +39,9 @@ export function RouteLine({ from, to, departs, arrives, arrivesDaysLater = 0, su
       </div>
       <div className={cx(styles.end, styles.right)}>
         {arrives ? <span className={styles.time}>{arrives}{later ? <sup className={styles.later} aria-hidden="true">+{arrivesDaysLater}</sup> : null}</span> : null}
-        <span className={styles.code}>{to}</span>
+        <span className={styles.place}><AirportName code={to} /></span>
       </div>
-      <span className="dg-sr-only">{`From ${from} to ${to}${summary ? `, ${summary}` : ""}${later}`}</span>
+      <span className="dg-sr-only">{`From ${airportText(airports, from)} to ${airportText(airports, to)}${summary ? `, ${summary}` : ""}${later}`}</span>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { Suspense, use, useEffect, useRef, useState, type FormEvent, type RefObj
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, PageHeader, Pagination, SearchLayout, FilterGroup } from "@/src/components/layouts";
 import {
-  AirportPicker, Alert, Button, Card, RouteLine, SegmentedControl, Select, TextField, type Airport,
+  AirportPicker, Alert, Button, Card, RouteLine, routeText, SegmentedControl, Select, TextField, useAirports, type Airport,
 } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney, minutesBetween } from "@/src/lib/format";
@@ -277,11 +277,12 @@ function ReturnSection({ title, paged, search, picks, onPick, continueHref, deta
 }
 
 function FlightCard({ r, search, detailsHref, onSelect, chosen, selectLabel = "Select" }: { r: Result; search: Search; detailsHref: (id: string) => string; onSelect: (p: Pick) => void; chosen?: string | null; selectLabel?: string }) {
+  const airports = useAirports();
   const needed = search.adults + search.children;
   const solo = search.adults === 1 && !search.children && !search.infants;
   const choose = (c: Cabin) => onSelect({
     flightId: r.id, cabinId: c.id, totalMinor: cabinTotal(c, search), currency: c.currency,
-    label: `${r.flightNumber} · ${formatLocalTime(r.departureLocal)} ${r.originAirportId} → ${r.destinationAirportId} · ${CABIN_LABEL[c.cabinClass]}`,
+    label: `${r.airline.name} ${r.flightNumber} · ${formatLocalTime(r.departureLocal)} · ${routeText(airports, r.originAirportId, r.destinationAirportId)} · ${CABIN_LABEL[c.cabinClass]}`,
   });
   return (
     <li>

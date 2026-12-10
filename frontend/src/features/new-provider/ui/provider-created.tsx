@@ -49,7 +49,7 @@ export function ProviderCreated({
           <dl className={styles.summaryList}>
             <div><dt>Name</dt><dd>{created.hotel.name}</dd></div>
             <div><dt>Address</dt><dd>{created.hotel.address}</dd></div>
-            <div><dt>City</dt><dd>{cityName ?? created.hotel.cityId} · {created.hotel.countryCode}</dd></div>
+            <div><dt>City</dt><dd>{cityName ?? created.hotel.cityId}, {new Intl.DisplayNames(["en"], { type: "region" }).of(created.hotel.countryCode) ?? created.hotel.countryCode}</dd></div>
             <div><dt>Time zone</dt><dd>{zoneLabel(created.hotel.timeZone)}</dd></div>
             <div><dt>Check-in</dt><dd className="dg-tnum">{created.hotel.checkInTime}</dd></div>
             <div><dt>Check-out</dt><dd className="dg-tnum">{created.hotel.checkOutTime}</dd></div>

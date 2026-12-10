@@ -37,7 +37,7 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { ReportTargetType, ResolutionAction } from './administration.enums';
 import { ContentReportsService } from './content-reports.service';
-import type { ReportView } from './content-reports.service';
+import type { AdminReportView } from './content-reports.service';
 import { ListReportsQueryDto } from './dto/list-reports-query.dto';
 import { HideContentDto, ResolveReportDto } from './dto/resolve-report.dto';
 
@@ -62,7 +62,7 @@ export class AdminReportsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, targetType, targetId, targetOwnerId, targetExcerpt, reason, details, status, reporterUserId, resolutionAction, resolutionNote, reviewedBy, reviewedAt, createdAt }], page, limit, total }, newest first.',
+      'Returns { items: [{ id, targetType, targetId, targetOwnerId, targetOwnerName, targetExcerpt, reason, details, status, reporterUserId, reporterName, resolutionAction, resolutionNote, reviewedBy, reviewerName, reviewedAt, createdAt }], page, limit, total }, newest first. Names are null for a user that no longer exists.',
   })
   @ApiBadRequestResponse({
     description:
@@ -70,7 +70,7 @@ export class AdminReportsController {
   })
   @ApiUnauthorizedResponse({ description: 'No valid session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
-  list(@Query() query: ListReportsQueryDto): Promise<Paginated<ReportView>> {
+  list(@Query() query: ListReportsQueryDto): Promise<Paginated<AdminReportView>> {
     return this.reportsService.listReports(query);
   }
 
@@ -99,7 +99,7 @@ export class AdminReportsController {
     @Body() body: ResolveReportDto,
     @CurrentUser() admin: AuthenticatedUser,
     @Req() req: Request,
-  ): Promise<ReportView> {
+  ): Promise<AdminReportView> {
     return this.reportsService.resolveReport(
       { id: admin.id, ip: req.ip ?? null },
       id,

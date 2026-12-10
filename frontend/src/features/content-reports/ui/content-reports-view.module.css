@@ -42,3 +42,6 @@
   .facts dd { margin-bottom: var(--dg-space-2); }
   .decisionActions > * { flex: 1 1 100%; }
 }
+
+/* Who: the name leads, the id follows in small type. */
+.personId { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }

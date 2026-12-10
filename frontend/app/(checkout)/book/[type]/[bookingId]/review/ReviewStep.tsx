@@ -6,7 +6,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, ButtonLink, Card, Checkbox, Icon, type IconName } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, Card, Checkbox, Icon, RouteName, routeText, useAirports, type IconName } from "@/src/components/ui";
+import type { Airport } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import { HoldTimer, useHoldRemaining } from "./HoldTimer";
@@ -188,6 +189,7 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
   const { type, policies, booking } = review;
   const what = type === "flight" ? "seats" : "rooms";
   const remaining = useHoldRemaining(holdExpiresAt, onRecheck);
+  const airports = useAirports();
 
   const [ticked, setTicked] = useState(false);
   const [acceptError, setAcceptError] = useState(false);
@@ -253,7 +255,7 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
 
   const money = (minor: number) => formatMoney(minor, booking.price.currency);
   const total = money(booking.price.totalMinor);
-  const summary = summaryOf(review, money);
+  const summary = summaryOf(review, money, airports);
   const until = formatTime(holdExpiresAt, viewerZone());
   const actionProps = { type: "submit" as const, variant: "primary" as const, loading: busy, loadingLabel: "Continuing…" };
   // Flights go back to seats. Hotels have no Back: the hotel page would offer the same rooms, which this
@@ -349,13 +351,13 @@ function ReviewForm({ review, bookingId, holdExpiresAt, onRecheck }: { review: R
   );
 }
 
-function summaryOf(review: Review, money: (minor: number) => string) {
+function summaryOf(review: Review, money: (minor: number) => string, airports: Map<string, Airport> | null) {
   if (review.type === "flight") {
     const { segments, passengers, price } = review.booking;
     const roundTrip = segments.length === 2;
     const [{ flight }] = segments;
     return {
-      title: `${flight.originAirportId} ${roundTrip ? "⇄" : "→"} ${flight.destinationAirportId}`,
+      title: roundTrip ? `${routeText(airports, flight.originAirportId, flight.destinationAirportId)}, return` : routeText(airports, flight.originAirportId, flight.destinationAirportId),
       meta: `${formatDate(flight.departure.local)} · ${plural(passengers.length, "passenger")}`,
       lines: price.lines.map((line) => ({ label: priceLineLabel(line, roundTrip), value: money(line.totalMinor) })),
     };
@@ -412,7 +414,7 @@ function FlightDetails({ booking, total }: { booking: FlightBooking; total: stri
           <div key={direction} className={styles.part}>
             <h3>
               {roundTrip ? `${DIRECTION_LABEL[direction]}: ` : ""}
-              {flight.originAirportId} → {flight.destinationAirportId}
+              <RouteName from={flight.originAirportId} to={flight.destinationAirportId} />
             </h3>
             <Rows
               rows={[

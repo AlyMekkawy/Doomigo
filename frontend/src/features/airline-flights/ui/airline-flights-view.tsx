@@ -28,6 +28,7 @@ import {
   IconButton,
   MenuList,
   Popover,
+  RouteName,
   Spinner,
   StatusBadge,
 } from "@/src/components/ui";
@@ -49,7 +50,6 @@ import {
   DEFAULT_FLIGHT_STATUS,
   DEFAULT_FLIGHTS_LIMIT,
   extractFlightSearchParam,
-  formatFlightRoute,
   isFlightEditable,
   normalizeAirlineFlightsQuery,
   normalizeFlightNumberQuery,
@@ -138,8 +138,8 @@ const COLUMNS: Column<AirlineFlight>[] = [
   {
     id: "route",
     header: "Route",
-    width: "128px",
-    cell: (row) => <span className="dg-mono">{formatFlightRoute(row)}</span>,
+    width: "320px",
+    cell: (row) => <RouteName from={row.originAirportId} to={row.destinationAirportId} />,
   },
   {
     id: "departure",

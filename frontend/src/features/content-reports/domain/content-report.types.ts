@@ -24,6 +24,10 @@ export type ContentReport = {
   details: string | null;
   status: ContentReportStatus;
   reporterUserId: string;
+  /** Null when the account no longer exists. */
+  reporterName: string | null;
+  targetOwnerName: string | null;
+  reviewerName: string | null;
   resolutionAction: ResolutionAction | null;
   resolutionNote: string | null;
   reviewedBy: string | null;
