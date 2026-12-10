@@ -8,6 +8,7 @@ import {
   Alert, Badge, Button, ButtonLink, ConfirmDialog, IconButton, ImageUploader, MenuList, Popover, Select, TextArea, TextField, useToast,
 } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
+import { storyChanged } from "@/src/lib/revalidate";
 import styles from "./editor.module.css";
 
 // GET /api/posts/mine/:id and the write routes return this (blog.service.ts BlogPostView).
@@ -191,6 +192,8 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
         current = await api<EditablePost>(`/posts/${id}`, { method: "PATCH", body: { status } });
       }
       setPost(current);
+      // Rebuild the story's cached public page (C-09, ISR) before going there; its timer covers a failure.
+      await storyChanged(id).catch(() => {});
       const saved = fieldsOf(current);
       setFields((now) => {
         if (!sameFields(now, sent)) return now; // edited during the save: keep it, and its tab copy
@@ -222,7 +225,10 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
         leaving.current = false;
       }
     } catch (err) {
-      if (current) setPost(current);
+      if (current) {
+        setPost(current);
+        void storyChanged(current.id).catch(() => {}); // part of the save may have reached the public page
+      }
       const byField = fieldErrors(err);
       const known = Object.fromEntries(Object.entries(byField).filter(([k]) => k === "title" || k === "body" || k === "tags"));
       if (Object.keys(known).length) {
@@ -255,6 +261,7 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
       }
     }
     writeDraft(key, null);
+    await storyChanged(post.id).catch(() => {});
     leaving.current = true;
     toast({ title: "Story deleted", tone: "success" });
     router.replace("/stories/mine");

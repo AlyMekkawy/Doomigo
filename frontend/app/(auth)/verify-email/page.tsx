@@ -1,9 +1,16 @@
 import type { Metadata } from "next";
-import { VerifyEmail } from "./VerifyEmail";
+import { Suspense } from "react";
+import { LoadingState } from "@/src/components/layouts";
+import { VerifyEmailFromQuery } from "./VerifyEmail";
 
 export const metadata: Metadata = { title: "Verify your email | Doomigo" };
 
-export default async function VerifyEmailPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { token, sent } = await searchParams;
-  return <VerifyEmail token={typeof token === "string" && token ? token : undefined} sent={sent === "1"} />;
+// A-03 · Static + Client Components (docs/RENDERING.md). What the page shows depends wholly on ?token=,
+// so until the browser reads it a neutral loading state stands in, not a screen that could be wrong.
+export default function VerifyEmailPage() {
+  return (
+    <Suspense fallback={<LoadingState label="Loading" />}>
+      <VerifyEmailFromQuery />
+    </Suspense>
+  );
 }

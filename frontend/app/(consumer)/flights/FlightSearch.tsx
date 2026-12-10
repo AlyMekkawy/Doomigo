@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { Suspense, use, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, PageHeader, Pagination, SearchLayout, FilterGroup } from "@/src/components/layouts";
 import {
@@ -13,13 +13,14 @@ import { formatDate, formatDuration, formatLocalTime, formatMoney, minutesBetwee
 import { useSession } from "@/src/lib/session";
 import { bookQuery } from "./[id]/flight";
 import {
-  apiQuery, CABIN_LABEL, CABINS, cabinTotal, countValue, daysLater, isRoundTrip, isRunnable, PAGE_SIZE, plural, searchHref, SORTS, travelersLabel, validate,
+  CABIN_LABEL, CABINS, cabinTotal, countValue, daysLater, isRoundTrip, isRunnable, PAGE_SIZE, plural, searchHref, SORTS, travelersLabel, validate,
   type Cabin, type Paged, type Response, type Result, type Search,
 } from "./search";
 import styles from "./Search.module.css";
 
-const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
-type Outcome = { key: string } & ({ data: Response; error?: never } | { error: ApiError; data?: never });
+/** What the server's search returned (page.tsx); the error is plain data because it crosses to the client. */
+export type SearchOutcome = { data: Response } | { error: { status: number; code: string; message: string } };
+type Shown = { data: Response; error?: never } | { error: ApiError; data?: never };
 /** A chosen flight and cabin, with what the trip bar says about it (the card may be on another page by then). */
 type Pick = { flightId: string; cabinId: string; label: string; totalMinor: number; currency: string };
 type Focus = "results" | "outbound" | "return";
@@ -36,8 +37,12 @@ async function airportFor(code: string): Promise<Airport | null> {
   }
 }
 
-/** C-02 · Flight search and results (FLT-11, FLT-12, FLT-15, GEN-05, GEN-06). All state lives in the URL. */
-export function FlightSearch({ search }: { search: Search }) {
+/**
+ * C-02 · Flight search and results (FLT-11, FLT-12, FLT-15, GEN-05, GEN-06). All state lives in the URL.
+ * Dynamic SSR, streamed (docs/RENDERING.md): the server starts the search and the page shows at once,
+ * with "Searching" until the results arrive. `results` is null when there is nothing to search yet.
+ */
+export function FlightSearch({ search, results }: { search: Search; results: Promise<SearchOutcome> | null }) {
   // Picks outlive a page change or a re-sort (the keyed page below remounts), but not a change to what's searched.
   const criteria = searchHref({ ...search, page: 1, rpage: 1, sort: "" });
   const [picks, setPicks] = useState<Picks & { criteria: string }>({ criteria, out: null, back: null });
@@ -45,14 +50,28 @@ export function FlightSearch({ search }: { search: Search }) {
   const pick = (patch: Partial<Picks>) => setPicks({ ...current, ...patch });
   // After a page change, focus goes to the list that paged once it has loaded, not back to the top of the page.
   const focusAfterRef = useRef<Focus | null>(null);
+  const props = { search, picks: current, onPick: pick, focusAfterRef };
   // A new URL (back button, a shared link) starts the page afresh from it.
-  return <Searching key={searchHref(search)} search={search} picks={current} onPick={pick} focusAfterRef={focusAfterRef} />;
+  const key = searchHref(search);
+  if (!results) return <Searching key={key} {...props} outcome={null} />;
+  // shortcut: the form remounts when the results arrive, so typing during the search is reset; lift the
+  // draft above the boundary if searches get slow enough for that to matter.
+  return (
+    <Suspense key={key} fallback={<Searching {...props} outcome={null} />}>
+      <Streamed results={results} {...props} />
+    </Suspense>
+  );
 }
 
-function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; picks: Picks; onPick: (patch: Partial<Picks>) => void; focusAfterRef: RefObject<Focus | null> }) {
+type SearchingProps = { search: Search; picks: Picks; onPick: (patch: Partial<Picks>) => void; focusAfterRef: RefObject<Focus | null> };
+
+function Streamed({ results, ...props }: SearchingProps & { results: Promise<SearchOutcome> }) {
+  return <Searching {...props} outcome={use(results)} />;
+}
+
+function Searching({ search, picks, onPick, focusAfterRef, outcome }: SearchingProps & { outcome: SearchOutcome | null }) {
   const router = useRouter();
   const { user } = useSession();
-  const key = searchHref(search);
   const runnable = isRunnable(search);
 
   // The form is a draft until Search is pressed; the URL is what was searched.
@@ -61,8 +80,6 @@ function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; p
   const [to, setTo] = useState<Airport | null>(null);
   const [roundTrip, setRoundTrip] = useState(Boolean(search.ret));
   const [touched, setTouched] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [version, setVersion] = useState(0);
 
   const set = (patch: Partial<Search>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -72,18 +89,6 @@ function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; p
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (!runnable) return;
-    let live = true;
-    const leg = (which: "out" | "back") => api<Paged>("/flights/search", { query: apiQuery(search, which), noRedirect: true });
-    // Each round-trip list is its own one-way search, so each pages on its own.
-    (search.ret ? Promise.all([leg("out"), leg("back")]).then(([outbound, back]): Response => ({ outbound, return: back })) : leg("out"))
-      .then((data) => { if (live) setOutcome({ key, data }); })
-      .catch((err: unknown) => { if (live) setOutcome({ key, error: toError(err) }); });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, version, runnable]);
 
   const draftWith = { ...draft, ret: roundTrip ? draft.ret : "" };
   const errors = touched ? validate({ ...draftWith, ret: roundTrip ? draft.ret : "" }) : {};
@@ -102,14 +107,14 @@ function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; p
     focusAfterRef.current = focus;
     router.push(searchHref({ ...search, ...patch }), { scroll: false });
   };
-  const shown = outcome?.key === key ? outcome : null;
+  const shown: Shown | null = !outcome ? null : "data" in outcome ? { data: outcome.data } : { error: new ApiError(outcome.error.status, outcome.error.code, outcome.error.message) };
   const data = shown?.data;
 
   useEffect(() => {
-    if (!shown || !focusAfterRef.current) return;
+    if (!outcome || !focusAfterRef.current) return;
     document.getElementById(focusAfterRef.current)?.focus();
     focusAfterRef.current = null;
-  }, [shown, focusAfterRef]);
+  }, [outcome, focusAfterRef]);
 
   // Where a chosen flight and cabin leads: T-01, or sign-in first for a guest (ACC-10).
   const continueHref = (out: Pick, back?: Pick) => {
@@ -174,7 +179,7 @@ function Searching({ search, picks, onPick, focusAfterRef }: { search: Search; p
     const bad = shown.error.status === 400;
     body = bad
       ? <Alert tone="danger" title="Check your search">{shown.error.message}</Alert>
-      : <ErrorState title="We couldn't search flights" onRetry={() => { setOutcome(null); setVersion((v) => v + 1); }} />;
+      : <ErrorState title="We couldn't search flights" onRetry={() => router.refresh()} />;
   } else if (data && isRoundTrip(data)) {
     body = (
       <div className={styles.lists}>

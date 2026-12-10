@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Wingo } from "@/src/components/brand";
@@ -119,4 +120,10 @@ export function VerifyEmail({ token, sent }: { token?: string; sent: boolean }) 
       {resendButton}
     </AuthCard>
   );
+}
+
+/** The page's state with ?token= and ?sent= read in the browser, so the page itself can be static (docs/RENDERING.md). */
+export function VerifyEmailFromQuery() {
+  const query = useSearchParams();
+  return <VerifyEmail token={query.get("token") || undefined} sent={query.get("sent") === "1"} />;
 }

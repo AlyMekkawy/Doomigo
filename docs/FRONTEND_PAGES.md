@@ -40,7 +40,7 @@ When asked to "implement page `<ID>`", do this in order.
 
 ### 2.1 Read first
 1. Find section `<ID>` in section 5 of this file. If it says "Depends on" an `F-xx` that doesn't exist in the code yet, stop and say so.
-2. Read `frontend/.agents/AGENTS.md` and `frontend/AGENTS.md` (Next.js 16 has breaking changes: read the relevant guide in `node_modules/next/dist/docs/`).
+2. Read `frontend/.agents/AGENTS.md` and `frontend/AGENTS.md` (Next.js 16 has breaking changes: read the relevant guide in `node_modules/next/dist/docs/`), and find the page's rendering mode in `docs/RENDERING.md`.
 3. Read `frontend/.agents/design/GUIDELINES.md`, `13-shells-and-layouts.md`, and the modules the page needs (forms → `09-components.md`, states → `07-motion.md` and `08-mascot.md`, always `10-accessibility.md`).
 4. Read the shell and layout components named in the entry (`src/components/shells`, `src/components/layouts`) and `src/components/ui/index.ts`.
 5. For every endpoint listed, read its controller and DTO in `backend/src/modules/**` (or Swagger at `/api/docs`). Use the exact field names, enums and error `code`s. Status labels come from `src/lib/status.ts`.
@@ -48,6 +48,7 @@ When asked to "implement page `<ID>`", do this in order.
 
 ### 2.2 Build
 - Present a short plan (files to create or change, components to reuse, endpoints) before editing.
+- Use the rendering mode listed for the page in [RENDERING.md](RENDERING.md).
 - Put the page in the route group the entry names. The shell comes from that group's `layout.tsx`; never render a second shell.
 - Fetch through the API client from F-01 and the session from F-02. Never put tokens in storage (ACC-19).
 - Money comes from the API in minor units (`totalMinor`) in EGP. Format with the F-05 helper. Flight times use each airport's local time (GEN-06).
@@ -71,7 +72,7 @@ Every `F-xx` is merged, so no page waits on a foundation. This is what each page
 ### F-01 · API client and proxy
 - `next.config.ts` rewrites `/api/:path*` to `BACKEND_URL` (default `http://localhost:3000`). The backend has no CORS, so the browser always calls `/api` on the same origin and the httpOnly cookies travel with it.
 - **Client Components:** `api<T>(path, { method, body, query })` from `src/lib/api.ts`. `body` is JSON, or `FormData` for uploads. `query` builds the query string and leaves out empty values. Errors throw `ApiError { status, code, message, details }`. `fieldErrors(err)` maps `details` to `{ field: message }` for the form fields.
-- **Server Components:** `serverApi<T>(path, init)` from `src/lib/api.server.ts` forwards the visitor's cookies. It is server only.
+- **Server Components:** `serverApi<T>(path, init)` from `src/lib/api.server.ts` forwards the visitor's cookies, so the page renders on every request. `publicApi<T>(path, init, { revalidate? })` sends no cookies: use it on ISR pages and for data that is the same for everyone. Countries and city names are cached through `src/lib/reference.server.ts`. All three are server only; see [RENDERING.md](RENDERING.md).
 - `401 SESSION_EXPIRED` from `api()` sends the user to `/sign-in?reason=expired&next=<here>`. Pass `noRedirect: true` on public pages that only want to know whether someone is signed in.
 
 ### F-02 · Session, access and redirects

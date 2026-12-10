@@ -1,19 +1,40 @@
 import type { Metadata } from "next";
 import type { City } from "@/src/components/ui";
+import { ApiError, fieldErrors } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
-import { HotelSearch } from "./HotelSearch";
-import { parseQuery } from "./hotel-query";
+import { HotelSearch, type Outcome, type SearchPage } from "./HotelSearch";
+import { apiQuery, hotelsHref, isSearchable, PAGE_SIZE, parseQuery, type HotelQuery } from "./hotel-query";
 
 export const metadata: Metadata = { title: "Hotels | Doomigo" };
 
 /**
  * C-04 · Hotel search and results (HTL-11, HTL-12, ITN-25). Public. Every input lives in the URL under
  * the API's own names, so Back, shared links and the itinerary planner (W-01) all land on the same search.
+ * Dynamic SSR, streamed (docs/RENDERING.md): the search starts here but isn't awaited, so the page
+ * renders at once and the results follow.
  */
 export default async function HotelsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const query = parseQuery(await searchParams);
+  const results = isSearchable(query) ? searchHotels(query) : Promise.resolve(null);
   const [initialCity, trip] = await Promise.all([query.cityId ? findCity(query.cityId) : null, findTrip(query.tripId)]);
-  return <HotelSearch query={query} initialCity={initialCity} trip={trip} />;
+  return <HotelSearch query={query} initialCity={initialCity} trip={trip} results={results} />;
+}
+
+/** Never rejects: failures become outcomes the client shows. */
+async function searchHotels(query: HotelQuery): Promise<Outcome> {
+  const params = apiQuery(query);
+  let data: SearchPage;
+  try {
+    data = await serverApi<SearchPage>("/hotels/search", { query: params });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "VALIDATION_FAILED") return { kind: "invalid", details: fieldErrors(err) };
+    return { kind: "error", offline: err instanceof ApiError && err.code === "NETWORK_ERROR" };
+  }
+  if (data.items.length === 0 && data.total > 0) {
+    const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+    return { kind: "moved", href: hotelsHref({ ...query, page: String(last) }) };
+  }
+  return { kind: "ready", data };
 }
 
 /**

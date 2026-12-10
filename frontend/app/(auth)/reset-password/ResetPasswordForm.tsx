@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { AuthCard } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink, TextField } from "@/src/components/ui";
@@ -124,4 +124,10 @@ export function ResetPasswordForm({ token, temporary }: { token?: string; tempor
       <Button type="submit" variant="primary" fullWidth loading={busy} loadingLabel="Saving…">Save new password</Button>
     </AuthCard>
   );
+}
+
+/** The form with ?token= and ?mode= read in the browser, so the page itself can be static (docs/RENDERING.md). */
+export function ResetPasswordFromQuery() {
+  const query = useSearchParams();
+  return <ResetPasswordForm token={query.get("token") || undefined} temporary={query.get("mode") === "temporary"} />;
 }

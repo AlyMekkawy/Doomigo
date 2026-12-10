@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useState, useTransition, type FormEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, FilterGroup, SearchLayout, type ActiveFilter } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink, Card, Icon, Skeleton, SkeletonGroup, SkeletonText, TextField, stretchedLink } from "@/src/components/ui";
-import { ApiError, api, fieldErrors } from "@/src/lib/api";
+import { ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
 import styles from "./stories.module.css";
 
@@ -25,18 +25,23 @@ export type PostListItem = {
 };
 type Paginated<T> = { items: T[]; page: number; limit: number; total: number };
 
-const PAGE_SIZE = 10;
+export const PAGE_SIZE = 10;
 const MAX_QUERY_LENGTH = 100;
 const MAX_TAG_CHIPS = 12;
 
-type Filters = { q: string; tag: string; page: number };
-type Result = { key: string; data?: Paginated<PostListItem>; error?: ApiError };
+export type Filters = { q: string; tag: string; page: number };
+/** What the server's search returned: the page of stories, or the error as plain data (it crosses to the client). */
+export type StoriesResult = { data: Paginated<PostListItem> } | { error: { status: number; code: string; message: string; details?: unknown } };
 
-function readFilters(params: URLSearchParams): Filters {
-  const page = Number.parseInt(params.get("page") ?? "", 10);
+// Server-rendered, so dates print in one fixed zone (the platform's, Egypt) on the server and in the browser.
+const TIME_ZONE = "Africa/Cairo";
+
+export function readFilters(params: Record<string, string | string[] | undefined>): Filters {
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+  const page = Number.parseInt(one(params.page), 10);
   return {
-    q: (params.get("q") ?? "").trim(),
-    tag: (params.get("tag") ?? "").trim().toLowerCase(),
+    q: one(params.q).trim(),
+    tag: one(params.tag).trim().toLowerCase(),
     page: Number.isFinite(page) && page > 1 ? page : 1,
   };
 }
@@ -66,41 +71,26 @@ function mergeTags(prev: string[], items: PostListItem[], active: string): strin
   return active && !next.includes(active) ? [active, ...next] : next;
 }
 
-export function StoriesSearch() {
+/** C-08 · Renders the search the server ran (dynamic SSR, docs/RENDERING.md); a change of filters re-renders the server page. */
+export function StoriesSearch({ filters, result }: { filters: Filters; result: StoriesResult }) {
   const router = useRouter();
   const pathname = usePathname();
-  const params = useSearchParams();
-  const filters = readFilters(new URLSearchParams(params.toString()));
-  const { q, tag, page } = filters;
+  const { q, tag } = filters;
+  const [loading, startTransition] = useTransition();
 
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<Result | null>(null);
-  const [tags, setTags] = useState<string[]>([]);
-  const requestKey = `${q}|${tag}|${page}|${attempt}`;
+  // The tag rail grows with each result the server sends (see mergeTags).
+  const [tags, setTags] = useState(() => ("data" in result ? mergeTags([], result.data.items, tag) : []));
+  const [seen, setSeen] = useState(result);
+  if (seen !== result) {
+    setSeen(result);
+    if ("data" in result) setTags(mergeTags(tags, result.data.items, tag));
+  }
 
-  useEffect(() => {
-    let current = true;
-    api<Paginated<PostListItem>>("/posts", { query: { q, tag, page, limit: PAGE_SIZE }, noRedirect: true })
-      .then((data) => {
-        if (!current) return;
-        setResult({ key: requestKey, data });
-        setTags((prev) => mergeTags(prev, data.items, tag));
-      })
-      .catch((err: unknown) => {
-        if (!current) return;
-        const error = err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong. Please try again.");
-        setResult({ key: requestKey, error });
-      });
-    return () => {
-      current = false;
-    };
-  }, [requestKey, q, tag, page]);
+  const navigate = (href: string) => startTransition(() => router.push(href, { scroll: false }));
+  const go = (next: Partial<Filters>) => navigate(storiesHref(pathname, { ...filters, page: 1, ...next }));
 
-  const go = (next: Partial<Filters>) => router.push(storiesHref(pathname, { ...filters, page: 1, ...next }), { scroll: false });
-
-  const loading = result?.key !== requestKey;
-  const data = loading ? undefined : result?.data;
-  const error = loading ? undefined : result?.error;
+  const data = loading || !("data" in result) ? undefined : result.data;
+  const error = loading || !("error" in result) ? undefined : new ApiError(result.error.status, result.error.code, result.error.message, result.error.details);
   const invalid = error?.code === "VALIDATION_FAILED" ? fieldErrors(error) : {};
   const queryError = invalid.q ? `Use ${MAX_QUERY_LENGTH} characters or fewer.` : undefined;
 
@@ -108,7 +98,7 @@ export function StoriesSearch() {
     ...(q ? [{ id: "q", label: `Search: "${q}"`, onRemove: () => go({ q: "" }) }] : []),
     ...(tag ? [{ id: "tag", label: `Tag: ${tag}`, onRemove: () => go({ tag: "" }) }] : []),
   ];
-  const clearAll = () => router.push(pathname, { scroll: false });
+  const clearAll = () => navigate(pathname);
 
   const resultsLabel = loading ? "Loading stories" : error ? "Stories didn't load" : plural(data?.total ?? 0, "story", "stories");
   // The backend picks the order (blog.service.ts): newest first, or by likes + comments when searching (BLG-09).
@@ -127,11 +117,11 @@ export function StoriesSearch() {
       {loading ? (
         <ResultsSkeleton />
       ) : error ? (
-        <ResultsError error={error} hasFilters={activeFilters.length > 0} onRetry={() => setAttempt((n) => n + 1)} onClear={clearAll} />
+        <ResultsError error={error} hasFilters={activeFilters.length > 0} onRetry={() => startTransition(() => router.refresh())} onClear={clearAll} />
       ) : data && data.items.length ? (
         <>
           <ul className={styles.grid}>
-            {data.items.map((post) => <StoryCard key={post.id} post={post} tagHref={(t) => storiesHref(pathname, { q: "", tag: t, page: 1 })} />)}
+            {data.items.map((post) => <StoryCard key={post.id} post={post} timeZone={TIME_ZONE} tagHref={(t) => storiesHref(pathname, { q: "", tag: t, page: 1 })} />)}
           </ul>
           <Pagination pathname={pathname} filters={filters} total={data.total} />
         </>
@@ -307,7 +297,3 @@ function ResultsSkeleton() {
   );
 }
 
-/** Suspense fallback while the URL is read on first load. */
-export function StoriesSkeleton() {
-  return <ResultsSkeleton />;
-}
