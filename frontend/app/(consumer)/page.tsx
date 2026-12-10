@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Fragment } from "react";
-import { Badge, ButtonLink, Icon, RouteLine, TicketCard } from "@/src/components/ui";
+import { Badge, Icon, RouteLine, TicketCard } from "@/src/components/ui";
+import { StartPlanLink } from "./StartPlanLink";
 import styles from "./home.module.css";
 
 export const metadata: Metadata = {
@@ -28,7 +29,7 @@ export default function Home() {
         <div className={styles.sectionHeading}>
           <h2 id="planning-title">A little structure.<br />Room to wander.</h2>
           <p>Group your days by city, keep a budget in view, link your bookings, and export the whole plan as a PDF.</p>
-          <ButtonLink href="/register" variant="secondary">Start your own plan</ButtonLink>
+          <StartPlanLink />
         </div>
 
         <article aria-labelledby="trip-title" className={styles.trip}>

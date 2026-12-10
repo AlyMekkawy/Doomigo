@@ -126,7 +126,7 @@ const ROUTES = [
 // FLT-04: a cabin with its seats, price and free baggage allowance (matching the airline's
 // baggage policy above). Fares as the flights service sets them: adults and children pay the
 // cabin price, infants 10% of it.
-const cabin = (
+export const cabin = (
   cabinClass: CabinClass,
   capacity: number,
   priceMinor: number,
@@ -147,7 +147,7 @@ const cabin = (
 });
 
 // Each airport's IANA time zone, by IATA code.
-const timeZones = async (Airport: AnyModel, codes: string[]) => {
+export const timeZones = async (Airport: AnyModel, codes: string[]) => {
   const airports = await Airport.find({ _id: { $in: codes } })
     .select('timeZone')
     .lean<{ _id: string; timeZone: string }[]>();
