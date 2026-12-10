@@ -1,0 +1,13 @@
+.wrap { display: inline-flex; flex: none; box-sizing: border-box; overflow: hidden; }
+.img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 70%; display: block; }
+.none { }
+.circle { border-radius: 50%; background: #FEF6EA; }
+.postcard { background: #FEF6EA; border-radius: 10%; box-shadow: var(--dg-shadow-2); transform: rotate(-2.5deg); }
+.postcard .img { border-radius: 6%; }
+.animate .img { animation: dg-bob 3.2s var(--dg-ease-drift) infinite; }
+@keyframes dg-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .animate .img { animation: none; } }
+
+.heroCard { margin: 0; display: inline-flex; flex-direction: column; gap: 6px; padding: 14px 14px 10px; background: #FEF6EA; border-radius: 18px; box-shadow: 0 6px 18px rgba(31, 42, 74, .12); transform: rotate(-2.5deg); }
+.heroImg { display: block; border-radius: 10px; }
+.caption { font-family: var(--dg-font-mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--dg-text-secondary); text-align: center; }

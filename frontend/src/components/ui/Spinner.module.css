@@ -1,0 +1,9 @@
+.wrap { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.ring {
+  box-sizing: border-box; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  animation: dg-spin 900ms linear infinite;
+}
+@keyframes dg-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ring { animation-duration: 2400ms !important; animation-iteration-count: infinite !important; } }

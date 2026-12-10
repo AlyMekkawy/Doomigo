@@ -1,0 +1,25 @@
+.band { position: relative; overflow: hidden; background-color: var(--dg-color-bg-brand); background-image: var(--dg-grain-url); background-size: 360px; color: var(--dg-text-on-brand); }
+.content { position: relative; z-index: 2; }
+.scape { position: absolute; z-index: 1; left: 0; bottom: 0; width: 100%; object-fit: cover; object-position: 50% 100%; pointer-events: none; }
+.art { position: absolute; z-index: 2; right: clamp(16px, 8vw, 140px); bottom: 5%; }
+
+/* landscape.jpg is 2880×1040 and its cloud tops sit ~27% of the width above the bottom edge.
+   Scaling the scape with width keeps the clouds whole; the mask melts its painted sky into the flat one. */
+.hero { --scape-mask: linear-gradient(to bottom, transparent, #000 14%); }
+.hero .scape { height: var(--scape-h); mask-image: var(--scape-mask); -webkit-mask-image: var(--scape-mask); }
+
+.hero { --scape-h: max(288px, 30vw); min-height: 640px; }
+.hero .content { padding-bottom: calc(var(--scape-h) + var(--dg-space-3)); }
+
+/* The strip is a header: its account and notification menus drop below it, so it must not clip them.
+   Its scape is a fixed 22px at full width and never overflows. */
+.strip { min-height: 64px; overflow: visible; }
+.strip .scape { height: 22px; }
+.strip .art { display: none; }
+
+
+@media (max-width: 767px) {
+  .hero { --scape-h: calc(var(--dg-space-24) * 2); min-height: 560px; }
+  .hero .content { padding-bottom: calc(var(--scape-h) + var(--dg-space-6)); }
+  .art { transform: scale(.6); transform-origin: bottom right; right: var(--dg-space-4); bottom: var(--dg-space-4); }
+}

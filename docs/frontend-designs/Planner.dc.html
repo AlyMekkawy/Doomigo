@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Itinerary planner</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/c6ab83119b73d484842553951f6108c0">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wdth,wght@0,75..100,400..700;1,75..100,400..700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2563A8}a:hover{color:#1F2A4A}
+.pl-icon{width:36px;height:36px;border-radius:999px;border:0;background:transparent;color:#1F2A4A;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.pl-icon:hover{background:#F1ECE2}
+.pl-seg{min-height:36px;padding:0 14px;border-radius:999px;border:0;font:600 13px/1 'Instrument Sans',Arial,sans-serif;cursor:pointer}
+</style>
+</helmet>
+<div class="dg-root" style="min-height: 100vh; background: #FAF3E7; color: #1F2A4A; font-family: 'Instrument Sans','Helvetica Neue',Arial,sans-serif; display: flex; flex-direction: column">
+
+<header style="background: #FFFDF8; border-bottom: 1px solid #E6E0D4; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 16px; position: sticky; top: 0; z-index: 10">
+<a href="#" style="display: flex; align-items: center; gap: 4px; min-height: 44px; color: #1F2A4A; text-decoration: none; font-size: 14px; font-weight: 500"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>My trips</a>
+<span aria-hidden="true" style="width: 1px; height: 28px; background: #E6E0D4"></span>
+<div style="display: flex; flex-direction: column; min-width: 0">
+<span class="dg-overline" style="color: #5B6478; font-size: 10px">Itinerary · Egypt</span>
+<span style="font-size: 17px; font-weight: 600">Cairo, Luxor &amp; Aswan in March</span>
+</div>
+<span role="status" style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #1B7040"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#1B7040" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>Saved · just now</span>
+<div style="margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<div role="group" aria-label="Visibility" style="display: inline-flex; background: #F1ECE2; border-radius: 999px; padding: 3px">
+<button class="pl-seg" aria-pressed="{{ isPrivate }}" onClick="{{ setPrivate }}" style="background: {{ privBg }}; color: #1F2A4A">Private</button>
+<button class="pl-seg" aria-pressed="{{ isPublic }}" onClick="{{ setPublic }}" style="background: {{ pubBg }}; color: #1F2A4A">Public</button>
+</div>
+<button class="dg-btn dg-btn--ghost dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 18v-6M9 15l3 3 3-3"></path></svg>Export PDF</button>
+<button class="dg-btn dg-btn--secondary dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Preview</button>
+</div>
+</header>
+<sc-if value="{{ isPublic }}" hint-placeholder-val="{{ false }}">
+<div role="status" style="background: #E3EEF8; color: #2563A8; font-size: 14px; padding: 10px 16px; display: flex; align-items: center; gap: 8px"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"></path></svg>Public: anyone can find this trip, read it and clone it. Your bookings and references stay private.</div>
+</sc-if>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; align-items: flex-start; min-width: 0">
+
+<nav aria-label="Days" style="flex: 1 1 230px; max-width: 280px; min-width: 0; box-sizing: border-box; padding: 20px 12px; display: flex; flex-direction: column; gap: 4px; border-right: 1px solid #E6E0D4; align-self: stretch; background: #FFFDF8">
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 0 8px 8px"><span class="dg-overline" style="color: #5B6478">6 days · 10–15 Mar</span></div>
+<sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+<div style="display: flex; flex-direction: column; gap: 2px; padding-top: 8px">
+<span style="font-size: 12px; font-weight: 600; color: #C2410C; padding: 4px 8px">{{ g.city }} · {{ g.nightsLabel }}</span>
+<sc-for list="{{ g.days }}" as="d" hint-placeholder-count="2">
+<button onClick="{{ d.pick }}" aria-current="{{ d.current }}" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px; border: 0; border-radius: 10px; text-align: left; cursor: pointer; font: inherit; color: #1F2A4A; background: {{ d.navBg }}">
+<span class="dg-tnum" style="width: 26px; height: 26px; border-radius: 50%; background: #1F2A4A; color: #FAF3E7; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; flex: none">{{ d.n }}</span>
+<span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 14px; font-weight: 600">{{ d.date }}</span><span style="font-size: 12px; color: #5B6478; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ d.title }}</span></span>
+</button>
+</sc-for>
+</div>
+</sc-for>
+<button class="dg-btn dg-btn--ghost dg-btn--sm" style="align-self: flex-start; margin-top: 10px"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"></path></svg>Add day</button>
+<span style="font-size: 12px; color: #5B6478; padding: 6px 8px">Drag a day to move it. Days renumber and dates follow the start date.</span>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px clamp(16px, 3vw, 40px) 64px; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 34px; font-weight: 500; letter-spacing: -0.03em; line-height: 1.1">Cairo, Luxor &amp; Aswan in March</h1>
+<span style="font-size: 15px; color: #5B6478">Starts Tue 10 Mar 2027 · 3 cities · 6 days</span>
+</div>
+<button class="dg-btn dg-btn--secondary dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>Edit trip details</button>
+</div>
+
+<sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+<div style="display: flex; flex-direction: column; gap: 14px">
+<sc-if value="{{ g.transport }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; align-items: center; gap: 12px; padding: 0 4px; font-size: 14px; color: #3B4563">
+<span aria-hidden="true" style="width: 26px; display: flex; justify-content: center"><span style="height: 28px; border-left: 2px dashed #737C90"></span></span>
+<span style="display: inline-flex; align-items: center; gap: 8px; background: #F2E8D5; border-radius: 999px; padding: 6px 12px"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3zM4 11h16M8 15h.01M16 15h.01M7 21l2-3M17 21l-2-3"></path></svg>{{ g.transport }}<span class="dg-tnum" style="font-weight: 600">{{ g.transportCost }}</span></span>
+<button class="pl-icon" aria-label="Edit transport cost"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>
+</div>
+</sc-if>
+
+<section aria-label="{{ g.city }}" style="background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 18px; overflow: hidden">
+<div style="background: #F2E8D5; padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px">
+<div style="display: flex; flex-direction: column; gap: 2px; margin-right: auto">
+<h2 style="margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em">{{ g.city }}</h2>
+<span style="font-size: 14px; color: #3B4563">{{ g.range }} · {{ g.daysLabel }} · <span class="dg-tnum">{{ g.subtotal }}</span></span>
+</div>
+<sc-if value="{{ g.hotel }}" hint-placeholder-val="{{ false }}">
+<span style="display: inline-flex; align-items: stretch; background: #FFFDF8; border: 1px solid #E6E0D4; border-radius: 12px; overflow: hidden; font-size: 13px">
+<span style="padding: 8px 12px; display: flex; flex-direction: column"><span style="font-weight: 600">{{ g.hotel }}</span><span style="color: #5B6478">{{ g.hotelMeta }}</span></span>
+<span style="border-left: 2px dashed #C9C8C4; padding: 8px 12px; display: flex; flex-direction: column; justify-content: center"><span class="dg-overline" style="color: #1B7040; font-size: 10px">Booked</span><span class="dg-mono" style="font-size: 12px">{{ g.hotelRef }}</span></span>
+</span>
+</sc-if>
+<sc-if value="{{ g.noHotel }}" hint-placeholder-val="{{ true }}">
+<a href="#" class="dg-btn dg-btn--secondary dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"></path></svg>Find hotels · {{ g.stayLabel }}</a>
+</sc-if>
+</div>
+
+<sc-for list="{{ g.days }}" as="d" hint-placeholder-count="2">
+<article aria-label="Day {{ d.n }}" style="display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 0 14px; padding: 18px 20px; border-top: 1px solid #F1ECE2; background: {{ d.cardBg }}">
+<div style="display: flex; flex-direction: column; align-items: center; gap: 6px">
+<button class="pl-icon" aria-label="Move day {{ d.n }}" style="cursor: grab; color: #737C90"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6a1 1 0 1 0 2 0a1 1 0 1 0-2 0M8 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M8 18a1 1 0 1 0 2 0a1 1 0 1 0-2 0M14 6a1 1 0 1 0 2 0a1 1 0 1 0-2 0M14 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M14 18a1 1 0 1 0 2 0a1 1 0 1 0-2 0"></path></svg></button>
+<span style="flex: 1; border-left: 2px dashed #C9C8C4"></span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px">
+<h3 style="margin: 0; font-size: 18px; font-weight: 600">Day {{ d.n }} · {{ d.date }}</h3>
+<span style="font-size: 14px; color: #5B6478">{{ d.note }}</span>
+<span style="margin-left: auto; display: flex; gap: 2px">
+<button class="pl-icon" aria-label="Day {{ d.n }} options"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0"></path></svg></button>
+</span>
+</div>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ d.acts }}" as="a" hint-placeholder-count="2">
+<li style="display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 12px; align-items: start; background: #FAF3E7; border: 1px solid #F1ECE2; border-radius: 12px; padding: 10px 12px">
+<span class="dg-mono" style="font-size: 13px; color: #5B6478; padding-top: 2px">{{ a.time }}</span>
+<span style="display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="font-size: 15px; font-weight: 600">{{ a.name }}</span><span style="font-size: 13px; color: #5B6478">{{ a.desc }}</span></span>
+<span class="dg-tnum" style="font-size: 14px; white-space: nowrap; padding-top: 2px">{{ a.cost }}</span>
+</li>
+</sc-for>
+</ol>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<sc-for list="{{ d.budget }}" as="b" hint-placeholder-count="2">
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #E6E0D4; font-size: 13px; color: #3B4563">{{ b.cat }} <span class="dg-tnum" style="font-weight: 600; color: #1F2A4A">{{ b.amt }}</span></span>
+</sc-for>
+<button class="dg-btn dg-btn--ghost dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"></path></svg>Activity</button>
+<button class="dg-btn dg-btn--ghost dg-btn--sm"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"></path></svg>Budget entry</button>
+</div>
+</div>
+</article>
+</sc-for>
+</section>
+</div>
+</sc-for>
+</main>
+
+<aside aria-label="Trip context" style="flex: 1 1 320px; max-width: 380px; min-width: 0; box-sizing: border-box; padding: 24px 20px; display: flex; flex-direction: column; gap: 18px; border-left: 1px solid #E6E0D4; align-self: stretch; background: #FFFDF8">
+<div role="tablist" aria-label="Context" style="display: flex; gap: 4px; background: #F1ECE2; border-radius: 999px; padding: 3px; align-self: flex-start">
+<button role="tab" class="pl-seg" aria-selected="{{ onBudget }}" onClick="{{ showBudget }}" style="background: {{ budTabBg }}; color: #1F2A4A">Budget</button>
+<button role="tab" class="pl-seg" aria-selected="{{ onBook }}" onClick="{{ showBook }}" style="background: {{ bookTabBg }}; color: #1F2A4A">Bookings</button>
+</div>
+
+<sc-if value="{{ onBudget }}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<span class="dg-overline" style="color: #5B6478">Total budget</span>
+<span class="dg-tnum" style="font-size: 36px; font-weight: 600; letter-spacing: -0.02em">{{ total }}</span>
+<span style="font-size: 13px; color: #5B6478">All amounts in your currency, EGP. Rates from Thu 26 Nov 2026.</span>
+<label style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px"><span class="dg-label">Show in</span><select class="dg-input" style="min-height: 44px"><option>EGP · Egyptian pound</option><option>USD · US dollar</option><option>EUR · Euro</option></select></label>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h3 style="margin: 0; font-size: 16px; font-weight: 600">By category</h3>
+<sc-for list="{{ cats }}" as="c" hint-placeholder-count="5">
+<div style="display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span>{{ c.cat }}</span><span class="dg-tnum" style="font-weight: 600">{{ c.amt }}</span></div>
+<div aria-hidden="true" style="height: 8px; background: #F1ECE2; border-radius: 999px; overflow: hidden"><div style="height: 100%; width: {{ c.pct }}; background: #1F2A4A; border-radius: 999px"></div></div>
+</div>
+</sc-for>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h3 style="margin: 0 0 6px; font-size: 16px; font-weight: 600">By day</h3>
+<sc-for list="{{ byDay }}" as="r" hint-placeholder-count="6">
+<div style="display: flex; justify-content: space-between; font-size: 14px; padding: 6px 0; border-top: 1px solid #F1ECE2"><span><span class="dg-tnum" style="font-weight: 600">Day {{ r.n }}</span> <span style="color: #5B6478">· {{ r.city }}</span></span><span class="dg-tnum">{{ r.amt }}</span></div>
+</sc-for>
+</div>
+<p style="margin: 0; font-size: 13px; color: #5B6478; line-height: 1.5">Includes budget entries, activity costs and intercity transport. Booking prices stay in EGP.</p>
+</div>
+</sc-if>
+
+<sc-if value="{{ onBook }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h3 style="margin: 0; font-size: 16px; font-weight: 600">Linked to this trip</h3>
+<div style="display: flex; align-items: stretch; background: #FAF3E7; border: 1px solid #E6E0D4; border-radius: 14px; overflow: hidden">
+<div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px"><div style="display: flex; align-items: center; gap: 10px; font-weight: 600"><span class="dg-mono">CAI</span><span aria-hidden="true" style="flex: 1; border-top: 2px dashed #737C90"></span><span class="dg-mono">LXR</span></div><span style="font-size: 13px; color: #5B6478">Day 3 · 07:30 · 1h 05m · Direct</span></div>
+<div style="border-left: 2px dashed #C9C8C4; padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; gap: 2px"><span class="dg-overline" style="color: #1B7040; font-size: 10px">Confirmed</span><span class="dg-mono" style="font-size: 12px">DGF-7Q2M</span></div>
+</div>
+<div style="display: flex; align-items: stretch; background: #FAF3E7; border: 1px solid #E6E0D4; border-radius: 14px; overflow: hidden">
+<div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">Nile-view hotel, East Bank</span><span style="font-size: 13px; color: #5B6478">Luxor · 12–15 Mar · 3 nights</span></div>
+<div style="border-left: 2px dashed #C9C8C4; padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; gap: 2px"><span class="dg-overline" style="color: #1B7040; font-size: 10px">Confirmed</span><span class="dg-mono" style="font-size: 12px">DGH-4F2K</span></div>
+</div>
+<button class="dg-btn dg-btn--ghost dg-btn--sm" style="align-self: flex-start">Link an existing booking</button>
+</div>
+<form style="display: flex; flex-direction: column; gap: 12px; border-top: 1px solid #E6E0D4; padding-top: 16px">
+<h3 style="margin: 0; font-size: 16px; font-weight: 600">Flights to Cairo</h3>
+<span style="font-size: 13px; color: #5B6478">Into any airport in your first city. Dates follow the trip.</span>
+<div role="group" aria-label="Trip type" style="display: inline-flex; background: #F1ECE2; border-radius: 999px; padding: 3px; align-self: flex-start"><button type="button" class="pl-seg" aria-pressed="false" style="background: transparent; color: #1F2A4A">One way</button><button type="button" class="pl-seg" aria-pressed="true" style="background: #FFFDF8; color: #1F2A4A">Round trip</button></div>
+<label style="display: flex; flex-direction: column; gap: 6px"><span class="dg-label">From</span><input class="dg-input" placeholder="City or airport" style="min-height: 44px"></label>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<label style="display: flex; flex-direction: column; gap: 6px"><span class="dg-label">Depart</span><input class="dg-input" value="Tue 10 Mar" style="min-height: 44px"></label>
+<label style="display: flex; flex-direction: column; gap: 6px"><span class="dg-label">Return</span><input class="dg-input" value="Sun 15 Mar" style="min-height: 44px"></label>
+</div>
+<button type="button" class="dg-btn dg-btn--primary" style="width: 100%"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-4.35-4.35"></path></svg>Search flights</button>
+</form>
+</div>
+</sc-if>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1180}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { vis: 'private', tab: 'budget', day: 3 }; }
+  renderVals() {
+    const egp = (n) => 'EGP ' + n.toLocaleString('en-US');
+    const raw = [
+      { city: 'Cairo', range: 'Tue 10 – Wed 11 Mar', stayLabel: '10–12 Mar', days: [
+        { n: 1, date: 'Tue 10 Mar', title: 'Museum and the Nile', note: 'Land at 14:20, check in first', acts: [['16:00', 'Egyptian Museum, Tahrir', 'Two hours is enough for the highlights', 600], ['19:30', 'Dinner in Zamalek', 'Riverside table, book ahead', 0]], budget: [['Food', 900], ['In-city transport', 250]] },
+        { n: 2, date: 'Wed 11 Mar', title: 'Giza plateau', note: 'Early start for the heat', acts: [['08:00', 'Pyramids of Giza', 'Entry plus the Great Pyramid interior', 1100], ['16:00', 'Khan el-Khalili', 'Coffee at El Fishawy', 0]], budget: [['Food', 700], ['In-city transport', 450]] },
+      ] },
+      { city: 'Luxor', range: 'Thu 12 – Sat 14 Mar', transport: 'Flight · Cairo → Luxor · Day 3', transportCost: egp(3400), hotel: 'Nile-view hotel, East Bank', hotelMeta: '12–15 Mar · 3 nights', hotelRef: 'DGH-4F2K', accom: 7200, days: [
+        { n: 3, date: 'Thu 12 Mar', title: 'Karnak and Luxor Temple', note: 'Flight lands 08:35', acts: [['10:30', 'Karnak Temple', 'Hypostyle hall before noon', 900], ['18:30', 'Luxor Temple at dusk', 'Lit after sunset', 500]], budget: [['Food', 600]] },
+        { n: 4, date: 'Fri 13 Mar', title: 'West Bank', note: 'Balloon pick-up 05:00', acts: [['06:00', 'Hot-air balloon over the West Bank', 'Weather permitting', 3500], ['10:30', 'Valley of the Kings', 'Three tombs included', 1000]], budget: [['Food', 500], ['In-city transport', 600]] },
+        { n: 5, date: 'Sat 14 Mar', title: 'Slow day', note: 'Rest before the train', acts: [['11:00', 'Felucca on the Nile', 'Two hours, share a boat', 400]], budget: [['Food', 550]] },
+      ] },
+      { city: 'Aswan', range: 'Sun 15 Mar', stayLabel: '15–16 Mar', transport: 'Train · Luxor → Aswan · Day 6', transportCost: egp(450), days: [
+        { n: 6, date: 'Sun 15 Mar', title: 'Philae and home', note: 'Evening flight back', acts: [['09:00', 'Philae Temple', 'Boat from Marina Philae', 750]], budget: [['Food', 400], ['In-city transport', 300]] },
+      ] },
+    ];
+    const cat = { Food: 0, 'In-city transport': 0, Activities: 0, Accommodation: 0, 'Intercity transport': 3850 };
+    const byDay = [];
+    let total = 0;
+    const groups = raw.map((g) => {
+      let sub = (g.accom || 0);
+      cat.Accommodation += g.accom || 0;
+      const days = g.days.map((d) => {
+        let dayTotal = 0;
+        const acts = d.acts.map(([time, name, desc, cost]) => { dayTotal += cost; cat.Activities += cost; return { time, name, desc, cost: cost ? egp(cost) : 'Free' }; });
+        const budget = d.budget.map(([c, a]) => { dayTotal += a; cat[c] += a; return { cat: c, amt: egp(a) }; });
+        sub += dayTotal;
+        byDay.push({ n: d.n, city: g.city, amt: egp(dayTotal) });
+        const cur = this.state.day === d.n;
+        return { ...d, acts, budget, current: cur ? 'true' : 'false', navBg: cur ? '#FCE3D6' : 'transparent', cardBg: cur ? '#FFF7F0' : '#FFFDF8', pick: () => this.setState({ day: d.n }) };
+      });
+      total += sub;
+      const n = g.days.length;
+      return { ...g, days, transport: g.transport || '', subtotal: egp(sub), daysLabel: n + (n === 1 ? ' day' : ' days'), nightsLabel: n + (n === 1 ? ' day' : ' days'), hotel: g.hotel || '', noHotel: !g.hotel };
+    });
+    total += cat['Intercity transport'];
+    const max = Math.max(...Object.values(cat));
+    const cats = Object.entries(cat).sort((a, b) => b[1] - a[1]).map(([c, a]) => ({ cat: c, amt: egp(a), pct: Math.round(a / max * 100) + '%' }));
+    const pub = this.state.vis === 'public';
+    const onBudget = this.state.tab === 'budget';
+    return {
+      groups, cats, byDay, total: egp(total),
+      isPublic: pub, isPrivate: !pub, privBg: pub ? 'transparent' : '#FFFDF8', pubBg: pub ? '#FFFDF8' : 'transparent',
+      setPrivate: () => this.setState({ vis: 'private' }), setPublic: () => this.setState({ vis: 'public' }),
+      onBudget, onBook: !onBudget, budTabBg: onBudget ? '#FFFDF8' : 'transparent', bookTabBg: onBudget ? 'transparent' : '#FFFDF8',
+      showBudget: () => this.setState({ tab: 'budget' }), showBook: () => this.setState({ tab: 'bookings' }),
+    };
+  }
+}
+</script>
+</body>
+</html>

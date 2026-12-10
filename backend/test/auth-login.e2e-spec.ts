@@ -114,6 +114,14 @@ describe('POST /api/auth/login (e2e)', () => {
         email: 'user@example.com',
         role,
         emailVerified: true, // ACC-02: fixtures are verified by default
+        // ACC-13: moderators get their linked hotel or airline; everyone else null.
+        provider:
+          'moderatorAssignment' in extra
+            ? {
+                type: extra.moderatorAssignment.providerType,
+                id: extra.moderatorAssignment.providerId.toString(),
+              }
+            : null,
       });
       const body = JSON.stringify(res.body);
       expect(body).not.toContain('passwordHash');

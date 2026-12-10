@@ -1,0 +1,157 @@
+/* ==========================================================================
+   Doomigo Design Tokens — v1.1  ("Riso Postcard" design language)
+   Source of truth for agents: frontend/.agents/design/GUIDELINES.md
+   Printed-travel-poster look: flat ink colours, paper grain, layered
+   landscapes, quiet grotesque type. Mascot palette = brand palette.
+   Rule: components use SEMANTIC tokens (--dg-color-*, --dg-text-*, …),
+   never raw palette tokens and never hard-coded hex / px values.
+   ========================================================================== */
+
+:root {
+  /* ---------- 1. Palette (raw — do not use directly in components) ------ */
+  --dg-midnight-900: #141C33;  /* deepest ink                             */
+  --dg-midnight-800: #1F2A4A;  /* BRAND INK: all text on light AND on sky */
+  --dg-midnight-600: #3B4563;
+  --dg-ink-600: #5B6478;       /* secondary text (5.4:1 on paper)         */
+  --dg-ink-500: #737C90;       /* control borders (≥3:1, non-text only)   */
+  --dg-ink-300: #C9C8C4;       /* decorative dividers (warm)              */
+  --dg-ink-200: #E6E0D4;       /* card borders, table rules (warm)        */
+  --dg-ink-100: #F1ECE2;       /* disabled fill, zebra rows               */
+
+  --dg-sky-700:   #2563A8;     /* links, focus, info (5.6:1 on paper)     */
+  --dg-sky-600:   #5E95D2;     /* illustration shade (tree, shadow)       */
+  --dg-sky-500:   #6FA3DA;     /* BRAND FIELD: hero, footer, feature band */
+  --dg-sky-100:   #E3EEF8;     /* info tint, selected row                 */
+
+  --dg-scarf-700: #C2410C;     /* orange as TEXT on light (4.7:1)         */
+  --dg-scarf-500: #F0784A;     /* ACTION fill — midnight text (5.0:1)     */
+  --dg-scarf-400: #F39468;     /* hover fill (6.2:1)                      */
+  --dg-scarf-100: #FCE3D6;     /* selected / highlight tint               */
+
+  --dg-field-500: #9DAF6C;     /* illustration ground                     */
+  --dg-field-700: #4E6B2E;     /* green text if ever needed (5.5:1)       */
+  --dg-beak-400:  #F5A02A;     /* ratings, tiny highlights (decor)        */
+
+  --dg-paper:     #FAF3E7;     /* page ground — cloud cream               */
+  --dg-sand:      #F2E8D5;     /* sunken / alternate section              */
+  --dg-card:      #FFFDF8;     /* raised surfaces (cards, inputs)         */
+
+  --dg-green-700: #1B7040;  --dg-green-100: #E3F1E6;
+  --dg-amber-700: #9A5B00;  --dg-amber-100: #FBEBCB;
+  --dg-red-700:   #B42318;  --dg-red-100:   #FBE3DE;
+
+  /* ---------- 2. Semantic colour ---------------------------------------- */
+  --dg-color-bg:            var(--dg-paper);
+  --dg-color-bg-sunken:     var(--dg-sand);
+  --dg-color-bg-brand:      var(--dg-sky-500);   /* text on it = midnight only */
+  --dg-color-surface:       var(--dg-card);
+  --dg-color-surface-muted: var(--dg-ink-100);
+
+  --dg-text-primary:   var(--dg-midnight-800);
+  --dg-text-secondary: var(--dg-ink-600);
+  --dg-text-on-brand:  var(--dg-midnight-800);  /* 5.3:1 on sky — never cream (2.5:1) */
+  --dg-text-link:      var(--dg-sky-700);
+  --dg-text-accent:    var(--dg-scarf-700);
+  --dg-text-disabled:  var(--dg-ink-500);
+
+  --dg-border-control: var(--dg-ink-500);
+  --dg-border-subtle:  var(--dg-ink-200);
+  --dg-border-strong:  var(--dg-midnight-800);
+  --dg-focus:          var(--dg-sky-700);
+
+  --dg-action-primary:        var(--dg-scarf-500);
+  --dg-action-primary-hover:  var(--dg-scarf-400);
+  --dg-action-primary-text:   var(--dg-midnight-800);
+  --dg-action-strong:         var(--dg-midnight-800); /* "dark" button: paper text */
+  --dg-action-danger:         var(--dg-red-700);
+
+  --dg-success-fg: var(--dg-green-700); --dg-success-bg: var(--dg-green-100);
+  --dg-warning-fg: var(--dg-amber-700); --dg-warning-bg: var(--dg-amber-100);
+  --dg-danger-fg:  var(--dg-red-700);   --dg-danger-bg:  var(--dg-red-100);
+  --dg-info-fg:    var(--dg-sky-700);   --dg-info-bg:    var(--dg-sky-100);
+
+  /* ---------- 3. Typography -------------------------------------------- */
+  --dg-font-sans: var(--font-instrument-sans, "Instrument Sans"), "Helvetica Neue", Arial, system-ui, sans-serif;
+  --dg-font-mono: var(--font-jetbrains-mono, "JetBrains Mono"), ui-monospace, Consolas, monospace;
+
+  --dg-fs-display-xl: 4rem;     /* 64 — public hero only           */
+  --dg-fs-display:    3rem;     /* 48                              */
+  --dg-fs-h1:         2.25rem;  /* 36                              */
+  --dg-fs-h2:         1.75rem;  /* 28                              */
+  --dg-fs-h3:         1.375rem; /* 22                              */
+  --dg-fs-h4:         1.125rem; /* 18                              */
+  --dg-fs-body-lg:    1.125rem; /* 18                              */
+  --dg-fs-body:       1rem;     /* 16 — default                    */
+  --dg-fs-body-sm:    0.875rem; /* 14 — dense UI, admin tables     */
+  --dg-fs-caption:    0.75rem;  /* 12 — floor; meta only           */
+  --dg-lh-tight: 1.05; --dg-lh-snug: 1.25; --dg-lh-normal: 1.5; --dg-lh-relaxed: 1.65;
+  --dg-tracking-display: -0.025em; --dg-tracking-overline: 0.08em;
+  --dg-fw-regular: 400; --dg-fw-medium: 500; --dg-fw-semibold: 600; --dg-fw-bold: 700;
+
+  /* ---------- 4. Space (4px base) -------------------------------------- */
+  --dg-space-1: 4px;  --dg-space-2: 8px;  --dg-space-3: 12px; --dg-space-4: 16px;
+  --dg-space-5: 20px; --dg-space-6: 24px; --dg-space-8: 32px; --dg-space-10: 40px;
+  --dg-space-12: 48px; --dg-space-16: 64px; --dg-space-20: 80px; --dg-space-24: 96px;
+  --dg-container-public: 1200px; --dg-container-app: 1280px; --dg-container-admin: 1440px;
+  --dg-container-prose: 68ch; --dg-tap-min: 44px;
+
+  /* ---------- 5. Shape & depth (flat print: borders over shadows) ------ */
+  --dg-radius-xs: 4px;  --dg-radius-sm: 8px;  --dg-radius-md: 12px;
+  --dg-radius-lg: 18px; --dg-radius-xl: 28px; --dg-radius-pill: 999px;
+  --dg-border-w: 1px; --dg-border-w-strong: 2px;
+  --dg-shadow-0: none;                                              /* default: flat */
+  --dg-shadow-1: 0 1px 0 rgba(31, 42, 74, .06);                     /* cards resting */
+  --dg-shadow-2: 0 6px 18px rgba(31, 42, 74, .10);                  /* hover, menus  */
+  --dg-shadow-3: 0 18px 48px rgba(31, 42, 74, .20);                 /* dialogs only  */
+  --dg-z-sticky: 100; --dg-z-dropdown: 200; --dg-z-overlay: 300; --dg-z-modal: 400; --dg-z-toast: 500;
+
+  /* Paper grain tile lives in public/brand/grain.png */
+  --dg-grain-url: url("/brand/grain.png");
+
+  /* ---------- 6. Motion ------------------------------------------------ */
+  --dg-dur-instant: 80ms; --dg-dur-quick: 140ms; --dg-dur-base: 220ms;
+  --dg-dur-gentle: 320ms; --dg-dur-scenic: 520ms;
+  --dg-ease-out:   cubic-bezier(.2, .8, .2, 1);
+  --dg-ease-in:    cubic-bezier(.4, 0, 1, 1);
+  --dg-ease-inout: cubic-bezier(.65, 0, .35, 1);
+  --dg-ease-drift: cubic-bezier(.45, .05, .55, .95);   /* clouds, mascot idle */
+}
+
+/* DESIGN.md: Display XL steps down to 40px under 768px. */
+@media (max-width: 767px) { :root { --dg-fs-display-xl: 2.5rem; } }
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+.dg-root { background: var(--dg-color-bg); color: var(--dg-text-primary);
+  font-family: var(--dg-font-sans); font-size: var(--dg-fs-body); line-height: var(--dg-lh-normal);
+  -webkit-font-smoothing: antialiased; }
+.dg-root :focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.dg-root a { color: var(--dg-text-link); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.dg-root a:hover { color: var(--dg-midnight-800); text-decoration-thickness: 2px; }
+.dg-mono { font-family: var(--dg-font-mono); font-variant-numeric: tabular-nums; }
+.dg-tnum { font-variant-numeric: tabular-nums; }
+/* The app-width page frame: centred, with gutters so content never touches the viewport edge. */
+.dg-page { box-sizing: border-box; width: 100%; max-width: var(--dg-container-app); margin-inline: auto;
+  padding: var(--dg-space-12) var(--dg-space-4); }
+.dg-overline { font: var(--dg-fw-semibold) var(--dg-fs-caption)/1.3 var(--dg-font-sans);
+  letter-spacing: var(--dg-tracking-overline); text-transform: uppercase; }
+
+/* Brand band: sky field + paper grain. Text on it is midnight. */
+.dg-band-sky { background-color: var(--dg-sky-500); color: var(--dg-text-on-brand); position: relative; }
+.dg-grain { background-image: var(--dg-grain-url); background-size: 360px; }
+
+/* Component styles live in src/components (CSS Modules).
+   Do not add component classes here: tokens and base only. */
+
+/* Screen-reader-only text */
+.dg-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ==========================================================================
+   Reduced motion — mandatory
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important;
+    transition-duration: var(--dg-dur-instant) !important; scroll-behavior: auto !important; }
+}

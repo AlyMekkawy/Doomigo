@@ -412,6 +412,7 @@ describe('HotelBookingsService', () => {
           },
         ],
         total: 2,
+        roomTypes: ['DOUBLE', 'SUITE'],
       });
       model.find.mockReturnValue(
         chain([
@@ -428,6 +429,7 @@ describe('HotelBookingsService', () => {
         '2099-01-01',
         '2099-01-04',
         { page: 1, limit: 10 },
+        undefined,
       );
       expect(model.find).toHaveBeenCalledWith({
         _id: { $in: [confirmed, pending] },
@@ -439,6 +441,7 @@ describe('HotelBookingsService', () => {
         page: 1,
         limit: 10,
         total: 2,
+        roomTypes: ['DOUBLE', 'SUITE'],
         items: [
           {
             roomId: 'room-1',
@@ -492,6 +495,7 @@ describe('HotelBookingsService', () => {
           },
         ],
         total: 2,
+        roomTypes: ['DOUBLE'],
       });
 
       await service.viewAvailability('hotel-id', 'user-id', query);
@@ -510,6 +514,7 @@ describe('HotelBookingsService', () => {
           },
         ],
         total: 2,
+        roomTypes: ['DOUBLE'],
       });
       model.find.mockReturnValue(chain([]));
 

@@ -1,0 +1,32 @@
+.page { max-width: var(--dg-container-public); margin: 0 auto; padding: var(--dg-space-8) clamp(16px, 4vw, 40px) var(--dg-space-20); display: flex; flex-direction: column; gap: var(--dg-space-5); }
+
+.glance { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.description { margin: 0; max-width: var(--dg-container-prose); font-size: var(--dg-fs-body-lg); line-height: var(--dg-lh-relaxed); }
+.source { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+
+.layout { display: flex; flex-wrap: wrap; gap: var(--dg-space-10); align-items: flex-start; margin-top: var(--dg-space-4); }
+.days { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: var(--dg-space-10); }
+.aside { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: var(--dg-space-5); }
+/* Desktop: the budget stays in view while reading the days. */
+@media (min-width: 1024px) { .aside { position: sticky; top: var(--dg-space-6); } }
+
+/* End of the trip: where the reader decides to copy it. */
+.copyBlock { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-5); background: var(--dg-scarf-100); border-color: transparent; }
+.copyText { flex: 1 1 320px; display: flex; flex-direction: column; gap: var(--dg-space-2); }
+.copyTotal { color: var(--dg-text-primary); font-variant-numeric: tabular-nums; }
+.copyActions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-2); }
+
+.cardTitle { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.total { margin: var(--dg-space-2) 0 0; font-size: var(--dg-fs-h2); font-weight: var(--dg-fw-semibold); letter-spacing: var(--dg-tracking-display); font-variant-numeric: tabular-nums; }
+.muted { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); display: block; }
+
+.lines { list-style: none; margin: var(--dg-space-5) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.lineRow { display: flex; justify-content: space-between; gap: var(--dg-space-3); }
+.amount { font-weight: var(--dg-fw-semibold); font-variant-numeric: tabular-nums; text-align: right; }
+.bar { display: block; height: 8px; margin-top: var(--dg-space-2); border-radius: var(--dg-radius-pill); background: var(--dg-ink-100); overflow: hidden; }
+.bar span { display: block; height: 100%; border-radius: var(--dg-radius-pill); background: var(--dg-midnight-800); }
+
+.authorCard { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.author { display: flex; align-items: center; gap: var(--dg-space-3); }
+.avatar { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--dg-sky-100); display: inline-flex; align-items: center; justify-content: center; font-weight: var(--dg-fw-semibold); }
+.authorName { font-weight: var(--dg-fw-semibold); }

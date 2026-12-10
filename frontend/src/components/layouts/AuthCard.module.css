@@ -1,0 +1,7 @@
+.card { width: 100%; max-width: 440px; box-sizing: border-box; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-xl); padding: var(--dg-space-8) var(--dg-space-8); display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.art { display: flex; justify-content: center; }
+.title { margin: 0; font-size: var(--dg-fs-h2); font-weight: var(--dg-fw-medium); letter-spacing: -0.02em; }
+.description { margin: 0; font-size: 15px; line-height: 1.55; color: var(--dg-text-secondary); }
+.fields { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.footer { display: flex; flex-direction: column; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); text-align: center; }
+@media (max-width: 767px) { .card { border: 0; background: transparent; padding: 0; } }

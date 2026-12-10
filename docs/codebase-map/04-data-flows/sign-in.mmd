@@ -1,0 +1,29 @@
+sequenceDiagram
+  actor User
+  participant Form as SignInForm
+  participant API as api and Next rewrite
+  participant Auth as AuthController and AuthService
+  participant Users as UsersService
+  participant Sessions as AuthSessionsService
+  participant DB as MongoDB
+  User->>Form: Submit credentials
+  Form->>API: await POST /api/auth/login
+  API->>Auth: JSON credentials
+  Auth->>Users: findByEmailForLogin
+  Users->>DB: read user with passwordHash
+  Auth->>Users: reserveLoginAttempt before bcrypt compare
+  Users->>DB: conditional atomic update
+  alt wrong password or locked
+    Auth-->>API: 401 or 423 error envelope
+    API-->>Form: ApiError and visible message
+  else temporary password
+    Auth-->>API: change cookie and 403 PASSWORD_CHANGE_REQUIRED
+    API-->>Form: redirect to reset-password
+  else normal success
+    Auth->>Users: recordSuccessfulLogin
+    Auth->>Sessions: create session
+    Sessions->>DB: insert hashed refresh token and deadline
+    Auth-->>API: user JSON and session cookies
+    API-->>Form: SessionUser
+    Form-->>User: safe next URL or role home
+  end

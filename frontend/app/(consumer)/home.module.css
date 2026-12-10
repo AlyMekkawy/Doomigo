@@ -1,0 +1,113 @@
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dg-space-6);
+  max-width: var(--dg-container-prose);
+}
+
+.hero p, .hero h1, .sectionHeading p, .sectionHeading h2, .trip h3, .trip h4 {
+  margin: 0;
+}
+
+.hero h1 {
+  font-size: var(--dg-fs-display-xl);
+  line-height: var(--dg-lh-tight);
+  font-weight: var(--dg-fw-medium);
+  letter-spacing: var(--dg-tracking-display);
+}
+
+.hero h1, .sectionHeading h2 { text-wrap: balance; }
+.hero p, .sectionHeading p { text-wrap: pretty; }
+
+.intro {
+  max-width: calc(var(--dg-container-prose) * 0.7);
+  font-size: var(--dg-fs-body-lg);
+  line-height: var(--dg-lh-relaxed);
+}
+
+.content {
+  max-width: var(--dg-container-public);
+  margin-inline: auto;
+  padding: var(--dg-space-20) var(--dg-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-24);
+}
+
+
+.sectionHeading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dg-space-4);
+  max-width: var(--dg-container-prose);
+}
+
+.sectionHeading h2 {
+  font-size: var(--dg-fs-display);
+  line-height: var(--dg-lh-snug);
+  font-weight: var(--dg-fw-medium);
+  letter-spacing: var(--dg-tracking-display);
+}
+
+.sectionHeading > p:not(:first-child) {
+  color: var(--dg-text-secondary);
+  line-height: var(--dg-lh-relaxed);
+}
+
+.planning {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dg-space-12);
+  align-items: start;
+  padding: var(--dg-space-8);
+  background: var(--dg-color-bg-sunken);
+  border-radius: var(--dg-radius-xl);
+}
+
+/* Sample itinerary: city groups, a dashed day timeline, the linked flight as a ticket stub, the budget. */
+.trip { display: flex; flex-direction: column; gap: var(--dg-space-5); min-width: 0; }
+.tripHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dg-space-2) var(--dg-space-3); }
+.tripHead h3 { white-space: nowrap; }
+.tripHead h3 { font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.tripHead h3 span { font-weight: var(--dg-fw-regular); color: var(--dg-text-secondary); white-space: nowrap; }
+
+.city h4 { font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); }
+.stay { display: flex; align-items: center; gap: var(--dg-space-2); margin: var(--dg-space-1) 0 var(--dg-space-3); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.stay svg { flex-shrink: 0; }
+.days, .days ul { list-style: none; margin: 0; padding: 0; }
+/* The flight-path signature as a day timeline: a 2px dash ahead, no glyph but the plane (none here). */
+.days { position: relative; display: flex; flex-direction: column; gap: var(--dg-space-4); padding-left: var(--dg-space-6); }
+.days::before { content: ""; position: absolute; left: 5px; top: 6px; bottom: 6px; border-left: 2px dashed var(--dg-ink-500); }
+.dayLabel { display: block; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); margin-bottom: var(--dg-space-1); }
+.days ul li { display: flex; gap: var(--dg-space-3); font-size: var(--dg-fs-body-sm); line-height: var(--dg-lh-relaxed); }
+.days time { flex-shrink: 0; width: 3.25em; color: var(--dg-text-secondary); font-variant-numeric: tabular-nums; }
+
+/* Ticket notches are cut in the colour of the panel it sits on. */
+.flight { --ticket-ground: var(--dg-color-bg-sunken); }
+.flight > div:first-child { padding: var(--dg-space-4) var(--dg-space-5); }
+.flight > div:last-child { padding: var(--dg-space-3) var(--dg-space-5); display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+@media (min-width: 640px) { .flight > div:last-child { width: 112px; padding: var(--dg-space-4); } }
+.stubLabel { font-size: var(--dg-fs-caption); color: var(--dg-text-secondary); }
+.stubValue { font-family: var(--dg-font-mono); font-weight: 600; font-size: var(--dg-fs-body-sm); }
+
+.budget { display: flex; align-items: baseline; justify-content: space-between; gap: var(--dg-space-3); padding-top: var(--dg-space-4); border-top: 1px solid var(--dg-border-subtle); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.budget strong { font-size: var(--dg-fs-h4); color: var(--dg-text-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+@media (min-width: 768px) {
+  .content { padding-inline: var(--dg-space-8); }
+}
+
+@media (min-width: 1024px) {
+  .planning { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: var(--dg-space-16); }
+  /* The pitch stays in view while the taller sample plan scrolls past it. */
+  .planning .sectionHeading { position: sticky; top: var(--dg-space-8); }
+}
+
+@media (max-width: 767px) {
+  .hero h1 { line-height: var(--dg-lh-snug); }
+  .sectionHeading h2 { font-size: var(--dg-fs-h1); }
+  .content { padding-block: var(--dg-space-16); gap: var(--dg-space-16); }
+  .planning { padding: var(--dg-space-6); }
+}

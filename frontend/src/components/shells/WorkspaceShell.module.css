@@ -1,0 +1,41 @@
+.shell { height: 100svh; display: flex; flex-direction: column; overflow: hidden; }
+.bar { flex: none; display: flex; align-items: center; gap: var(--dg-space-4); min-height: 60px; padding: 0 var(--dg-space-4); background: var(--dg-card); border-bottom: 1px solid var(--dg-border-subtle); }
+.back { display: inline-flex; align-items: center; gap: 4px; min-height: var(--dg-tap-min); color: var(--dg-text-primary) !important; text-decoration: none !important; font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-medium); }
+.divider { width: 1px; height: 24px; background: var(--dg-border-subtle); }
+.title { display: flex; flex-direction: column; min-width: 0; }
+.title :global(.dg-overline) { color: var(--dg-text-secondary); font-size: var(--dg-fs-caption); }
+.titleText { font-size: var(--dg-fs-body); font-weight: var(--dg-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.save { display: inline-flex; align-items: center; gap: 6px; font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-medium); white-space: nowrap; }
+.saved { color: var(--dg-success-fg); } .saving, .unsaved { color: var(--dg-text-secondary); } .offline { color: var(--dg-warning-fg); } .error { color: var(--dg-danger-fg); }
+.actions { margin-left: auto; display: flex; align-items: center; gap: var(--dg-space-2); }
+.segments { display: none; }
+.body { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; }
+.body:not(:has(.outline)) { grid-template-columns: minmax(0, 1fr) 300px; }
+.body:not(:has(.context)) { grid-template-columns: 240px minmax(0, 1fr); }
+.outline, .context { overflow-y: auto; background: var(--dg-card); padding: var(--dg-space-5) var(--dg-space-3); box-sizing: border-box; }
+.outline { border-right: 1px solid var(--dg-border-subtle); }
+.context { border-left: 1px solid var(--dg-border-subtle); padding: var(--dg-space-5) var(--dg-space-4); }
+/* min-height: 0 undoes globals.css main { min-height: 100svh }, so the canvas scrolls inside the shell. */
+.canvas { min-height: 0; overflow-y: auto; padding: var(--dg-space-8) clamp(16px, 4vw, 48px); }
+.mobileBar { display: none; }
+
+@media (max-width: 1023px) {
+  .body, .body:not(:has(.outline)), .body:not(:has(.context)) { grid-template-columns: minmax(0, 1fr); }
+  .segments { display: flex; padding: var(--dg-space-2) var(--dg-space-4); background: var(--dg-color-bg); }
+  .segments { gap: 4px; }
+  .segment { flex: 1; min-height: var(--dg-tap-min); border: 0; border-radius: 999px; background: var(--dg-ink-100); font: var(--dg-fw-semibold) var(--dg-fs-body-sm)/1 var(--dg-font-sans); color: var(--dg-text-primary); cursor: pointer; }
+  .segmentOn { background: var(--dg-midnight-800); color: var(--dg-paper); }
+  .segment:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+  /* .body raises specificity over Shell.module.css .main { display: block }, which the canvas <main> also carries. */
+  .body .outline, .body .context, .body .canvas { display: none; border: 0; }
+  .body[data-panel="canvas"] .canvas, .body[data-panel="outline"] .outline, .body[data-panel="context"] .context { display: block; }
+  .canvas { padding: var(--dg-space-4); }
+}
+@media (max-width: 767px) {
+  .back { min-width: var(--dg-tap-min); justify-content: center; flex-shrink: 0; }
+  .back span, .divider, .actions { display: none; }
+  .save { font-size: var(--dg-fs-caption); }
+  .bar { gap: var(--dg-space-2); }
+  .mobileBar { display: flex; gap: var(--dg-space-2); padding: var(--dg-space-3) var(--dg-space-4) calc(var(--dg-space-3) + env(safe-area-inset-bottom)); background: var(--dg-card); border-top: 1px solid var(--dg-border-subtle); }
+  .mobileBar > * { flex: 1; }
+}

@@ -1,0 +1,55 @@
+flowchart LR
+  subgraph frontend[frontend]
+    Routes[app routes]
+    Features[src/features]
+    API[src/lib API and session]
+    UI[src/components]
+    Routes --> Features
+    Routes --> API
+    Routes --> UI
+    Features --> API
+    Features --> UI
+  end
+  subgraph backend[backend/src/modules]
+    Admin[administration]
+    Blog[blog]
+    Fav[favourites]
+    Itin[itineraries]
+    FB[flight-bookings]
+    HB[hotel-bookings]
+    Flights[flights]
+    Hotels[hotels]
+    Pay[payments]
+    Auth[auth]
+    Users[users]
+    Ref[reference-data]
+    FX[fx]
+    Notify[notifications]
+    Admin --> Blog
+    Admin --> Itin
+    Admin --> FB
+    Admin --> HB
+    Fav --> Itin
+    Fav --> Hotels
+    Blog --> Itin
+    Itin --> FB
+    Itin --> HB
+    Itin --> Hotels
+    Itin --> Flights
+    Itin --> FX
+    Itin --> Ref
+    FB --> Flights
+    FB --> Pay
+    HB --> Hotels
+    HB --> Pay
+    Flights --> Ref
+    Hotels --> Ref
+    Pay --> Auth
+    Pay --> Notify
+    Notify --> Auth
+    Auth --> Users
+    Auth --> Ref
+    Pay -.->|registered booking callbacks| FB
+    Pay -.->|registered booking callbacks| HB
+    Hotels -.->|registered audit recorder| Admin
+  end

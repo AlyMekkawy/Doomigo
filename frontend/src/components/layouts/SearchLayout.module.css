@@ -1,0 +1,23 @@
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-areas: "summary summary" "rail results"; gap: var(--dg-space-6) var(--dg-space-8); }
+.summary { grid-area: summary; }
+.rail { grid-area: rail; display: flex; flex-direction: column; gap: var(--dg-space-5); align-self: start; position: sticky; top: 96px; }
+.railHead { display: flex; justify-content: space-between; align-items: center; }
+.railHead h2 { margin: 0; font-size: var(--dg-fs-h4); font-weight: var(--dg-fw-semibold); }
+.railHead button { border: 0; background: none; padding: 0; color: var(--dg-text-link); font: var(--dg-fw-semibold) var(--dg-fs-body-sm) var(--dg-font-sans); cursor: pointer; min-height: 32px; }
+.group { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.group legend { padding: 0; margin-bottom: var(--dg-space-2); color: var(--dg-text-secondary); }
+.results { grid-area: results; display: flex; flex-direction: column; gap: var(--dg-space-4); min-width: 0; }
+.resultsHead { display: flex; justify-content: space-between; align-items: center; gap: var(--dg-space-3); flex-wrap: wrap; }
+.count { margin: 0; font-size: var(--dg-fs-body-sm); }
+.count span { color: var(--dg-text-secondary); }
+.tools { display: flex; gap: var(--dg-space-2); align-items: center; }
+.filterBtn { display: none !important; }
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+.chips button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 var(--dg-space-3); border: 0; border-radius: 999px; background: var(--dg-info-bg); color: var(--dg-info-fg); font: var(--dg-fw-semibold) var(--dg-fs-caption) var(--dg-font-sans); cursor: pointer; }
+.chips button:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.list { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+@media (max-width: 1023px) {
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "summary" "results"; }
+  .rail { display: none; }
+  .filterBtn { display: inline-flex !important; }
+}

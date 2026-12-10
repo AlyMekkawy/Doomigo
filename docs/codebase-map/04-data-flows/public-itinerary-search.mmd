@@ -1,0 +1,22 @@
+sequenceDiagram
+  actor Traveler
+  participant Page as ItinerariesPage
+  participant UI as ItinerarySearch
+  participant API as PublicItinerariesController
+  participant Service as PublicItinerariesService
+  participant Ref as Users and ReferenceData services
+  participant DB as MongoDB
+  Traveler->>Page: /itineraries with query
+  Page->>Page: parseQuery and reference lookups
+  Page-->>UI: normalized query and optional canonical URL
+  UI->>API: await GET /api/itineraries/public/search
+  API->>Service: search validated query
+  Service->>Ref: deactivated IDs and keyword place IDs
+  Service->>DB: aggregate page and count filter
+  Service->>Ref: author names for page
+  Service-->>UI: items, page, limit, total
+  alt empty obsolete page with results elsewhere
+    UI->>Page: router.replace corrected page
+  else ready, invalid or error
+    UI-->>Traveler: cards or corresponding state
+  end

@@ -1,0 +1,28 @@
+sequenceDiagram
+  actor Moderator
+  participant UI as RoomCalendar
+  participant API as HotelsController
+  participant Service as HotelsService
+  participant TX as withTransaction
+  participant DB as MongoDB
+  participant Read as HotelAvailabilityController and HotelBookingsService
+  Moderator->>UI: Select open nights and confirm Block dates
+  UI->>API: await PATCH availability with inclusive dates
+  API->>Service: updateRoomAvailability after guards and DTO
+  Service->>DB: check assignment, active hotel and room
+  Service->>TX: await transaction
+  TX->>DB: check HELD or BOOKED in range
+  alt any reserved night
+    TX-->>UI: 409 ROOM_HAS_FUTURE_BOOKINGS
+  else no reserved night
+    TX->>DB: update AVAILABLE or BLOCKED to BLOCKED
+    TX->>DB: commit
+    Service-->>UI: status and updatedNights
+    UI-->>Moderator: success toast
+  end
+  UI->>Read: await GET hotel availability after refresh
+  Read->>Service: listRoomNights
+  Service->>DB: page rooms and read stored nights
+  Read->>DB: read reservation references
+  Read-->>UI: decorated nights
+  UI-->>Moderator: cellsFor renders current state

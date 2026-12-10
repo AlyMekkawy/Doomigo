@@ -5,11 +5,16 @@
  */
 import 'reflect-metadata';
 
-import { existsSync } from 'node:fs';
+import { hash } from 'bcryptjs';
+
+import { existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import mongoose from 'mongoose';
 
-import { PASSWORD_RULE } from '../config/business.constants';
+import {
+  PASSWORD_HASH_ROUNDS,
+  PASSWORD_RULE,
+} from '../config/business.constants';
 import {
   BlogPost,
   BlogPostSchema,
@@ -57,6 +62,7 @@ import {
 import { seedHotels } from './hotels.seed';
 import { seedReferenceData } from './reference-data.seed';
 import { SeedReport, log } from './seed.utils';
+import { seedTestingFixtures } from './testing.seed';
 import { seedAdmin, seedTestUsers } from './users.seed';
 
 const BACKEND_ROOT = resolve(__dirname, '..', '..');
@@ -94,6 +100,32 @@ const describeTarget = (uri: string) => {
     return `${url.protocol}//${url.host}${url.pathname}`;
   } catch {
     return '(unparseable MONGODB_URI)';
+  }
+};
+
+// Registers a model for every collection the app uses (each top-level schema names its
+// collection), so a fresh database gets all of them with their indexes, not only the seeded ones.
+const registerAllModels = () => {
+  const modulesDir = resolve(__dirname, '..', 'modules');
+  const files = readdirSync(modulesDir, { recursive: true, encoding: 'utf8' });
+  for (const file of files) {
+    if (!/schemas[\\/][^\\/]+\.schema\.ts$/.test(file)) continue;
+    // require, not import(): ts-node compiles these .ts files only through require.
+    const exported = require(resolve(modulesDir, file)) as Record<
+      string,
+      unknown
+    >;
+    for (const [key, value] of Object.entries(exported)) {
+      const name = key.replace(/Schema$/, '');
+      if (
+        value instanceof mongoose.Schema &&
+        value.get('collection') &&
+        name !== key &&
+        !mongoose.modelNames().includes(name)
+      ) {
+        mongoose.model(name, value);
+      }
+    }
   }
 };
 
@@ -142,8 +174,11 @@ const main = async () => {
     if (backfilled > 0)
       log(`flights: ${backfilled} given local times (FLT-03)`);
 
-    // Builds missing indexes only; never drops any (unlike syncIndexes).
-    await Promise.all(Object.values(models).map((model) => model.init()));
+    // Creates every collection and builds missing indexes; never drops any (unlike syncIndexes).
+    registerAllModels();
+    await Promise.all(
+      mongoose.modelNames().map((name) => mongoose.model(name).init()),
+    );
 
     await seedReferenceData(models, referenceDir);
 
@@ -164,6 +199,21 @@ const main = async () => {
       report,
     );
     await seedCommunity(models, users, report);
+
+    // npm run seed:testing: the extra data docs/TESTING.md needs.
+    if (process.argv.includes('--testing')) {
+      await seedTestingFixtures(
+        { ...models, HotelBooking: mongoose.models.HotelBooking },
+        {
+          passwordHash: await hash(testPassword, PASSWORD_HASH_ROUNDS),
+          adminId,
+          traveler: users.traveler,
+          airlineIds,
+          hotelIds,
+        },
+        report,
+      );
+    }
 
     report.print();
     log('done');

@@ -1,0 +1,6 @@
+.kicker { display: block; margin-bottom: 6px; font-size: var(--dg-fs-caption); font-weight: var(--dg-fw-semibold); letter-spacing: var(--dg-tracking-overline); text-transform: uppercase; color: var(--dg-text-secondary); }
+.details { margin: 0; border-top: 1px solid var(--dg-border-subtle); }
+.row { display: flex; justify-content: space-between; gap: var(--dg-space-4); padding: 10px 0; border-bottom: 1px solid var(--dg-border-subtle); font-size: 15px; font-variant-numeric: tabular-nums; }
+.row dt { color: var(--dg-text-secondary); }
+.row dd { margin: 0; text-align: right; font-weight: var(--dg-fw-medium); }
+.error { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-danger-fg); font-weight: var(--dg-fw-medium); }

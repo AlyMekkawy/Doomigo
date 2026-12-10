@@ -307,6 +307,39 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
       expect(ids(await list({ to: day(5) }))).toEqual([early]);
     });
 
+    it('keeps only the arrivals of one day with checkInDate, alongside the other filters', async () => {
+      // Arrived two days earlier and still staying on day 5: not an arrival that day.
+      await insertBooking({}, 3, 4);
+      const arrives = await insertBooking({}, 5);
+      const arrivesCancelled = await insertBooking(
+        { status: 'CANCELLED', cancelledAt: new Date() },
+        5,
+      );
+      await insertBooking({}, 6);
+
+      expect(ids(await list({ checkInDate: day(5) }))).toEqual([
+        arrives,
+        arrivesCancelled,
+      ]);
+      expect(
+        ids(await list({ checkInDate: day(5), status: 'CANCELLED' })),
+      ).toEqual([arrivesCancelled]);
+      // Combined with a range that ends before it: nothing can match both.
+      expect(ids(await list({ checkInDate: day(5), to: day(4) }))).toEqual([]);
+    });
+
+    // M-15 links a booked night to its reservation by reference.
+    it('finds one reservation by its reference, in any case, alongside the other filters', async () => {
+      await insertBooking();
+      const wanted = await insertBooking({ bookingReference: 'DGH4F2' });
+
+      expect(ids(await list({ reference: 'dgh4f2' }))).toEqual([wanted]);
+      expect(
+        ids(await list({ reference: 'DGH4F2', status: 'CANCELLED' })),
+      ).toEqual([]);
+      expect(ids(await list({ reference: 'ZZZ999' }))).toEqual([]);
+    });
+
     it('pages through the reservations (GEN-05)', async () => {
       const all: string[] = [];
       for (let offset = 1; offset <= 5; offset += 1) {
@@ -328,8 +361,10 @@ describe('GET /api/hotels/:id/reservations (e2e, HTL-22)', () => {
         { status: 'SOON' },
         { from: '2026-02-30' },
         { from: day(10), to: day(9) },
+        { checkInDate: '2026-13-01' },
         { limit: 101 },
         { guest: 'x' },
+        { reference: 'DGH-4F' },
       ];
       for (const query of queries) {
         const res = await list(query);

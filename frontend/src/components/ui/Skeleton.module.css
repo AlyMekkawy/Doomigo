@@ -1,0 +1,11 @@
+.skeleton {
+  display: block;
+  background: linear-gradient(90deg, var(--dg-ink-100) 0, #F8F3EA 50%, var(--dg-ink-100) 100%);
+  background-size: 800px 100%;
+  animation: dg-shimmer 1.4s linear infinite;
+}
+.xs { border-radius: var(--dg-radius-xs); } .sm { border-radius: var(--dg-radius-sm); } .md { border-radius: var(--dg-radius-md); }
+.lg { border-radius: var(--dg-radius-lg); } .pill { border-radius: var(--dg-radius-pill); }
+.text { display: flex; flex-direction: column; gap: 10px; }
+@keyframes dg-shimmer { from { background-position: -400px 0; } to { background-position: 400px 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; background: var(--dg-ink-100); } }

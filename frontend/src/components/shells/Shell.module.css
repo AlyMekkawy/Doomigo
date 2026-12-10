@@ -1,0 +1,12 @@
+/* Shared shell primitives */
+.skip {
+  position: absolute; left: var(--dg-space-4); top: -100px; z-index: var(--dg-z-toast);
+  background: var(--dg-midnight-800); color: var(--dg-paper) !important; padding: 10px 16px; border-radius: var(--dg-radius-sm);
+  font-weight: var(--dg-fw-semibold); text-decoration: none;
+}
+.skip:focus { top: var(--dg-space-3); }
+.main { display: block; outline: none; min-width: 0; }
+.count {
+  position: absolute; top: 4px; right: 2px; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 999px; background: var(--dg-danger-fg); color: #FFFFFF; font: 700 11px/18px var(--dg-font-sans); text-align: center;
+}

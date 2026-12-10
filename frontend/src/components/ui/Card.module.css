@@ -1,0 +1,31 @@
+.card { position: relative; background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); box-shadow: var(--dg-shadow-1); min-width: 0; }
+.none { padding: 0; overflow: hidden; }
+.compact { padding: var(--dg-space-4); }
+.standard { padding: var(--dg-space-6); }
+.comfortable { padding: var(--dg-space-8); }
+.interactive { transition: box-shadow var(--dg-dur-quick) var(--dg-ease-out), border-color var(--dg-dur-quick) var(--dg-ease-out); }
+.interactive:hover { box-shadow: var(--dg-shadow-2); border-color: var(--dg-ink-300); }
+.interactive:has(:focus-visible) { outline: 3px solid var(--dg-focus); outline-offset: 2px; }
+.selected { border: 2px solid var(--dg-border-strong); }
+.stretchedLink { color: inherit; text-decoration: none; }
+.stretchedLink::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.stretchedLink:focus-visible { outline: none; }
+
+.ticket {
+  /* --ticket-ground must match the surface the ticket sits on (paper by default). */
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg);
+}
+.ticketMain { padding: var(--dg-space-6); min-width: 0; }
+.ticketStub { position: relative; width: 160px; box-sizing: border-box; padding: var(--dg-space-6) var(--dg-space-5); border-left: 2px dashed var(--dg-ink-300); }
+.ticketStub::before, .ticketStub::after {
+  content: ""; position: absolute; left: -13px; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--ticket-ground, var(--dg-color-bg)); border: 1px solid var(--dg-border-subtle); box-sizing: border-box;
+}
+.ticketStub::before { top: -13px; clip-path: inset(50% 0 0 0); }
+.ticketStub::after { bottom: -13px; clip-path: inset(0 0 50% 0); }
+@media (max-width: 639px) {
+  .ticket { grid-template-columns: 1fr; }
+  .ticketStub { width: auto; border-left: 0; border-top: 2px dashed var(--dg-ink-300); }
+  .ticketStub::before, .ticketStub::after { display: none; }
+}

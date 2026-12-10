@@ -148,7 +148,7 @@ export class AuthController {
     summary: 'Log in as a traveler, admin or moderator (ACC-05, ACC-06)',
   })
   @ApiOkResponse({
-    description: `Returns { id, name, email, role, emailVerified } and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
+    description: `Returns { id, name, email, role, emailVerified, provider } (provider: { type: "HOTEL" | "AIRLINE", id } for moderators, else null) and starts a session: sets the httpOnly "${ACCESS_COOKIE_NAME}" (15 min) and "${REFRESH_COOKIE_NAME}" (30 min idle) cookies. Tokens are never in the body.`,
   })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: email or password missing.' })
   @ApiUnauthorizedResponse({
@@ -180,25 +180,34 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(PASSWORD_CHANGE_COOKIE_NAME)
   @ApiOperation({
-    summary: 'Replace an admin-issued temporary password and start a session (ACC-07a)',
+    summary:
+      'Replace an admin-issued temporary password and start a session (ACC-07a), or reset a forgotten password with the emailed token (ACC-07)',
+    description:
+      'Without `token` (ACC-07a): uses the password_change_token cookie set by the login. With `token` (ACC-07, the Project Description route): the same operation as POST /api/auth/password-reset: every session is logged out and none is started; log in with the new password.',
   })
   @ApiOkResponse({
     description:
-      'Returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use).',
+      'ACC-07a: returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use). ACC-07 (with token): returns { message } and clears any auth cookies.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details.newPassword when it breaks the password rules or equals the temporary password.',
+      'VALIDATION_FAILED: details.newPassword when it breaks the password rules or equals the temporary password; details.token when a token is malformed. INVALID_PASSWORD_RESET_TOKEN (with token): the link is unknown, expired, replaced by a newer one or already used.',
   })
   @ApiUnauthorizedResponse({
     description:
-      'UNAUTHENTICATED: change token missing, invalid, expired, already used or superseded by a newer reset; log in again with the temporary password.',
+      'UNAUTHENTICATED (without token): change token missing, invalid, expired, already used or superseded by a newer reset; log in again with the temporary password.',
   })
   async resetPassword(
     @Body() dto: ResetPasswordDto,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<LoggedInUser> {
+  ): Promise<LoggedInUser | { message: string }> {
+    if (dto.token !== undefined) {
+      return this.completePasswordResetByEmail(
+        { token: dto.token, newPassword: dto.newPassword },
+        res,
+      );
+    }
     const { user, tokens } = await this.authService.completePasswordReset(
       cookie(req, PASSWORD_CHANGE_COOKIE_NAME),
       dto.newPassword,
@@ -272,7 +281,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Current user; counts as activity for the 30-minute idle timeout' })
   @ApiOkResponse({
     description:
-      'Returns { id, name, email, role, emailVerified }. emailVerified false means booking is blocked until the email is verified (ACC-02).',
+      'Returns { id, name, email, role, emailVerified, provider }. emailVerified false means booking is blocked until the email is verified (ACC-02). provider is { type: "HOTEL" | "AIRLINE", id } for a moderator (ACC-13), else null.',
   })
   @ApiUnauthorizedResponse({
     description:

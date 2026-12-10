@@ -339,6 +339,8 @@ export interface HotelAvailabilityView extends Paginated<{
   hotelId: string;
   startDate: string;
   endDate: string;
+  // Every type the hotel's active rooms use (M-15's type filter options).
+  roomTypes: string[];
 }
 
 @Injectable()
@@ -735,10 +737,15 @@ export class HotelBookingsService {
   // every review write (HTL-23; hidden reviews excluded), and the reviews are the visible ones,
   // so for guests and other users total equals reviewCount (GEN-10: an admin also gets the
   // hidden reviews, a reviewer their own, so their total can be higher). An unknown, malformed
-  // or deactivated hotel is a 404, as on the hotel page (ACC-15).
+  // or deactivated hotel is a 404, as on the hotel page (ACC-15). HTL-26: `unanswered` keeps only
+  // the reviews without a reply (total counts those; the rating and count stay the hotel's).
   async listHotelReviews(
     id: string,
-    { page, limit }: { page: number; limit: number },
+    {
+      page,
+      limit,
+      unanswered,
+    }: { page: number; limit: number; unanswered?: boolean },
     viewer?: Viewer,
   ): Promise<HotelReviewsPage> {
     const hotel = (await this.hotelsService.findActiveSummariesByIds([id])).get(
@@ -746,7 +753,13 @@ export class HotelBookingsService {
     );
     if (!hotel) throw hotelNotFound();
 
-    const reviews = await this.listVisibleReviews(id, page, limit, viewer);
+    const reviews = await this.listVisibleReviews(
+      id,
+      page,
+      limit,
+      viewer,
+      unanswered,
+    );
     return {
       hotelId: hotel.id,
       avgRating: hotel.avgRating,
@@ -760,14 +773,15 @@ export class HotelBookingsService {
   async viewAvailability(
     hotelId: string,
     moderatorUserId: string,
-    { startDate, endDate, page, limit }: GetAvailabilityQueryDto,
+    { startDate, endDate, page, limit, roomType }: GetAvailabilityQueryDto,
   ): Promise<HotelAvailabilityView> {
-    const { rooms, total } = await this.hotelsService.listRoomNights(
+    const { rooms, total, roomTypes } = await this.hotelsService.listRoomNights(
       hotelId,
       moderatorUserId,
       startDate,
       endDate,
       { page, limit },
+      roomType,
     );
 
     const bookingIds = rooms.flatMap((room) =>
@@ -796,6 +810,7 @@ export class HotelBookingsService {
       page,
       limit,
       total,
+      roomTypes,
       items: rooms.map((room) => ({
         roomId: room.roomId,
         roomNumber: room.roomNumber,
@@ -845,8 +860,14 @@ export class HotelBookingsService {
     page: number,
     limit: number,
     viewer?: Viewer,
+    unanswered = false,
   ): Promise<Paginated<HotelReviewResponse>> {
-    const filter = { hotelId, ...hiddenItemsFilter(viewer, 'authorUserId') };
+    const filter = {
+      hotelId,
+      ...hiddenItemsFilter(viewer, 'authorUserId'),
+      // No first reply: covers both an empty and a missing `replies` array.
+      ...(unanswered && { 'replies.0': { $exists: false } }),
+    };
 
     const [rows, total] = await Promise.all([
       this.reviewModel
@@ -900,22 +921,37 @@ export class HotelBookingsService {
 
   // HTL-22: "view reservations for their hotel (guest, dates, status)". ACC-11: only the
   // moderator's own, active hotel. Only booked reservations (Confirmed, Completed, Cancelled),
-  // optionally one status and stays overlapping [from, to] (a stay overlaps when one of its
-  // nights, check-in up to the night before check-out, is in the range); soonest check-in first.
+  // optionally one status, stays overlapping [from, to] (a stay overlaps when one of its
+  // nights, check-in up to the night before check-out, is in the range) and one check-in date
+  // (the arrivals of that day); soonest check-in first.
   // The guest is shown by name only (never the email); a deactivated guest keeps their name, as
   // the stay is real.
   async listForHotel(
     hotelId: string,
     moderatorUserId: string,
-    { status, from, to, page, limit }: ListHotelReservationsQueryDto,
+    {
+      status,
+      from,
+      to,
+      checkInDate,
+      reference,
+      page,
+      limit,
+    }: ListHotelReservationsQueryDto,
   ): Promise<Paginated<HotelReservationRow>> {
     await this.hotelsService.assertManagedHotel(hotelId, moderatorUserId);
 
+    // `checkInDate` and `to` both bound the check-in, so they share one condition.
+    const checkIn = {
+      ...(checkInDate && { $eq: checkInDate }),
+      ...(to && { $lte: to }),
+    };
     const query: QueryFilter<HotelBooking> = {
       hotelId: new Types.ObjectId(hotelId),
       status: status ?? { $in: [...MODERATOR_VISIBLE_STATUSES] },
-      ...(to && { checkInDate: { $lte: to } }),
+      ...(Object.keys(checkIn).length > 0 && { checkInDate: checkIn }),
       ...(from && { checkOutDate: { $gt: from } }),
+      ...(reference && { bookingReference: reference }),
     };
 
     const [rows, total] = await Promise.all([

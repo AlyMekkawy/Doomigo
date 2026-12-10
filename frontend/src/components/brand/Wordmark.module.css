@@ -1,0 +1,3 @@
+.mark { display: inline-flex; align-items: center; flex: none; border-radius: 10px; }
+.onSky { background: #FEF6EA; padding: 3px 10px; }
+.mark:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; }

@@ -1,0 +1,34 @@
+/* M-04 · New moderator. Layout for parts FormSection's two-column grid doesn't cover. Tokens only. */
+.full { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--dg-space-3); min-width: 0; }
+.fields { display: contents; }
+.summary:focus { outline: none; }
+.summary:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-md); }
+.problemList { margin: var(--dg-space-1) 0 0; padding-left: var(--dg-space-5); display: flex; flex-direction: column; gap: var(--dg-space-1); }
+
+/* Password field with its Generate button on one line (bottom-aligned with the input). */
+.passwordRow { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--dg-space-3); min-width: 0; }
+.passwordField { flex: 1 1 260px; min-width: 0; }
+.generate { margin-top: calc(var(--dg-fs-body-sm) * 1.5 + var(--dg-space-2)); }
+
+.option { display: flex; align-items: center; gap: var(--dg-space-2); }
+.optionIcon { color: var(--dg-text-secondary); flex: none; }
+
+/* Success screen */
+.created { display: flex; flex-direction: column; gap: var(--dg-space-4); max-width: 720px; }
+.createdCard { display: flex; flex-direction: column; gap: var(--dg-space-5); padding: var(--dg-space-6); background: var(--dg-color-surface); border: 1px solid var(--dg-border-subtle); border-radius: var(--dg-radius-lg); }
+.createdTitle { margin: 0; font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: var(--dg-lh-snug); }
+.createdTitle:focus { outline: none; }
+.createdTitle:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: 2px; border-radius: var(--dg-radius-xs); }
+.summaryList { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--dg-space-4); }
+.summaryList dt { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.summaryList dd { margin: var(--dg-space-1) 0 0; font-weight: var(--dg-fw-semibold); overflow-wrap: anywhere; }
+.secret { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-3); padding: var(--dg-space-3) var(--dg-space-4); background: var(--dg-color-surface-muted); border: 1px dashed var(--dg-border-strong); border-radius: var(--dg-radius-md); }
+.secretValue { font-family: var(--dg-font-mono); font-size: var(--dg-fs-body-lg); overflow-wrap: anywhere; }
+.copied { font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
+.createdActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dg-space-2); }
+
+@media (max-width: 599px) {
+  .generate { margin-top: 0; }
+  .createdCard { padding: var(--dg-space-4); }
+  .createdActions > * { flex: 1 1 100%; }
+}

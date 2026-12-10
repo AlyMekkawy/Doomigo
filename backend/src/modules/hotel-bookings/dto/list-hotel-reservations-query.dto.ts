@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional, ValidateBy } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsIn, IsOptional, Matches, ValidateBy } from 'class-validator';
 
+import { BOOKING_REFERENCE_REGEX } from '../../../common/booking/booking-reference';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { BookingStatus } from '../../../common/enums/shared.enums';
 import { isCalendarDate } from '../../../common/schemas/schema.validators';
@@ -62,4 +64,29 @@ export class ListHotelReservationsQueryDto extends PaginationQueryDto {
   @IsCalendarDate()
   @IsNotBeforeFrom()
   to?: string;
+
+  @ApiPropertyOptional({
+    format: 'date',
+    example: '2026-12-03',
+    description:
+      'Only stays that check in on this date (arrivals); combines with the other filters.',
+  })
+  @IsOptional()
+  @IsCalendarDate()
+  checkInDate?: string;
+
+  // M-15 links a booked night straight to its reservation.
+  @ApiPropertyOptional({
+    example: 'DGH4F2',
+    description:
+      'Only the reservation with this booking reference (6 letters or digits, any case); combines with the other filters.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @Matches(BOOKING_REFERENCE_REGEX, {
+    message: 'reference must be 6 letters or digits',
+  })
+  reference?: string;
 }
