@@ -26,13 +26,17 @@ import {
   ApiProduces,
   ApiTags,
   ApiUnauthorizedResponse,
+  ApiForbiddenResponse,
 } from '@nestjs/swagger';
 
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { AddItineraryDayDto } from './dto/add-itinerary-day.dto';
 import { CreateActivityDto } from './dto/create-activity.dto';
@@ -63,7 +67,9 @@ const NOT_FOUND =
 @ApiTags('itineraries')
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
 @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid session.' })
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.TRAVELER)
+@ApiForbiddenResponse({ description: 'FORBIDDEN: not a traveler account (only travelers plan itineraries; ACC-04).' })
 @Controller('itineraries')
 export class ItinerariesController {
   constructor(private readonly itinerariesService: ItinerariesService) {}

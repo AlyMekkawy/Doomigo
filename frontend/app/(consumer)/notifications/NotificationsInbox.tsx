@@ -9,9 +9,9 @@ import { api, ApiError } from "@/src/lib/api";
 import { refreshUnreadCount } from "@/src/lib/session";
 import { useViewerZone } from "@/src/lib/useViewerZone";
 import { bookingHref, notificationIcon, notificationTime, type Notification } from "./notification-display";
+import { inboxHref, type Filter } from "./inbox-href";
 import styles from "./NotificationsInbox.module.css";
 
-type Filter = "all" | "unread";
 type Page = { items: Notification[]; page: number; limit: number; total: number };
 /** What one fetch returned; `view` says which filter and page it answers. */
 type Result = { view: string } & ({ data: Page; unreadCount: number; error?: never } | { error: ApiError; data?: never });
@@ -21,13 +21,6 @@ export type InboxInitial = { data: Page; unreadCount: number } | { error: { stat
 const toResult = (initial: InboxInitial, view: string): Result =>
   "data" in initial ? { view, ...initial } : { view, error: new ApiError(initial.error.status, initial.error.code, initial.error.message) };
 
-function pageHref(page: number, filter: Filter): string {
-  const query = new URLSearchParams();
-  if (filter === "unread") query.set("unread", "true");
-  if (page > 1) query.set("page", String(page));
-  const qs = query.toString();
-  return qs ? `/notifications?${qs}` : "/notifications";
-}
 
 /**
  * C-16 · Notifications (GEN-01). The filter and page live in the URL.
@@ -35,7 +28,8 @@ function pageHref(page: number, filter: Filter): string {
  * inbox is its own, and the system adds to it at any time. The server loads each view; marking as read
  * refetches here.
  */
-export function NotificationsInbox({ page, filter, initial }: { page: number; filter: Filter; initial: InboxInitial }) {
+export function NotificationsInbox({ basePath = "/notifications", page, filter, initial }: { basePath?: string; page: number; filter: Filter; initial: InboxInitial }) {
+  const pageHref = (p: number, f: Filter) => inboxHref(basePath, p, f);
   const router = useRouter();
   const { toast } = useToast();
   const zone = useViewerZone();
@@ -71,7 +65,7 @@ export function NotificationsInbox({ page, filter, initial }: { page: number; fi
         if (!live) return;
         const lastPage = Math.max(1, Math.ceil(data.total / data.limit));
         // E.g. the last unread item on the last page was just read.
-        if (page > lastPage) return router.replace(pageHref(lastPage, filter));
+        if (page > lastPage) return router.replace(inboxHref(basePath, lastPage, filter));
         setResult({ view, data, unreadCount: count });
       })
       .catch((err: unknown) => {
@@ -84,7 +78,7 @@ export function NotificationsInbox({ page, filter, initial }: { page: number; fi
     return () => {
       live = false;
     };
-  }, [page, filter, view, version, router]);
+  }, [basePath, page, filter, view, version, router]);
 
   // The pressed button disappears once the server confirms; move focus to the next item (A9),
   // else the previous one, else the first control left in the list (e.g. the empty state's action).

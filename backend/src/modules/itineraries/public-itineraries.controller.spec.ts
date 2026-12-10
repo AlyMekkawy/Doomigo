@@ -2,6 +2,8 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { PublicItinerariesController } from './public-itineraries.controller';
@@ -78,12 +80,12 @@ describe('PublicItinerariesController', () => {
     ]);
   });
 
-  it('requires a login to clone', () => {
-    expect(
-      Reflect.getMetadata(
-        GUARDS_METADATA,
-        PublicItinerariesController.prototype.clone,
-      ),
-    ).toEqual([JwtAuthGuard]);
+  it('requires a traveler login to clone (ACC-04: staff accounts plan nothing)', () => {
+    const handler = PublicItinerariesController.prototype.clone;
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+      JwtAuthGuard,
+      RolesGuard,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([Role.TRAVELER]);
   });
 });

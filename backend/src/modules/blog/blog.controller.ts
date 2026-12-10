@@ -36,7 +36,10 @@ import {
   MAX_TAGS_PER_POST,
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
@@ -60,7 +63,8 @@ export class BlogController {
   constructor(private readonly blogService: BlogService) {}
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.CREATED)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
@@ -85,7 +89,8 @@ export class BlogController {
 
   // Declared before any parameterized `posts/:x` route so `mine` is not read as an id.
   @Get('mine')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
@@ -110,7 +115,8 @@ export class BlogController {
 
   // BLG-04: the author loads one of their own posts (draft or hidden too) to edit it.
   @Get('mine/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
@@ -184,7 +190,8 @@ export class BlogController {
   }
 
   @Patch(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
@@ -238,7 +245,8 @@ export class BlogController {
   // Project Description §8.9: PATCH /api/posts/:id/itinerary (BLG-13, bonus). The same update as
   // itineraryId on PATCH /api/posts/:id: the same ownership and linkability rules, one call.
   @Patch(':id/itinerary')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary: 'Link or unlink an itinerary on your own post (BLG-13)',
@@ -274,7 +282,8 @@ export class BlogController {
   }
 
   @Delete(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
@@ -299,7 +308,8 @@ export class BlogController {
 
   // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.
   @Post(':id/comments')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.CREATED)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Comment on a published post (BLG-05)' })
@@ -327,7 +337,8 @@ export class BlogController {
 
   // BLG-06: like a post once; repeating the request is idempotent and returns 200 unchanged.
   @Post(':id/like')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
@@ -354,7 +365,8 @@ export class BlogController {
   // BLG-06: remove your like. This works even if the post was hidden, unpublished or its
   // author deactivated after you liked it; removing a like that does not exist changes nothing.
   @Delete(':id/like')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Remove your like from a post (BLG-06)' })

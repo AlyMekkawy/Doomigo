@@ -22,7 +22,10 @@ import {
 import { ImageUpload } from '../../common/media/image-upload.decorator';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogImagesService } from './blog-images.service';
 import type { BlogPostView } from './blog.service';
@@ -37,7 +40,8 @@ const FORBIDDEN = 'FORBIDDEN: the post belongs to another user.';
 // upload is parsed, so a guest's file is never processed.
 @ApiTags('posts')
 @Controller('posts')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.TRAVELER)
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
 export class BlogImagesController {
   constructor(private readonly blogImagesService: BlogImagesService) {}

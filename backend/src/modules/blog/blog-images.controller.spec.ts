@@ -2,6 +2,8 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { Role } from '../../common/enums/shared.enums';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BlogImagesController } from './blog-images.controller';
 import { BlogImagesService } from './blog-images.service';
@@ -24,9 +26,13 @@ describe('BlogImagesController (BLG-10)', () => {
     controller = module.get(BlogImagesController);
   });
 
-  it('requires a login for both routes', () => {
+  it('requires a traveler login for both routes', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, BlogImagesController)).toEqual([
       JwtAuthGuard,
+      RolesGuard,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, BlogImagesController)).toEqual([
+      Role.TRAVELER,
     ]);
   });
 

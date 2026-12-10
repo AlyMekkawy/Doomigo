@@ -9,11 +9,15 @@ import {
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
+  ApiForbiddenResponse,
 } from '@nestjs/swagger';
 
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type { BudgetSummary } from './budget-summary';
 import { BudgetSummaryQueryDto } from './dto/budget-summary-query.dto';
@@ -25,7 +29,9 @@ import { ItineraryBudgetService } from './itinerary-budget.service';
 @ApiUnauthorizedResponse({
   description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid session.',
 })
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.TRAVELER)
+@ApiForbiddenResponse({ description: 'FORBIDDEN: not a traveler account (only travelers plan itineraries; ACC-04).' })
 @Controller('itineraries')
 export class ItineraryBudgetController {
   constructor(private readonly budgetService: ItineraryBudgetService) {}

@@ -491,16 +491,18 @@ describe('Access to bookings and private itineraries (e2e, ACC-11)', () => {
       }
     });
 
+    // The owner routes are traveler-only (ACC-04), so an admin is refused before any lookup: the
+    // same 403 for a private itinerary as for an unknown one, which still reveals nothing.
     it.each(itineraryReads)(
-      'gets the same 404 for a private %s as for an unknown id',
-      async (_label, path) => {
+      'gets the same answer for a private %s as for an unknown id',
+      async (label, path) => {
         const res = await get(
           path(privateItineraryId.toString()),
           cookies.admin,
         );
         const unknown = await get(path(unknownId()), cookies.admin);
 
-        expect(res.status).toBe(404);
+        expect(res.status).toBe(label === 'public itinerary page' ? 404 : 403);
         expect(res.body).toEqual(unknown.body);
       },
     );

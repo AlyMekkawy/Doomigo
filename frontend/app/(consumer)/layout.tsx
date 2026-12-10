@@ -6,20 +6,23 @@ import { Wingo } from "@/src/components/brand";
 import { ConsumerShell } from "@/src/components/shells";
 import { VerifyEmailBanner } from "@/src/components/layouts";
 import { ButtonLink } from "@/src/components/ui";
-import { homeFor, initials } from "@/src/lib/auth";
+import { staffDestination } from "@/src/config/navigation";
+import { initials } from "@/src/lib/auth";
 import { useSession, useUnreadCount } from "@/src/lib/session";
 import styles from "./home.module.css";
 
 export default function ConsumerLayout({ children }: { children: ReactNode }) {
-  const isHome = usePathname() === "/";
+  const pathname = usePathname();
+  const isHome = pathname === "/";
   const router = useRouter();
   const { user, signOut } = useSession();
   const unreadCount = useUnreadCount(Boolean(user));
 
-  // Staff have their own home (ACC-04): a signed-in admin or moderator who lands on / goes there.
+  // Staff accounts aren't travelers (ACC-04): from / or a traveler's own area they go to /manage.
+  const away = user && user.role !== "TRAVELER" ? staffDestination(pathname) : null;
   useEffect(() => {
-    if (isHome && user && homeFor(user.role) !== "/") router.replace(homeFor(user.role));
-  }, [isHome, user, router]);
+    if (away) router.replace(away);
+  }, [away, router]);
 
   return (
     <ConsumerShell
@@ -43,7 +46,8 @@ export default function ConsumerLayout({ children }: { children: ReactNode }) {
       heroArt={isHome ? <Wingo mood="welcoming" size={320} frame="postcard" priority /> : undefined}
     >
       {user && !user.emailVerified ? <VerifyEmailBanner /> : null}
-      {children}
+      {/* While leaving, don't flash a traveler page at staff. */}
+      {away ? null : children}
     </ConsumerShell>
   );
 }

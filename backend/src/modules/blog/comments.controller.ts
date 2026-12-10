@@ -25,7 +25,10 @@ import {
   MAX_COMMENT_BODY_LENGTH,
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogService } from './blog.service';
 import type { PostCommentItem } from './blog.service';
@@ -37,7 +40,8 @@ export class CommentsController {
   constructor(private readonly blogService: BlogService) {}
 
   @Patch(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Edit your own comment (BLG-07)' })
   @ApiOkResponse({
@@ -67,7 +71,8 @@ export class CommentsController {
   }
 
   @Delete(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Delete your own comment (BLG-07)' })

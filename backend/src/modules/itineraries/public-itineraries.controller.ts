@@ -23,7 +23,10 @@ import {
 import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { SearchPublicItinerariesQueryDto } from './dto/search-public-itineraries-query.dto';
@@ -92,7 +95,8 @@ export class PublicItinerariesController {
   }
 
   @Post(':id/clone')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({

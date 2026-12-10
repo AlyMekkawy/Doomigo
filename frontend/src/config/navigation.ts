@@ -110,3 +110,16 @@ export function isActive(pathname: string, href: string): boolean {
   if (href === "/" || href === "/manage") return pathname === href;
   return pathname === href || pathname.startsWith(href + "/");
 }
+
+// Staff accounts belong to a company, not a traveler (ACC-04 lists the roles apart): they can read
+// public pages, but a traveler's own areas send them to their management equivalent.
+const TRAVELER_AREAS = ["/trips", "/bookings", "/favourites", "/stories/mine", "/stories/new"];
+
+/** Where a signed-in staff account goes instead of `pathname`, or null if it may stay. UX only: the API decides. */
+export function staffDestination(pathname: string): string | null {
+  if (pathname === "/") return "/manage";
+  if (isActive(pathname, "/notifications")) return "/manage/notifications";
+  if (isActive(pathname, "/account")) return "/manage/settings";
+  if (TRAVELER_AREAS.some((area) => isActive(pathname, area)) || /^\/stories\/[^/]+\/edit$/.test(pathname)) return "/manage";
+  return null;
+}
