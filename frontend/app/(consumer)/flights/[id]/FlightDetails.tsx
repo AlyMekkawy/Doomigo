@@ -18,19 +18,30 @@ const NOT_FOUND = (
   <EmptyState icon="search" headingLevel={1} title="We can't find that flight" description="It may have been removed. Search for another flight." actions={<ButtonLink href="/flights" variant="primary">Search flights</ButtonLink>} />
 );
 
-/** C-03 · Flight details (FLT-17, GEN-06, ACC-10). `flightId` is null for a malformed URL. */
-export function FlightDetails({ flightId, travelers }: { flightId: string | null; travelers: Travelers }) {
-  if (!flightId) return <div className="dg-page">{NOT_FOUND}</div>;
-  return <Loaded key={flightId} flightId={flightId} travelers={travelers} />;
+/** What the server page loaded (page.tsx): the flight and its baggage policy, or the error as plain data. */
+export type FlightInitial =
+  | { flight: Flight; baggage: BaggagePolicy | null }
+  | { error: { status: number; code: string; message: string } };
+
+/**
+ * C-03 · Flight details (FLT-17, GEN-06, ACC-10). `flightId` is null for a malformed URL.
+ * Dynamic SSR (docs/RENDERING.md): seats left and prices change constantly, so the server loads them per request.
+ */
+export function FlightDetails({ flightId, travelers, initial }: { flightId: string | null; travelers: Travelers; initial: FlightInitial | null }) {
+  if (!flightId || !initial) return <div className="dg-page">{NOT_FOUND}</div>;
+  return <Loaded key={flightId} flightId={flightId} travelers={travelers} initial={initial} />;
 }
 
-function Loaded({ flightId, travelers }: { flightId: string; travelers: Travelers }) {
-  const [flight, setFlight] = useState<Flight | null>(null);
-  const [baggage, setBaggage] = useState<BaggagePolicy | null>(null); // null: still loading or unavailable
-  const [error, setError] = useState<ApiError | null>(null);
+function Loaded({ flightId, travelers, initial }: { flightId: string; travelers: Travelers; initial: FlightInitial }) {
+  const [flight, setFlight] = useState<Flight | null>("flight" in initial ? initial.flight : null);
+  // null: still loading or unavailable
+  const [baggage, setBaggage] = useState<BaggagePolicy | null>("flight" in initial ? initial.baggage : null);
+  const [error, setError] = useState<ApiError | null>(() => ("error" in initial ? new ApiError(initial.error.status, initial.error.code, initial.error.message) : null));
   const [version, setVersion] = useState(0);
 
+  // The server loaded the flight; these run after "Try again".
   useEffect(() => {
+    if (version === 0) return;
     let live = true;
     api<Flight>(`/flights/${flightId}`, { noRedirect: true })
       .then((f) => { if (live) { setFlight(f); setError(null); } })
@@ -40,14 +51,14 @@ function Loaded({ flightId, travelers }: { flightId: string; travelers: Traveler
 
   const airlineId = flight?.airline.id;
   useEffect(() => {
-    if (!airlineId) return;
+    if (!airlineId || version === 0) return;
     let live = true;
     // An empty body means the airline sells no extra bags; a failure just leaves the baggage fee line out.
     api<BaggagePolicy>(`/airlines/${airlineId}/baggage-policy`, { noRedirect: true })
       .then((p) => { if (live) setBaggage(p ?? undefined); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [airlineId]);
+  }, [airlineId, version]);
 
   if (error?.status === 404) return <div className="dg-page">{NOT_FOUND}</div>;
   if (!flight) {

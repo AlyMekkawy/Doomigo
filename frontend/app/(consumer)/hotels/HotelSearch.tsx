@@ -2,11 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Suspense, use, useEffect, useState, useTransition, type KeyboardEvent, type ReactNode } from "react";
 import { EmptyState, PlaneLoader } from "@/src/components/brand";
 import { FilterGroup, PageHeader, Pagination, SearchLayout, type ActiveFilter } from "@/src/components/layouts";
 import { Alert, Button, Card, RadioGroup, Select, Skeleton, SkeletonGroup, SkeletonText, TextField, type City } from "@/src/components/ui";
-import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDateRange, formatMoney } from "@/src/lib/format";
 import { HotelCard, type HotelResult } from "./HotelCard";
 import { DATES_ID, SearchForm } from "./SearchForm";
@@ -25,11 +24,13 @@ import {
 } from "./hotel-query";
 import styles from "./hotels.module.css";
 
-type SearchPage = { items: HotelResult[]; page: number; limit: number; total: number };
-type Outcome =
+export type SearchPage = { items: HotelResult[]; page: number; limit: number; total: number };
+/** What the server's search returned (page.tsx). `moved`: the page was past the end, so show `href` instead. */
+export type Outcome =
   | { kind: "ready"; data: SearchPage }
   | { kind: "invalid"; details: Record<string, string> }
-  | { kind: "error"; offline: boolean };
+  | { kind: "error"; offline: boolean }
+  | { kind: "moved"; href: string };
 
 const SORTS = [
   { value: "NAME:ASC", label: "Name, A to Z" },
@@ -73,54 +74,69 @@ function friendlyErrors(details: Record<string, string>, query: HotelQuery): Rec
   return out;
 }
 
-/** C-04 · Hotel search and results (A3): editable summary, filters, sort, results with every state. */
-export function HotelSearch({ query, initialCity, trip }: { query: HotelQuery; initialCity: City | null; trip: { id: string; title: string } | null }) {
+type Props = { query: HotelQuery; initialCity: City | null; trip: { id: string; title: string } | null };
+
+/**
+ * C-04 · Hotel search and results (A3): editable summary, filters, sort, results with every state.
+ * Dynamic SSR, streamed (docs/RENDERING.md): the server starts the search (`results`, null when there's
+ * nothing to search) and the page renders at once. Later searches are transitions, so the last results
+ * stay on screen, dimmed, until the new ones arrive.
+ */
+export function HotelSearch({ results, ...props }: Props & { results: Promise<Outcome | null> }) {
+  // shortcut: on a first visit with a search, the form remounts when the results arrive, so typing
+  // meanwhile is reset; lift the form state above the boundary if searches get slow enough to matter.
+  return (
+    <Suspense fallback={<HotelSearchView {...props} served={null} waiting />}>
+      <Streamed results={results} {...props} />
+    </Suspense>
+  );
+}
+
+function Streamed({ results, ...props }: Props & { results: Promise<Outcome | null> }) {
+  return <HotelSearchView {...props} served={use(results)} waiting={false} />;
+}
+
+function HotelSearchView({ query, initialCity, trip, served, waiting }: Props & { served: Outcome | null; waiting: boolean }) {
   const router = useRouter();
-  const [reload, setReload] = useState(0);
-  const [result, setResult] = useState<{ key: string; outcome: Outcome } | null>(null);
-  const [slow, setSlow] = useState<{ key: string; level: 1 | 2 } | null>(null);
+  const [searching, startTransition] = useTransition();
+  // Which navigation the slow-loading timers belong to, so an old timer never shows on a newer search.
+  const [navigation, setNavigation] = useState(0);
+  const [slow, setSlow] = useState<{ navigation: number; level: 1 | 2 } | null>(null);
   // The currency of the last results, for the price filter's hint and chips (prices all share it).
   const [knownCurrency, setKnownCurrency] = useState<string>();
+  const latestCurrency = served?.kind === "ready" ? served.data.items[0]?.currency : undefined;
+  if (latestCurrency && latestCurrency !== knownCurrency) setKnownCurrency(latestCurrency);
 
   const searchable = isSearchable(query);
   const request = searchable ? apiQuery(query) : null;
-  const requestString = request ? new URLSearchParams(request).toString() : null;
-  const key = requestString ? `${requestString}#${reload}` : null;
 
+  // 07-motion: nothing under 300ms, skeletons to 2s, then the plane loader with a sentence.
+  const loading = waiting || searching;
   useEffect(() => {
-    if (!key || !requestString) return;
-    const params: Record<string, string> = Object.fromEntries(new URLSearchParams(requestString));
-    let live = true;
-    // 07-motion: nothing under 300ms, skeletons to 2s, then the plane loader with a sentence.
-    const skeleton = setTimeout(() => live && setSlow({ key, level: 1 }), 300);
-    const plane = setTimeout(() => live && setSlow({ key, level: 2 }), 2000);
-    api<SearchPage>("/hotels/search", { query: params })
-      .then((data) => {
-        if (!live) return;
-        const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-        // Past the last page (an old link): show the last page instead.
-        if (data.items.length === 0 && data.total > 0) return router.replace(hotelsHref({ ...params, page: String(last) }));
-        if (data.items[0]) setKnownCurrency(data.items[0].currency);
-        setResult({ key, outcome: { kind: "ready", data } });
-      })
-      .catch((err: unknown) => {
-        if (!live) return;
-        if (err instanceof ApiError && err.code === "VALIDATION_FAILED") {
-          setResult({ key, outcome: { kind: "invalid", details: fieldErrors(err) } });
-        } else {
-          setResult({ key, outcome: { kind: "error", offline: err instanceof ApiError && err.code === "NETWORK_ERROR" } });
-        }
-      });
+    if (!loading) return;
+    const skeleton = setTimeout(() => setSlow({ navigation, level: 1 }), 300);
+    const plane = setTimeout(() => setSlow({ navigation, level: 2 }), 2000);
     return () => {
-      live = false;
       clearTimeout(skeleton);
       clearTimeout(plane);
     };
-  }, [key, requestString, router]);
+  }, [loading, navigation]);
 
-  const outcome = result && result.key === key ? result.outcome : null;
+  // Past the last page (an old link): show the last page instead.
+  const moved = served?.kind === "moved" ? served.href : null;
+  useEffect(() => {
+    if (moved) router.replace(moved);
+  }, [moved, router]);
+
+  /** Re-renders the server page (a new URL, or the same search again), showing the loading states meanwhile. */
+  function navigate(change: () => void) {
+    setNavigation((n) => n + 1);
+    startTransition(change);
+  }
+
+  const outcome = loading || served?.kind === "moved" ? null : served;
   // While a filter, sort or page change loads, the last results stay on screen (dimmed) instead of blanking.
-  const previous = !outcome && result?.outcome.kind === "ready" ? result.outcome : null;
+  const previous = searching && served?.kind === "ready" ? served : null;
   const data = outcome?.kind === "ready" ? outcome.data : null;
   const details = outcome?.kind === "invalid" ? friendlyErrors(outcome.details, query) : {};
   const currency = data?.items[0]?.currency ?? knownCurrency;
@@ -131,9 +147,8 @@ export function HotelSearch({ query, initialCity, trip }: { query: HotelQuery; i
    */
   function go(patch: HotelQuery, how: "push" | "replace") {
     const href = hotelsHref({ ...query, ...patch, page: patch.page });
-    if (href === hotelsHref(query)) return setReload((n) => n + 1);
-    if (how === "push") router.push(href);
-    else router.replace(href, { scroll: false });
+    if (href === hotelsHref(query)) return navigate(() => router.refresh());
+    navigate(() => (how === "push" ? router.push(href) : router.replace(href, { scroll: false })));
   }
 
   const clearFilters = () => go({ minPriceMinor: undefined, maxPriceMinor: undefined, minRating: undefined }, "replace");
@@ -235,7 +250,7 @@ export function HotelSearch({ query, initialCity, trip }: { query: HotelQuery; i
   } else if (!outcome) {
     resultsLabel = "Searching…";
     content =
-      slow?.key !== key ? null : slow.level === 2 ? (
+      slow?.navigation !== navigation ? null : slow.level === 2 ? (
         <PlaneLoader message="Looking for hotels with free rooms…" />
       ) : (
         <ResultsSkeleton />
@@ -263,7 +278,7 @@ export function HotelSearch({ query, initialCity, trip }: { query: HotelQuery; i
         scene={outcome.offline ? "offline" : "serverError"}
         title="We couldn't search hotels"
         description={outcome.offline ? "Check your connection, then try again." : "Something went wrong on our side. Please try again in a moment."}
-        actions={<Button onClick={() => setReload((n) => n + 1)}>Try again</Button>}
+        actions={<Button onClick={() => navigate(() => router.refresh())}>Try again</Button>}
       />
     );
   } else if (outcome.data.total === 0) {
