@@ -1,9 +1,11 @@
 import {
+  Body,
   Controller,
   Delete,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   UploadedFile,
   UseGuards,
@@ -28,6 +30,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { BlogImagesService } from './blog-images.service';
+import { ReorderPostImagesDto } from './dto/reorder-post-images.dto';
 import type { BlogPostView } from './blog.service';
 
 const POST_VIEW =
@@ -66,6 +69,28 @@ export class BlogImagesController {
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<BlogPostView> {
     return this.blogImagesService.addImage(current.id, id, file);
+  }
+
+  @Patch(':id/images/order')
+  @ApiOperation({
+    summary: "Reorder your own post's images (BLG-10)",
+    description:
+      "imageIds lists each of the post's images once, in the new order. The first image is the thumbnail on story lists. 400 VALIDATION_FAILED if an image is missing, repeated or unknown; 409 CONFLICT if the images changed at the same time.",
+  })
+  @ApiOkResponse({
+    description: `${POST_VIEW} The images follow the new order.`,
+  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: FORBIDDEN })
+  @ApiNotFoundResponse({
+    description: 'NOT_FOUND: unknown or malformed post id.',
+  })
+  reorderImages(
+    @Param('id') id: string,
+    @Body() dto: ReorderPostImagesDto,
+    @CurrentUser() current: AuthenticatedUser,
+  ): Promise<BlogPostView> {
+    return this.blogImagesService.reorderImages(current.id, id, dto.imageIds);
   }
 
   @Delete(':id/images/:imageId')

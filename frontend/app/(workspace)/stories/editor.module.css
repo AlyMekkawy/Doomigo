@@ -28,7 +28,9 @@
 .images { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--dg-space-2); }
 .images li { position: relative; }
 .images img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--dg-radius-md); background: var(--dg-color-bg-sunken); }
-.removeImage { position: absolute; top: 4px; right: 4px; background: var(--dg-color-surface) !important; }
+.removeImage { position: absolute; top: 4px; right: 4px; border-radius: 999px; background: var(--dg-color-surface); }
+/* The first image is the story's thumbnail on lists (BLG-10). */
+.thumbTag { position: absolute; left: 4px; bottom: 4px; }
 
 /* Destructive entries: red ink, beating the shared menu's own colour. */
 .danger, li > button.danger { color: var(--dg-danger-fg); }

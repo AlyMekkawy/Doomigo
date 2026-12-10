@@ -48,3 +48,7 @@
 .dangerText { margin: var(--dg-space-1) 0 0; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); }
 
 .dialogError { margin: 0; font-size: var(--dg-fs-body-sm); color: var(--dg-danger-fg); font-weight: var(--dg-fw-medium); }
+
+/* A photo with its cover tag and "…" menu underneath. */
+.photoItem { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.photoBar { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); }

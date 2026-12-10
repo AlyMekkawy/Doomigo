@@ -117,6 +117,17 @@ export class UpdateHotelDto {
   @IsArray({ message: 'Photos to remove must be a list' })
   @IsMongoId({ each: true, message: 'Each photo id must be valid' })
   removePhotoIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      "The hotel's remaining photos (after removePhotoIds), each once, in the order to show them. The first is the cover shown in search. New photos go after them.",
+  })
+  @Transform(toList)
+  @ValidateIf(isProvided)
+  @IsArray({ message: 'Photo order must be a list' })
+  @IsMongoId({ each: true, message: 'Each photo id must be valid' })
+  photoOrder?: string[];
 }
 
 export class UpdateHotelRequestBody extends UpdateHotelDto {

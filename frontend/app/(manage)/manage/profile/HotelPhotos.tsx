@@ -2,8 +2,9 @@
 
 import { useState, type FormEvent } from "react";
 import { SettingsSection } from "@/src/components/layouts";
-import { Alert, Badge, Button, ImageUploader, useToast } from "@/src/components/ui";
+import { Alert, Badge, Button, ImageUploader, PhotoActions, openPhotoMenu, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
+import { moveItem } from "@/src/lib/move";
 import type { HotelImage } from "./HotelProfile";
 import { MAX_HOTEL_PHOTOS, plural } from "./profile-form";
 import { SectionButtons, imageError, isForbidden, saveProblem, useLeaveWarning, type Problem } from "./ProfileParts";
@@ -13,21 +14,26 @@ const SECTION_ID = "photos";
 
 /**
  * HTL-01, GEN-08 · The hotel's photos: mark current ones for removal and add new ones, saved
- * together in one multipart PATCH (photos + removePhotoIds). The first photo is the one search shows.
+ * together in one multipart PATCH (photos + removePhotoIds + photoOrder). The first photo is the
+ * cover search shows; each photo's "…" menu (or a right-click) makes it the cover or moves it.
  */
 export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hotelId: string; hotelName: string; initial: HotelImage[]; onForbidden: () => void }) {
   const { toast } = useToast();
   const [images, setImages] = useState(initial);
+  // The order shown, as photo ids: saved with the rest, so moving is undone by Discard like a removal.
+  const [order, setOrder] = useState(() => initial.map((img) => img.id));
   const [removing, setRemoving] = useState<string[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string>();
   const [problem, setProblem] = useState<Problem | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const kept = images.filter((img) => !removing.includes(img.id));
+  const shown = order.map((id) => images.find((img) => img.id === id)).filter((img) => img !== undefined);
+  const kept = shown.filter((img) => !removing.includes(img.id));
+  const reordered = kept.map((img) => img.id).join() !== images.filter((img) => !removing.includes(img.id)).map((img) => img.id).join();
   const room = Math.max(0, MAX_HOTEL_PHOTOS - kept.length);
   const over = kept.length + files.length - MAX_HOTEL_PHOTOS;
-  const dirty = removing.length > 0 || files.length > 0;
+  const dirty = removing.length > 0 || files.length > 0 || reordered;
   useLeaveWarning(SECTION_ID, dirty);
 
   function reset() {
@@ -40,7 +46,13 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
     reset();
   }
 
+  function move(from: number, to: number) {
+    setOrder((o) => moveItem(o, from, to));
+    reset();
+  }
+
   function discard() {
+    setOrder(images.map((img) => img.id));
     setRemoving([]);
     setFiles([]);
     reset();
@@ -57,12 +69,14 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
     const body = new FormData();
     for (const file of files) body.append("photos", file);
     for (const id of removing) body.append("removePhotoIds", id);
+    if (reordered) for (const img of kept) body.append("photoOrder", img.id);
     try {
       const res = await api<{ images: HotelImage[] }>(`/hotels/${hotelId}`, { method: "PATCH", body });
       setImages(res.images);
+      setOrder(res.images.map((img) => img.id));
       setRemoving([]);
       setFiles((now) => now.filter((f) => !sent.includes(f)));
-      const parts = [files.length ? `${plural(files.length, "photo")} added` : "", removing.length ? `${plural(removing.length, "photo")} removed` : ""].filter(Boolean);
+      const parts = [files.length ? `${plural(files.length, "photo")} added` : "", removing.length ? `${plural(removing.length, "photo")} removed` : "", reordered ? "order changed" : ""].filter(Boolean);
       toast({ tone: "success", title: "Photos saved", description: parts.join(", ").replace(/^./, (c) => c.toUpperCase()) + "." });
     } catch (err) {
       if (isForbidden(err)) return onForbidden();
@@ -83,24 +97,28 @@ export function HotelPhotos({ hotelId, hotelName, initial, onForbidden }: { hote
       <SettingsSection
         id={SECTION_ID}
         title="Photos"
-        description={`Up to ${MAX_HOTEL_PHOTOS} photos. The first one is shown in search results; new photos are added after the current ones.`}
+        description={`Up to ${MAX_HOTEL_PHOTOS} photos. The first is the cover shown in search results: use … on a photo, or right-click it, to make it the cover or move it. New photos go after the current ones.`}
         dirty={dirty}
         footer={<SectionButtons dirty={dirty} saving={saving} onDiscard={discard} />}
       >
-        {images.length ? (
+        {shown.length ? (
           <ul className={styles.photos} aria-label="Current photos">
-            {images.map((img, i) => {
+            {shown.map((img, i) => {
               const marked = removing.includes(img.id);
               const cover = kept[0]?.id === img.id;
               return (
-                <li key={img.id} className={styles.photo} data-removing={marked || undefined}>
+                <li key={img.id} className={styles.photo} data-removing={marked || undefined} onContextMenu={openPhotoMenu}>
                   {/* eslint-disable-next-line @next/next/no-img-element -- an uploaded file served by the backend, shown as is */}
                   <img src={img.url} alt={`${hotelName}, photo ${i + 1}`} />
                   <div className={styles.photoBar}>
                     {marked ? <Badge tone="danger">Will be removed</Badge> : cover ? <Badge tone="info">Cover</Badge> : <span />}
-                    <Button size="sm" variant={marked ? "secondary" : "ghost"} iconStart={marked ? "undo" : "close"} aria-label={marked ? `Keep photo ${i + 1}` : `Remove photo ${i + 1}`} onClick={() => toggle(img.id)} disabled={saving}>
-                      {marked ? "Keep" : "Remove"}
-                    </Button>
+                    {marked ? (
+                      <Button size="sm" variant="secondary" iconStart="undo" aria-label={`Keep photo ${i + 1}`} onClick={() => toggle(img.id)} disabled={saving}>
+                        Keep
+                      </Button>
+                    ) : (
+                      <PhotoActions label={`photo ${i + 1}`} index={i} count={shown.length} onMove={(to) => move(i, to)} onRemove={() => toggle(img.id)} disabled={saving} />
+                    )}
                   </div>
                 </li>
               );

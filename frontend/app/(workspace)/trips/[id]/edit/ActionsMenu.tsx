@@ -1,7 +1,6 @@
 "use client";
 
 import { Button, IconButton, MenuList, Popover } from "@/src/components/ui";
-import { useState, type MouseEvent } from "react";
 import styles from "./Planner.module.css";
 
 const MENU_WIDTH = 208;
@@ -17,23 +16,14 @@ export function ActionsMenu({
   disabled?: boolean;
   compact?: boolean;
 }) {
-  const [align, setAlign] = useState<"start" | "end">("end");
-  const open = (event: MouseEvent<HTMLButtonElement>, toggle: () => void) => {
-    const trigger = event.currentTarget.getBoundingClientRect();
-    const container = event.currentTarget.closest("main, aside")?.getBoundingClientRect();
-    setAlign(trigger.right - MENU_WIDTH < Math.max(0, container?.left ?? 0) + 12 ? "start" : "end");
-    toggle();
-  };
   return (
     <Popover
       label={label}
       width={MENU_WIDTH}
-      align={align}
       trigger={(props) =>
         compact ? (
           <IconButton
             {...props}
-            onClick={(event) => open(event, props.onClick)}
             icon="chevronDown"
             label={label}
             title={label}
@@ -42,7 +32,6 @@ export function ActionsMenu({
         ) : (
           <Button
             {...props}
-            onClick={(event) => open(event, props.onClick)}
             variant="ghost"
             disabled={disabled}
             aria-label={label}
