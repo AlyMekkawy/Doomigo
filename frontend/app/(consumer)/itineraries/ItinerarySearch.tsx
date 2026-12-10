@@ -1,22 +1,22 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { EmptyState, PlaneLoader } from "@/src/components/brand";
 import { PageHeader, Pagination, SearchLayout, type ActiveFilter } from "@/src/components/layouts";
 import { Alert, Button, ButtonLink, type City } from "@/src/components/ui";
-import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { Filters, type FilterErrors } from "./Filters";
 import { ItineraryCard, ResultsSkeleton, type ItineraryResult } from "./ItineraryCard";
 import { SearchForm } from "./SearchForm";
-import { apiQuery, daysRangeLabel, hasFilters, itinerariesHref, PAGE_SIZE, parseQuery, type ItineraryQuery } from "./itinerary-query";
+import { daysRangeLabel, hasFilters, itinerariesHref, PAGE_SIZE, type ItineraryQuery } from "./itinerary-query";
 import styles from "./itineraries.module.css";
 
 /** One row of GET /api/countries. */
 export type Country = { code: string; name: string };
 
-type SearchPage = { items: ItineraryResult[]; page: number; limit: number; total: number };
-type Outcome =
+export type SearchPage = { items: ItineraryResult[]; page: number; limit: number; total: number };
+/** What the server's search returned (page.tsx). */
+export type Outcome =
   | { kind: "ready"; data: SearchPage }
   | { kind: "invalid"; details: Record<string, string> }
   | { kind: "error"; offline: boolean };
@@ -59,17 +59,21 @@ export type ItinerarySearchProps = {
   countries: Country[] | null;
   /** The URL's city, looked up by the server page (null: no city, or the lookup failed). */
   city: City | null;
-  /** The canonical URL when the one that arrived had values the page dropped or corrected. */
-  rewriteTo: string | null;
+  /** The search the server ran for this URL. */
+  outcome: Outcome;
 };
 
-/** C-06 · Public itineraries (A3): keyword, filters, results with every state, and pagination. */
-export function ItinerarySearch({ query, countries, city, rewriteTo }: ItinerarySearchProps) {
+/**
+ * C-06 · Public itineraries (A3): keyword, filters, results with every state, and pagination.
+ * Dynamic SSR (docs/RENDERING.md): the server runs the search; a change re-renders the server page.
+ */
+export function ItinerarySearch({ query, countries, city, outcome: served }: ItinerarySearchProps) {
   const router = useRouter();
   const regionRef = useRef<HTMLDivElement>(null);
-  const [reload, setReload] = useState(0);
-  const [result, setResult] = useState<{ key: string; outcome: Outcome } | null>(null);
-  const [slow, setSlow] = useState<{ key: string; level: 1 | 2 } | null>(null);
+  const [searching, startTransition] = useTransition();
+  // Which navigation the slow-loading timers belong to, so an old timer never shows on a newer search.
+  const [navigation, setNavigation] = useState(0);
+  const [slow, setSlow] = useState<{ navigation: number; level: 1 | 2 } | null>(null);
 
   // ---------- The City field ----------
   // Combobox keeps its typed text when its value is cleared from outside. So when the URL's city
@@ -85,49 +89,25 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
     setPicked(picked && picked.id === query.cityId ? picked : urlCity(query.cityId, city));
   }
 
-  // The URL had values the page dropped or corrected: show the search actually running.
-  useEffect(() => {
-    if (rewriteTo) router.replace(rewriteTo, { scroll: false });
-  }, [rewriteTo, router]);
-
   // ---------- Results ----------
-  const requestString = new URLSearchParams(apiQuery(query)).toString();
-  const key = `${requestString}#${reload}`;
-
+  // 07-motion: nothing under 300ms, skeletons to 2s, then the plane loader with a sentence.
   useEffect(() => {
-    const params = Object.fromEntries(new URLSearchParams(requestString));
-    let live = true;
-    // 07-motion: nothing under 300ms, skeletons to 2s, then the plane loader with a sentence.
-    const skeleton = setTimeout(() => live && setSlow({ key, level: 1 }), 300);
-    const plane = setTimeout(() => live && setSlow({ key, level: 2 }), 2000);
-    api<SearchPage>("/itineraries/public/search", { query: params })
-      .then((data) => {
-        if (!live) return;
-        const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-        const page = Number(params.page);
-        // An empty page with results elsewhere (an old link, or itineraries made private since): past the
-        // end goes to the last page, otherwise to page 1. Page 1 never redirects, so this can't loop.
-        if (data.items.length === 0 && data.total > 0 && page > 1) {
-          return router.replace(itinerariesHref({ ...parseQuery(params), page: page > last ? last : 1 }), { scroll: false });
-        }
-        setResult({ key, outcome: { kind: "ready", data } });
-      })
-      .catch((err: unknown) => {
-        if (!live) return;
-        if (err instanceof ApiError && err.code === "VALIDATION_FAILED") {
-          setResult({ key, outcome: { kind: "invalid", details: fieldErrors(err) } });
-        } else {
-          setResult({ key, outcome: { kind: "error", offline: err instanceof ApiError && err.code === "NETWORK_ERROR" } });
-        }
-      });
+    if (!searching) return;
+    const skeleton = setTimeout(() => setSlow({ navigation, level: 1 }), 300);
+    const plane = setTimeout(() => setSlow({ navigation, level: 2 }), 2000);
     return () => {
-      live = false;
       clearTimeout(skeleton);
       clearTimeout(plane);
     };
-  }, [key, requestString, router]);
+  }, [searching, navigation]);
 
-  const outcome = result && result.key === key ? result.outcome : null;
+  /** Re-renders the server page at href (or the same search again), showing the loading states meanwhile. */
+  function navigate(change: () => void) {
+    setNavigation((n) => n + 1);
+    startTransition(change);
+  }
+
+  const outcome = searching ? null : served;
   const details = outcome?.kind === "invalid" ? outcome.details : {};
   const fieldError = (field: string) => (details[field] ? FIELD_MESSAGES[field] : undefined);
   const filterErrors: FilterErrors = {
@@ -144,9 +124,8 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
    */
   function go(patch: Partial<ItineraryQuery>, how: "push" | "replace") {
     const href = itinerariesHref({ ...query, ...patch, page: patch.page ?? 1 });
-    if (href === itinerariesHref(query)) return setReload((n) => n + 1);
-    if (how === "push") router.push(href);
-    else router.replace(href, { scroll: false });
+    if (href === itinerariesHref(query)) return navigate(() => router.refresh());
+    navigate(() => (how === "push" ? router.push(href) : router.replace(href, { scroll: false })));
   }
 
   const clearFilters = () => go({ minDays: undefined, maxDays: undefined, countryId: undefined, cityId: undefined }, "replace");
@@ -198,7 +177,7 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
   if (!outcome) {
     resultsLabel = "Searching…";
     content =
-      slow?.key !== key ? null : slow.level === 2 ? (
+      slow?.navigation !== navigation ? null : slow.level === 2 ? (
         <div className={styles.loading}>
           <div className={styles.loadingSpacer}><ResultsSkeleton /></div>
           <PlaneLoader message="Looking for itineraries…" />
@@ -236,7 +215,7 @@ export function ItinerarySearch({ query, countries, city, rewriteTo }: Itinerary
         scene={outcome.offline ? "offline" : "serverError"}
         title="We couldn't load itineraries"
         description={outcome.offline ? "Check your connection, then try again." : "Something went wrong on our side. Please try again in a moment."}
-        actions={<Button onClick={() => setReload((n) => n + 1)}>Try again</Button>}
+        actions={<Button onClick={() => navigate(() => router.refresh())}>Try again</Button>}
       />
     );
   } else if (outcome.data.items.length === 0) {

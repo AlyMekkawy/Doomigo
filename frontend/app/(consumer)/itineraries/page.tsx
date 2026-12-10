@@ -1,33 +1,46 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import type { City } from "@/src/components/ui";
+import { ApiError, fieldErrors } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
-import { ItinerarySearch, type Country } from "./ItinerarySearch";
-import { itinerariesHref, parseQuery, queryString, rawQueryString, type ItineraryQuery, type RawParams } from "./itinerary-query";
+import { getCountries } from "@/src/lib/reference.server";
+import { ItinerarySearch, type Country, type Outcome, type SearchPage } from "./ItinerarySearch";
+import { apiQuery, itinerariesHref, PAGE_SIZE, parseQuery, queryString, rawQueryString, type ItineraryQuery, type RawParams } from "./itinerary-query";
 
 export const metadata: Metadata = { title: "Itineraries | Doomigo" };
 
 /**
  * C-06 · Public itineraries (ITN-21). Public: guests and signed-in users alike (proxy.ts doesn't guard
  * it). The URL holds the whole search under the API's own names, so Back, Forward, reload and shared
- * links land on the same results. The URL is normalized here; the results load in the client.
+ * links land on the same results. Dynamic SSR (docs/RENDERING.md): the URL is normalized and the
+ * search runs here, on every request.
  */
 export default async function ItinerariesPage({ searchParams }: { searchParams: Promise<RawParams> }) {
   const raw = await searchParams;
   const parsed = parseQuery(raw);
-  const [countries, lookup] = await Promise.all([loadCountries(), parsed.cityId ? findCity(parsed.cityId) : null]);
+  const [countries, lookup] = await Promise.all([getCountries(), parsed.cityId ? findCity(parsed.cityId) : null]);
   const { query, city } = checkPlaces(parsed, countries, lookup);
-  // The URL had values the page dropped or corrected: the client replaces it with the search it runs.
-  const rewriteTo = rawQueryString(raw) === queryString(query) ? null : itinerariesHref(query);
-  return <ItinerarySearch query={query} countries={countries} city={city} rewriteTo={rewriteTo} />;
+  // The URL had values the page dropped or corrected: go to the search that actually runs.
+  if (rawQueryString(raw) !== queryString(query)) redirect(itinerariesHref(query));
+  const outcome = await search(query);
+  return <ItinerarySearch query={query} countries={countries} city={city} outcome={outcome} />;
 }
 
-/** The reference countries, for names on the cards and chips. null if they couldn't be loaded. */
-async function loadCountries(): Promise<Country[] | null> {
+async function search(query: ItineraryQuery): Promise<Outcome> {
+  let data: SearchPage;
   try {
-    return await serverApi<Country[]>("/countries");
-  } catch {
-    return null;
+    data = await serverApi<SearchPage>("/itineraries/public/search", { query: apiQuery(query) });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "VALIDATION_FAILED") return { kind: "invalid", details: fieldErrors(err) };
+    return { kind: "error", offline: err instanceof ApiError && err.code === "NETWORK_ERROR" };
   }
+  // An empty page with results elsewhere (an old link, or itineraries made private since): past the
+  // end goes to the last page, otherwise to page 1. Page 1 never redirects, so this can't loop.
+  if (data.items.length === 0 && data.total > 0 && query.page > 1) {
+    const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+    redirect(itinerariesHref({ ...query, page: query.page > last ? last : 1 }));
+  }
+  return { kind: "ready", data };
 }
 
 /**

@@ -4,6 +4,7 @@ import { cache } from "react";
 import { ApiError } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
 import type { PublicItinerary } from "@/src/lib/itinerary";
+import { getCityNames, getCountries } from "@/src/lib/reference.server";
 import { getSession } from "@/src/lib/session.server";
 import { PublicItineraryView } from "./PublicItineraryView";
 
@@ -19,21 +20,6 @@ const loadItinerary = cache(async (id: string) => {
   }
 });
 
-/** City ids → names for the itinerary's countries (G-1: /cities is paged, at most 100 a page). */
-async function cityNamesFor(countryIds: string[]): Promise<Record<string, string>> {
-  const names: Record<string, string> = {};
-  await Promise.all(
-    countryIds.map(async (countryCode) => {
-      for (let page = 1; ; page++) {
-        const res = await serverApi<{ items: { id: string; name: string }[]; total: number }>("/cities", { query: { countryCode, page, limit: 100 } });
-        for (const c of res.items) names[c.id] = c.name;
-        if (page * 100 >= res.total) break;
-      }
-    }),
-  );
-  return names;
-}
-
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const itinerary = await loadItinerary((await params).id);
   return {
@@ -42,14 +28,18 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-/** C-07 · Public itinerary (ITN-21, GEN-09): loads the data; PublicItineraryView renders it. */
+/**
+ * C-07 · Public itinerary (ITN-21, GEN-09): loads the data; PublicItineraryView renders it.
+ * Dynamic SSR, not ISR (docs/RENDERING.md): the backend checks visibility on every request, so a trip
+ * made private or hidden disappears at once. Only the reference data (countries, city names) is cached.
+ */
 export default async function PublicItineraryPage({ params }: Props) {
   const { id } = await params;
   const [itinerary, viewer, countries] = await Promise.all([
     loadItinerary(id),
     getSession(),
-    serverApi<{ code: string; name: string }[]>("/countries"),
+    getCountries(),
   ]);
-  const cityNames = await cityNamesFor(itinerary.countryIds);
-  return <PublicItineraryView itinerary={itinerary} viewer={viewer} cityNames={cityNames} countries={countries} />;
+  const cityNames = await getCityNames(itinerary.countryIds);
+  return <PublicItineraryView itinerary={itinerary} viewer={viewer} cityNames={cityNames} countries={countries ?? []} />;
 }

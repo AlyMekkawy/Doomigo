@@ -15,14 +15,18 @@ export async function serverApi<T = void>(path: string, init: ApiInit = {}): Pro
 }
 
 /**
- * Backend fetch as a signed-out visitor, for cached (ISR) pages (docs/RENDERING.md). It sends no
- * cookies and leaves caching to the page's `revalidate`, so the page can be built once and shared.
+ * Backend fetch as a signed-out visitor, for cached (ISR) pages and shared reference data
+ * (docs/RENDERING.md). It sends no cookies, so the result can be shared between visitors. Without
+ * `revalidate`, caching follows the page; with it, Next keeps this response for that many seconds,
+ * even on a page that renders per request.
  */
-export async function publicApi<T = void>(path: string, init: ApiInit = {}): Promise<T> {
-  return backend<T>(path, init, { headers: {} });
+export async function publicApi<T = void>(path: string, init: ApiInit = {}, { revalidate }: { revalidate?: number } = {}): Promise<T> {
+  return backend<T>(path, init, { headers: {}, ...(revalidate === undefined ? {} : { next: { revalidate } }) });
 }
 
-async function backend<T>(path: string, init: ApiInit, extra: { headers: Record<string, string>; cache?: RequestCache }): Promise<T> {
+type Extra = { headers: Record<string, string>; cache?: RequestCache; next?: { revalidate: number } };
+
+async function backend<T>(path: string, init: ApiInit, extra: Extra): Promise<T> {
   const base = requestInit(init);
   let res: Response;
   try {
@@ -30,6 +34,7 @@ async function backend<T>(path: string, init: ApiInit, extra: { headers: Record<
       ...base,
       headers: { ...(base.headers as Record<string, string> | undefined), ...extra.headers },
       ...(extra.cache ? { cache: extra.cache } : {}),
+      ...(extra.next ? { next: extra.next } : {}),
     });
   } catch {
     throw new ApiError(0, "NETWORK_ERROR", "We couldn't reach Doomigo. Please try again.");

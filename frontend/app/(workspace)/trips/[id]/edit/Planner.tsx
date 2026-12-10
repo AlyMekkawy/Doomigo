@@ -37,16 +37,30 @@ type Failure = { message: string; committed: boolean };
 const asError = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong. Try again.";
 
-export function Planner({ id, initialCurrency }: { id: string; initialCurrency: string }) {
+/** What the server page loaded (page.tsx): the trip with its city names, or the error as plain data. */
+export type PlannerInitial =
+  | { trip: Trip; cities: Record<string, string> | null }
+  | { error: { status: number; code: string; message: string } };
+
+/**
+ * W-01 · Dynamic SSR + Client Components (docs/RENDERING.md): the trip arrives loaded from the server;
+ * every edit after that saves and refetches here, in the browser.
+ */
+export function Planner({ id, initialCurrency, initial }: { id: string; initialCurrency: string; initial: PlannerInitial }) {
   const query = useSearchParams();
   const currency = query.get("currency") ?? initialCurrency;
   const tab = query.get("tab") === "bookings" ? "bookings" : "budget";
   const panel: WorkspacePanel =
     query.get("panel") === "outline" ? "outline" : query.get("panel") === "context" ? "context" : "canvas";
-  const [trip, setTrip] = useState<Trip | null>(null);
-  const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [trip, setTrip] = useState<Trip | null>("trip" in initial ? initial.trip : null);
+  const [loadError, setLoadError] = useState<ApiError | null>(() =>
+    "error" in initial ? new ApiError(initial.error.status, initial.error.code, initial.error.message) : null,
+  );
   const [attempt, setAttempt] = useState(0);
-  const [cities, setCities] = useState<Record<string, string>>({});
+  const [cities, setCities] = useState<Record<string, string>>(("trip" in initial && initial.cities) || {});
+  // The countries the server already named cities for; the browser looks cities up only after they change
+  // (or when the server's lookup failed).
+  const [serverCountries] = useState("trip" in initial && initial.cities ? initial.trip.countryIds.join(",") : null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [status, setStatus] = useState<SaveStatus>("saved");
@@ -81,6 +95,7 @@ export function Planner({ id, initialCurrency }: { id: string; initialCurrency: 
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
   useEffect(() => {
+    if (attempt === 0) return; // the server loaded the trip; this runs for "Try again"
     let live = true;
     api<Trip>(base)
       .then((data) => {
@@ -98,7 +113,7 @@ export function Planner({ id, initialCurrency }: { id: string; initialCurrency: 
   }, [base, attempt]);
   const countries = trip?.countryIds.join(",") ?? "";
   useEffect(() => {
-    if (!countries) return;
+    if (!countries || countries === serverCountries) return;
     let live = true;
     Promise.all(
       countries.split(",").map(async (countryCode) => {
@@ -119,7 +134,7 @@ export function Planner({ id, initialCurrency }: { id: string; initialCurrency: 
     return () => {
       live = false;
     };
-  }, [countries]);
+  }, [countries, serverCountries]);
   useEffect(() => {
     if (!trip) return;
     let live = true;
