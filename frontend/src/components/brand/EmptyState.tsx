@@ -6,7 +6,7 @@ import styles from "./EmptyState.module.css";
 
 export type EmptyStateProps = {
   scene?: SceneName;
-  /** Plain headline: "No trips yet", "We can't find that hotel". */
+  /** Plain headline: "No itineraries yet", "We can't find that hotel". */
   title: ReactNode;
   /** One or two sentences: why, and what to do next. */
   description?: ReactNode;

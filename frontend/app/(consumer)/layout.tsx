@@ -23,7 +23,7 @@ export default function ConsumerLayout({ children }: { children: ReactNode }) {
 
   return (
     <ConsumerShell
-      user={user ? { name: user.name, initials: initials(user.name), role: user.role } : null}
+      user={user ? { name: user.name, initials: initials(user.name), role: user.role } : user}
       unreadCount={unreadCount}
       onSignOut={async () => {
         await signOut();

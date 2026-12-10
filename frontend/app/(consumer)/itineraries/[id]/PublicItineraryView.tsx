@@ -59,7 +59,7 @@ export function PublicItineraryView({ itinerary, viewer, cityNames, countries }:
           Based on <Link href={`/itineraries/${itinerary.clonedFrom.itineraryId}`}>{itinerary.clonedFrom.title}</Link> by {itinerary.clonedFrom.authorName}
         </p>
       ) : null}
-      {viewer ? null : <p className={styles.source}>Read it all for free. Sign in to copy it into your own trips and change anything you like.</p>}
+      {viewer ? null : <p className={styles.source}>Read it all for free. Sign in to copy it into your own itineraries and change anything you like.</p>}
 
       <div className={styles.layout}>
         <div className={styles.days}>
@@ -106,7 +106,7 @@ export function PublicItineraryView({ itinerary, viewer, cityNames, countries }:
               <span className={styles.avatar} aria-hidden="true">{initials(itinerary.author.name)}</span>
               <span>
                 <Link href={`/authors/${itinerary.author.id}`} className={styles.authorName}>{itinerary.author.name}</Link>
-                <span className={styles.muted}>Read their stories and other trips</span>
+                <span className={styles.muted}>Read their stories and other itineraries</span>
               </span>
             </div>
           </Card>

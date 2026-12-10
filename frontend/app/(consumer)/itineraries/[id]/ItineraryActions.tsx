@@ -104,7 +104,7 @@ export function CopyBlock({ itineraryId, here, signedIn, isAuthor, total }: { it
   return (
     <Card as="section" aria-labelledby="copy-title" className={styles.copyBlock}>
       <div className={styles.copyText}>
-        <h2 id="copy-title" className={styles.cardTitle}>Make this trip yours</h2>
+        <h2 id="copy-title" className={styles.cardTitle}>Make this itinerary yours</h2>
         <p className={styles.muted}>
           Copying gives you a private version of every day and cost. Change anything, then book hotels and flights for each city&apos;s dates.
           {total ? <> Planned total: <strong className={styles.copyTotal}>{total}</strong>.</> : null}
@@ -112,7 +112,7 @@ export function CopyBlock({ itineraryId, here, signedIn, isAuthor, total }: { it
       </div>
       <div className={styles.copyActions}>
         {signedIn ? (
-          <Button variant="primary" size="lg" iconStart="plus" loading={copying} loadingLabel="Copying…" onClick={copy}>Copy to my trips</Button>
+          <Button variant="primary" size="lg" iconStart="plus" loading={copying} loadingLabel="Copying…" onClick={copy}>Copy to my itineraries</Button>
         ) : (
           <>
             <ButtonLink href={`/sign-in?next=${encodeURIComponent(here)}`} variant="primary" size="lg" iconStart="plus">Sign in to copy</ButtonLink>

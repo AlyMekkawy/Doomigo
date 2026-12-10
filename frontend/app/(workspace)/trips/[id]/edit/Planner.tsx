@@ -13,7 +13,9 @@ import {
   ConfirmDialog,
   CurrencySelect,
   Dialog,
+  Icon,
   Tabs,
+  useToast,
   type Airport,
   type City,
 } from "@/src/components/ui";
@@ -75,6 +77,9 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
   const [remove, setRemove] = useState<{ path: string; title: string; body: string } | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const { toast } = useToast();
   const [summary, setSummary] = useState<{ key: string; data?: Summary; error?: ApiError } | null>(null);
   const [revision, setRevision] = useState(0);
   const [pendingDay, setPendingDay] = useState<{ id: string } | null>(null);
@@ -231,6 +236,14 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
       setFailure({ message: asError(err), committed: false });
     }
   }
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/itineraries/${id}`);
+      toast({ title: "Link copied", tone: "success" });
+    } catch {
+      toast({ title: "Couldn't copy the link", description: "Open the public page and copy its address instead.", tone: "warning" });
+    }
+  }
   function openEditor(target: EditorTarget) {
     if (!busy && !failure?.committed) {
       setEditorDirty(false);
@@ -255,7 +268,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
       const response = await fetch(`/api${base}/pdf`, { credentials: "include" });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
-        throw new Error(data?.message ?? "Couldn't export this trip. Try again.");
+        throw new Error(data?.message ?? "Couldn't export this itinerary. Try again.");
       }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -272,13 +285,18 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
   const disabled = busy || !!failure?.committed;
   const tools = trip ? (
     <>
+      {/* ITN-20: the state is stated, and the button names what it does. */}
+      <span className={styles.visibility} role="status">
+        <Icon name={trip.visibility === "PUBLIC" ? "eye" : "lock"} size={16} />
+        {trip.visibility === "PUBLIC" ? "Public · anyone can find it" : "Private · only you can see it"}
+      </span>
       <Button
         variant="ghost"
         disabled={disabled}
-        aria-pressed={trip.visibility === "PUBLIC"}
-        onClick={() => void action(base, { visibility: trip.visibility === "PUBLIC" ? "PRIVATE" : "PUBLIC" })}
+        // Publishing is confirmed first; going private only hides it, so it happens at once.
+        onClick={() => (trip.visibility === "PUBLIC" ? void action(base, { visibility: "PRIVATE" }) : setPublishing(true))}
       >
-        {trip.visibility === "PUBLIC" ? "Public" : "Private"}
+        {trip.visibility === "PUBLIC" ? "Make private" : "Make public"}
       </Button>
       <Button variant="ghost" loading={exporting} loadingLabel="Exporting…" onClick={() => void exportPdf()}>
         Export PDF
@@ -289,20 +307,20 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
     </>
   ) : null;
   let content;
-  if (loadError?.status === 403) content = <NoAccess description="You can only edit your own trips." />;
+  if (loadError?.status === 403) content = <NoAccess description="You can only edit your own itineraries." />;
   else if (loadError?.status === 404)
     content = (
       <EmptyState
-        title="We can't find that trip"
+        title="We can't find that itinerary"
         description="It may have been deleted, or belong to another traveler."
-        actions={<ButtonLink href="/trips">My trips</ButtonLink>}
+        actions={<ButtonLink href="/trips">My itineraries</ButtonLink>}
       />
     );
   else if (loadError)
     content = (
       <Alert
         tone="danger"
-        title="Couldn't load your trip"
+        title="Couldn't load your itinerary"
         action={
           <Button
             onClick={() => {
@@ -317,20 +335,29 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
         {loadError.message}
       </Alert>
     );
-  else if (!trip) content = <LoadingState label="Loading your trip" />;
+  else if (!trip) content = <LoadingState label="Loading your itinerary" />;
   else
     content = (
       <>
         <div className={styles.row}>
           <h1 className={styles.heading}>{trip.title}</h1>
           <Button variant="ghost" disabled={disabled} onClick={() => openEditor({ kind: "trip" })}>
-            Trip settings
+            Itinerary settings
           </Button>
         </div>
         {trip.visibility === "PUBLIC" ? (
           <div className={styles.notice}>
-            <Alert tone="info" title="This trip is public">
-              Anyone can find, read and clone it. Linked bookings and references stay private.
+            <Alert
+              tone="info"
+              title="Share your itinerary"
+              action={
+                <>
+                  <ButtonLink href={`/itineraries/${id}`} variant="secondary">View public page</ButtonLink>
+                  <Button variant="ghost" onClick={() => void copyLink()}>Copy link</Button>
+                </>
+              }
+            >
+              Anyone can find it in Browse itineraries, read it and copy it. Linked bookings and their references stay private.
             </Alert>
           </div>
         ) : null}
@@ -365,7 +392,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
         {!trip.days.length ? (
           <EmptyState
             title="Where will your first day take you?"
-            description="Add a city to start shaping your trip. You can move days later."
+            description="Add a city to start shaping your itinerary. You can move days later."
             actions={
               <Button
                 variant="secondary"
@@ -551,7 +578,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
             </p>
             <p className="dg-tnum">{formatMoney(booking.totalMinor, booking.currency)}</p>
             {!booking.dayId ? (
-              <p className={styles.muted}>Outside this trip?s dates; not included in its budget.</p>
+              <p className={styles.muted}>Outside this itinerary’s dates; not included in its budget.</p>
             ) : null}
             <Button
               variant="ghost"
@@ -561,7 +588,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
                 setRemove({
                   path: `${base}/bookings/${booking.id}`,
                   title: "Unlink this booking?",
-                  body: "The booking stays active. Only its link to this trip is removed.",
+                  body: "The booking stays active. Only its link to this itinerary is removed.",
                 });
               }}
             >
@@ -605,7 +632,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
     <>
       <div className={styles.mobileTools}>{tools}</div>
       <Tabs
-        label="Trip details"
+        label="Itinerary details"
         value={tab}
         onChange={(value) => setQuery("tab", value)}
         tabs={[
@@ -619,9 +646,9 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
     <>
       <WorkspaceShell
         kind="Itinerary"
-        title={trip?.title ?? "Your trip"}
+        title={trip?.title ?? "Your itinerary"}
         backHref="/trips"
-        backLabel="My trips"
+        backLabel="My itineraries"
         saveStatus={status}
         saveErrorLabel="Couldn't save"
         savedAgo={trip && status === "saved" ? "up to date" : undefined}
@@ -649,7 +676,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
                 {currentDay && panel !== "outline" ? `Add activity · Day ${currentDay.dayNumber}` : "Add day"}
               </Button>
               <Button variant="ghost" onClick={() => setQuery("panel", "context")}>
-                Trip tools
+                Itinerary tools
               </Button>
             </>
           ) : undefined
@@ -706,7 +733,30 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
           }
         }}
       />
-      <Dialog open={preview} onClose={() => setPreview(false)} title="Trip preview" size="md">
+      <ConfirmDialog
+        open={publishing}
+        onCancel={() => {
+          setPublishing(false);
+          setPublishError(null);
+        }}
+        title={`Make “${trip?.title ?? "this itinerary"}” public?`}
+        body="Anyone can find it in Browse itineraries, read it and copy it into their own. Linked bookings and their references stay private. You can make it private again at any time."
+        confirmLabel="Make public"
+        cancelLabel="Keep private"
+        busyLabel="Making public…"
+        error={publishError}
+        onConfirm={async () => {
+          try {
+            await commit(async () => {
+              await api(base, { method: "PATCH", body: { visibility: "PUBLIC" } });
+            });
+            setPublishing(false);
+          } catch (err) {
+            setPublishError(asError(err));
+          }
+        }}
+      />
+      <Dialog open={preview} onClose={() => setPreview(false)} title="Itinerary preview" size="md">
         {trip ? (
           <div className={styles.preview}>
             <h2>{trip.title}</h2>

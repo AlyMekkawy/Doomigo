@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "./api";
 import type { SessionUser } from "./auth";
 
@@ -9,27 +9,63 @@ const SESSION_CHANGED = "doomigo:session-changed";
 /** Tells every useSession() to load /auth/me again, e.g. after the user renames themselves (C-17). */
 export const refreshSession = () => window.dispatchEvent(new Event(SESSION_CHANGED));
 
+// One store for every useSession() on the page: one /auth/me request at a time instead of one per
+// component. The last answer is kept for the tab, so a reload draws the right header at once (static
+// pages can't know the user on the server) and /auth/me then confirms or corrects it. It's a hint
+// for the header only: the API still decides every access.
+type Session = SessionUser | null | undefined;
+const HINT = "doomigo:session-user";
+const listeners = new Set<() => void>();
+let current: Session;
+let hinted = false;
+let pending: Promise<void> | null = null;
+
+function publish(next: SessionUser | null) {
+  current = next;
+  try {
+    if (next) sessionStorage.setItem(HINT, JSON.stringify(next));
+    else sessionStorage.removeItem(HINT);
+  } catch {
+    // Storage unavailable: reloads wait for /auth/me, as before.
+  }
+  for (const listener of listeners) listener();
+}
+
+function load() {
+  pending ??= api<SessionUser>("/auth/me", { noRedirect: true })
+    .then(publish, () => publish(null)) // 401 = guest; a network error also shows the guest header
+    .finally(() => {
+      pending = null;
+    });
+}
+
+function subscribe(listener: () => void) {
+  if (!hinted) {
+    hinted = true;
+    try {
+      const saved = sessionStorage.getItem(HINT);
+      if (saved && current === undefined) current = JSON.parse(saved) as SessionUser;
+    } catch {
+      // A missing or broken hint just means waiting for /auth/me.
+    }
+  }
+  listeners.add(listener);
+  window.addEventListener(SESSION_CHANGED, load);
+  load(); // each new reader re-checks, as before; parallel readers share the request
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener(SESSION_CHANGED, load);
+  };
+}
+
 /**
  * F-02 · Current user in Client Components, from GET /api/auth/me (ACC-19: the session lives only
- * in httpOnly cookies). `user` is undefined while loading and null for guests. Server Components
+ * in httpOnly cookies). `user` is undefined while unknown and null for guests. Server Components
  * use getSession() from session.server.ts.
  */
 export function useSession() {
-  const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
-
-  useEffect(() => {
-    let live = true;
-    const load = () =>
-      api<SessionUser>("/auth/me", { noRedirect: true })
-        .then((u) => live && setUser(u))
-        .catch(() => live && setUser(null)); // 401 = guest; a network error also shows the guest header
-    load();
-    window.addEventListener(SESSION_CHANGED, load);
-    return () => {
-      live = false;
-      window.removeEventListener(SESSION_CHANGED, load);
-    };
-  }, []);
+  // The server never knows the user here: it renders "unknown", never "signed out".
+  const user = useSyncExternalStore(subscribe, () => current, () => undefined);
 
   const signOut = useCallback(async () => {
     await api("/auth/logout", { method: "POST" }).catch(() => undefined); // logout is idempotent
@@ -39,7 +75,7 @@ export function useSession() {
     } catch {
       // Storage unavailable: nothing was saved there.
     }
-    setUser(null);
+    publish(null);
   }, []);
 
   return { user, signOut };

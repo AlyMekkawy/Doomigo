@@ -321,7 +321,7 @@ function HotelSearchView({ query, initialCity, trip, served, waiting }: Props & 
     <div className={styles.page}>
       <PageHeader
         title="Hotels"
-        meta={trip ? <>For your trip “{trip.title}” · <Link href={`/trips/${trip.id}/edit`}>Back to trip</Link></> : undefined}
+        meta={trip ? <>For your itinerary “{trip.title}” · <Link href={`/trips/${trip.id}/edit`}>Back to itinerary</Link></> : undefined}
       />
       {/* Before any search: the form only, with no filters, chips or sort. The wrapper is always
           there, so the first search keeps the form (and focus on Search) mounted. */}

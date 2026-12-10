@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { EmptyState } from "@/src/components/brand";
-import { ConsumerShell } from "@/src/components/shells";
 import { ButtonLink } from "@/src/components/ui";
+import { NotFoundShell } from "./NotFoundShell";
 import styles from "./not-found.module.css";
 
 export const metadata: Metadata = { title: "Page not found | Doomigo" };
@@ -10,10 +10,10 @@ export const metadata: Metadata = { title: "Page not found | Doomigo" };
 const title = "This page isn't here";
 const description = "Head back home and pick another route.";
 
-/** Root not-found sits outside the (consumer) group, so it brings its own shell. */
+/** Root not-found sits outside the (consumer) group, so it brings its own shell (with the real session). */
 export default function NotFound() {
   return (
-    <ConsumerShell user={null}>
+    <NotFoundShell>
       <EmptyState
         scene="notFound"
         headingLevel={1}
@@ -22,6 +22,6 @@ export default function NotFound() {
         description={description}
         actions={<ButtonLink href="/" variant="primary">Back to home</ButtonLink>}
       />
-    </ConsumerShell>
+    </NotFoundShell>
   );
 }

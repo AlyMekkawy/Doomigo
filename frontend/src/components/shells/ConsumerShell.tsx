@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useId, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
 import { SiteFooter } from "./SiteFooter";
-import { ACCOUNT_MENU, CONSUMER_NAV, CONSUMER_TABS, isActive, ROLE_LABEL, type Role } from "@/src/config/navigation";
+import { ACCOUNT_MENU, CONSUMER_NAV, CONSUMER_TABS, isActive, ROLE_LABEL, TRAVELER_NAV, type NavItem, type Role } from "@/src/config/navigation";
 import { Icon } from "@/src/components/ui/Icon";
 import { ButtonLink, IconButton } from "@/src/components/ui/Button";
 import { Dialog } from "@/src/components/ui/Dialog";
@@ -20,8 +20,8 @@ export type ShellUser = { name: string; initials: string; role: Role };
 
 export type ConsumerShellProps = {
   children: ReactNode;
-  /** null = signed out. */
-  user: ShellUser | null;
+  /** null = signed out; undefined = not known yet (the account area stays empty rather than guess). */
+  user: ShellUser | null | undefined;
   /** Unread notifications for the bell and the Inbox tab. */
   unreadCount?: number;
   /** Optional preview list for the bell popover. Without it the bell links to /notifications. */
@@ -44,19 +44,23 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
   const pathname = usePathname() ?? "/";
   const [navigationOpen, setNavigationOpen] = useState(false);
   const navigationId = useId();
+  // A traveler's own trips and bookings come first; staff manage theirs from /manage.
+  const mine = user?.role === "TRAVELER" ? TRAVELER_NAV : [];
+  const navLink = (n: NavItem) => {
+    const active = isActive(pathname, n.href);
+    return (
+      <Link key={n.href} href={n.href} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navActive)}>
+        {n.label}
+      </Link>
+    );
+  };
   const bar = (
-    <div className={styles.bar}>
+    <div className={cx(styles.bar, mine.length > 0 && styles.navWide)}>
       <div className={styles.left}>
         <Wordmark onSky height={26} />
         <nav aria-label="Main" className={styles.nav}>
-          {CONSUMER_NAV.map((n) => {
-            const active = isActive(pathname, n.href);
-            return (
-              <Link key={n.href} href={n.href} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navActive)}>
-                {n.label}
-              </Link>
-            );
-          })}
+          {mine.length ? <div className={styles.navGroup}>{mine.map(navLink)}</div> : null}
+          <div className={styles.navGroup}>{CONSUMER_NAV.map(navLink)}</div>
         </nav>
       </div>
       <div className={styles.actions}>
@@ -96,11 +100,13 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
               )}
             </Popover>
           </>
-        ) : (
+        ) : user === null ? (
           <>
             <ButtonLink href={`/sign-in?next=${encodeURIComponent(pathname)}`} variant="ghost">Sign in</ButtonLink>
             <ButtonLink href="/register" variant="secondary" className={styles.hideSm}>Create account</ButtonLink>
           </>
+        ) : (
+          <span className={styles.accountPending} aria-hidden="true" />
         )}
       </div>
     </div>
@@ -122,12 +128,17 @@ export function ConsumerShell({ children, user, unreadCount = 0, notificationsPr
 
       <Dialog open={navigationOpen} onClose={() => setNavigationOpen(false)} title="Menu" placement="left">
         <nav id={navigationId} aria-label="Mobile main" className={styles.mobileNav}>
-          {CONSUMER_NAV.map((item) => (
-            <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} onClick={() => setNavigationOpen(false)}>
-              <Icon name={item.icon} />{item.label}
-            </Link>
+          {[mine, CONSUMER_NAV].filter((group) => group.length).map((group, i) => (
+            <section key={i} aria-labelledby={`${navigationId}-${i}`}>
+              <h2 id={`${navigationId}-${i}`} className="dg-overline">{group === mine ? "Your travel" : "Plan & explore"}</h2>
+              {group.map((item) => (
+                <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} onClick={() => setNavigationOpen(false)}>
+                  <Icon name={item.icon} />{item.label}
+                </Link>
+              ))}
+            </section>
           ))}
-          {!user ? <ButtonLink href="/register" variant="secondary" onClick={() => setNavigationOpen(false)}>Create account</ButtonLink> : null}
+          {user === null ? <ButtonLink href="/register" variant="secondary" onClick={() => setNavigationOpen(false)}>Create account</ButtonLink> : null}
         </nav>
       </Dialog>
 

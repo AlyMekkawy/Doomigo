@@ -21,18 +21,24 @@ export type NavGroup = {
   items: NavItem[];
 };
 
-/** S1 Consumer — primary destinations (desktop header). */
+/** S1 Consumer — what anyone can do: book, or find ideas. Labels say the action, not the section. */
 export const CONSUMER_NAV: NavItem[] = [
-  { href: "/flights", label: "Flights", icon: "plane" },
-  { href: "/hotels", label: "Hotels", icon: "hotel" },
-  { href: "/itineraries", label: "Itineraries", icon: "itinerary" },
+  { href: "/flights", label: "Book a flight", icon: "plane" },
+  { href: "/hotels", label: "Book a hotel", icon: "hotel" },
+  { href: "/itineraries", label: "Browse itineraries", icon: "globe" },
   { href: "/stories", label: "Stories", icon: "blog" },
+];
+
+/** S1 Consumer — a traveler's own things, shown before CONSUMER_NAV once signed in. */
+export const TRAVELER_NAV: NavItem[] = [
+  { href: "/trips", label: "My itineraries", icon: "itinerary" },
+  { href: "/bookings", label: "My bookings", icon: "ticket" },
 ];
 
 /** S1 Consumer — phone bottom tab bar (signed in). */
 export const CONSUMER_TABS: NavItem[] = [
   { href: "/", label: "Explore", icon: "search" },
-  { href: "/trips", label: "Trips", icon: "itinerary" },
+  { href: "/trips", label: "Itineraries", icon: "itinerary" },
   { href: "/favourites", label: "Saved", icon: "heart" },
   { href: "/notifications", label: "Inbox", icon: "bell", countKey: "notifications" },
   { href: "/account", label: "Account", icon: "user" },
@@ -40,7 +46,7 @@ export const CONSUMER_TABS: NavItem[] = [
 
 /** S1 Consumer — account menu. "Open management" is added for non-traveler roles. */
 export const ACCOUNT_MENU: NavItem[] = [
-  { href: "/trips", label: "My trips", icon: "itinerary" },
+  { href: "/trips", label: "My itineraries", icon: "itinerary" },
   { href: "/bookings", label: "Bookings", icon: "ticket" },
   { href: "/favourites", label: "Saved", icon: "heart" },
   { href: "/stories/mine", label: "My stories", icon: "blog" },

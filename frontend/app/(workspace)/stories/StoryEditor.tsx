@@ -237,7 +237,7 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
       }
       setSaveError(
         err instanceof ApiError && err.status === 404 && step === "itinerary"
-          ? "That trip no longer exists. Choose another one, or remove the link, and save again."
+          ? "That itinerary no longer exists. Choose another one, or remove the link, and save again."
           : err instanceof ApiError && err.status === 404 && post
             ? "This story no longer exists. It may have been deleted in another tab."
             : Object.keys(known).length
@@ -450,7 +450,7 @@ function TagInput({ tags, onChange, error }: { tags: string[]; onChange: (tags: 
   );
 }
 
-/** BLG-13: link one of your own itineraries. It shows on the story only while the trip is public. */
+/** BLG-13: link one of your own itineraries. It shows on the story only while the itinerary is public. */
 function ItineraryPicker({ value, onChange }: { value: string | null; onChange: (id: string | null) => void }) {
   const [trips, setTrips] = useState<ItinerarySummary[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -478,17 +478,17 @@ function ItineraryPicker({ value, onChange }: { value: string | null; onChange: 
   const options = [
     ...(trips ?? []).map((t) => ({ value: t.id, label: t.visibility === "PUBLIC" ? t.title : `${t.title} (private)` })),
     // A linked trip that isn't in your list (someone else's public one) still shows as chosen.
-    ...(value && trips && !chosen ? [{ value, label: "A trip linked earlier" }] : []),
+    ...(value && trips && !chosen ? [{ value, label: "An itinerary linked earlier" }] : []),
   ];
 
   if (failed) {
-    return <Alert tone="warning" title="Your trips didn't load">You can still save the story and link a trip later.</Alert>;
+    return <Alert tone="warning" title="Your itineraries didn't load">You can still save the story and link an itinerary later.</Alert>;
   }
   if (trips && trips.length === 0 && !value) {
     return (
       <div className={styles.group}>
         <span className={styles.label}>Linked itinerary <span className={styles.muted}>(optional)</span></span>
-        <p className={styles.muted}>You have no trips yet. <ButtonLink href="/trips" variant="ghost">Plan a trip</ButtonLink></p>
+        <p className={styles.muted}>You have no itineraries yet. <ButtonLink href="/trips" variant="ghost">Start an itinerary</ButtonLink></p>
       </div>
     );
   }
@@ -496,12 +496,12 @@ function ItineraryPicker({ value, onChange }: { value: string | null; onChange: 
     <Select
       label="Linked itinerary"
       optional
-      placeholder={trips ? "No itinerary" : "Loading your trips…"}
+      placeholder={trips ? "No itinerary" : "Loading your itineraries…"}
       options={options}
       value={value ?? ""}
       onChange={(e) => onChange(e.target.value || null)}
       disabled={!trips}
-      help={chosen?.visibility === "PRIVATE" ? "This trip is private, so readers won't see it until you make it public." : "Readers see it on your story while the trip is public."}
+      help={chosen?.visibility === "PRIVATE" ? "This itinerary is private, so readers won't see it until you make it public." : "Readers see it on your story while the itinerary is public."}
     />
   );
 }
