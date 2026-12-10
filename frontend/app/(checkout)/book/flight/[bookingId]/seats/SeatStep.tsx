@@ -19,6 +19,8 @@ import styles from "./SeatStep.module.css";
 
 const STEPS = ["Passengers", "Seats", "Review", "Payment"];
 const CURRENT = 1;
+// A confirmed booking comes here from its details page: there is nothing to pay, so no checkout steps.
+const CHANGE_STEPS = ["Change seats"];
 // Your party's seats, in passenger order (02-color: scarf tints carry midnight text at ≥5:1).
 const TINTS = [styles.tint0, styles.tint1, styles.tint2];
 
@@ -107,7 +109,9 @@ function LoadedSeats({ bookingId }: { bookingId: string }) {
 
   const { status, holdExpiresAt } = data.booking;
   if (status === "EXPIRED") return <Expired />;
-  if (status !== "PENDING_PAYMENT" || !holdExpiresAt) {
+  // FLT-28: a confirmed booking changes seats until each flight departs; it has no hold to count down.
+  const paid = status === "CONFIRMED";
+  if (!paid && (status !== "PENDING_PAYMENT" || !holdExpiresAt)) {
     const cancelled = status === "CANCELLED";
     return (
       <StateScreen
@@ -131,7 +135,7 @@ function LoadedSeats({ bookingId }: { bookingId: string }) {
       bookingId={bookingId}
       booking={data.booking}
       view={data.view}
-      holdExpiresAt={holdExpiresAt}
+      holdExpiresAt={paid ? null : holdExpiresAt}
       onView={(view) => setData((d) => (d ? { ...d, view } : d))}
       onRecheck={reload}
     />
@@ -142,15 +146,20 @@ type PickerProps = {
   bookingId: string;
   booking: FlightBooking;
   view: SeatsView;
-  holdExpiresAt: string;
+  /** Null for a confirmed booking: no hold, no checkout steps after this one. */
+  holdExpiresAt: string | null;
   onView: (view: SeatsView) => void;
   onRecheck: () => void;
 };
 
+/** Its own component so the hold's countdown hook only runs while there is a hold. */
+function HeldTimer({ holdExpiresAt, onRecheck }: { holdExpiresAt: string; onRecheck: () => void }) {
+  return <HoldTimer compact remaining={useHoldRemaining(holdExpiresAt, onRecheck)} what="seats" className={styles.hold} />;
+}
+
 function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck }: PickerProps) {
   const router = useRouter();
   const { toast } = useToast();
-  const remaining = useHoldRemaining(holdExpiresAt, onRecheck);
   const people = seated(view);
   const [direction, setDirection] = useState<Direction>(view.segments[0]?.direction ?? "OUTBOUND");
   const [who, setWho] = useState<string | null>(() => people.find((p) => !seatOf(p, direction))?.id ?? people[0]?.id ?? null);
@@ -210,14 +219,14 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
           toast({ tone: "danger", title: "We couldn't save that seat", description: "The booking was busy for a moment. Nothing changed.", action: retry });
           break;
         case "FLIGHT_NOT_BOOKABLE":
-          toast({ tone: "danger", title: "Seats can't be changed on this flight", description: "It has departed or is no longer scheduled. Continue to review to see your booking." });
+          toast({ tone: "danger", title: "Seats can't be changed on this flight", description: `It has departed or is no longer scheduled.${holdExpiresAt ? " Continue to review to see your booking." : ""}` });
           break;
         case "INVALID_STATE_TRANSITION":
         case "NOT_FOUND":
           onRecheck(); // the booking changed: show what it is now
           break;
         case "EMAIL_NOT_VERIFIED":
-          toast({ tone: "warning", title: "Verify your email to choose seats", description: "Your seats stay held until the timer ends. Seats are optional; you can also continue without them." });
+          toast({ tone: "warning", title: "Verify your email to choose seats", description: holdExpiresAt ? "Your seats stay held until the timer ends. Seats are optional; you can also continue without them." : "Your booking and current seats are unchanged." });
           break;
         case "UNAUTHENTICATED":
           router.replace(`/sign-in?next=${encodeURIComponent(`/book/flight/${bookingId}/seats`)}`);
@@ -240,8 +249,7 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
   const have = people.reduce((n, p) => n + p.seats.length, 0);
   const infants = view.passengers.length - people.length;
   const total = formatMoney(booking.price.totalMinor, booking.price.currency);
-  const until = formatTime(holdExpiresAt, viewerZone());
-  const review = `/book/flight/${bookingId}/review`;
+  const details = `/bookings/flight/${bookingId}`;
   // Children's ages on the first departure. The seats view has no birth dates; the booking lists the same passengers in the same order.
   const firstDeparture = booking.segments[0]?.flight.departure.local.slice(0, 10);
   const ageOf = (id: string) => {
@@ -271,17 +279,21 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
 
   return (
     <TransactionShell
-      steps={STEPS}
-      current={CURRENT}
+      steps={holdExpiresAt ? STEPS : CHANGE_STEPS}
+      current={holdExpiresAt ? CURRENT : 0}
       wide
-      guardExit
-      exitMessage={`Leaving doesn't release your seats. They stay held until ${until}, and you can finish from My bookings.`}
+      guardExit={Boolean(holdExpiresAt)}
+      exitMessage={holdExpiresAt ? `Leaving doesn't release your seats. They stay held until ${formatTime(holdExpiresAt, viewerZone())}, and you can finish from My bookings.` : undefined}
     >
       <div className={styles.page}>
         <div className={styles.head}>
           <div className={styles.titles}>
             <h1 className={styles.title}>Choose your seats</h1>
-            <p className={styles.lead}>Seats are free and optional. You can skip this step and change seats later, until each flight departs.</p>
+            <p className={styles.lead}>
+              {holdExpiresAt
+                ? "Seats are free and optional. You can skip this step and change seats later, until each flight departs."
+                : "Seats are free. Each pick is saved at once, and you can change it until the flight departs."}
+            </p>
           </div>
         </div>
 
@@ -314,24 +326,36 @@ function SeatPicker({ bookingId, booking, view, holdExpiresAt, onView, onRecheck
         <p role="status" className="dg-sr-only">{said}</p>
 
         <div className={styles.bar}>
-          {/* The booking stays held: My bookings offers "Continue to payment", so going back loses nothing. */}
-          <ButtonLink href="/bookings" variant="ghost" iconStart="chevronLeft" className={styles.back} aria-label="Back to My bookings">
-            <span className={styles.more}>My bookings</span>
-          </ButtonLink>
-          <HoldTimer compact remaining={remaining} what="seats" className={styles.hold} />
+          {holdExpiresAt ? (
+            <>
+              {/* The booking stays held: My bookings offers "Continue to payment", so going back loses nothing. */}
+              <ButtonLink href="/bookings" variant="ghost" iconStart="chevronLeft" className={styles.back} aria-label="Back to My bookings">
+                <span className={styles.more}>My bookings</span>
+              </ButtonLink>
+              <HeldTimer holdExpiresAt={holdExpiresAt} onRecheck={onRecheck} />
+            </>
+          ) : null}
           <p className={styles.progress}>
             <strong>{have} of {need} seats<span className={styles.more}> chosen</span>{roundTrip ? " · both flights" : ""}</strong>
-            <span className={styles.more}>. {have < need ? "You can continue without them." : "Everyone has a seat."}</span>
+            <span className={styles.more}>. {have < need ? (holdExpiresAt ? "You can continue without them." : "Seats are optional.") : "Everyone has a seat."}</span>
           </p>
-          <span className={styles.total}>
-            <span>
-              Total<span className={styles.more}> · {plural(people.length, "traveller")}{infants ? `, ${plural(infants, "infant")}` : ""}</span>
+          {holdExpiresAt ? (
+            <span className={styles.total}>
+              <span>
+                Total<span className={styles.more}> · {plural(people.length, "traveller")}{infants ? `, ${plural(infants, "infant")}` : ""}</span>
+              </span>
+              <strong>{total}</strong>
             </span>
-            <strong>{total}</strong>
-          </span>
-          <ButtonLink href={review} variant="primary" className={styles.next}>
-            Continue<span className={styles.more}> to review</span>
-          </ButtonLink>
+          ) : null}
+          {holdExpiresAt ? (
+            <ButtonLink href={`/book/flight/${bookingId}/review`} variant="primary" className={styles.next}>
+              Continue<span className={styles.more}> to review</span>
+            </ButtonLink>
+          ) : (
+            <ButtonLink href={details} variant="primary" className={styles.next}>
+              Done<span className={styles.more}>, back to booking</span>
+            </ButtonLink>
+          )}
         </div>
       </div>
     </TransactionShell>
