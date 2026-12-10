@@ -73,8 +73,8 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
   AIRLINE_MODERATOR: [
     { label: "{provider}", items: [
       { href: "/manage", label: "Overview", icon: "chart" },
-      { href: "/manage/flights", label: "Flights", icon: "plane" },
-      { href: "/manage/flight-bookings", label: "Bookings & manifests", icon: "ticket" },
+      // Each flight in the list links to its manifest (M-12), so bookings live there too.
+      { href: "/manage/flights", label: "Flights & manifests", icon: "plane" },
     ] },
     { label: "Airline", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
