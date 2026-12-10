@@ -2,97 +2,43 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
 import { ButtonLink, Card, Icon, SegmentedControl, StatusBadge, Tabs, stretchedLink } from "@/src/components/ui";
-import { api, ApiError } from "@/src/lib/api";
+import { ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
-import {
-  emptyCopy, flightRows, GROUPS, hotelRows, MAX_LIMIT, mergeRows, PAGE_SIZE, plural, TYPES, viewHref,
-  type FlightItem, type HotelItem, type Row, type View,
-} from "./bookings";
+import { emptyCopy, GROUPS, PAGE_SIZE, plural, TYPES, viewHref, type Row, type View } from "./bookings";
 import styles from "./Bookings.module.css";
 
-type Page<T> = { items: T[]; page: number; limit: number; total: number };
-type Result = { key: string } & ({ rows: Row[]; total: number; error?: never } | { error: ApiError; rows?: never; total?: never });
+/** What the server page loaded (page.tsx): one page of rows, or the error as plain data. */
+export type BookingsResult = { rows: Row[]; total: number } | { error: { status: number; code: string; message: string } };
+type Shown = { rows: Row[]; total: number; error?: never } | { error: ApiError; rows?: never; total?: never };
 
-const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
-
-/** One page of rows. A single kind pages on the server; "all" merges both lists and pages here. */
-async function load({ group, type, page }: View): Promise<{ rows: Row[]; total: number }> {
-  if (type === "flight") {
-    const r = await api<Page<FlightItem>>("/flight-bookings", { query: { group, page, limit: PAGE_SIZE } });
-    return { rows: flightRows(r.items, group), total: r.total };
-  }
-  if (type === "hotel") {
-    const r = await api<Page<HotelItem>>("/hotel-bookings", { query: { group, page, limit: PAGE_SIZE } });
-    return { rows: hotelRows(r.items, group), total: r.total };
-  }
-  // Both lists come sorted like mergeRows, so the first page × PAGE_SIZE of each, merged, are exactly
-  // the first page × PAGE_SIZE of all of them.
-  const upTo = page * PAGE_SIZE;
-  const [flights, hotels] = await Promise.all([firstOf<FlightItem>("/flight-bookings", group, upTo), firstOf<HotelItem>("/hotel-bookings", group, upTo)]);
-  const all = mergeRows([...flightRows(flights.items, group), ...hotelRows(hotels.items, group)], group);
-  return { rows: all.slice((page - 1) * PAGE_SIZE, upTo), total: flights.total + hotels.total };
-}
-
-/** The first `n` items of one list in the API's order, fetched MAX_LIMIT at a time (the API's cap). */
-async function firstOf<T>(path: string, group: View["group"], n: number): Promise<{ items: T[]; total: number }> {
-  const limit = Math.min(n, MAX_LIMIT);
-  const items: T[] = [];
-  let total = Infinity;
-  for (let page = 1; items.length < Math.min(n, total); page++) {
-    const r = await api<Page<T>>(path, { query: { group, page, limit } });
-    items.push(...r.items);
-    total = r.total;
-    if (r.items.length < limit) break;
-  }
-  return { items: items.slice(0, n), total: total === Infinity ? 0 : total };
-}
-
-/** C-12 · My bookings (FLT-25, HTL-20). The tab, type filter and page live in the URL. */
-export function MyBookings({ view }: { view: View }) {
+/**
+ * C-12 · My bookings (FLT-25, HTL-20). The tab, type filter and page live in the URL.
+ * Dynamic SSR (docs/RENDERING.md): the server loads each view; a change of tab, filter or page re-renders it.
+ */
+export function MyBookings({ view, result }: { view: View; result: BookingsResult }) {
   const router = useRouter();
-  const key = viewHref(view);
-  const [result, setResult] = useState<Result | null>(null);
-  const [version, setVersion] = useState(0);
+  const [loading, startTransition] = useTransition();
   const contentRef = useRef<HTMLDivElement>(null);
   const focusList = useRef(false); // the pager unmounts while the next page loads, so focus moves to the list
 
-  useEffect(() => {
-    let live = true; // a newer tab, filter or reload makes this answer stale
-    load(view)
-      .then((data) => {
-        if (!live) return;
-        const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-        if (view.page > last) return router.replace(viewHref({ ...view, page: last }));
-        setResult({ key, ...data });
-      })
-      .catch((err: unknown) => {
-        if (!live) return;
-        const error = toError(err);
-        if (error.code === "UNAUTHENTICATED") return router.replace(`/sign-in?next=${encodeURIComponent(key)}`);
-        if (error.code !== "SESSION_EXPIRED") setResult({ key, error });
-      });
-    return () => { live = false; };
-    // `view` is rebuilt every render; `key` names it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, version, router]);
-
-  const go = (next: Partial<View>) => router.push(viewHref({ ...view, page: 1, ...next }));
-  const shown = result?.key === key ? result : null;
+  const navigate = (change: () => void) => startTransition(change);
+  const go = (next: Partial<View>) => navigate(() => router.push(viewHref({ ...view, page: 1, ...next })));
+  const shown: Shown | null = loading ? null : "error" in result ? { error: new ApiError(result.error.status, result.error.code, result.error.message) } : result;
 
   useEffect(() => {
-    if (!shown || !focusList.current) return;
+    if (!focusList.current) return;
     focusList.current = false;
     contentRef.current?.focus();
-  }, [shown]);
+  }, [result]);
 
   let body;
   if (shown?.error?.status === 403) return <NoAccess title="Bookings are for traveler accounts" description="Moderators manage reservations from the manage area." />;
   if (!shown) body = <LoadingState label="Loading your bookings" />;
-  else if (shown.error) body = <ErrorState title="We couldn't load your bookings" onRetry={() => { setResult(null); setVersion((v) => v + 1); }} />;
+  else if (shown.error) body = <ErrorState title="We couldn't load your bookings" onRetry={() => navigate(() => router.refresh())} />;
   else if (shown.rows.length === 0) {
     body = (
       <EmptyState
@@ -127,7 +73,7 @@ export function MyBookings({ view }: { view: View }) {
             }
           />
         }
-        footer={shown && !shown.error && shown.total > PAGE_SIZE ? <Pagination page={view.page} pageSize={PAGE_SIZE} total={shown.total} onPageChange={(page) => { focusList.current = true; router.push(viewHref({ ...view, page })); }} /> : undefined}
+        footer={shown && !shown.error && shown.total > PAGE_SIZE ? <Pagination page={view.page} pageSize={PAGE_SIZE} total={shown.total} onPageChange={(page) => { focusList.current = true; navigate(() => router.push(viewHref({ ...view, page }))); }} /> : undefined}
       >
         <div ref={contentRef} tabIndex={-1} className={styles.content} aria-busy={!shown || undefined}>{body}</div>
       </CollectionLayout>

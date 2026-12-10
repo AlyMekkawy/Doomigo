@@ -10,6 +10,7 @@ import {
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatMoney, formatTime } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
+import { useViewerZone } from "@/src/lib/useViewerZone";
 import {
   BLOCK_LABEL, CANCELLED_BY_LABEL, guestsLabel, MAX_REVIEW_LENGTH, plural, REFUND_LABEL, roomTypeLabel,
   type CancellationQuote, type HotelBooking, type Review,
@@ -22,18 +23,26 @@ const NOT_FOUND = (
   <EmptyState icon="search" headingLevel={1} title="We can't find that booking" description="Check the link, or look for it in your bookings." actions={<ButtonLink href="/bookings" variant="primary">My bookings</ButtonLink>} />
 );
 
-/** C-13 · One hotel booking: stay, rooms, payment and the actions that fit its status. `bookingId` is null for a malformed URL. */
-export function HotelBookingDetails({ bookingId }: { bookingId: string | null }) {
-  return <div className={styles.page}>{bookingId ? <Loaded key={bookingId} bookingId={bookingId} /> : NOT_FOUND}</div>;
+/** What the server page loaded (page.tsx): the booking, or the error as plain data. */
+export type HotelBookingInitial = { booking: HotelBooking } | { error: { status: number; code: string; message: string } };
+
+/**
+ * C-13 · One hotel booking: stay, rooms, payment and the actions that fit its status. `bookingId` is null for a malformed URL.
+ * Dynamic SSR + Client Components (docs/RENDERING.md): the server loads the booking; actions run here.
+ */
+export function HotelBookingDetails({ bookingId, initial }: { bookingId: string | null; initial: HotelBookingInitial | null }) {
+  return <div className={styles.page}>{bookingId && initial ? <Loaded key={bookingId} bookingId={bookingId} initial={initial} /> : NOT_FOUND}</div>;
 }
 
-function Loaded({ bookingId }: { bookingId: string }) {
+function Loaded({ bookingId, initial }: { bookingId: string; initial: HotelBookingInitial }) {
   const router = useRouter();
-  const [booking, setBooking] = useState<HotelBooking | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
+  const [booking, setBooking] = useState<HotelBooking | null>("booking" in initial ? initial.booking : null);
+  const [error, setError] = useState<ApiError | null>(() => ("error" in initial ? new ApiError(initial.error.status, initial.error.code, initial.error.message) : null));
   const [version, setVersion] = useState(0);
 
+  // The server loaded the booking; this runs after "Try again".
   useEffect(() => {
+    if (version === 0) return;
     let live = true;
     api<HotelBooking>(`/hotel-bookings/${bookingId}`)
       .then((b) => { if (live) { setBooking(b); setError(null); } })
@@ -60,6 +69,7 @@ function Loaded({ bookingId }: { bookingId: string }) {
 function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: HotelBooking) => void }) {
   const { user } = useSession();
   const isTraveler = user?.role === "TRAVELER";
+  const zone = useViewerZone();
   const { status, price, hotel } = booking;
   const money = (minor: number) => formatMoney(minor, price.currency);
   const name = hotel.name ?? "Your stay";
@@ -138,7 +148,7 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
           <ButtonLink href={`/pay/hotel/${booking.id}`} variant="primary">Continue to payment</ButtonLink>
           <p className={styles.note}>
             {booking.holdExpiresAt
-              ? `We're holding these rooms until ${formatTime(booking.holdExpiresAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}. Pay before then to keep them.`
+              ? `We're holding these rooms until ${formatTime(booking.holdExpiresAt, zone)}. Pay before then to keep them.`
               : "The rooms are held for a short time. If you don't pay, they're released."}
           </p>
         </>

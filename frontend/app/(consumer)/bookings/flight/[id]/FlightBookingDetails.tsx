@@ -8,33 +8,43 @@ import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, StatusBadg
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
+import { useViewerZone } from "@/src/lib/useViewerZone";
 import {
   bagsLabel, beforeDeparture, BLOCK_LABEL, CABIN_LABEL, CANCELLED_BY_LABEL, DIRECTION_LABEL, plural, REFUND_LABEL, seatFor, TYPE_LABEL,
   type CancellationQuote, type FlightBooking, type SeatsView,
 } from "./booking";
 import styles from "./Flight.module.css";
 
-const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toError = (err: unknown) => (err instanceof ApiError ? err : new ApiError(0, "UNKNOWN_ERROR", "Something went wrong."));
 const NOT_FOUND = (
   <EmptyState icon="search" headingLevel={1} title="We can't find that booking" description="Check the link, or look for it in your bookings." actions={<ButtonLink href="/bookings" variant="primary">My bookings</ButtonLink>} />
 );
 
-/** C-13 · One flight booking: passengers, seats, payment, e-ticket and the actions that fit its status. `bookingId` is null for a malformed URL. */
-export function FlightBookingDetails({ bookingId }: { bookingId: string | null }) {
-  return <div className={styles.page}>{bookingId ? <Loaded key={bookingId} bookingId={bookingId} /> : NOT_FOUND}</div>;
+/** What the server page loaded (page.tsx): the booking and its seats (null if unavailable), or the error as plain data. */
+export type FlightBookingInitial =
+  | { booking: FlightBooking; seats: SeatsView | null }
+  | { error: { status: number; code: string; message: string } };
+
+/**
+ * C-13 · One flight booking: passengers, seats, payment, e-ticket and the actions that fit its status. `bookingId` is null for a malformed URL.
+ * Dynamic SSR + Client Components (docs/RENDERING.md): the server loads the booking; actions run here.
+ */
+export function FlightBookingDetails({ bookingId, initial }: { bookingId: string | null; initial: FlightBookingInitial | null }) {
+  return <div className={styles.page}>{bookingId && initial ? <Loaded key={bookingId} bookingId={bookingId} initial={initial} /> : NOT_FOUND}</div>;
 }
 
-function Loaded({ bookingId }: { bookingId: string }) {
+function Loaded({ bookingId, initial }: { bookingId: string; initial: FlightBookingInitial }) {
   const router = useRouter();
   const { user } = useSession();
-  const [booking, setBooking] = useState<FlightBooking | null>(null);
-  const [seats, setSeats] = useState<SeatsView | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
+  const [booking, setBooking] = useState<FlightBooking | null>("booking" in initial ? initial.booking : null);
+  const [seats, setSeats] = useState<SeatsView | null>("booking" in initial ? initial.seats : null);
+  const [error, setError] = useState<ApiError | null>(() => ("error" in initial ? new ApiError(initial.error.status, initial.error.code, initial.error.message) : null));
   const [version, setVersion] = useState(0);
   const traveler = user?.role === "TRAVELER";
 
+  // The server loaded the booking and seats; these run after "Try again".
   useEffect(() => {
+    if (version === 0) return;
     let live = true;
     api<FlightBooking>(`/flight-bookings/${bookingId}`)
       .then((b) => { if (live) { setBooking(b); setError(null); } })
@@ -51,7 +61,7 @@ function Loaded({ bookingId }: { bookingId: string }) {
   // Seats are the traveler's own to read (the endpoint refuses admins); without them the page just leaves the seat out.
   const status = booking?.status;
   useEffect(() => {
-    if (!traveler || (status !== "CONFIRMED" && status !== "COMPLETED")) return;
+    if (version === 0 || !traveler || (status !== "CONFIRMED" && status !== "COMPLETED")) return;
     let live = true;
     api<SeatsView>(`/flight-bookings/${bookingId}/seats`).then((s) => { if (live) setSeats(s); }).catch(() => undefined);
     return () => { live = false; };
@@ -78,6 +88,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
   const hasTicket = status === "CONFIRMED" || status === "COMPLETED";
 
   const { toast } = useToast();
+  const zone = useViewerZone();
   // The dialog stays mounted once opened, so closing it returns focus to "Cancel booking".
   const [cancelling, setCancelling] = useState<{ quote: CancellationQuote; error?: string } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -143,7 +154,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
           <ButtonLink href={`/pay/flight/${booking.id}`} variant="primary">Continue to payment</ButtonLink>
           <p className={styles.note}>
             {booking.holdExpiresAt
-              ? `We're holding these seats until ${formatTime(booking.holdExpiresAt, viewerZone())}. Pay before then to keep them.`
+              ? `We're holding these seats until ${formatTime(booking.holdExpiresAt, zone)}. Pay before then to keep them.`
               : "The seats are held for a short time. If you don't pay, they're released."}
           </p>
         </>
@@ -212,7 +223,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
             action={<ButtonLink href={`/pay/flight-change/${booking.id}`} variant="strong">Pay {money(booking.pendingChange.amountDueMinor)}</ButtonLink>}
           >
             {booking.pendingChange.holdExpiresAt
-              ? `Pay by ${formatTime(booking.pendingChange.holdExpiresAt, viewerZone())} to switch your ${DIRECTION_LABEL[booking.pendingChange.direction].toLowerCase()} flight. Until then your booking stays as it is.`
+              ? `Pay by ${formatTime(booking.pendingChange.holdExpiresAt, zone)} to switch your ${DIRECTION_LABEL[booking.pendingChange.direction].toLowerCase()} flight. Until then your booking stays as it is.`
               : `Pay to switch your ${DIRECTION_LABEL[booking.pendingChange.direction].toLowerCase()} flight. Until then your booking stays as it is.`}
           </Alert>
         ) : null}
