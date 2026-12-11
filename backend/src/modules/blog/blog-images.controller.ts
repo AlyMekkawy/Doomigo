@@ -11,6 +11,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
@@ -37,9 +39,10 @@ const POST_VIEW =
   'Returns the post, as GET /api/posts/mine/:id does; images is a list of { id, url, mimeType, sizeBytes, uploadedAt }, each served at its url.';
 const UNAUTHENTICATED =
   'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.';
-const FORBIDDEN = 'FORBIDDEN: the post belongs to another user.';
+const FORBIDDEN =
+  'FORBIDDEN: the account is not a traveler (staff accounts are read-only), or the post belongs to another user.';
 
-// BLG-10: images on your own post. Both routes need a login; the guard runs before the
+// BLG-10: images on your own post. Every route needs a traveler login; the guard runs before the
 // upload is parsed, so a guest's file is never processed.
 @ApiTags('posts')
 @Controller('posts')
@@ -80,10 +83,18 @@ export class BlogImagesController {
   @ApiOkResponse({
     description: `${POST_VIEW} The images follow the new order.`,
   })
+  @ApiBadRequestResponse({
+    description:
+      "VALIDATION_FAILED: imageIds missing or not a list, an id that is not a valid id, an unknown field, or a list that does not name each of the post's images exactly once (details.imageIds).",
+  })
   @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
   @ApiForbiddenResponse({ description: FORBIDDEN })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: unknown or malformed post id.',
+  })
+  @ApiConflictResponse({
+    description:
+      'CONFLICT: an image was added or removed (or the post deleted) at the same time; reload and try again.',
   })
   reorderImages(
     @Param('id') id: string,

@@ -30,9 +30,9 @@ export const ApiImageUpload = () =>
     }),
     ApiBadRequestResponse({
       description:
-        'VALIDATION_FAILED: file missing or not a JPG/PNG (details.file). IMAGE_LIMIT_REACHED: the entity already has the maximum number of images.',
+        'VALIDATION_FAILED: file missing, not a JPG/PNG by its content, more than one file, or not readable as multipart/form-data (details.file). IMAGE_LIMIT_REACHED: the entity already has the maximum number of images.',
     }),
     ApiPayloadTooLargeResponse({
-      description: `The file is larger than ${MAX_MB} MB.`,
+      description: `FILE_TOO_LARGE: the file is larger than ${MAX_MB} MB.`,
     }),
   );

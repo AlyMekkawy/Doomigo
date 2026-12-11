@@ -121,7 +121,7 @@ export class UpdateHotelDto {
   @ApiPropertyOptional({
     type: [String],
     description:
-      "The hotel's remaining photos (after removePhotoIds), each once, in the order to show them. The first is the cover shown in search. New photos go after them.",
+      "Ids of the hotel's remaining photos (its current photos minus removePhotoIds), each exactly once, in the order to show them; anything else is a 400. The first is the cover shown in search. New photos go after them.",
   })
   @Transform(toList)
   @ValidateIf(isProvided)

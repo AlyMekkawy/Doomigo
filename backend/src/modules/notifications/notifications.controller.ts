@@ -45,7 +45,8 @@ export class NotificationsController {
       'Returns { items: [{ id, type, title, message, payload, readAt, createdAt }], page, limit, total }.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid page, limit or unread.',
+    description:
+      'VALIDATION_FAILED: invalid page or limit, unread not exactly true or false, or an unknown parameter.',
   })
   list(
     @Query() query: ListNotificationsQueryDto,

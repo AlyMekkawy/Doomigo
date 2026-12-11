@@ -8,6 +8,8 @@ import { IsNewPassword } from './register.dto';
 export class PasswordResetDto {
   @ApiProperty({
     example: 'Qm9vay1hLWZsaWdodC10b2tlbi1leGFtcGxlLTEyMzQ1Njc4',
+    maxLength: 128,
+    pattern: '^[A-Za-z0-9_-]+$',
     description: 'The token query parameter of the reset link',
   })
   @IsString({ message: 'Reset token is required' })

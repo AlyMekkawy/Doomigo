@@ -136,7 +136,7 @@ export class AuthController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details maps each invalid field (name, email, password, acceptedTerms) to its messages.',
+      'VALIDATION_FAILED: details maps each invalid field (name, email, password, acceptedTerms) to its messages; any other field (for example role) is rejected as unknown.',
   })
   @ApiConflictResponse({
     description: 'EMAIL_TAKEN: the email is already registered.',
@@ -190,7 +190,7 @@ export class AuthController {
   })
   @ApiOkResponse({
     description:
-      'ACC-07a: returns { id, name, email, role }, sets the session cookies and clears the password_change_token cookie (single use). ACC-07 (with token): returns { message } and clears any auth cookies.',
+      'ACC-07a: returns { id, name, email, role, emailVerified, provider } (as POST /api/auth/login), sets the session cookies and clears the password_change_token cookie (single use). ACC-07 (with token): returns { message } and clears any auth cookies.',
   })
   @ApiBadRequestResponse({
     description:
@@ -342,21 +342,22 @@ export class AuthController {
   @ApiOperation({
     summary: 'Email a new verification link (ACC-02)',
     description:
-      'With a session, the link goes to the signed-in user. Without one (registering does not sign in), send { email }: the answer is then always 204, whether or not that email has an account waiting to be verified.',
+      'With a session, the link goes to the signed-in user. Without one (registering does not sign in; a missing, expired or revoked session counts as none), send { email }: the answer is then always 204, whether or not that email has an account waiting to be verified, and 409 and 429 are never returned.',
   })
   @ApiNoContentResponse({
     description:
       'Signed in: a new link was emailed; earlier links no longer work. Signed out: always.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: no session and no email, or not an email address (details.email).',
+    description:
+      'VALIDATION_FAILED: no session and no email, or email is not an email address (details.email; checked even with a session), or an unknown field.',
   })
   @ApiConflictResponse({
-    description: 'EMAIL_ALREADY_VERIFIED: nothing to do.',
+    description: 'EMAIL_ALREADY_VERIFIED (signed in only): nothing to do.',
   })
   @ApiTooManyRequestsResponse({
     description:
-      'VERIFICATION_RECENTLY_SENT: a link was sent less than 60 seconds ago; details.retryAfterSeconds says how long to wait.',
+      'VERIFICATION_RECENTLY_SENT (signed in only): a link was sent less than 60 seconds ago; details.retryAfterSeconds says how long to wait.',
   })
   async resendVerification(
     @Body() dto: ResendVerificationDto,

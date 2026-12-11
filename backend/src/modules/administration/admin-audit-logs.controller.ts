@@ -65,7 +65,7 @@ export class AdminAuditLogsController {
     description:
       'VALIDATION_FAILED: invalid page, limit (1-100), action, actorUserId, targetId, targetType (max 50 characters), from/to (YYYY-MM-DD), or to before from.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   async list(
     @Query() query: ListAuditLogsQueryDto,

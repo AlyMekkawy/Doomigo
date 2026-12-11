@@ -54,16 +54,18 @@ export class FlightCancellationController {
   @ApiParam({ name: 'id', description: 'Flight id' })
   @ApiOkResponse({
     description:
-      'Returns { flight, cancelledBookings, expiredBookings }: flight is the flight response (status CANCELLED, as GET /api/flights/:id); the counts are the bookings this request settled.',
+      'Returns { flight, cancelledBookings, expiredBookings }: flight is the FlightResponse (status CANCELLED; the same shape as POST /api/flights, without the airline, airport and policy details of GET /api/flights/:id); the counts are the bookings this request settled.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: confirm is not true, reason over 500 characters, or an unknown field.',
+      'VALIDATION_FAILED: confirm is not true, reason not a string or over 500 characters, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
-      'FORBIDDEN: not an airline moderator, or the flight belongs to another airline.',
+      'FORBIDDEN: not an airline moderator, not assigned to an airline, or the flight belongs to another airline.',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
   @ApiConflictResponse({

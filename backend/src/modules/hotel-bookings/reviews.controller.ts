@@ -70,7 +70,10 @@ export class ReviewsController {
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: neither rating nor text given, rating not a whole number from 1 to 5, the review not a string or over ${MAX_REVIEW_TEXT_LENGTH} characters, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: the review belongs to another user, a moderator hid it (it can still be deleted), or the caller is not a traveler.',
@@ -107,7 +110,10 @@ export class ReviewsController {
   })
   @ApiParam({ name: 'id', description: 'Review id' })
   @ApiNoContentResponse({ description: 'Deleted.' })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: the review belongs to another user, or the caller is not a traveler.',
@@ -139,7 +145,10 @@ export class ReviewsController {
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: text missing, not a string, empty after trimming, over ${MAX_REVIEW_REPLY_LENGTH} characters, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       "FORBIDDEN: the review is about another hotel than the moderator's, or the caller is not a hotel moderator.",

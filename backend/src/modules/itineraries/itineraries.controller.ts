@@ -82,7 +82,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details names the invalid field: title (required, at most 100 characters), countryIds (at least one code from the reference list) or startDate (YYYY-MM-DD). Other fields are rejected.',
+      'VALIDATION_FAILED: details names the invalid field: title (required, not blank, at most 100 characters), countryIds (1 to 20 codes, all from the reference list) or startDate (a real date, YYYY-MM-DD). Other fields are rejected.',
   })
   create(
     @Body() dto: CreateItineraryDto,
@@ -98,7 +98,7 @@ export class ItinerariesController {
       'Returns { items, page, limit, total }. Each item is { id, title, countryIds, startDate, dayCount, visibility, updatedAt }.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: page must be at least 1; limit between 1 and 100.',
+    description: 'VALIDATION_FAILED: page must be at least 1; limit between 1 and 100; or an unknown parameter.',
   })
   list(
     @Query() query: PaginationQueryDto,
@@ -111,7 +111,7 @@ export class ItinerariesController {
   @ApiOperation({ summary: 'Open one of your itineraries (ITN-03)' })
   @ApiOkResponse({
     description:
-      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency used by those days\' budget entries and activity costs (transport costs are not included).',
+      'Returns the full itinerary: { id, title, description, countryIds, startDate, visibility, publishedAt, displayCurrency, days, cityGroups, transportCosts, clonedFrom, linkedBookings, createdAt, updatedAt }. Each day has a computed dayNumber and date plus its activities and budgetEntries; cityGroups lists runs of consecutive days in the same city as { cityId, fromDay, toDay, dayCount, budgetSubtotals } (ITN-09), where budgetSubtotals is one { currency, amountMinor } per currency (alphabetical) used by those days\' budget entries, activity costs and linked bookings (their countedMinor); transport costs are not included. transportCosts are { id, fromCityId, toCityId, dayId, mode, description, amountMinor, currency }; linkedBookings are as in POST /api/itineraries/:id/bookings ([] when none). Every owner route that returns the full itinerary returns this shape.',
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Other users' public itineraries are opened through the public routes.`,
@@ -128,7 +128,7 @@ export class ItinerariesController {
     summary:
       "Search hotels for one of your itinerary's city groups (ITN-25)",
     description:
-      "Picks the city group that starts on day `fromDay` and runs the hotel search (HTL-11) in the group's city: check-in is the date of the group's first day, check-out the day after its last day. `guests` and `rooms` (default 1) are entered by the user. Open a result with GET /api/hotels/:id?checkInDate&checkOutDate (HTL-15).",
+      "Picks the city group that starts on day `fromDay` and runs the hotel search (HTL-11) in the group's city: check-in is the date of the group's first day, check-out the day after its last day. `guests` (required) and `rooms` (default 1) are entered by the user. Open a result with GET /api/hotels/:id?checkInDate&checkOutDate (HTL-15).",
   })
   @ApiOkResponse({
     description:
@@ -136,7 +136,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: fromDay missing or not the first day of a city group, guests or rooms invalid (rooms not more than guests), the group starts in the past, or invalid page or limit.',
+      'VALIDATION_FAILED: details.fromDay (missing, not a whole number from 1, or not the first day of a city group), guests (1 to 36) or rooms (1 to 9, not more than guests) invalid, details.checkInDate (the group starts in the past), invalid page or limit, or an unknown parameter.',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   searchHotels(
@@ -176,10 +176,11 @@ export class ItinerariesController {
   @ApiOperation({
     summary: 'Export or print one of your itineraries as PDF (ITN-28)',
     description:
-      'The PDF lists the countries and dates, every day with its city, notes, activities and budget entries, the transport costs and a budget summary per currency (amounts are not converted). It is sent inline so the browser can show, print or save it; the file name comes from the title.',
+      'The PDF lists the countries and dates, every day with its city, notes, activities and budget entries, the transport costs and a budget summary per city group and in total, per currency (amounts are not converted; linked bookings count in the city-group subtotals as in GET /api/itineraries/:id). It is sent inline so the browser can show, print or save it; the file name comes from the title. Sent with Cache-Control: no-store.',
   })
   @ApiOkResponse({
-    description: 'The PDF (application/pdf), with Content-Disposition: inline; filename="<title>.pdf".',
+    description:
+      'The PDF (application/pdf), with Content-Disposition: inline; filename="<slug>.pdf", where slug is the title in lowercase ASCII letters, digits and hyphens (at most 60 characters), or "itinerary" when nothing is left.',
     schema: { type: 'string', format: 'binary' },
   })
   @ApiNotFoundResponse({
@@ -207,7 +208,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation.',
+      "VALIDATION_FAILED: no field sent (details.body); a field breaks the same rules as creation; visibility not PUBLIC or PRIVATE; or details.countryIds when the new list leaves out a country that some days' cities are in.",
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   update(
@@ -260,7 +261,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      "VALIDATION_FAILED: details.cityId (missing, unknown, or not in one of the itinerary's countries) or details.days (the itinerary already has 60 days).",
+      "VALIDATION_FAILED: details.cityId (missing, unknown, or not in one of the itinerary's countries), details.notes (over 2000 characters) or details.days (the itinerary already has 60 days).",
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   addDay(
@@ -277,7 +278,7 @@ export class ItinerariesController {
   @ApiCreatedResponse({ description: 'Returns the full itinerary, as GET /api/itineraries/:id does.' })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details names the invalid field: fromCityId/toCityId (unknown, not in the itinerary countries, not in days, or equal), dayId (not a day of this itinerary), mode, amountMinor (whole number, 0 or more) or currency (3 letters).',
+      'VALIDATION_FAILED: details names the invalid field: fromCityId/toCityId (missing, unknown, not in the itinerary countries, not in days, or equal), dayId (not a day of this itinerary, or the days changed meanwhile), mode (FLIGHT, TRAIN, BUS, CAR, FERRY or OTHER), description (over 500 characters), amountMinor (whole number from 0 to 1000000000000), currency (not a supported 3-letter code) or transportCosts (the itinerary already has 100).',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   addTransportCost(
@@ -297,7 +298,7 @@ export class ItinerariesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: details.bookingType (not FLIGHT or HOTEL), details.bookingId (not an id, or the booking\'s date is not a day of the itinerary), or details.linkedBookings (already 30 links).',
+      'VALIDATION_FAILED: details.bookingType (not FLIGHT or HOTEL), details.bookingId (not an id, the booking\'s date is not a day of the itinerary, or the days changed meanwhile), or details.linkedBookings (already 30 links).',
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Also returned when the booking is unknown or belongs to another user.`,
@@ -400,13 +401,17 @@ export class ItinerariesController {
   }
 
   @Patch(':id/days/:dayId')
-  @ApiOperation({ summary: "Edit a day's city or notes (ITN-05)" })
+  @ApiOperation({
+    summary: "Edit a day's city or notes (ITN-05)",
+    description:
+      'Moving the last day out of a city also removes the transport costs to or from that city.',
+  })
   @ApiOkResponse({
     description: 'Returns the full itinerary. Only the fields sent change; empty notes clear them.',
   })
   @ApiBadRequestResponse({
     description:
-      "VALIDATION_FAILED: no field sent (details.body), or details.cityId (blank, unknown, or not in one of the itinerary's countries).",
+      "VALIDATION_FAILED: no field sent (details.body), details.cityId (blank, unknown, or not in one of the itinerary's countries) or details.notes (over 2000 characters).",
   })
   @ApiNotFoundResponse({
     description: `${NOT_FOUND} Also returned for an unknown or malformed day id.`,
@@ -432,7 +437,7 @@ export class ItinerariesController {
   @ApiOperation({
     summary: 'Delete a day (ITN-07)',
     description:
-      'Permanent; the frontend asks the user to confirm first. The remaining days are renumbered and re-dated, and the day\'s budget entries go with it. Transport costs to or from a city that no longer has any day are removed too.',
+      'Permanent; the frontend asks the user to confirm first. The remaining days are renumbered and re-dated, and the day\'s activities (with their image files) and budget entries go with it. Transport costs taken on that day, or to or from a city that no longer has any day, are removed too. Linked bookings stay linked and follow the new dates: one whose date no longer falls on a day shows dayId null and stops counting.',
   })
   @ApiOkResponse({
     description: 'Returns the full itinerary, as GET /api/itineraries/:id does, with the remaining days renumbered.',

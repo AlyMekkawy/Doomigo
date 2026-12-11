@@ -5,6 +5,7 @@ import { IsArray, IsMongoId } from 'class-validator';
 export class ReorderPostImagesDto {
   @ApiProperty({
     type: [String],
+    example: ['6650f1c2a1b2c3d4e5f60719', '6650f1c2a1b2c3d4e5f60718'],
     description:
       "Each of the post's image ids once, in the order to show them; the first is the thumbnail.",
   })

@@ -131,7 +131,7 @@ export class AdminAccountsController {
     description:
       'VALIDATION_FAILED: invalid page, limit (1-100), role, status or search (max 100 chars).',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   listAccounts(
     @Query() query: ListAccountsQueryDto,
@@ -155,7 +155,7 @@ export class AdminAccountsController {
     description:
       'VALIDATION_FAILED: invalid name, email or temporary password, a role other than AIRLINE_MODERATOR or HOTEL_MODERATOR, an unknown field, or a providerId that is not an active airline (AIRLINE_MODERATOR) or hotel (HOTEL_MODERATOR).',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiConflictResponse({
     description: 'EMAIL_TAKEN: the email is already registered.',
@@ -272,11 +272,11 @@ export class AdminAccountsController {
     description:
       'Returns { userId, temporaryPassword, mustChangePassword: true } once (Cache-Control: no-store). The user is logged out everywhere and must set a new password at the next login.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: caller is not an admin, or the target is an admin.',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or deactivated user.' })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or deactivated user, or a malformed id.' })
   async resetPassword(
     @Param('id') id: string,
     @CurrentUser() admin: AuthenticatedUser,
@@ -323,13 +323,13 @@ export class AdminAccountsController {
     description:
       'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not an admin, or the target is an admin.',
   })
   @ApiNotFoundResponse({
-    description: 'NOT_FOUND: unknown or deactivated user.',
+    description: 'NOT_FOUND: unknown or deactivated user, or a malformed id.',
   })
   @ApiConflictResponse({
     description: 'INVALID_STATE_TRANSITION: the account is already suspended.',
@@ -363,13 +363,13 @@ export class AdminAccountsController {
     description:
       'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not an admin, or the target is an admin.',
   })
   @ApiNotFoundResponse({
-    description: 'NOT_FOUND: unknown or deactivated user.',
+    description: 'NOT_FOUND: unknown or deactivated user, or a malformed id.',
   })
   @ApiConflictResponse({
     description: 'INVALID_STATE_TRANSITION: the account is not suspended.',

@@ -56,7 +56,7 @@ export class CommentsController {
   })
   @ApiForbiddenResponse({
     description:
-      'FORBIDDEN: the comment belongs to another user, or a moderator hid it (it can still be deleted).',
+      'FORBIDDEN: the account is not a traveler (staff accounts are read-only), the comment belongs to another user, or a moderator hid it (it can still be deleted).',
   })
   @ApiNotFoundResponse({
     description:
@@ -84,7 +84,8 @@ export class CommentsController {
     description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the comment belongs to another user.',
+    description:
+      'FORBIDDEN: the account is not a traveler (staff accounts are read-only), or the comment belongs to another user.',
   })
   @ApiNotFoundResponse({
     description:

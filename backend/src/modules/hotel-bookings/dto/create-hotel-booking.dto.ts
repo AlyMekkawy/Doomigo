@@ -27,7 +27,13 @@ export class BookingRoomDto {
   @IsMongoId({ message: 'roomId must be a valid id' })
   roomId: string;
 
-  @ApiProperty({ minimum: 0, example: 2, description: 'Adults in this room' })
+  @ApiProperty({
+    minimum: 0,
+    maximum: MAX_GUESTS_PER_SEARCH,
+    example: 2,
+    description:
+      'Adults in this room; at least one adult across the reservation',
+  })
   @IsInt({ message: 'adults must be a whole number' })
   @Min(0, { message: 'adults must not be negative' })
   @Max(MAX_GUESTS_PER_SEARCH)
@@ -37,7 +43,8 @@ export class BookingRoomDto {
     type: [Number],
     default: [],
     example: [7],
-    description: `The age of each child in this room (0-${MAX_CHILD_AGE})`,
+    maxItems: MAX_GUESTS_PER_SEARCH,
+    description: `The age of each child in this room (whole numbers 0-${MAX_CHILD_AGE})`,
   })
   @IsOptional()
   @IsArray({ message: 'childAges must be a list' })

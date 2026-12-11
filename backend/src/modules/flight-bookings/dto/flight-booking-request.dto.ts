@@ -85,6 +85,7 @@ export class ExtraBagsDto {
   count: number;
 
   @ApiProperty({
+    minimum: 0.1,
     maximum: MAX_BAG_WEIGHT_KG,
     example: 23,
     description:
@@ -104,7 +105,12 @@ export class ExtraBagsDto {
 // FLT-19: "each passenger's full name, date of birth and passport/ID number", plus the passenger
 // type (FLT-12(b)), which the service checks against the date of birth.
 export class BookingPassengerDto {
-  @ApiProperty({ example: 'Jane Traveler', maxLength: MAX_USER_NAME_LENGTH })
+  @ApiProperty({
+    example: 'Jane Traveler',
+    minLength: 1,
+    maxLength: MAX_USER_NAME_LENGTH,
+    description: 'Trimmed',
+  })
   @Transform(trim)
   @IsString({ message: 'fullName is required' })
   @IsNotEmpty({ message: 'fullName is required' })
@@ -113,7 +119,11 @@ export class BookingPassengerDto {
   })
   fullName: string;
 
-  @ApiProperty({ example: '1990-05-17', description: 'YYYY-MM-DD' })
+  @ApiProperty({
+    example: '1990-05-17',
+    description:
+      'YYYY-MM-DD, a real date not in the future and not after the departure date',
+  })
   @ValidateBy({
     name: 'isCalendarDate',
     validator: {
@@ -127,7 +137,8 @@ export class BookingPassengerDto {
 
   @ApiProperty({
     example: 'A1234567',
-    description: 'Passport or ID number (4-20 letters, digits or hyphens)',
+    description:
+      'Passport or ID number (4-20 letters, digits or hyphens; stored uppercase)',
   })
   @Transform(trimUpper)
   @IsString({ message: 'documentNumber is required' })
@@ -147,7 +158,12 @@ export class BookingPassengerDto {
   })
   passengerType: PassengerType;
 
-  @ApiPropertyOptional({ type: [ExtraBagsDto], default: [] })
+  @ApiPropertyOptional({
+    type: [ExtraBagsDto],
+    default: [],
+    maxItems: 2,
+    description: 'At most one entry per direction of the trip',
+  })
   @IsOptional()
   @IsArray({ message: 'extraBags must be a list' })
   @ArrayMaxSize(2, { message: 'extraBags has at most one entry per direction' })
@@ -194,7 +210,12 @@ export class FlightBookingRequestDto {
   })
   segments: BookingSegmentDto[];
 
-  @ApiProperty({ type: [BookingPassengerDto] })
+  @ApiProperty({
+    type: [BookingPassengerDto],
+    minItems: 1,
+    maxItems: MAX_PASSENGERS_PER_BOOKING,
+    description: `1 to ${MAX_PASSENGERS_PER_BOOKING} passengers: at least one adult and no more infants than adults`,
+  })
   @IsArray({ message: 'passengers must be a list' })
   @ArrayMinSize(1, { message: 'At least one passenger is required' })
   @ArrayMaxSize(MAX_PASSENGERS_PER_BOOKING, {

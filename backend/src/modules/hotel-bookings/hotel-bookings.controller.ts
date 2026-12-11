@@ -29,6 +29,7 @@ import {
   ACCESS_COOKIE_NAME,
   HOTEL_HOLD_MINUTES,
   MAX_CHILD_AGE,
+  MAX_GUESTS_PER_SEARCH,
   MAX_REVIEW_TEXT_LENGTH,
   MAX_ROOMS_PER_RESERVATION,
 } from '../../config/business.constants';
@@ -80,11 +81,16 @@ export class HotelBookingsController {
       'Proceed to payment: hold the rooms as one Pending Payment reservation (HTL-16, HTL-18)',
     description: `Books one or more rooms of one hotel for the same dates, each with its guests (adults, and each child's age 0-${MAX_CHILD_AGE}); at least one adult per reservation and no room over its maximum occupancy. In one transaction, holds every night of every room for ${HOTEL_HOLD_MINUTES} minutes and creates the reservation in PENDING_PAYMENT. If any room is blocked, booked or held by an unexpired hold on any night (or is not bookable), nothing is held. The total is the sum over rooms of nights x the room's price now. An unpaid reservation becomes EXPIRED when its hold ends and its rooms are released.`,
   })
-  @ApiCreatedResponse({ description: `Returns ${VIEW}.` })
-  @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: a malformed id, invalid dates, check-out not after check-in, check-in in the past in the hotel's time zone, no room or more than ${MAX_ROOMS_PER_RESERVATION}, a room twice, no adult, a room with no guest or over its maximum occupancy, a child age outside 0-${MAX_CHILD_AGE}, or an unknown field.`,
+  @ApiCreatedResponse({
+    description: `Returns ${VIEW}, plus the other fields of GET /api/hotel-bookings/:id (bookingReference, confirmedAt, paymentStatus, refund, review, cancelledAt, cancelledBy, cancellationReason, refundDueMinor), all null at this point.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiBadRequestResponse({
+    description: `VALIDATION_FAILED: a malformed id, invalid dates, check-out not after check-in, check-in in the past in the hotel's time zone, no room or more than ${MAX_ROOMS_PER_RESERVATION}, a room twice, no adult, adults or childAges over ${MAX_GUESTS_PER_SEARCH} in a room, a room with no guest or over its maximum occupancy, a child age outside 0-${MAX_CHILD_AGE}, or an unknown field.`,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book hotels.',
@@ -121,7 +127,10 @@ export class HotelBookingsController {
     description:
       'VALIDATION_FAILED: an unknown group, a page or limit out of range, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have hotel reservations.',
   })
@@ -147,7 +156,10 @@ export class HotelBookingsController {
   @ApiOkResponse({
     description: `Returns ${VIEW}, plus bookingReference, confirmedAt, paymentStatus, cancelledAt, cancelledBy: USER | HOTEL | ADMIN | SYSTEM, cancellationReason, refundDueMinor (all null unless Cancelled; HTL-21), refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03), and review: ${REVIEW_VIEW_DOC} | null (HTL-23; edit or delete it with PATCH / DELETE /api/reviews/:id).`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       "FORBIDDEN: a moderator (they see their own hotel's reservations through HTL-22 instead).",
@@ -179,7 +191,10 @@ export class HotelBookingsController {
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: rating missing or not a whole number from 1 to 5, the review not a string or over ${MAX_REVIEW_TEXT_LENGTH} characters, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers review their stays.',
   })
@@ -213,7 +228,10 @@ export class HotelBookingsController {
     description:
       'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | CHECK_IN_REACHED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeCheckIn, policy: { hotelId, hotelName, refundable, tiers: [{ daysBeforeCheckIn, refundPercent, flatFeeMinor }] } }.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have hotel reservations.',
   })
@@ -248,7 +266,10 @@ export class HotelBookingsController {
     description:
       'VALIDATION_FAILED: confirm is not true, expectedRefundMinor missing or not a whole number >= 0, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have hotel reservations.',
   })

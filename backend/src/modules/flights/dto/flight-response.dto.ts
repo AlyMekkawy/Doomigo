@@ -24,13 +24,23 @@ export class CabinInventoryResponseDto {
   @ApiProperty({ example: 180 })
   capacity: number;
 
-  @ApiProperty({ example: 180 })
+  @ApiProperty({
+    example: 180,
+    description: 'Seats remaining: capacity minus booked and held seats',
+  })
   seatsAvailable: number;
 
-  @ApiProperty({ example: 25000 })
+  @ApiProperty({
+    example: 25000,
+    description: 'Per-person cabin fare (the adult fare), in minor units',
+  })
   priceMinor: number;
 
-  @ApiProperty({ type: CabinFaresResponseDto })
+  @ApiProperty({
+    type: CabinFaresResponseDto,
+    description:
+      'Adults and children pay priceMinor; infants 10% of it, rounded down (FLT-12)',
+  })
   fares: CabinFaresResponseDto;
 
   @ApiProperty({ example: 'EGP' })
@@ -108,13 +118,23 @@ export class FlightResponseDto {
   @ApiProperty({ example: '2026-11-20T14:30:00.000Z' })
   arrivalUtc: Date;
 
-  @ApiProperty({ enum: FlightStatus, example: FlightStatus.SCHEDULED })
+  @ApiProperty({
+    enum: FlightStatus,
+    example: FlightStatus.SCHEDULED,
+    description:
+      'A Scheduled flight whose departure time has passed is shown as DEPARTED (FLT-30)',
+  })
   status: FlightStatus;
 
   @ApiProperty({ type: [CabinInventoryResponseDto] })
   cabins: CabinInventoryResponseDto[];
 
-  @ApiProperty({ example: null, nullable: true })
+  @ApiProperty({
+    type: Date,
+    example: null,
+    nullable: true,
+    description: 'When the departure or arrival time last changed (FLT-05)',
+  })
   lastScheduleChangeAt: Date | null;
 
   @ApiProperty()
@@ -201,7 +221,7 @@ export class FlightDetailsCancellationPolicyDto {
   @ApiProperty({
     type: [CancellationTierDto],
     description:
-      'Highest threshold first; the tier with the largest daysBeforeDeparture not after the cancellation applies',
+      'Highest threshold first. A cancellation refunds the refundPercent of the tier with the largest daysBeforeDeparture not above the days left before departure; none: no refund',
   })
   tiers: CancellationTierDto[];
 }
@@ -219,13 +239,28 @@ export class FlightDetailsResponseDto extends FlightResponseDto {
   destinationAirport: FlightDetailsAirportDto;
 
   @ApiProperty({
-    example: 270,
+    example: 390,
     description: 'Flight time in minutes, from the UTC departure and arrival',
   })
   durationMinutes: number;
 
   @ApiProperty({ type: FlightDetailsCancellationPolicyDto })
   cancellationPolicy: FlightDetailsCancellationPolicyDto;
+}
+
+// GEN-05: a page of an airline's flights (GET /api/airlines/:id/flights).
+export class FlightPageDto {
+  @ApiProperty({ type: [FlightResponseDto] })
+  items: FlightResponseDto[];
+
+  @ApiProperty({ example: 1 })
+  page: number;
+
+  @ApiProperty({ example: 10 })
+  limit: number;
+
+  @ApiProperty({ example: 0 })
+  total: number;
 }
 
 // GEN-05: a page of search results. An empty `items` list (total 0) means "no flights found".

@@ -22,7 +22,12 @@ const normalizeCurrency = ({ value }: { value: unknown }) =>
 
 // ACC-09: every field is optional for PATCH, but null and empty values are invalid.
 export class UpdateUserProfileDto {
-  @ApiPropertyOptional({ example: 'Jane Traveler', maxLength: MAX_USER_NAME_LENGTH })
+  @ApiPropertyOptional({
+    example: 'Jane Traveler',
+    minLength: 1,
+    maxLength: MAX_USER_NAME_LENGTH,
+    description: 'Trimmed; must not be blank or null',
+  })
   @Transform(trim)
   @ValidateIf((_object, value) => value !== undefined)
   @IsString({ message: 'Name must be a string' })
@@ -34,7 +39,9 @@ export class UpdateUserProfileDto {
 
   @ApiPropertyOptional({
     example: '+201001234567',
-    description: 'Phone number in E.164 format',
+    pattern: '^\\+[1-9]\\d{1,14}$',
+    description:
+      'Phone number in E.164 format (+, then 2 to 15 digits, no spaces); trimmed; null is rejected',
   })
   @Transform(trim)
   @ValidateIf((_object, value) => value !== undefined)
@@ -48,7 +55,8 @@ export class UpdateUserProfileDto {
     example: 'EGP',
     minLength: 3,
     maxLength: 3,
-    description: 'Three-letter display currency code',
+    description:
+      'One of the codes GET /api/currencies lists; case-insensitive (stored upper-case); null is rejected',
   })
   @Transform(normalizeCurrency)
   @ValidateIf((_object, value) => value !== undefined)

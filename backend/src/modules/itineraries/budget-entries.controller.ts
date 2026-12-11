@@ -53,7 +53,7 @@ export class BudgetEntriesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation.',
+      'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation (category, amountMinor and currency cannot be null).',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   update(

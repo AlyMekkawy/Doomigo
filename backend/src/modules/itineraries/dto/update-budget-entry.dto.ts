@@ -48,8 +48,10 @@ export class UpdateBudgetEntryDto {
   currency?: string;
 
   @ApiPropertyOptional({
+    type: String,
     example: 'Dinner',
     nullable: true,
+    description: 'null or an empty string clears it',
     maxLength: MAX_BUDGET_ENTRY_DESCRIPTION_LENGTH,
   })
   @Transform(trim)

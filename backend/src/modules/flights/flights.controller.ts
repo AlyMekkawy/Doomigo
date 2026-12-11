@@ -74,10 +74,15 @@ export class FlightsController {
     description:
       'FORBIDDEN: caller is not an airline moderator, or is not assigned to an airline',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid active session' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: unknown or identical airports, a local time that does not exist, a past departure, or an arrival not after departure',
+      'VALIDATION_FAILED: a missing or malformed field (flightNumber 2-8 letters or digits, airports 3-letter IATA codes, local times YYYY-MM-DDTHH:mm), an unknown field, an airport not in the list, identical airports, a local time that does not exist in the airport time zone, a past departure, or an arrival not after departure',
+  })
+  @ApiNotFoundResponse({
+    description: "NOT_FOUND: the moderator's airline is deactivated",
   })
   create(
     @Body() dto: CreateFlightDto,
@@ -133,7 +138,8 @@ export class FlightsController {
       'the list, identical airports, no adult, more infants than adults, too many passengers, ' +
       'a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, minPriceMinor ' +
       'greater than maxPriceMinor (reported on maxPriceMinor), an unknown sortBy / sortOrder, ' +
-      'an unknown cabinClass, or a returnDate that is not a real date or is before departureDate',
+      'an unknown cabinClass, a returnDate that is not a real date or is before departureDate, ' +
+      'a page or limit out of range (limit at most 100), or an unknown parameter',
   })
   search(
     @Query() query: SearchFlightsQueryDto,
@@ -175,14 +181,19 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'CABIN_CLASS_TAKEN: the flight already has this cabin class; INVALID_STATE_TRANSITION: the flight is not Scheduled',
+      'CABIN_CLASS_TAKEN: the flight already has this cabin class; INVALID_STATE_TRANSITION: the flight is not Scheduled or has departed',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the flight belongs to another airline',
+    description:
+      'FORBIDDEN: caller is not an airline moderator, is not assigned to an airline, or the flight belongs to another airline',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid cabin values',
+    description:
+      'VALIDATION_FAILED: a missing or invalid cabin field (cabinClass, capacity 1-1000, priceMinor 1-MAX_AMOUNT_MINOR, freeBagCount 0-10, maxWeightKgPerBag 0.1-100) or an unknown field',
   })
   addCabin(
     @Param('id') id: string,
@@ -207,13 +218,20 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'INSUFFICIENT_INVENTORY: seat count below seats booked or held; INVALID_STATE_TRANSITION: the flight is not Scheduled',
+      'INSUFFICIENT_INVENTORY: seat count below seats booked or held; INVALID_STATE_TRANSITION: the flight is not Scheduled or has departed; CONFLICT: the flight changed while the request ran, nothing was saved, try again',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the flight belongs to another airline',
+    description:
+      'FORBIDDEN: caller is not an airline moderator, is not assigned to an airline, or the flight belongs to another airline',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight or cabin not found' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: neither capacity nor priceMinor sent, capacity not a whole number from 1 to 1000, priceMinor not a whole number from 1 to MAX_AMOUNT_MINOR, or an unknown field',
+  })
   updateCabin(
     @Param('id') id: string,
     @Param('cabinId') cabinId: string,
@@ -239,13 +257,20 @@ export class FlightsController {
   })
   @ApiConflictResponse({
     description:
-      'FLIGHT_HAS_BOOKINGS, FLIGHT_NUMBER_TAKEN, INSUFFICIENT_INVENTORY, or INVALID_STATE_TRANSITION',
+      'FLIGHT_HAS_BOOKINGS: the airports change while seats are booked or held; FLIGHT_NUMBER_TAKEN: the new local departure date already has this flight number; INSUFFICIENT_INVENTORY: a seat count below the seats booked or held; INVALID_STATE_TRANSITION: the flight is not Scheduled or has departed; CONFLICT: the flight changed while the request ran, nothing was saved, try again',
   })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the flight belongs to another airline',
+    description:
+      'FORBIDDEN: caller is not an airline moderator, is not assigned to an airline, or the flight belongs to another airline',
   })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight not found' })
-  @ApiBadRequestResponse({ description: 'VALIDATION_FAILED' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: Flight or cabin not found' })
+  @ApiBadRequestResponse({
+    description:
+      'VALIDATION_FAILED: nothing to change, a malformed field, an unknown field, a cabin listed twice or with nothing to change, an invalid capacity or priceMinor, more than 4 cabins, or a new schedule that fails the creation rules (airport not in the list, identical airports, a local time that does not exist, a past departure, an arrival not after departure)',
+  })
   updateFlight(
     @Param('id') id: string,
     @Body() dto: UpdateFlightDto,

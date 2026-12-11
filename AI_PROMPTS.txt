@@ -1250,3 +1250,10 @@ Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-09, GEN-10 (management pages M-01 to M-18, page C-09)
 Prompt: "now the management pages, lets discuss / is there even anything to change?", then "ok go ahead, plan mode for any decisions". Chose to refresh every cached story page when a comment is moderated, since a report only carries the comment's id.
 How the output was used: Kept the client-loaded staff pages (accounts, all bookings, providers, content reports, audit logs, policies, provider profile, reviews, room edit and the create forms) as a server role check plus client components on purpose: they are internal, interactive and partly built on browser-side use-cases, and every page already checks the role on the server. Found that content reports (M-07) was built but didn't refresh the cached story pages, so a hidden or deleted story stayed visible for up to 5 minutes; resolving a story report as hidden or deleted now calls storyChanged, and a comment report calls a new admin-only allStoriesChanged server action. RENDERING.md lists every management page, corrects the old "M-07 not built" note and marks the unbuilt M-12 manifest. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build (/stories/[id] still ISR). Not tested against a live backend.
+================================================
+Date: 2026-12-11
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: Project-Wide
+Prompt: revise the swaggerAPI documentation. don't assume correction at ALL. ensure whats in the CODE is whats in the SWAGGER contract
+How the output was used: Revised swagger documenation.

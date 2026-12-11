@@ -53,7 +53,7 @@ export class TransportCostsController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no field sent (details.body), or a field breaks the same rules as creation.',
+      'VALIDATION_FAILED: no field sent (details.body), or the merged cost breaks the same rules as creation (fields cannot be null; mode cannot be cleared), or details.dayId when the days changed meanwhile.',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   update(

@@ -130,7 +130,7 @@ export class AdminProvidersController {
     description:
       'VALIDATION_FAILED: unknown type or status, q over 100 characters, invalid page or limit, or an unknown parameter.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   async list(
     @Query() query: ListProvidersQueryDto,
@@ -175,7 +175,7 @@ export class AdminProvidersController {
     description:
       'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   @ApiConflictResponse({
@@ -204,7 +204,7 @@ export class AdminProvidersController {
     description:
       'VALIDATION_FAILED: reason is not a string or longer than 500 characters.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   @ApiConflictResponse({

@@ -40,8 +40,10 @@ import type { FavouriteListItem, FavouriteView } from './favourites.service';
 // rejected by RolesGuard.
 @ApiTags('favourites')
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
-@ApiUnauthorizedResponse({ description: 'No valid session.' })
-@ApiForbiddenResponse({ description: 'FORBIDDEN: only travelers have favourites.' })
+@ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid session.' })
+@ApiForbiddenResponse({
+  description: 'FORBIDDEN: only travelers have favourites (moderators and admins are rejected before any lookup).',
+})
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.TRAVELER)
 @Controller('favourites')
@@ -82,7 +84,8 @@ export class FavouritesController {
       'Returns { items: [{ targetType, targetId, addedAt, item }], page, limit, total }. item is a hotel { id, name, address, cityId, starRating, image, avgRating, reviewCount } or an itinerary { id, title, countryIds, startDate, dayCount, publishedAt, author: { id, name } }, or null.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: type not HOTEL or ITINERARY, or invalid page or limit.',
+    description:
+      'VALIDATION_FAILED: type not HOTEL or ITINERARY, invalid page (at least 1) or limit (1-100), or an unknown parameter.',
   })
   list(
     @Query() query: ListFavouritesQueryDto,

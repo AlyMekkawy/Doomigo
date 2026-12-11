@@ -58,7 +58,7 @@ export class ActivitiesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no field sent (details.body), a blank or too long title (100) or description (2000), startTime not HH:mm, or an invalid cost (amountMinor above 1000000000000, or details["cost.currency"] for an unsupported currency).',
+      'VALIDATION_FAILED: no field sent (details.body), a null, blank or too long title (100) or a too long description (2000), startTime not HH:mm, or an invalid cost (amountMinor not a whole number from 0 to 1000000000000, currency not 3 uppercase letters, or details["cost.currency"] for an unsupported currency).',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   update(
