@@ -4,7 +4,6 @@ import {
   contextHref,
   REASON_LABELS,
   RESOLUTION_DISPLAY,
-  shortId,
   TARGET_TYPE_LABELS,
 } from "../domain/content-report.rules";
 import type { ContentReport } from "../domain/content-report.types";
@@ -16,9 +15,7 @@ function when(instant: string): string {
 
 function Id({ value }: { value: string }) {
   return (
-    <span className="dg-mono" title={value}>
-      {shortId(value)}
-    </span>
+    <span className="dg-mono">{value}</span>
   );
 }
 

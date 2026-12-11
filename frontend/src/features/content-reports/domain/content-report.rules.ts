@@ -122,10 +122,6 @@ export function nextSelectionAfter(
   return after[Math.min(index, after.length - 1)].id;
 }
 
-/** "507f1f77bcf86cd799439011" → "…439011" for compact display; the full id stays in the title attribute. */
-export function shortId(id: string): string {
-  return id.length > 8 ? `…${id.slice(-6)}` : id;
-}
 
 /** First non-empty line of the excerpt, for the list row. */
 export function excerptPreview(excerpt: string): string {

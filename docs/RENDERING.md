@@ -61,6 +61,12 @@ A private itinerary has no read-only page: it opens in the planner (W-01), and `
 | C-16 | `/notifications` | SSR + CC | SSR + CC, not ISR (same reason; the system also adds notifications at any time). Marking as read runs in the browser; times use `useViewerZone()` | done |
 | C-17 | `/account/settings` | SSR + CC | SSR + CC | done |
 
+### Project documentation
+
+| Page | Route | Now | Target | Status |
+|---|---|---|---|---|
+| (none) | `/ai-prompts` | Static | Static: reads `AI_PROMPTS.txt` at build time (read on each request in development). The first 10 prompts are in the HTML; search, filters and sort run in the browser and live in the address bar | done |
+
 ### Management
 
 Every page checks the role on the server (`requireRole`) before rendering; the backend checks it again on every call.

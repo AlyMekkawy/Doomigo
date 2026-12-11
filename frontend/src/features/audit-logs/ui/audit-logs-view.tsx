@@ -20,7 +20,6 @@ import {
   formatAuditActionLabel,
   formatAuditActorPrimary,
   formatAuditRoleLabel,
-  formatShortObjectId,
   formatTargetTypeLabel,
   lastAuditLogsPage,
 } from "../domain/audit-log.rules";
@@ -63,13 +62,12 @@ const COLUMNS: Column<AuditLogEntry>[] = [
   {
     id: "target",
     header: "Target",
-    width: "210px",
+    width: "260px",
     cell: (row) => (
       <div className={styles.cellStack}>
-        <span>{formatTargetTypeLabel(row.targetType)}</span>
-        <span className={`${styles.cellMeta} dg-mono`}>
-          {formatShortObjectId(row.targetId)}
-        </span>
+        <span>{row.targetName ?? formatTargetTypeLabel(row.targetType)}</span>
+        {row.targetName ? <span className={styles.cellMeta}>{formatTargetTypeLabel(row.targetType)}</span> : null}
+        <span className={`${styles.cellMeta} ${styles.fullId} dg-mono`}>{row.targetId ?? "—"}</span>
       </div>
     ),
   },

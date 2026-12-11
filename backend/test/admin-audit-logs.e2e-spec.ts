@@ -183,6 +183,7 @@ describe('Admin audit log (e2e, GEN-07)', () => {
         action: 'ACCOUNT_SUSPENDED',
         targetType: 'USER',
         targetId: travelerId.toString(),
+        targetName: expect.any(String),
         metadata: { n: 11 },
         ip: '10.0.0.1',
         createdAt: '2026-11-01T12:11:00.000Z',

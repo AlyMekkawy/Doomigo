@@ -9,7 +9,6 @@ Prompt: How can concurrent flight bookings be handled?
 
 How the output was used: Used the explanation to design the inventory-hold implementation. (Brief one sentence description)
 ================================================
-
 Date: 2026-11-04
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -19,7 +18,6 @@ Prompt: Implement the user sign-up flow only as a single /api/auth/register endp
 
 How the output was used: Generated the e2e black-box tests (in-memory MongoDB), the RegisterDto, UsersService.createTraveler, AuthService.register, the register route and the field-keyed validation error envelope; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -29,7 +27,6 @@ Prompt: Implement the login endpoint /api/auth/login used by registered users, a
 
 How the output was used: Generated the black-box login e2e tests and shared test helper, LoginDto, AuthService.login, the atomic failed-login lockout in UsersService, JWT cookie issuing and the related unit tests; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -39,7 +36,6 @@ Prompt: Implement the logout functionality. When a user logs out, clear the auth
 
 How the output was used: Generated the auth_sessions schema with hashed rotating refresh tokens, the JWT auth guard enforcing the 30-minute idle timeout, the logout/refresh/me endpoints, cookie helpers, black-box session e2e tests and unit tests; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -49,7 +45,6 @@ Prompt: Implement the endpoint /api/admin/users/:id/reset-password [POST]. An ad
 
 How the output was used: Generated the admin reset endpoint with roles guard and audit logging, the temporary-password generator, the password-change token and POST /api/auth/reset-password, the silent-refresh auth guard, black-box e2e tests and unit tests; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -59,7 +54,6 @@ Prompt: Implement endpoint PATCH /api/auth/change-password. Requirements: user i
 
 How the output was used: Generated the change-password endpoint (re-authentication sharing the ACC-06 lockout counter, keep-current/end-other sessions), black-box e2e tests and unit tests; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Codex
@@ -69,7 +63,6 @@ Prompt: Create TDD tests and implement PATCH /api/users/me so any logged-in user
 
 How the output was used: Generated the profile-update DTO, guarded users endpoint, atomic UsersService update, schema validation, Swagger documentation, and unit/e2e test coverage; reviewed and kept.
 ================================================
-
 Date: 2026-11-05
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -79,7 +72,6 @@ Prompt: Implement GitHub issue ACC-14: the system shall allow an admin to view a
 
 How the output was used: Generated GET /api/admin/accounts, ListAccountsQueryDto, the shared PaginationQueryDto, UsersService.listAccounts and the unit and black-box e2e tests; reviewed before submission.
 ================================================
-
 Date: 2026-11-05
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -89,7 +81,6 @@ Prompt: Implement GET /api/admin/bookings. Requirements: admin can view a read-o
 
 How the output was used: Generated black-box e2e tests first, then GET /api/admin/bookings (AdminBookingsController, ListAdminBookingsQueryDto, AdministrationService.listBookings merging the exported FlightBookingsService/HotelBookingsService admin listings, HotelsService.findNamesByIds, UsersService.findSummariesByIds) and unit tests; reviewed before submission.
 ================================================
-
 Date: 2026-11-07
 Student: Samir Sherif
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -98,6 +89,7 @@ Related Requirement: BLG (GET /api/posts/mine)
 Prompt: The system shall allow a user to list their own posts, including drafts, with title, status, date, like count and comment count. GET /api/posts/mine
 
 How the output was used: Generated GET /api/posts/mine (BlogController.mine, BlogService.listMine, AuthModule import in BlogModule) and the unit and e2e tests; reviewed before submission.
+================================================
 Date: 2026-11-06
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -106,12 +98,16 @@ Related Requirement: GEN-08
 Prompt: Create backend/src/common/media/detect-image-type.ts exporting detectImageType(buffer: Buffer): ImageMimeType | null, which detects PNG (89 50 4E 47 0D 0A 1A 0A) and JPEG (FF D8 FF) from their magic bytes using module-level signature constants and a private startsWith helper that returns false for buffers shorter than the signature, with no external libraries (file-type is ESM-only). Add a spec covering PNG, JPEG, plain text, an empty buffer, a buffer shorter than the PNG signature and a PNG signature with one wrong byte.
 
 How the output was used: Generated the magic-byte detector and its six unit tests; reviewed the code line by line before keeping it. It lets uploads be validated by their real content instead of the client-supplied Content-Type.
+================================================
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-05
 
 Prompt: GEN-05: "The system shall paginate every list longer than 10 rows (page size 10)." Report where DEFAULT_PAGE_LIMIT and MAX_PAGE_LIMIT are used, every GET endpoint that returns a list and whether it uses the shared pagination DTO and returns total/page/limit, which tests assume a default page size of 20, and whether the paginated response shape is consistent; then propose the minimal change. Approved follow-up: set DEFAULT_PAGE_LIMIT = 10 (keep MAX_PAGE_LIMIT = 100), add a GEN-05 comment to PaginationQueryDto, check that Swagger shows the new default, update the affected tests.
 
 How the output was used: Confirmed both existing list endpoints (GET /api/admin/accounts, GET /api/admin/bookings) already use PaginationQueryDto and return { items, page, limit, total }. Changed DEFAULT_PAGE_LIMIT from 20 to 10, documented the GEN-05 rule on PaginationQueryDto for future list endpoints, updated the 2 DTO unit tests and 2 e2e tests that asserted the default, and verified the generated Swagger document shows limit default 10 / maximum 100; reviewed before keeping.
-
+================================================
 Date: 2026-11-06
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -120,7 +116,7 @@ Related Requirement: GEN-08
 Prompt: Create an @Injectable StorageService and a MediaModule that provides and exports it. save(buffer, mimeType) stores the file under a random UUID storage key with an extension derived from the MIME type (never the client's filename), in UPLOAD_DIR (default "uploads", resolved from process.cwd(), created if missing), and returns { url: "/uploads/<key>", storageKey }. delete(storageKey) validates the key against a strict UUID + .png/.jpg pattern so "../" paths are rejected, and ignores ENOENT so deleting twice is safe. Add a spec using a temporary directory and document UPLOAD_DIR in .env.example. No routes or static serving yet.
 
 How the output was used: Generated StorageService, MediaModule, the UPLOAD_DIR entry in .env.example and 14 unit tests (save/extension/URL, unique keys, delete, double delete, path-traversal and other invalid keys); reviewed the explanation of each line before keeping it.
-
+================================================
 Date: 2026-11-06
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -129,16 +125,25 @@ Related Requirement: GEN-08
 Prompt: GEN-08 step 5: serve uploaded images and add a reusable upload helper for teammates' routes, without adding feature routes. Extract the UPLOAD_DIR resolution into one shared helper; serve the upload folder at /uploads with useStaticAssets (index: false, dotfiles: 'deny', X-Content-Type-Options: nosniff; check for helmet first); export Multer options (memory storage, 5 MB, 1 file); add an ImageUploadService.processUpload(file, currentCount, max) that rejects a missing file (400), a full entity (400), oversized files (413) and non-JPG/PNG bytes (400) in the project's error format, stores the file and returns the Image fields with the detected MIME type; add an ApiImageUpload() Swagger decorator; unit-test the service and e2e-test the static serving; document the wiring in media.module.ts.
 
 How the output was used: Generated media.config.ts (PUBLIC_UPLOAD_PATH, resolveUploadDir, imageUploadOptions), media.errors.ts, ImageUploadService, ApiImageUpload, the static serving in app.setup.ts (with the NestExpressApplication type change in main.ts and test-app.ts), multer as a direct dependency, 8 unit tests and a 5-case e2e test (serving with nosniff, dotfile, ../ and encoded ../, no folder listing); reviewed the explanation of each line before keeping it.
+================================================
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: GEN-08
 
-Follow-up prompt (step 6): Make Multer errors use the project error format: wrap the file upload so LIMIT_FILE_SIZE becomes 413 FILE_TOO_LARGE and LIMIT_FILE_COUNT / LIMIT_UNEXPECTED_FILE become 400 VALIDATION_FAILED, optionally combined with ApiImageUpload() into one decorator; update the media.module.ts usage comment; add an e2e test with a test-only controller.
+Prompt: Follow-up prompt (step 6): Make Multer errors use the project error format: wrap the file upload so LIMIT_FILE_SIZE becomes 413 FILE_TOO_LARGE and LIMIT_FILE_COUNT / LIMIT_UNEXPECTED_FILE become 400 VALIDATION_FAILED, optionally combined with ApiImageUpload() into one decorator; update the media.module.ts usage comment; add an e2e test with a test-only controller.
 
 How the output was used: Generated ImageFileInterceptor (calls multer directly and maps its stable error codes, because Nest's FileInterceptor drops them), the @ImageUpload() decorator (interceptor + Swagger), IMAGE_FIELD_NAME, the updated usage comment and a 5-case e2e test (valid upload served by URL, over 5 MB, wrong field, two files, no file); reviewed the explanation of each line before keeping it.
+================================================
+Date: 2026-11-06
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-01
 
 Prompt: GEN-01: "The system shall show in-app notifications (unread count, notification list, mark as read) for booking confirmation, cancellation and refund, flight schedule change, and account or provider suspension." Report the notification schema, the notifications module, existing notification creators, the current-user pattern and enum coverage, then propose a minimal plan. Approved: implement a NotificationsService for other modules (notify, notifyMany) and the user endpoints (list with PaginationQueryDto, unread count, mark one / all as read) with ownership checks, add the missing provider notification types, document the event-to-ticket wiring (confirmed FLT-23/HTL-17, cancelled by airline FLT-06, schedule change FLT-05, refund PAY-03, moderator suspension + provider deactivation ACC-15, user suspension ACC-16, user cancellation FLT-26/HTL-21 even at 0% refund), with unit and e2e tests.
 
 How the output was used: Generated NotificationsService (notify, notifyMany, listForUser, unreadCount, markRead, markAllRead), NotificationsController (GET /api/notifications, GET /api/notifications/unread-count, PATCH /api/notifications/read-all, PATCH /api/notifications/:id/read, all behind JwtAuthGuard), ListNotificationsQueryDto, PROVIDER_DEACTIVATED / PROVIDER_REACTIVATED, the module export and the event-wiring comment, plus 23 unit tests and 12 e2e tests (session required, own notifications only, 10 per page, unread filter and count, idempotent mark read, 404 for another user's notification, read-all); reviewed before keeping.
-
+================================================
 Date: 2026-11-07
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -148,7 +153,6 @@ Prompt: Fix PR A (HTL-01 + HTL-02) from the open HTL stack (#122/#123/#128) so i
 
 How the output was used: Kept the original HotelsService/HotelsController/DTO/details code; removed room routes, the room deletion controller and their tests; replaced the custom sniffing and StorageService with detectImageType and the shared StorageService; added ImageFilesInterceptor (multi-file variant of the GEN-08 interceptor, same error mapping) and an optional field name on invalidFile/unsupportedImageType; updated unit and e2e tests (WEBP rejected, IMAGE_LIMIT_REACHED, FILE_TOO_LARGE, /uploads URLs, page size 10). Ran lint, unit tests, e2e tests and build; reviewed before keeping.
 ================================================
-
 Date: 2026-11-07
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -157,7 +161,7 @@ Related Requirement: HTL-03
 Prompt: Implement POST /api/hotels/:id/rooms. Requirement: the system shall allow a hotel moderator to add a room (an individually bookable unit) with a room number/name unique within the hotel, type, number of beds, maximum occupancy (>=1) and price per night (>0); read AGENTS.md before implementing, write black-box tests before implementing, do it on a new branch, do not commit.
 
 How the output was used: Generated black-box e2e tests first (38 cases: validation, uniqueness incl. parallel requests, access), then CreateRoomDto, HotelsService.createRoom (ROOM_NUMBER_TAKEN on duplicate key), the HotelsController route, the Room.bedCount field, SCHEMA.md updates and unit tests; reviewed before keeping.
-
+================================================
 Date: 2026-11-07
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -166,7 +170,7 @@ Related Requirement: HTL-04
 Prompt: Implement POST /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to define non-overlapping date ranges when a room is bookable; read AGENTS.md before implementing, write black-box tests before implementing, work on the current branch, do not commit.
 
 How the output was used: Generated black-box e2e tests first (42 cases: range contents, overlap and parallel requests, validation, access), then CreateRoomAvailabilityDto, HotelsService.createRoomAvailability (overlap pre-check, insertMany with cleanup on a unique-index race, AVAILABILITY_OVERLAP), the controller route, the MAX_AVAILABILITY_RANGE_DAYS constant, SCHEMA.md updates and unit tests; reviewed before keeping.
-
+================================================
 Date: 2026-11-08
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -175,6 +179,8 @@ Related Requirement: HTL-05
 Prompt: Implement PATCH /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id/rooms/:roomId/availability. Requirement: the system shall allow a hotel moderator to edit a room's beds, occupancy, price and availability; price changes do not affect existing reservations and availability cannot be removed for dates with confirmed reservations. Read AGENTS.md first, write black-box tests before implementing, work on the current branch, do not commit.
 
 How the output was used: Generated black-box e2e tests first (room edit with repricing of unreserved nights; availability remove/reprice with 409 ROOM_HAS_FUTURE_BOOKINGS, validation, access), then UpdateRoomDto, UpdateRoomAvailabilityDto, HotelsService.updateRoom and updateRoomAvailability, the two controller routes, SCHEMA.md updates and unit tests; reviewed before keeping.
+================================================
+Date: 2026-11-08
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ITN-01
@@ -182,7 +188,7 @@ Related Requirement: ITN-01
 Prompt: ITN-01: a registered user creates an itinerary with a required title (max 100 characters), one or more countries from the predefined list and a start date; edits its title, countries and start date; and deletes it after confirmation. It is private by default; deleting it removes it from public search while clones made by other users remain unaffected. Plan first, then implement test-first.
 
 How the output was used: Generated the plan (title limit 100 per the workbook, only title/countryIds/startDate accepted), black-box e2e tests and unit tests, the create/update DTOs, ReferenceDataService.findExistingCountryIds, ItinerariesService create/update/remove with owner-scoped queries (404 for other users' itineraries), and the POST/PATCH/DELETE /api/itineraries routes; set MAX_ITINERARY_TITLE_LENGTH to 100 and updated SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-
+================================================
 Date: 2026-11-08
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -191,7 +197,7 @@ Related Requirement: ITN-03
 Prompt: ITN-03: a user lists their itineraries (title, countries, start date, days and visibility), most recently updated first, and opens any itinerary to view its full details. Plan first (days in the list as a day count; the detail route is owner-only, public viewing is ITN-21), then implement test-first.
 
 How the output was used: Generated the plan, unit and black-box e2e tests, ItinerariesService.listMine (paginated aggregate with a $size day count, newest updated first) and getById (owner-scoped, 404 otherwise, with computed day numbers, dates and city groups, storageKey hidden), and the GET /api/itineraries and GET /api/itineraries/:id routes. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
-
+================================================
 Date: 2026-11-08
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -200,6 +206,8 @@ Related Requirement: ITN-05
 Prompt: ITN-05: a user adds days to their itinerary and edits each day's city (from the predefined city list shared with hotels and airports) and notes. Days are numbered sequentially, their dates derive from the itinerary start date, and an itinerary has at most 60 days. Plan first (limit 60 per the workbook; a day's city must be in one of the itinerary's countries), then implement test-first.
 
 How the output was used: Generated the plan, unit and black-box e2e tests, the add/update day DTOs, ItinerariesService.addDay (city validated against the reference list and the itinerary's countries, atomic 60-day cap with $expr) and updateDay (only sent fields change, empty notes clear), and the POST /api/itineraries/:id/days and PATCH /api/itineraries/:id/days/:dayId routes; set MAX_ITINERARY_DAYS to 60 and updated SCHEMA.md (VERIFY-11 resolved). Ran lint, build, unit tests and e2e tests; reviewed before keeping.
+================================================
+Date: 2026-11-08
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
@@ -207,7 +215,7 @@ Related Requirement: ACC-16 (and the moderator suspension half of ACC-15)
 Prompt: ACC-16: "The system shall allow an admin to suspend and reactivate registered users. Suspended users cannot log in, their existing bookings remain valid, and their content stays visible." Spec §8.2: PATCH /api/admin/accounts/:id/suspend and /reactivate (ACC-15, ACC-16). Report the existing account status code, whether suspension ends existing sessions, the ACC-14 admin controller structure and the edge cases (self, another admin, already suspended, deactivated), then propose a minimal plan with a GEN-01 notification and a GEN-07 audit entry written only after the status change succeeds. Approved: suspendable roles TRAVELER, AIRLINE_MODERATOR and HOTEL_MODERATOR (admins 403); repeat calls 409 INVALID_STATE_TRANSITION with no audit or notification; optional trimmed reason (max 500) stored in the audit metadata only; revoke all sessions and increment tokenVersion on suspend, with an e2e test proving old cookies stay dead after reactivation.
 
 How the output was used: Generated UsersService.suspendAccount/reactivateAccount (conditional status update, tokenVersion increment on suspend), AuthService.adminSuspend/adminReactivate (404 / 403 / 409 mapping, revoke every session on suspend), the two PATCH routes in AdminAccountsController (ACCOUNT_SUSPENDED / ACCOUNT_REACTIVATED audit entry with before/after and reason, then the user notification without the reason), AccountStatusChangeDto, the NotificationsModule import, unit tests and a 24-case black-box e2e suite (travelers and both moderator types, login blocked, sessions ended on both paths, old cookies still rejected after reactivation, self/other admin 403, 409 repeats, 404 deactivated/unknown/malformed, bookings unchanged, notifications visible after login); reviewed before keeping.
-
+================================================
 Date: 2026-11-07
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -216,7 +224,7 @@ Related Requirement: BLG-01
 Prompt: Implement POST /api/posts. Requirements: a registered user can create a post with a required title and body, optional tags and images, and save it as Draft or Publish; published posts appear in the author's blog and in search.
 
 How the output was used: Generated POST /api/posts (BlogController, CreatePostDto, BlogService.create with slug generation and collision retry), the BlogModule wiring and the unit and black-box e2e tests; images are accepted as JSON metadata only; reviewed before submission.
-
+================================================
 Date: 2026-11-07
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -225,7 +233,7 @@ Related Requirement: BLG-02
 Prompt: Implement GET /api/posts. Requirements: a guest or registered user can browse a paginated list of published posts filterable by tag.
 
 How the output was used: Generated GET /api/posts (BlogController.list, ListPostsQueryDto, BlogService.listPublished, UsersService.findPublicAuthorsByIds) and the unit and black-box e2e tests; reviewed before submission.
-
+================================================
 Date: 2026-11-08
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -235,7 +243,6 @@ Prompt: Modify GET /api/posts and add GET /api/posts/:id. Requirements: posts by
 
 How the output was used: Generated BlogService.getPublished, BlogController.getOne, UsersService.findDeactivatedUserIds, the 10-per-page ListPostsQueryDto limit, and updated unit and black-box e2e tests (blog-detail.e2e-spec.ts); reviewed before submission.
 ================================================
-
 Date: 2026-11-08
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -254,7 +261,6 @@ Prompt: Implement Airline Profile Management (FLT-01). Define Airline schema per
 
 How the output was used: Updated Airline schema and created airline.schema.spec.ts, created CreateAirlineDto, UpdateAirlineDto, AirlineResponseDto and airline-dto.spec.ts, implemented FlightsService and FlightsController with auth/roles and media upload integration, wrote unit tests for service/controller and black-box e2e test in test/airlines.e2e-spec.ts; reviewed and verified with tests before keeping.
 ================================================
-
 Date: 2026-11-07
 Student: Mohab Khaled
 Tool: Claude
@@ -264,7 +270,6 @@ Prompt: Implement Airport List & Lookup API (FLT-02). Verify Airport schema matc
 
 How the output was used: Verified Airport schema and custom airportToJSON transform, generated ListAirportsQueryDto, AirportResponseDto, ReferenceDataController, ReferenceDataService airport methods, unit tests for controller/service/schema/dto, and black-box e2e test for /api/airports; reviewed and tested before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -274,7 +279,6 @@ Prompt: Implement DELETE /api/hotels/:id/rooms/:roomId and PATCH /api/hotels/:id
 
 How the output was used: Generated black-box e2e tests first (block/unblock, deactivate, delete: reservations, race, validation, access), then the block/unblock branch of updateRoomAvailability, status INACTIVE on updateRoom, HotelsService.findRoomForDeletion/softDeleteRoom, HotelBookingsService.deleteRoom with its controller (ROOM_HAS_BEEN_RESERVED), SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -284,7 +288,6 @@ Prompt: Implement GET /api/hotels/:id/availability. Requirement: the system shal
 
 How the output was used: Generated black-box e2e tests first (statuses, range handling, room listing, validation, access), then HotelsService.listRoomNights, HotelBookingsService.viewAvailability, HotelAvailabilityController, GetAvailabilityQueryDto, the SCHEMA.md note and unit tests; reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -294,7 +297,6 @@ Prompt: Implement PUT /api/hotels/:id/policies. Requirement: the system shall al
 
 How the output was used: Generated black-box e2e tests first (times stored and shown on the hotel page, idempotence, validation, access), then UpdateHotelPoliciesDto, HotelsService.updateHotelPolicies, the controller route, SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -304,7 +306,6 @@ Prompt: Implement PUT /api/hotels/:id/policies for cancellation tiers. Requireme
 
 How the output was used: Generated black-box e2e tests first (tier storage and ordering, replacement and versioning, parallel updates, validation, access), then CancellationTierDto and the extended UpdateHotelPoliciesDto, the atomic pipeline update in HotelsService.updateHotelPolicies (days stored as hours), Swagger text, SCHEMA.md updates and unit tests; reviewed before keeping.
 ================================================
-
 Date: 2026-11-08
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -314,7 +315,6 @@ Prompt: ITN-20 (issue #71): "allow a user to set an itinerary's visibility to Pu
 
 How the output was used: Generated the optional visibility field on UpdateItineraryDto, the empty-body check update in ItinerariesController, the visibility write in ItinerariesService.update with a set-once publishedAt second write (a scratch test showed the Mongoose 9 pipeline update needs updatePipeline: true, skips schema validators and reads "$..." strings as field paths), a new PublicItinerariesService and an unguarded PublicItinerariesController for GET /api/itineraries/public/search (PUBLIC only, deactivated owners excluded, newest published first, paginated, author id and name only), the module wiring, unit tests and a black-box e2e suite (itineraries-visibility.e2e-spec.ts: owner toggles, publishedAt kept, invalid values 400, non-owner 404, guest access, private never listed, removed immediately on PRIVATE, ordering and paging, deactivated authors left out); reviewed before keeping.
 ================================================
-
 Date: 2026-11-08
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -324,7 +324,6 @@ Prompt: ITN-21 (issue #72): "allow a guest or registered user to search public i
 
 How the output was used: Generated GET /api/itineraries/public/:id (guest access; 404 for private, unknown, malformed or deactivated-author itineraries; author id and name, no email or owner id), POST /api/itineraries/:id/clone (login required; 403 for your own; deep copy with new ids for every day, activity, image, budget entry and transport cost; image files copied; PRIVATE, publishedAt null, clonedFrom snapshot; copied files removed if saving fails; 201 with the full itinerary), StorageService.copy, SearchPublicItinerariesQueryDto and the q (escaped, case-insensitive title match), minDays, maxDays, countryId and cityId filters in PublicItinerariesService, exported toDetail, the MediaModule import, unit tests and a black-box e2e suite (itineraries-public.e2e-spec.ts: guest view, 401/403/404 clone cases, clone independent after the original is edited or deleted, new subdocument ids, image copy, filters, literal regex characters). Then generated ReferenceDataService.findCountryIdsByName and findCityIdsByName (case-insensitive, escaped name match), their unit tests in reference-data.name-lookup.spec.ts, the keyword search as an $or over title, country names and city names, and e2e tests for country-name and city-name keywords. Ran unit and e2e tests, tsc, oxlint and a Swagger check; temporarily removed the escaping to confirm the literal-match tests fail without it; reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -334,7 +333,6 @@ Prompt: BLG-10 (issue #84): "allow an author to attach images to a post under th
 
 How the output was used: Generated BlogImagesService (ownership checked with BLG-04's 404/403 before any file is stored; file saved, then pushed with a filter that only matches while the post has fewer than 5 images, so concurrent uploads cannot make a sixth, and the saved file deleted again if the push does not happen; removal pulls the image first and deletes its file after, best effort), BlogImagesController (login required, @ImageUpload(), Swagger), the exported postNotFound/postForbidden and the images list (id, url, mimeType, sizeBytes, uploadedAt) on BlogPostView, the module wiring, unit tests and a black-box e2e suite (blog-images.e2e-spec.ts: drafts and published posts, 401/403/404, type and size errors, the sixth image, concurrent uploads and deletes, files on disk). Ran unit and e2e tests, tsc, oxlint and a Swagger check; temporarily removed the 5-image filter to confirm the concurrent-upload test fails without it. Also updated blog-create.e2e-spec.ts (a created post now returns images: [], and the label of the rejected images-in-create case), and fixed BlogService.remove(): findOneAndDelete inside the transaction returns the deleted post's storage keys, and exactly those files are deleted after commit (best effort), so an image attached between the ownership check and the delete is no longer left on disk; the BLG-04 unit tests now mock findOneAndDelete, plus a new test showing the files come from the deleted document (it fails with the old logic). Reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -343,6 +341,7 @@ Related Requirement: BLG-08 (depends on BLG-01)
 Prompt: Implement BLG-08: "The system shall allow an author to add up to 5 tags (max 30 characters each) to a post and edit them later. Tags are searchable and clickable to list matching posts." Endpoints PATCH /api/posts/:id and GET /api/tags/:tag/posts; depends on BLG-01 only; test properly. Plan first; keep all changes on the BLG-08 branch. Follow-up after review: rebase onto develop (BLG-04), remove the duplicate PATCH route, updateTags, UpdatePostTagsDto and the copied view, and make GET /api/tags/:tag/posts reuse the GET /api/posts?tag= filter instead of copying it.
 
 How the output was used: Generated the plan, then after the review: tags are edited through the existing BLG-04 PATCH /api/posts/:id (no new route or DTO); TagParamDto is PickType(ListPostsQueryDto, ['tag']) and TagsController calls BlogService.listPublished(Object.assign(query, { tag })), so the clickable tag route is an alias of ?tag= (same normalisation, blank tag lists everything). Unit tests and a black-box e2e suite (blog-tags.e2e-spec.ts) covering tag edits through the shared PATCH and the alias matching ?tag=. Ran lint, unit tests, e2e tests and build; reviewed before submission.
+================================================
 Date: 2026-11-08
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -351,7 +350,7 @@ Related Requirement: BLG-06 (depends on BLG-01)
 Prompt: Implement BLG-06: "The system shall allow a user to like a post once and remove the like, showing the like count." The endpoint for this ticket is /api/posts; the dependency is BLG-01. Test properly.
 
 How the output was used: Generated BlogService.like/unlike (a duplicate like returns 200 with the current count and does not increment; unlike decrements only when a like was deleted), POST and DELETE /api/posts/:id/like returning { postId, liked, likeCount }, unit tests and a black-box e2e suite (idempotent repeat, multiple users, count shown on the post page and list, unlike/never-liked, parallel same-user and multi-user likes, 404 cases, 401). Ran lint, build, unit and e2e tests; reviewed before keeping.
-
+================================================
 Date: 2026-11-09
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -360,7 +359,7 @@ Related Requirement: BLG-06
 Prompt: Address the team lead's review of BLG-06: use withTransaction (SCHEMA §10.1) instead of the branch's own runInTransaction, rebase onto develop, accept only duplicate keys from the { postId, userId } index, let users remove their like from a post that was hidden, unpublished or whose author was deactivated, and share one visibility helper with getPublished.
 
 How the output was used: Rebased onto develop, deleted run-in-transaction.ts and its spec, rewrote like/unlike on withTransaction (2 s retry deadline with backoff; a failed abort keeps the original 404/duplicate error), added isDuplicateKeyOn (also used by create() for slugs) and findVisiblePost (used by getPublished and like). unlike deletes the user's own like regardless of post state and only checks visibility when there was no like to remove. Updated unit tests and the e2e suite (20 parallel likers, unlike after hide/draft/deactivation); reviewed before keeping.
-
+================================================
 Date: 2026-11-08
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -370,7 +369,6 @@ Prompt: The system shall allow a user to add, edit and delete a transport cost e
 
 How the output was used: Generated the TransportCost dayId field, CreateTransportCostDto, UpdateTransportCostDto, ItinerariesService.addTransportCost/updateTransportCost/removeTransportCost, the POST route and TransportCostsController, and the unit tests; reviewed before submission.
 ================================================
-
 Date: 2026-11-08
 Student: Mohab Khaled
 Tool: Claude
@@ -380,7 +378,6 @@ Prompt: Implement Flight Creation, Cabins, Edits & Lifecycle (FLT-03, FLT-04, FL
 
 How the output was used: Updated Flight and CabinInventory schemas with flight.schema.spec.ts, created flight-time.util.ts with flight-time.util.spec.ts, created flight and cabin management DTOs with flight-dto.spec.ts, implemented FlightsService and FlightsController with unit tests in flights.service.spec.ts and flights.controller.spec.ts, preserved AirlinesController for FLT-01, and wrote comprehensive e2e test suite in test/flights-management.e2e-spec.ts; reviewed, built, and verified with tests before keeping.
 ================================================
-
 Date: 2026-11-10
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -389,6 +386,8 @@ Related Requirement: GEN-06 (depends on FLT-02, FLT-03)
 Prompt: Implement GEN-06: the system should show flight times in each airport's local time zone. The dependencies are FLT-02 and FLT-03. Test properly and look at all files; do not commit anything.
 
 How the output was used: Added utcOffset and toLocalFlightTime to flight-time.util.ts and ReferenceDataService.findAirportTimeZones; every flight response (POST/GET/PATCH /api/flights, cabins) now returns originTimeZone, destinationTimeZone, departureUtcOffset and arrivalUtcOffset next to the local and UTC times; the FLT-05 schedule-change notifier payload carries the local times and zones; the ACC-17 admin booking list adds travelStart/End local time, zone and offset on flight rows from the booking snapshots. Updated Swagger, SCHEMA.md, unit tests (flight-time.util, reference-data, flights, flight-bookings, administration) and the flights-management and admin-bookings-list e2e suites; reviewed and verified with lint, build and the full unit and e2e test runs before keeping.
+================================================
+Date: 2026-11-10
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ITN-21 (PR #166 review fix)
@@ -397,7 +396,6 @@ Prompt: Fix clone() in public-itineraries.service.ts (ITN-21) so cloned activiti
 
 How the output was used: Baseline before any change: unit 154/154; itineraries e2e 175/176 (one develop test already failing: "drops transport costs to a city the edit leaves without days"). The audit found two dropped fields: Activity.cost (counted in the cityGroups budgetSubtotals) and TransportCost.dayId (new from ITN-16; transport costs do not count in the budget subtotals). Generated the fix in clone() (cost copied as a new object; a source-to-clone day id map so a cost's dayId points at the clone's day at the same position, never the source's) and two e2e tests appended at the end of itineraries-public.e2e-spec.ts (activity costs and cityGroups budget subtotals equal the original's, with explicit expected amounts; a transport cost added through ITN-16 points at the clone's matching day). Mutation checks: removing the cost copy fails only the cost test, and copying the old dayId as-is fails only the dayId test; both restores were byte-identical. After: unit 154/154; e2e 177/178 with the same single pre-existing failure. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-10
 Student: Tarek Wael Aboelseoud
 Tool: Claude Code (Claude Opus 5.5)
@@ -406,6 +404,8 @@ Related Requirement: ACC-02 (with ACC-01)
 Prompt: Implement ACC-02: "The system shall send a verification link by email after registration and block booking until the email is verified." Dependencies ACC-01, GEN-01-B. Decisions taken when asked: send with nodemailer over SMTP (new dependency, flagged for the team), log the mail when SMTP is not configured; branch from develop and add a reusable guard because no booking endpoint exists on develop yet; accounts created before ACC-02 count as unverified and can request a new link.
 
 How the output was used: Generated MailService/MailModule (common/mail; nodemailer when SMTP_HOST is set, server log otherwise), the env settings (APP_URL, SMTP_*, MAIL_FROM; SMTP_HOST required in production), emailVerifiedAt and emailVerification { tokenHash, expiresAt, sentAt } on users with a partial index, UsersService.verifyEmail/replaceEmailVerification/findEmailVerificationState (conditional updates), EmailVerificationService (random base64url token, only its SHA-256 hash stored, 24 h lifetime, 60 s resend cooldown), POST /api/auth/verify-email and POST /api/auth/verify-email/resend, emailVerified in the register/login/me responses and on the authenticated user, EmailVerifiedGuard (403 EMAIL_NOT_VERIFIED) for every hold, booking and payment endpoint, verified seed accounts and test fixtures, and the SCHEMA.md/ARCHITECTURE.md rules. Raised, not changed: ACC-02 and GEN-01-B are missing from .agents/requirements.md, and nodemailer is a new dependency. Added unit specs (mail, verification service, guard, users) and test/email-verification.e2e-spec.ts (19 cases), and updated the auth unit/e2e tests that check exact response shapes. Ran lint (no new warnings), unit tests 963/963, build, and e2e 1259/1262; the 3 failures also fail on develop. Reviewed before keeping.
+================================================
+Date: 2026-11-10
 Student: Mahmoud Samir
 Tool: Claude Code (Claude Sonnet 5.5)
 Related Requirement: GEN-09, GEN-10
@@ -414,7 +414,6 @@ Prompt: Implement content reporting and admin moderation: GET /api/admin/reports
 
 How the output was used: Added POST /api/reports, the three admin routes and PATCH /api/admin/content/:type/:id/hide in the administration module (ContentReportsService, ReportsController, AdminReportsController, DTOs). Posts, comments, reviews and itineraries are reached only through new moderation methods on their owning services (BlogService, HotelBookingsService, ItinerariesService, plus HotelsService.setReviewStats for the hotel rating). Itinerary gained a moderation subdocument and the ITINERARY report type; the public itinerary search, page and clone, and the post-page itinerary link, now skip hidden itineraries. Hide and delete resolve the other open reports on the same item, write the audit trail in the same transaction, and notify the owner after commit. A new ALREADY_REPORTED (409) code covers a repeated open report. Added test/content-reports.e2e-spec.ts (23 cases); updated two itineraries unit specs. Unit 913/913; the e2e suite passes except 3 tests that also fail on a clean develop (blog-detail itinerary field, hotels-room-block, itineraries transport costs). Reviewed before keeping.
 ================================================
-
 Date: 2026-11-10
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -424,7 +423,6 @@ Prompt: Implement POST /api/flight-bookings/hold so seats are reserved atomicall
 
 How the output was used: Baseline before any change: flights/flight-bookings unit 198/198, flight e2e 137/137, nothing failing. Generated FlightsService.findFlightsForHold, reserveSeats (the exact §4.2 conditional update; 409 INSUFFICIENT_INVENTORY) and releaseSeats (guarded so no counter goes below 0), appended at the end of the class; a new FlightHoldsService and FlightHoldsController (JwtAuthGuard, RolesGuard, EmailVerifiedGuard, travelers only; one transaction reserves every item then inserts the hold, so nothing is held if any item fails; a deactivated airline's flight is 404, checked by a read with FLT-23 to re-check before confirming); the expiry (hold ACTIVE -> EXPIRED with a conditional update, seats released and a linked Pending Payment booking expired in the same transaction, BOOKING_EXPIRED after commit) run every minute by @nestjs/schedule (added; not registered in tests); CreateFlightHoldDto; FLIGHT_HOLD_MINUTES = 10, HOLD_SWEEP_CRON and INFANTS_OCCUPY_SEAT constants, and the FLIGHT_HOLD_MINUTES row of SCHEMA.md set to 10. Tests: unit tests in new spec files and a black-box e2e suite (flight-holds.e2e-spec.ts: 20 parallel holds on 5 seats give exactly 5 holds with the invariant intact, a round trip with a full return holds nothing, expiry releases once even when run again, booking expiry and notification, 401/403/404/409/400). The concurrency test passed 5 of 5 runs and a scratch stress run of 20, 50 and 100 parallel holds returned no 500s (slowest 367 ms). Mutation checks: a find-then-update reservation outside the transaction oversold in 2 of 3 runs (inside the transaction MongoDB's write-conflict retry keeps it correct), no transaction failed the all-or-nothing test, and dropping the ACTIVE condition failed the expire-once test; restores byte-identical. After: unit 220/220, e2e 176/176 (flight, airline and admin-bookings suites). Reviewed before keeping.
 ================================================
-
 Date: 2026-11-11
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -434,7 +432,6 @@ Prompt: Implement FLT-11: a guest or registered user searches flights by departu
 
 How the output was used: Baseline before any change: flights/flight-bookings unit 220/220, flight e2e 162/162 (after installing nodemailer, already in package-lock.json, into node_modules). Generated GET /api/flights/search (public, paginated) in FlightsController, declared before GET :id; SearchFlightsQueryDto (IATA codes, a real YYYY-MM-DD date, adults/children/infants with the same rules as the FLT-22 hold); FlightsService.searchFlights: identical airports and airports not in the FLT-02 list are 400, then one aggregation matches SCHEDULED flights on departureLocalDate (the origin's local date, so no local-midnight-to-UTC conversion), departureUtc in the future (FLT-30) and a cabin with seatsAvailable >= seats needed (adults + children; lap infants, INFANTS_OCCUPY_SEAT), joins only active airlines (ACC-15), sorts by departure and paginates; each result has the GEN-06 flight response, only the cabins with enough seats, and the airline (id, name, code, logoUrl); an empty page means no flights found. Swagger DTOs in flight-response.dto.ts and the SCHEMA.md §4.2 search contract. Raised, not changed: PUT /api/airlines/:id/baggage-policy (FLT-04/FLT-08) does not exist yet, so search does not filter on airline policies. Tests: search-flights-query.dto.spec.ts and flights.search.spec.ts (38 unit), and test/flights-search.e2e-spec.ts (36 cases) building flights and cabins through POST /api/flights, POST /api/flights/:id/cabins and PATCH /api/flights/:id/cabins/:cabinId and holding seats through POST /api/flight-bookings/hold. Mutation checks (dropping the active-airline, departed, date or cabin-seat filter, or counting infants as seats) each failed the e2e suite; restores byte-identical. After: lint clean on touched files, build OK, unit 1059/1059, e2e 224/224 (flights-search, flight-holds, flights-management, airports, airlines, admin-bookings-list). Reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -444,7 +441,6 @@ Prompt: ACC-13 (issue #13): "allow an admin to create a hotel or airline moderat
 
 How the output was used: Generated CreateModeratorDto (name and email picked from RegisterDto, IsNewPassword for the temporary password), POST /api/admin/moderators in AdminAccountsController (provider checked through the owning services, then the account and its MODERATOR_CREATED audit entry in one transaction; the response never includes the password), AuthService.adminCreateModerator (hashes the password), UsersService.createModerator (mustChangePassword true, moderatorAssignment with assignedBy) with a shared EMAIL_TAKEN error, FlightsService.isActiveAirline and HotelsService.isActiveHotel at the end of each class with tests in new spec files, the FlightsModule import, unit tests and a black-box e2e suite (admin-create-moderator.e2e-spec.ts: 401/403, response and stored data without the password, audit entry, first login requires a password change, the new moderator edits their airline, several moderators per provider, duplicate email 409 matching registration, invalid role, unknown/wrong-type/inactive provider, password rule, extra fields). Ran unit and e2e tests, tsc, oxlint and a Swagger check; reviewed before keeping.
 ================================================
-
 Date: 2026-11-09
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -454,7 +450,6 @@ Prompt: ACC-15, remaining half (issue #15): "deactivate and reactivate a hotel o
 
 How the output was used: Generated AdminProvidersController (invalid :type is 404 like every bad path value; status change and audit entry in one transaction; notifications after commit, best effort and logged on failure; the reason only in the audit entry), FlightsService.setAirlineActive and HotelsService.setHotelActive (conditional update on the expected state), FlightBookingsService.findUserIdsWithUpcomingFlights and HotelBookingsService.findUserIdsWithUpcomingStays (all four appended at the end of their classes), UsersService.findModeratorIdsByProvider, the two AuditAction values, two SCHEMA.md lines, unit tests (new provider-lookup spec files for the teammate modules, a new controller spec) and a black-box e2e suite (admin-providers.e2e-spec.ts: 401/403/404/409/400, detail pages and moderator edits return 404 while deactivated and work again after reactivation, confirmed bookings untouched, audit entries, exactly the right moderators and travelers notified, concurrent deactivation changes the state once). Found that flight and hotel search and booking are not implemented yet, so they must filter isActive when built. Ran unit and e2e tests, tsc, oxlint and a Swagger check; reviewed before keeping.
 ================================================
-
 Date: 2026-11-10
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -464,7 +459,6 @@ Prompt: Fix the race in POST /api/admin/moderators where a provider deactivated 
 
 How the output was used: Baseline before any change: unit 710/710, e2e 111/111 (admin-create-moderator, admin-providers, auth), nothing failing. Generated FlightsService.claimActiveAirline and HotelsService.claimActiveHotel (appended at the end; a conditional updateOne on { _id, isActive: true } that sets updatedAt, so it is a real write and conflicts with the ACC-15 deactivation write, in the caller's session), moved the provider check in AdminAccountsController.createModerator into the transaction (same 400 when nothing matches; the transaction is aborted, so no account and no audit entry), and removed the now unused isActiveAirline/isActiveHotel and their tests. Confirmed the ACC-15 side needs no change: it looks up the moderators to notify after its transaction commits. Tests: claim unit tests, controller tests for the session and the order (claim after the transaction starts, before the account is created) and for the aborted transaction, the existing ACC-13 controller tests retargeted to the claim, and two e2e tests (deactivate then create is 400; 10 concurrent create + deactivate runs each end with either a 400 and no account, or a moderator who received exactly one PROVIDER_DEACTIVATED notice). Mutation checks: dropping the session or moving the check back outside the transaction fails the unit tests, and the e2e concurrency test caught the race in all 3 runs of the outside version; restores were byte-identical. After: unit 712/712, e2e 113/113. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-10
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -474,7 +468,6 @@ Prompt: Email each new moderator a login-link invitation through the mail servic
 
 How the output was used: Generated the invitation in AdminAccountsController.createModerator: sent through MailService (public API only, MailModule imported into AdministrationModule) after the transaction commits; best effort as SCHEMA.md says for mail, so a failure is logged with the user id and error only and the 201 still returns; the link is <APP_URL> plus a MODERATOR_LOGIN_PATH constant ('/login', a placeholder until the frontend defines its login route; no new env variable); the temporary password is never in the subject, body or log. Unit tests: one email to the moderator with the login link, no temporary password anywhere in the email, no email when the provider claim fails, sent only after commit, and a failed email still returning the created moderator. Mutation checks: the password in the body fails the security test; sending inside the transaction or before the claim fails the order and no-email tests; all restores byte-identical. Also stubbed the new FlightsService constructor dependencies (FlightModel, ReferenceDataService, FLIGHT_BOOKING_NOTIFIER) in flights.provider-lookup.spec.ts after the develop merge. Before: unit 1064/1064, e2e 117/117; after: unit 1069/1069, e2e 117/117. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-11
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -483,6 +476,8 @@ Related Requirement: FLT-15 (depends on FLT-11)
 Prompt: Implement FLT-15 on GET /api/flights/search: filter flight results by an inclusive minimum and maximum price while preserving the other search criteria, show an error if min > max, and sort results by price, duration or departure time. Test properly and do not commit anything.
 
 How the output was used: Decided with the tool that the price is the per-person cabin fare (priceMinor / fares.adultMinor) and that the sort direction is selectable. Generated optional minPriceMinor / maxPriceMinor (integers 0..MAX_AMOUNT_MINOR, inclusive, either alone) and sortBy (DEPARTURE_TIME default, DURATION, PRICE) / sortOrder (ASC default, DESC) on SearchFlightsQueryDto, with a cross-field check reporting min > max as 400 VALIDATION_FAILED on maxPriceMinor (skipped while a bound is malformed, so NaN only reports its own field). In FlightsService.searchFlights the price range joins the seat check in the same cabins $elemMatch (one cabin must have both), the result lists only those cabins, PRICE sorts by the lowest of those cabins' fares and DURATION by arrivalUtc - departureUtc (UTC, so zones and DST do not matter); ties go by departureUtc then _id, and the helper sort keys are removed before the response. Updated the Swagger description and SCHEMA.md (Search section; FLT-15 removed from "not implemented"). Tests: DTO (defaults, accepted and rejected bounds and enums, min > max, min == max), service unit tests (pipeline, sort stages, cabin narrowing) and 23 e2e tests (inclusive bounds, one bound, min == max, min > max error, cabin narrowing, seats and price on the same cabin, held seats, other criteria preserved, paging and total, guest and registered user, each sort in both directions, ties, overnight and cross-time-zone durations, combined filter + sort + paging). Mutation checks (no price in $match, sortOrder ignored, no cabin narrowing, price key over all cabins, no min > max check, duration sorting by departure) were each caught by unit and e2e tests; restores byte-identical. Before: unit 1199/1199, flights-search e2e 36/36, full e2e 1411/1414; after: unit 1232/1232, flights-search e2e 59/59, full e2e 1434/1437. The same 3 e2e failures (blog-detail, hotels-room-block, itineraries) also fail on an unmodified copy of HEAD and are unrelated. lint and build pass. Not committed. Reviewed before keeping.
+================================================
+Date: 2026-11-11
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-07 (#92)
@@ -490,7 +485,7 @@ Related Requirement: GEN-07 (#92)
 Prompt: Finish GEN-07 on top of develop: check what ACC-15, ACC-16 and GEN-10 already audit, make the audit log append-only and readable by admins, and prove every admin action and its audit entry commit together.
 
 How the output was used: Baseline before any change: unit 90/90 (administration, audit), e2e 156/156 (admin suites and content-reports), nothing failing. Checked develop first: the AuditLog schema and AuditService.record already existed, and every admin action (suspend, reactivate, password reset, moderator creation, provider deactivate/reactivate, report resolution, direct hide and delete) already wrote its audit entry in the action's transaction; the old GEN-07 branch (PR #140) was used as a reference only. Generated the missing parts: append-only hooks at the end of audit-log.schema.ts (every update, replace and delete through the model throws, including document save/updateOne/deleteOne and bulkWrite/bulkSave with anything other than inserts), AuditService.list appended at the end of audit.service.ts, and a read-only GET /api/admin/audit-logs (ADMIN only; filters action, actor, target type, target id and inclusive UTC days; newest first; actor name and email through UsersService) in a new controller, plus one line in SCHEMA.md §2.3. Teammates' services and the ACC-17 query DTO were left unchanged. Reported, not fixed: airline and hotel creation by an admin write no audit entry, and the hotel policy update and flight schedule change are not audited although SCHEMA asks for it. Tests: unit tests for the list, the query DTO and the controller; e2e tests for access, listing, filters, real suspension, deletion and password reset entries (no temporary password), every blocked model operation, and, for all nine admin actions, that each audit write runs inside the transaction and that a failed audit write saves nothing. Mutation checks M1-M7 (dropping a hook, the inclusive end date, the session in the provider audit, the suspension audit moved after the transaction, the admin role) were all caught; all restores byte-identical. After: unit 111/111, e2e 210/210, full unit 1090/1090. Reviewed before keeping.
-
+================================================
 Date: 2026-11-11
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
@@ -500,7 +495,6 @@ Prompt: Close the approved GEN-07 gaps so admin airline/hotel creation and FLT-0
 
 How the output was used: Baseline after the develop merge: unit 1220/1220, e2e 210/210 (admin, content-reports) and 714/715 (flights, airlines, hotels; the one failure, HTL-06 room block, also failed before this work). Checked SCHEMA.md first: the flight schedule audit is still required (§4.2), airline/hotel creation is covered only by the GEN-07 requirement, and the hotel POLICY_UPDATED rule had been removed, so the hotel policy audit was left out and listed as a follow-up with the baggage policy. Compared four ways for flights and hotels to reach AuditService (callback registration, an optional injected token, forwardRef modules, ModuleRef lookup) and used callback registration, as GEN-10 does: a new ProviderAuditRegistrar in the administration module registers a recorder on FlightsService and HotelsService (onAudit, appended at the end of each class), and shared types live in common/audit/audit-recorder.ts. Added AuditAction PROVIDER_CREATED (also in SCHEMA.md). createAirline, hotel create and updateFlight now insert or update and write the entry in one withTransaction when the recorder is registered; without it (unit tests) the old code path runs unchanged. A schedule entry is written only when the airports or times really changed, with before/after values read in the same transaction; cabin-only edits keep their single update. Teammate changes were limited to these method bodies, optional trailing parameters, the admin and request IP passed by three controller methods, and the argument lists of the affected controller-spec tests. Tests: unit tests for the registrar and both services, and an e2e suite on a real replica set (entry written inside the transaction with the right actor, content and IP; a failed entry saves nothing; no entry for a 409, a 403, a cabin-only edit or an unchanged schedule; entries listed by the admin audit log). The airline and flight parallel e2e tests passed 5 times each with no 500. Mutation checks S1-S3 (session removed), T1-T3 (entry written after the transaction), R1 (registration removed) and C1 (cabin-only edits audited) were all caught; all restores byte-identical. After: unit 1238/1238, e2e 210/210, 714/715 (same HTL-06 failure) and 11/11 new. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-13
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -510,7 +504,6 @@ Prompt: Implement HTL-16 and any unimplemented dependencies; there may be a circ
 
 How the output was used: The tool traced the dependency cycle (HTL-16 -> HTL-11 -> HTL-18 -> HTL-16, and HTL-16 -> HTL-15) and confirmed none of the four was on develop. Decisions taken with the student: scope HTL-11/15/16/18 only (HTL-12, HTL-17 and PAY-01 out), guests per room as { adults, childAges } with each age 0-17, search by exactly one of cityId or countryCode, a new branch off develop. Where SCHEMA.md disagreed with requirements.md the requirements won and SCHEMA.md was updated: HOTEL_HOLD_MINUTES 10 (not 15), no PENDING_PAYMENT -> CANCELLED (GEN-11), occupancy checked per room (not across the reservation), a HELD night whose hold has ended counts as free ("an unexpired hold"), and each night priced at the room's current price ("nights x that room's price at booking time"). Generated: GET /api/hotels/search (HTL-11: one aggregation on room_availabilities keeping rooms free for every night that are ACTIVE and not deleted, hotels kept when the largest `rooms` occupancies cover the guests, check-in checked in each hotel's time zone, paginated, sorted by name; a new ReferenceDataService.findCityIdsByCountry), bedCount / pricePerNightMinor / totals on the HTL-02 free rooms (HTL-15), and POST + GET /api/hotel-bookings (HTL-16/18) in a new HotelCheckoutService modelled on FlightCheckoutService: ended holds on the requested nights are expired first, then one withTransaction claims the hotel, reads the rooms, checks each room's guests, holds every night with conditional AVAILABLE -> HELD updates and rejects with 409 ROOMS_UNAVAILABLE unless every night of every room was held (so nothing stays held), then creates the PENDING_PAYMENT reservation; expiry (sweep every minute, on read, before a new hold) is a conditional status change that releases the nights once and calls the PAY-01 onBookingExpired placeholder. The reservation schema gained adults, childAges and pricePerNightMinor per room with per-room occupancy, one-adult, guestCount and subtotal checks. Existing tests changed only where behaviour changed: two HTL-02 tests (hotels.service.spec getDetails, hotels-details e2e) that used different prices per night or expected AVAILABLE-only nights, and the empty HotelBookingsController spec. New tests: DTO, schema and helper unit tests; 33 search e2e and 39 reservation e2e tests (all-or-nothing on blocked, booked and unexpired held nights, deactivated/deleted rooms, 20 parallel bookings of one room with exactly one 201, overlapping multi-room requests, expiry once under parallel sweeps without touching a newer hold, lazy expiry on GET, ACC-02/ACC-11 access). Mutation checks (no modifiedCount check, no per-room occupancy check, ended holds not expired first, hold outside the transaction, ended holds still blocking, smallest rooms counted in search) were all caught; restores byte-identical. Before: unit 1266/1266. After: tsc and build clean, lint with no new warnings, unit 1317/1317, hotel e2e 564/565 three times, full e2e 1568/1571; the 3 failures (itineraries ITN-01, hotels-room-block HTL-06, blog-detail) also fail on develop. Not committed. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-13
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -519,7 +512,7 @@ Related Requirement: ITN-28 (depends on ITN-03)
 Prompt: Implement ITN-28: the system shall allow a user to export or print an itinerary as PDF. The dependency is ITN-03, the endpoint is /api/itineraries/:id/pdf. Test properly, don't commit.
 
 How the output was used: The tool found the branch was cut from main (76 commits behind develop, missing activities, costs and city-group subtotals); decisions taken with the student: move the branch onto origin/develop, render with pdfkit, add pdf-parse as a dev dependency so tests read the PDF text. Generated: GET /api/itineraries/:id/pdf (owner only through getById, so the ITN-03 not-found rules apply, other users' public itineraries included; inline application/pdf with a title-based ASCII file name and Cache-Control: no-store; Swagger documented), a new itinerary-pdf.ts with a pure content builder (title, country names, dates, every day with city, notes, activities and budget entries, transport costs with their day, a budget summary per currency without conversion) and a pdfkit renderer (page breaks, numbered footer), and ReferenceDataService.findCityNamesByIds / findCountryNamesByIds, now also used by the airport list. Text outside Latin-1 is printed as "?" (built-in font) and images are not embedded; both noted in SCHEMA.md §8, which now describes the endpoint. Lockfile merged by hand so npm on Windows did not drop the libc fields. Tests: unit tests for the builder, money (EGP/JPY/KWD decimals), dates, file names, text sanitizing and rendering (read back with pdf-parse, 60-day multi-page), the service, controller and name lookups; 8 e2e tests (401, 404 malformed/unknown/other user's public itinerary, full content and headers, edits reflected, empty itinerary, non-Latin title, 60 days over many pages). Mutation checks M1-M7 (no owner check, transport left out of the total, no Cache-Control, no text sanitizing, no transport day, attachment instead of inline, fixed 2 decimals) were all caught; restores byte-identical. After: tsc and build clean, lint with no new warnings, unit 1348/1348, PDF e2e 8/8, full e2e 1576/1579; the 3 failures (itineraries ITN-01 transport cleanup, hotels-room-block HTL-06, blog-detail) also fail on develop with these changes stashed. Not committed. Reviewed before keeping.
-
+================================================
 Date: 2026-11-13
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
@@ -528,11 +521,17 @@ Related Requirement: ITN-28 (review follow-up: Arabic and Unicode text in the PD
 Prompt: Team lead review of ITN-28: text outside Latin-1 printed as "?". Embed Unicode fonts (e.g. Noto Sans and Noto Sans Arabic) and copy them to dist, use the right font for each run, shape Arabic and lay it out right to left (bidi step), right-align Arabic paragraphs, strip only control characters, test Latin/Arabic/mixed run splitting and an Arabic e2e itinerary with pdf-parse (no "?"), and update SCHEMA.md, the PR description and AI_PROMPTS.txt.
 
 How the output was used: Added backend/src/modules/itineraries/fonts/ with NotoSans-Regular.ttf and NotoSans-Bold.ttf (Latin, Greek, Cyrillic; from github.com/notofonts/notofonts.github.io, fonts/NotoSans/hinted/ttf), Tajawal-Regular.ttf and Tajawal-Bold.ttf (Arabic; from github.com/google/fonts, ofl/tajawal) and OFL.txt with both licenses; nest-cli.json copies the folder to dist. Noto Sans Arabic was tried first and dropped: it draws several letters from one shared dotless glyph plus separate dots, so text read back from the PDF had the wrong letters for all 64 test words; Noto Naskh and Noto Kufi behaved the same, while Tajawal returned 60 of 64 words intact (the rest: pdf.js extracts the lam-alef ligature letters in visual order, and a tanween mark lands on the next line). New pdf-text.ts: cleanPdfText (removes only control and bidi-format characters, no "?"), splitRuns (Latin vs Arabic font runs), and visualLine (bidi-js levels, runs reordered by Unicode rule L2, neutral runs reversed and brackets mirrored, Arabic runs left to fontkit, which shapes and reverses them). The renderer now wraps lines itself, measures each run in its own font, draws all runs of a line on one baseline, right-aligns right-to-left paragraphs, scales Arabic runs by 1.15 to match Noto Sans, adds ActualText to Arabic lines, and starts the document in Noto Sans so Helvetica is never used. New dependency: bidi-js (MIT). Tests: pdf-text unit tests (cleaning, runs, paragraph direction, visual order with Latin and numbers inside Arabic, bracket mirroring, wrapped lines, alignment), a rendering test that reads Arabic back with pdf-parse and checks the embedded fonts are only Noto Sans and Tajawal, and an e2e itinerary with an Arabic title, notes, activities and a mixed Arabic/Latin activity (no "?"). Checked visually on rendered PDFs. Mutation checks: Arabic drawn with the Latin font, bidi reordering skipped, no mirroring, no right alignment, plus the earlier owner, total, cache-header, transport-day, inline and decimals checks were all caught; restores byte-identical. After: tsc and build clean (fonts present in dist), lint with no new warnings, unit 1368/1368, PDF e2e 8/8, full e2e 1576/1579 (the same 3 develop failures). Not covered: CJK, emoji and the Persian/Urdu-only letters, which Tajawal lacks. Not committed. Reviewed before keeping.
+================================================
+Date: 2026-11-13
+Student: Adham Walaa Elewa
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-12 (depends on FLT-11, FLT-19)
 
 Prompt: Implement FLT-12: (a) round-trip search returning outbound and return options, booked as one booking with two segments, one payment and one reference, and cancelled as a whole using the outbound segment's tier; (b) passenger types adult (12+), child (2-11) and infant (<2) with the fare, seat, adult and infant rules, validated against the date of birth (FLT-19); (c) an optional cabin-class filter in search. Endpoints /api/flights/search and /api/flight-bookings. Test properly and do not commit.
 
 How the output was used: The tool found the branch was cut from main before FLT-11/FLT-19/FLT-15/FLT-22, so it was moved to origin/develop (the branch had no commits of its own; no commit made). On develop, (b) and the booking side of (a) already existed (ROUND_TRIP bookings with OUTBOUND/RETURN segments in one transaction, one price total, one bookingReference field, type vs date-of-birth check, infant fare at 10% with no seat, at least one adult and no more infants than adults), so they were covered by new tests rather than rewritten. Decided with the student: a round-trip search returns two independent lists, and the outbound-tier cancellation is a pure helper for FLT-26 (not built yet). Generated: optional cabinClass (case-insensitive enum) and returnDate (a real date on or after departureDate, the local date at the arrival airport) on SearchFlightsQueryDto. FlightsService.searchFlights now splits each direction into searchLeg. The cabin class joins the seat and price checks in the same cabin $elemMatch, the PRICE sort key and the listed cabins. With returnDate the reversed route is searched with the same criteria and zones swapped, and { outbound, return } is returned; without it the one-way page is unchanged. The Swagger response is a oneOf of the two shapes (new RoundTripFlightSearchDto). bookingRefund in booking-rules.ts applies the SCHEMA.md §0.4 rule to the whole amount paid using only the OUTBOUND segment's airline policy snapshot and departure. Updated SCHEMA.md (search parameters, cabin class, round trip, cancellation rule). Tests: DTO (valid and invalid cabin classes, returnDate before/same/after departure, malformed dates reporting only their own field), service unit tests (cabin class in $elemMatch and the price sort key, two queries with swapped airports, dates and zones, the same paging, empty return list, one-way unchanged), 10 bookingRefund unit tests (outbound tier used over a more generous return airline, OUTBOUND found by direction, one-way, tier boundaries, tier order, no tier, non-refundable, missing policy, flat fee floor, rounding, departed outbound), 9 search e2e tests (cabin class filter, seats and price on the same cabin, round-trip lists and local times, shared criteria and paging, same-day return, empty return list, invalid inputs) and 1 booking e2e test (an outbound and a return option from a round-trip search booked as one ROUND_TRIP booking with 2 adults, 1 child and 1 infant: one document, one total with the infant at 10%, 3 seats held per flight, bookingReference null until FLT-23). An existing test that expected cabinClass to be rejected as an unknown parameter now uses another unknown parameter. Before: unit 1317/1317. After: unit 1351/1351, flights-search e2e 68/68, flight-bookings e2e 36/36, full e2e 1577/1581. Three failures (blog-detail, hotels-room-block HTL-06, itineraries ITN-01) also fail on unmodified develop; blog-like's parallel test failed once under full-suite load and passed 19/19 twice alone. lint (no new warnings) and build pass. Not committed. Reviewed before keeping.
+================================================
+Date: 2026-11-13
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-28 (#110, optional bonus; PATCH /api/flight-bookings/:id/seat in the project description)
@@ -540,6 +539,8 @@ Related Requirement: FLT-28 (#110, optional bonus; PATCH /api/flight-bookings/:i
 Prompt: Design, then implement FLT-28 seat selection with no double-booked seat, release on expiry, SCHEMA.md additions, tests and mutation checks, keeping teammates' code changes minimal.
 
 How the output was used: Design first (no code), approved by the team lead with two trims (no reclaim of ended holds on SEAT_TAKEN; five mutation checks). Decisions: seat labels are generated from each cabin's class and capacity (CABIN_SEAT_LETTERS, rows from 1 in every cabin), not defined by moderators; a new flight_seat_assignments collection with a unique { flightId, cabinId, seat } index (chosen over a conditional update on the flight's cabin array, which no index can protect and which writes the hot flight document) and a unique { bookingId, passengerId, flightId } index. Generated: seat-map.ts, the FlightSeatAssignment schema, SelectSeatDto, FlightSeatsService and FlightSeatsController (GET /api/flight-bookings/:id/seats and PATCH /api/flight-bookings/:id/seat: owner only, Pending Payment inside its hold or Confirmed, before that flight departs, no infants; one transaction claims the booking with a conditional write so it cannot race the expiry, then upserts the passenger's seat so a change frees the old seat in the same write; 409 SEAT_TAKEN on the unique index), SCHEMA.md §5.8 plus §0.5/§1/§4.2/§5.5/§5.7/§10.1/§10.3. Teammates' code: FlightCheckoutService gets the assignment model and deletes the booking's seats inside the expiry transaction, isTransientTransactionError is exported, its spec gets one constructor argument and one test; FlightsService.findCabinForSeats appended (read only). Tests: 45 new unit tests and 17 e2e tests (flight-seats.e2e-spec.ts), including 20 travelers choosing one seat at once (exactly one 200, 19 x 409 SEAT_TAKEN; passed 5 of 5 runs, no 500), one passenger choosing two seats at once, and a seat choice racing the expiry. Mutation checks M1 (no unique seat index), M3 (no booking claim), M4 (no delete on expiry), M8 (delete-then-insert outside the transaction) and M10 (userId ignored) were all caught; every restore byte-identical (cmp). Before: unit 1317/1317, flight e2e 246/246, lint 0 errors (7 warnings), build OK. After: unit 1362/1362, flight e2e 263/263, lint 0 errors (same 7 warnings), build OK. Not committed. Reviewed before keeping.
+================================================
+Date: 2026-11-13
 Student: Adham Walaa Elewa
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-07 (depends on ACC-01, GEN-01-B)
@@ -548,7 +549,6 @@ Prompt: Implement ACC-07: a user who forgot their password can request a reset l
 
 How the output was used: The branch had been cut from main, which lacks MailService (GEN-01-B), so it was moved onto origin/develop before any change. ACC-07 and GEN-01-B are not in requirements.md; raised, not added. Decided with the student: POST /api/auth/forgot-password and POST /api/auth/password-reset (reset-password and its cookie path belong to ACC-07a), and after a reset every session is revoked with no automatic login. Generated: a passwordReset { tokenHash, expiresAt, sentAt } subdoc on User (select: false, partial index; SCHEMA.md updated), PASSWORD_RESET_* constants, UsersService findForPasswordResetRequest / replacePasswordReset / consumePasswordReset (one conditional findOneAndUpdate on hash + expiry + ACTIVE that sets the hash, clears the link, mustChangePassword and the lockout, and bumps tokenVersion), a PasswordResetService modelled on EmailVerificationService (32-byte base64url token, only its SHA-256 stored, mail not awaited and failures only logged so the answer and its timing are the same for unknown, suspended and deactivated emails), DTOs, INVALID_PASSWORD_RESET_TOKEN and Swagger docs. ACC-07a admin reset, ACC-07a completion and ACC-08 change-password now also clear passwordReset, so a password change voids pending links (their unit expectations updated). Tests: 7 service unit tests, 4 UsersService and 2 controller unit tests, 18 e2e tests (identical answer and no mail for unknown/suspended/deactivated, hash-only storage, 30-minute expiry, single use, two parallel uses give one 200, newer request invalidates the older link, password rules, malformed tokens, every session revoked, lockout lifted, suspended account, change-password voids the link). Mutation checks (no expiry filter, link not cleared on use, sessions not revoked, inactive accounts emailed, older link kept on a new request, unknown email answered differently) were all caught; restores byte-identical. No rate limit added (no throttler exists; flagged). After: unit 1330/1330, new e2e 18/18, full e2e 1586/1589; the 3 failures (blog-detail, hotels-room-block HTL-06, itineraries ITN-01) also fail on unmodified develop. lint (no new warnings) and build pass. Not committed. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-13
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -558,7 +558,6 @@ Prompt: Implement GET /api/itineraries/:id/hotels (ITN-25: pick a city group and
 
 How the output was used: Black-box e2e tests were written first (test/itineraries-hotels.e2e-spec.ts) and confirmed failing. The city group is identified by its fromDay (as exposed by cityGroups); check-in is that day's date and check-out the date of the group's last day + 1; the search itself is delegated to HotelsService.searchHotels (HTL-11), which ItinerariesModule now imports from HotelsModule. New SearchItineraryHotelsQueryDto (PickType of the HTL-11 DTO plus fromDay), ItinerariesService.searchGroupHotels and a Swagger-documented route. Response is { cityId, fromDay, toDay, checkInDate, checkOutDate, items, page, limit, total }. Not committed. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-13
 Student: Mahmoud Wael
 Tool: Claude Code (Claude Sonnet 5.5)
@@ -568,7 +567,6 @@ Prompt: Implement BON-02: a registered user can save hotels and public itinerari
 
 How the output was used: BON-02 has no owner module, so the student chose (via question) a new `favourites` module and the /api/favourites API shape; SCHEMA.md got section 9.4 and the ownership row. Decisions: travelers only (RolesGuard), POST idempotent (200) and DELETE idempotent (204) as the blog likes are, target must be an active hotel or a PUBLIC, not hidden itinerary by an active author (404 otherwise), and an entry whose target later becomes unavailable stays listed with item null so paging stays over stored entries and the user can remove it. Generated: Favourite schema (unique user+target index), FavouritesService (upsert-style add that survives parallel requests), controller with Swagger, DTOs, HotelsService.findActiveSummariesByIds and PublicItinerariesService.findPublicSummariesByIds (read-only batch lookups; the owners keep their data). Black-box e2e tests (test/favourites.e2e-spec.ts) were written first. Not committed. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-14
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -578,7 +576,6 @@ Prompt: Implement the approved PAY-01 plan: Stripe test-mode payments for Pendin
 
 How the output was used: Decisions taken with the student: the stripe dependency is approved; payments must not import the booking modules (they import it), so each checkout service registers a PaymentBookingHandler (the onAudit callback pattern); a payment is "within the hold" by Stripe's success time, not the webhook's arrival; a late success whose inventory is gone is never confirmed (no overselling; refund comes with PAY-03). Commit 1 (POST /api/payments): Stripe client provider (null without STRIPE_SECRET_KEY → 503 PAYMENTS_UNAVAILABLE; env validation enforces sk_test_/whsec_/pk_test_), payment lifecycle (Stripe status mapping and allowed transitions, every write conditional), the handler contract implemented by FlightCheckoutService and HotelCheckoutService (getPayable, claimPayment compare-and-set on latestPaymentId under pendingAndUnexpired, syncPaymentStatus, getStatus), startPayment (amount from the booking only, 409 PAYMENT_IN_PROGRESS while an attempt is open, a FAILED attempt's PaymentIntent cancelled first, 502 PAYMENT_PROVIDER_ERROR with the attempt FAILED), and onBookingExpired cancelling PaymentIntents. createTestApp gained provider overrides and rawBody; e2e tests use an in-memory FakeStripe whose webhooks are Stripe's real offline code. The parallel-start e2e test caught a race (claim before insert let two starts win); fixed by inserting the Payment before the claim and cancelling a loser's attempt. Replaced the placeholder specs that pinned the 501. Commit 2 (POST /api/payments/:id/retry): owner's latest attempt only, FAILED/CANCELED retried, PENDING cancelled first, PROCESSING/SUCCEEDED/EXPIRED refused, the old PaymentIntent always cancelled first so it can never charge later. Commit 3 (GET /api/payments/:id): owner-only status with the booking's status and reference, for the checkout to poll. Commit 4 (POST /api/payments/webhook, FLT-23, HTL-17): signature verified on the raw body (Nest rawBody), each Stripe event recorded once (PROCESSED duplicates skipped, FAILED/unfinished ones reprocessed), the PaymentIntent re-read from Stripe with its latest charge, conditional status transition, PAYMENT_FAILED notification on a decline; on success the booking module's confirm runs in one transaction (conditional PENDING_PAYMENT -> CONFIRMED with a crypto-random 6-character reference and per-passenger ticket numbers, retried on a duplicate key; FlightsService.confirmSeats held -> confirmed; HotelsService.bookHeldNights HELD -> BOOKED, all rooms x nights or abort) and then BOOKING_CONFIRMED; only a success Stripe recorded within the hold, on a booking still Pending Payment with this payment as its latest, is confirmed (otherwise TODO(PAY-03) refund, error logged). Both GET booking views show the reference, confirmation time and payment status. Mutation checks (hotel ignoring Stripe's success time, seats not converted, duplicate events reprocessed, a success trusted without re-reading Stripe) were all caught by the e2e tests; every restore byte-identical (checked by checksum). Commit 5 (GET /api/flight-bookings/:id/e-ticket, FLT-23): owner-only, CONFIRMED-only PDF built by a pure content builder (reference, flights in local airport times, passengers with ticket numbers, FLT-28 seats and extra bags, total) and a renderer reusing the ITN-28 fonts and bidi helpers; a rendered sample was inspected visually, which led to replacing an arrow the font lacks, putting the passenger type before the name so Arabic names keep the layout left-aligned, attaching ActualText to Arabic lines for copy/search, and a shared baseline for mixed scripts. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-14
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -614,6 +611,7 @@ Related Requirement: HTL-20 (depends on HTL-17)
 Prompt: Implement HTL-20: "The system shall allow a registered user to view their hotel reservations grouped as Upcoming, Past and Cancelled, showing reference, hotel, rooms, dates, guests, total and status, and to open full details." Endpoints /api/hotel-bookings and /api/hotel-bookings/:id.
 
 How the output was used: GET /api/hotel-bookings/:id already existed (HTL-18/HTL-17) and serves "open full details"; only the list was missing. Decisions taken with the student: Pending Payment and Expired reservations are not listed (only booked ones); one group per request via ?group=UPCOMING|PAST|CANCELLED (default UPCOMING), paginated per GEN-05. Upcoming = Confirmed with check-out today or later (stays in progress included), Past = Completed or Confirmed with check-out before today (no completion job yet), Cancelled = Cancelled; "today" is computed in MongoDB in each reservation's snapshotted hotel time zone. Generated: HotelBookingGroup enum, ListHotelBookingsQueryDto, HotelCheckoutService.listForUser with a summary row (reference, hotel name, rooms, dates, nights, guests, total, status, cancelledAt), the controller route with Swagger, the SCHEMA.md 7.1 entry, controller unit tests and e2e tests (each group's membership and order, row shape, time-zone boundary across UTC+14/UTC-11 hotels, paging, ownership, validation, roles). Lint, build, unit tests and the hotel-bookings e2e suite pass. Reviewed before keeping.
+================================================
 Date: 2026-11-16
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -758,7 +756,6 @@ Prompt: Implement FLT-27: "The system shall allow a registered user to change a 
 
 How the output was used: Planned first. Decisions taken with the student: any airline flying the same route (its policies shown and accepted with the change), one flight per request, a higher fare paid through the existing PAY-01 flow with a 10-minute hold, and a GET quote plus a confirmed expectedDifferenceMinor (409 PRICE_CHANGED otherwise). Generated: the flight_booking_changes collection (FlightBookingChange: PENDING_PAYMENT -> APPLIED | EXPIRED), planFlightChange (same route, same cabin class, round-trip order, passenger types on a new outbound date, extra bags against the new airline and cabin, the new flight priced as a new booking of it, policy snapshots rebuilt), FlightChangeService (quote; one transaction that claims the booking and the airline, replaces a change still waiting for payment, reserves the seats, then either holds them or applies the change: segment, price and policies replaced, old seats returned, the old flight's seat assignments deleted, a lower fare refunded) registered as the PaymentBookingHandler for the new BookingType FLIGHT_CHANGE, FlightChangeHolds (expiry sweep, release on FLT-26 cancel and FLT-06 settlement), GET and PATCH routes with Swagger, BOOKING_CHANGED notification, and pendingChange/refunds on the booking details. Payments changes needed (flagged as a shared-contract change): a Refund.changeId, the unique refunds index moved from { paymentId } to { paymentId, changeId } (the old index dropped on start), and RefundsService.recordRefunds, which spreads a refund over the booking's payments and its paid changes, newest first, never over a payment's remainder; FLT-26 and FLT-06 now use it. FakeStripe refuses over-refunds. Unit specs (rules, handler, refund allocation, controller) and test/flight-booking-change.e2e-spec.ts (11 tests: lower fare with refund then cancellation from the same payment, higher fare paid via webhook then cancellation refunded from both payments, unpaid expiry and late payment refunded, replacement of a pending change, PRICE_CHANGED, airline change with policies, refusals, ownership/roles/departed/not confirmed, FLT-06 releasing a pending change, FLT-06 after a lower fare, parallel changes). Mutation checks (seat assignments kept, old seats not returned, amount guard removed, refund from one payment only) were all caught; every restore byte-identical by checksum. SCHEMA.md 1, 4, 5.2, 5.4, 5.7, 5.8, new 5.9, 7.3, 7.5, 10.1, 10.3 updated. Reviewed before keeping.
 ================================================
-
 Date: 2026-11-19
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -768,7 +765,6 @@ Prompt: ITN-14: a user adds, edits and deletes non-negative budget entries for e
 
 How the output was used: Generated the plan, unit and black-box e2e tests (with a fake FX client, checking the summary picks the entries up), the create/update budget-entry DTOs, ItinerariesService.addBudgetEntry (supported currency, atomic 30-per-day cap), updateBudgetEntry and removeBudgetEntry (owner-scoped, 404 otherwise), the POST /api/itineraries/:id/days/:dayId/budgets route and a BudgetEntriesController for PATCH/DELETE /api/budgets/:id; added the two limits to business.constants.ts and SCHEMA.md. Ran lint, build, unit tests and e2e tests; reviewed before keeping.
 ================================================
-
 Date: 2026-11-19
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
@@ -832,7 +828,6 @@ Prompt: Revise GEN-08, GEN-09 and GEN-10 across the project against requirements
 
 How the output was used: The audit found GEN-08 (byte-checked JPG/PNG, 5 MB, 5 per post/activity/hotel, 1 logo, served by URL) and GEN-09 (four types, a reason, once per item whatever the report's status) met, and GEN-10 met except "visible only to its author and admins": a hidden comment was visible to nobody, and admins could open no hidden content. Asked: detail pages only. Planned first, then generated: an optional session guard for public pages (no or dead session reads as a guest, never a 401), one shared rule for who sees hidden content, and the post page (hidden post for its author and admins; hidden comments for admins and their own commenter), the public itinerary view (owner and admins) and both hotel review routes (admins and the reviewer) showing hidden items flagged isHidden; lists, search, writes (comment, like, clone) and the counts and ratings are unchanged. Unit and e2e tests added (guest, other user, author and admin on each page; a dead cookie still reads as a guest); four mutation checks were each caught. SCHEMA.md updated. Reviewed before committing.
 ================================================
-
 Date: 2026-11-14
 Student: Mohab Khaled
 Tool: Claude
@@ -843,6 +838,7 @@ Prompt: Implement BON-01: admin analytics dashboard showing bookings and revenue
 How the output was used: Implemented GET /api/admin/analytics (ADMIN only; JwtAuthGuard, RolesGuard; filters from/to inclusive UTC days, type AIRLINE|HOTEL, status, providerId, page/limit). Followed architecture persistence encapsulation: AdministrationModule does not directly inject booking models; FlightBookingsService.getAnalytics and HotelBookingsService.getAnalytics compute per-provider booking counts (total, confirmed, cancelled, pending) and revenue in their respective modules; AdministrationService orchestrates parallel execution, resolves provider names (via FlightsService.findNamesByIds/findAllSummaries and HotelsService.findNamesByIds/findAllSummaries), includes active providers with 0 bookings and historical inactive providers with bookings, aggregates platform summary, sorts providers by revenue descending, and paginates per GEN-05. Revenue calculation adheres to PAY-01, PAY-04, and GEN-11 (only CONFIRMED and COMPLETED bookings contribute to revenue unless an explicit status filter is passed; uncaptured holds and cancelled bookings contribute 0 revenue). Documented in SCHEMA.md §2.3 and requirements.md. Unit tests (DTO, controller, administration service, flight-bookings service, hotel-bookings service, provider lookup methods) and 10 black-box e2e tests (test/admin-analytics.e2e-spec.ts) covering dashboard response, date filtering, type filtering, providerId filtering, status filtering, pagination, validation errors, and role authorization. All passed.
 ================================================
 Date: 2026-11-26
+Student: Not recorded
 Tool: Codex
 Related Requirement: Milestone 2 frontend foundation (explicit user request)
 
@@ -851,6 +847,7 @@ Prompt: in the frontend server, setup next.js and create a project that at least
 How the output was used: Created a minimal local Next.js App Router TypeScript project in frontend with a Hello World home page, root layout, basic CSS, npm scripts for port 3001, TypeScript and ESLint configuration, dependency lockfile, and setup instructions. Kept the existing icons and backend intact. Validation results are reported in the task response.
 ================================================
 Date: 2026-11-27
+Student: Not recorded
 Tool: Codex
 Related Requirement: Milestone 2 frontend landing page; FLT-11, HTL-11, ITN-20/21, BLG-02 capability descriptions
 
@@ -858,7 +855,6 @@ Prompt: Implement the Doomigo landing page. Inspect documentation, backend contr
 
 How the output was used: Built the approved landing-only plan with the existing consumer shell and collection layout, welcoming Wingo postcard, feature cards, planning overview, metadata, and local explore action. Added a responsive navigation drawer using the shared Dialog, corrected shared button-link color precedence and landscape texture placement, and documented the homepage and future-route limitations. No backend contract or dependency changes. Validation results are reported in the task response.
 ================================================
-
 Date: 2026-11-27
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -868,7 +864,6 @@ Prompt: Read all the documentation first, switch to a new branch with no upstrea
 
 How the output was used: Built pages A-01 to A-05 in app/(auth) with AuthShell, AuthCard and the existing form components, plus a minimal F-01/F-03 slice (next.config.ts /api rewrite, src/lib/api.ts client with ApiError and field-error mapping, src/lib/auth.ts helpers, app/(auth)/layout.tsx); checked every error code against the running backend through the proxy; the safe ?next= redirect check is left for me to write.
 ================================================
-
 Date: 2026-11-27
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
@@ -878,7 +873,6 @@ Prompt: Implement F-01 to F-05 fully so that no pages are blocked. Then for 8 me
 
 How the output was used: Closed backend gaps G-1 to G-4 (GET /api/countries and /api/cities, GET /api/airlines/:id/flights, provider on login and /auth/me, GET /api/admin/providers) with e2e tests; completed the frontend foundations (server API client, getSession/requireRole, proxy.ts guest redirect, A10 states and verify-email banner, (manage)/(checkout)/(workspace) layouts with loading and error, DateRangePicker, Combobox, AirportPicker, CityPicker, CountrySelect, CurrencySelect, ImageUploader, format.ts with an assert self-check); updated docs/FRONTEND_PAGES.md; the 8-member page split was planned in chat.
 ================================================
-
 Date: 2026-12-01
 Student: Mohab Khaled
 Tool: Claude
@@ -887,6 +881,8 @@ Related Requirement: ACC-08, ACC-09, ACC-11
 Prompt: Implement the staff settings page (/manage/settings, issue #257 / M-09) on an independent branch from develop following SOLID principles, Clean Architecture layering, the design system, and atomic commits without committing directly.
 
 How the output was used: Built staff-settings domain types and validation rules (name, E.164 phone, 3-letter currency, minimal PATCH diffing, and password rules); segregated StaffProfileReadPort, StaffProfileWritePort, and StaffPasswordPort with use cases; self-contained errors (including 423 account lock), DTO mapper, and HTTP gateways for GET/PATCH /users/me and PATCH /auth/change-password; ProfileSettingsSection and PasswordSettingsSection UI using SettingsLayout and CurrencySelect (without deactivation); dynamic SSR /manage/settings route with loading/error states; and 10 unit tests; reviewed and committed step by step.
+================================================
+Date: 2026-12-01
 Student: Youssef Soliman
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: C-17 Account settings (ACC-08, ACC-09, ACC-12)
@@ -894,11 +890,17 @@ Related Requirement: C-17 Account settings (ACC-08, ACC-09, ACC-12)
 Prompt: Implement page C-17 from docs/FRONTEND_PAGES.md (/account/settings): check every endpoint exists first, then profile, password and deactivate-account sections with their own forms, validation and field errors, ConfirmDialog for deactivation, the five states, one primary button, keyboard and 390px, plan first, no changes to shared components.
 
 How the output was used: Plan approved first, after confirming GET/PATCH /users/me, PATCH /auth/change-password and DELETE /users/me on develop. Generated nine new files in frontend/app/(consumer)/account/settings/ (page.tsx, loading.tsx, error.tsx, AccountSettings.tsx, ProfileSection.tsx, PasswordSection.tsx, DeactivateSection.tsx, form-kit.tsx, settings-rules.ts) and settings.module.css, with no change to src/components, src/lib, src/config or next.config.ts. Profile sends only changed fields (phone normalized to E.164; a saved phone can't be removed, as the API rejects empty); Password keeps this session and signs out the others; Deactivate takes the current password in the section, then a ConfirmDialog, and explains upcoming bookings (409), wrong passwords and the lockout (423). Checked typecheck, lint and build, and every flow in headless Chrome against the local backend with throwaway accounts only.
+================================================
+Date: 2026-12-01
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: C-06 Public itineraries (ITN-21, GEN-04, GEN-05, GEN-16)
 
 Prompt: Implement page C-06 from docs/FRONTEND_PAGES.md (/itineraries, public itinerary search) with the same search pattern as my C-04 page: all state in the URL with invalid params normalized, SearchLayout with country, city and trip-length filters, cards linking to the itinerary and its author, 10 per page, loading, empty and error states, keyboard and 390px, plan first, no changes to shared components.
 
 How the output was used: Plan approved first. Generated six new files in frontend/app/(consumer)/itineraries/ (page.tsx, itinerary-query.ts, ItinerarySearch.tsx, SearchForm.tsx, Filters.tsx, ItineraryCard.tsx) and itineraries.module.css, with no change to src/components, src/lib, src/config or next.config.ts. The server page normalizes the URL (days outside 1-60 dropped, a reversed range swapped, unknown country codes and cities dropped, page defaulting to 1) and the client replaces it with the canonical URL; the city lookup reuses the C-04 logic. Results load in the client from GET /itineraries/public/search with skeletons, a plane loader after 2s, empty states with Clear filters or Clear search, and an error state with a secondary Try again; a 400 maps to the right filter field. Checked typecheck, lint and build, and the flows in headless Chrome against the local backend (filters, chips, Back and Forward, pagination focus, offline, a faked 400, keyboard focus rings, 320, 390 and 1440px).
+================================================
+Date: 2026-12-01
 Student: Mohab Khaled
 Tool: Claude
 Related Requirement: FLT-03, FLT-30, GEN-05, GEN-06
@@ -907,7 +909,6 @@ Prompt: Implement the airline flights list page (/manage/flights, issue #252 / M
 
 How the output was used: Built the airline-flights domain model/rules, application port/use case, DTO mapper and HTTP gateway (with shared typed DomainError and ApiError mapping), FlightStatus badge display entries, DataTableLayout/DataTable UI, dynamic SSR route (/manage/flights with loading/error states), and 14 unit tests; reviewed and committed step by step.
 ================================================
-
 Date: 2026-12-01
 Student: Mohab Khaled
 Tool: Claude
@@ -925,11 +926,19 @@ Related Requirement: C-05 Hotel details (HTL-02, HTL-15, HTL-16, HTL-24, HTL-26,
 Prompt: Implement page C-05 from docs/FRONTEND_PAGES.md (/hotels/[id], hotel details): plan first; a per-room guest split (adults, children with ages) pre-filled from the search and kept in the URL so it survives sign-in; saved state read once from GET /favourites with an Undo toast; photo placeholder; rooms multi-select with a sticky total, reviews with hotel replies and a Report dialog, Reserve with its error paths, all states, keyboard and 390px; no changes to shared components or next.config.ts.
 
 How the output was used: Plan approved first. Generated eleven new files in frontend/app/(consumer)/hotels/[id]/ (page.tsx, loading.tsx, error.tsx, not-found.tsx, stay.ts, useStay.ts, HotelDetails.tsx, Rooms.tsx, Booking.tsx, Reviews.tsx, hotel.module.css) with no change to src/components, src/lib, src/config or next.config.ts. The server page loads the hotel (reviews page 1 and, with dates, free rooms page 1), the session and, for travelers, one read of GET /favourites?type=HOTEL; a 404 renders not-found.tsx, dates the API rejects show on the date fields. On the client: date changes and room and review pages fetch directly; chosen rooms and their guests live in the URL (room=<id>.<adults>.<ages>) via history.replaceState, so reload and the sign-in return keep them; the search's guests are spread over the chosen rooms; a sticky stay card (an inline copy and a bottom bar on phones) holds the one primary action. Reserve posts to /hotel-bookings and opens T-03; ROOMS_UNAVAILABLE rechecks the rooms and names the taken ones, EMAIL_NOT_VERIFIED, CONFLICT, 400 rooms.N errors and missing child ages are handled. The Report dialog handles ALREADY_REPORTED, CANNOT_REPORT_OWN_CONTENT and 404. Checks: npm run typecheck, npm run lint (0 errors) and npm run build passed; every API path was checked over HTTP against the local backend, and the browser flows (URL restore, guest spread, the two-tab ROOMS_UNAVAILABLE case, Reserve to T-03, child-age errors, reporting, Save and Undo, review pages, 320/390/1440 widths) were run in headless Chrome; that caught a hydration mismatch from the shared formatDateRange (server and browser space a range differently), fixed in the page by showing two single dates. Test data (12 reviews, three test travelers) was added to the local in-memory database only. Known limits: the not-found page returns HTTP 200 with noindex because the group's loading.tsx starts streaming; the saved check reads only the first 100 favourites; T-03 is not built yet. Not committed.
+================================================
+Date: 2026-11-30
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: C-04 Hotel search and results (HTL-11, HTL-12, ITN-25)
 
 Prompt: Implement page C-04 from docs/FRONTEND_PAGES.md (/hotels, hotel search): plan first, the API's own URL parameter names, per-night price with the number of nights, an image placeholder, no changes to shared components or next.config.ts.
 
 How the output was used: Plan approved first. Generated six new files in frontend/app/(consumer)/hotels/ (page.tsx, hotel-query.ts, HotelSearch.tsx, SearchForm.tsx, HotelCard.tsx, hotels.module.css) with no change to src/components, src/lib, src/config or next.config.ts. The URL uses the API's parameter names (cityId, countryCode, checkInDate, checkOutDate, guests, rooms, minPriceMinor, maxPriceMinor, minRating, sortBy, sortOrder, page), so the planner (W-01) can link here prefilled; a prefilled cityId is named by one server-side GET /cities?q= lookup (city ids are name slugs), falling back to the id itself. The form (SearchLayout summary) sends exactly one of city or country, blocks past dates and a check-out not after check-in, and keeps rooms between 1 and min(9, guests) with the steppers; field errors from the API are shown on the matching fields. Filters (rail on desktop, sheet on phones): price per night in whole amounts converted to minor units with the currency's fraction digits, applied on blur or Enter (max at least min), and minimum guest rating; sort by name, price or rating; active filter chips. Cards show the API's per-night price with the number of nights (no stay total), the rating or "No reviews yet", and a neutral placeholder when the photo is missing or fails to load (/uploads is not served on the frontend origin yet); each card is one link to /hotels/[id] keeping the dates, guests and rooms. States: before search (no request), skeletons then a plane loader after 2s, no results with Change dates and Clear filters, a retryable error, field errors, and results with pagination at 10. Checks: npm run typecheck passed (after the build regenerated .next types left from the C-11 branch), npm run lint 0 errors (the 93 warnings are all in the vendored .agents/scripts files), npm run build passed. Against the local test backend: the prefilled /hotels?cityId=cairo&... renders "Cairo" in the city field, and the API returns the seeded Cairo hotel (USD 90 a night locally; BOOKING_CURRENCY is unset there) and 0 results beyond the seeded 60 days. Browser checks are left to the student. Known limits: result links go to C-05 (/hotels/[id]), which is not built yet; shared Pagination, the phone Filters button, the chips and Clear all are below the project's 44px target. Not committed.
+================================================
+Date: 2026-11-30
+Student: Youssef Soliman
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: C-11 My trips (ITN-01, ITN-03)
 
 Prompt: Implement page C-11 from docs/FRONTEND_PAGES.md (/trips, My trips): plan first, no changes to shared components, all five states, the New trip dialog with field errors, and a destructive delete confirmation.
@@ -955,7 +964,7 @@ Prompt: Travelers pay for a pending flight or hotel booking. URL: /pay/[type]/[b
 How the output was used: Built page T-04 (Stripe Payment Element, retry and error handling, hold countdown, and a confirmation page that waits for the webhook) and added @stripe/stripe-js and @stripe/react-stripe-js.
 ================================================
 Date: 2026-11-29
-Student: Samir Waleed 
+Student: Samir Waleed
 Tool: Claude Code (Claude Sonnet 5.5)
 Related Requirement: PAY-02, FLT-21, HTL-16 (with FLT-09, HTL-10, GEN-02, GEN-06, GEN-16)
 
@@ -1016,6 +1025,10 @@ Related Requirement: FLT-01, HTL-01, GEN-08 (with GEN-02, GEN-16)
 Prompt: implement frontend for Provider profile (/manage/profile). Airline and hotel moderators edit their provider's name, description and images. URL: /manage/profile. File: frontend/app/(manage)/manage/profile/page.tsx. Shell: ManagementShell.
 
 How the output was used: Planned first against PATCH /airlines/:id and PATCH /hotels/:id (no backend change needed), then built page M-14 with SettingsLayout, its content chosen by the moderator's provider. Airline: details (name, 2-character code, description up to 1000 characters) and logo (replace only; the API cannot remove a logo). Hotel: details (name, address, city, star rating, description), amenities (typed or suggested, normalized as the backend stores them) and photos (mark current ones for removal and add new ones, at most 5, the first being the cover). Each section saves on its own with Discard, an unsaved-changes marker and a leave-page warning; details send only the fields that changed, so an unchanged city never resets the hotel's time zone, and a time-zone picker appears if a chosen city has none on record. Errors for a taken airline code, oversized or too many images, photos changed elsewhere, 403, a deactivated provider and lost connections each have their own message. ManageFrame got a small hook so the sidebar shows a new provider name at once. Tested in the browser against a local backend at 390px and 1440px: real saves of names, descriptions, city, star rating, amenities, and adding then removing two test photos, all restored through the API afterwards and checked against a snapshot; the logo upload (not reversible), a taken code, the missing time zone and photo errors were intercepted. Fixed a premature code error, the amenity row on phones and some copy that the test found. Frontend typecheck, lint and build pass.
+================================================
+Date: 2026-12-04
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-08, FLT-09, HTL-09, HTL-10 (with GEN-02, GEN-16)
 
 Prompt: implement the frontend for Policies (/manage/policies). Airline and hotel moderators set their baggage, cancellation and booking policies. URL: /manage/policies. File: frontend/app/(manage)/manage/policies/page.tsx. Shell: ManagementShell. (Follow-up decision: test with a mix, saving the hotel times and airline baggage for real and putting the original values back, and intercepting the cancellation-tier saves in the browser so the seeded policies stay intact.)
@@ -1030,11 +1043,17 @@ Related Requirement: HTL-24, HTL-26 (with GEN-02, GEN-04, GEN-05, GEN-16)
 Prompt: Implement the frontend for Reviews (hotel) (/manage/reviews): hotel moderators read their hotel's reviews and reply to them. File: frontend/app/(manage)/manage/reviews/page.tsx. Shell: ManagementShell. (Follow-up decision, made in plan mode: the spec asks for unanswered reviews first, but GET /hotels/:id/reviews only lists newest first, so add an optional unanswered=true filter to it.)
 
 How the output was used: Planned first against the reviews list and reply endpoints, the A9 InboxLayout and the notifications inbox, then added the optional unanswered query filter (reviews with no reply; total counts those, the rating stays the hotel's) with unit and e2e tests and the SCHEMA.md line, and built page M-18 as an inbox: "Needs a reply" (default) and "All reviews" views with counts, the review with its stars and the hotel's replies, a reply box with a character count, drafts kept per review, the next review opening after a reply, J and K to move through the list, pagination at 10, and loading, empty, error and inactive-hotel states; also filled the sidebar "Reviews" badge with the unanswered count in ManageFrame.tsx (a shared file). Hotel-bookings unit tests (200) and the review list e2e tests (13) pass, oxlint is clean, and frontend typecheck, lint and build pass. Tested in the browser: against the running backend the empty states and a bad page in the URL (the shared database has no reviews for the test hotel); with mocked API responses in the browser the list, counts, badge, detail, sending a reply, an empty reply, the 409, 404, 400 and network errors with Retry, J and K, pagination, an out-of-range page, and 390px and 1440px. No real reply was posted, because replies can't be deleted and each one notifies the reviewer.
+================================================
+Date: 2026-12-03
+Student: Tarek Wael Aboelseoud
+Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: HTL-22 (with GEN-04, GEN-05, GEN-16)
 
 Prompt: Implement the frontend for Reservations (/manage/reservations): hotel moderators see and filter their hotel's reservations. File: frontend/app/(manage)/manage/reservations/page.tsx. Shell: ManagementShell. (Follow-up decisions, made in plan mode: the list opens with no date filter, oldest check-in first as the API sorts it; the moderator can filter by arrival date, today or any other day, and because the API's from/to filter also matches guests who arrived earlier, add an optional checkInDate filter to GET /hotels/:id/reservations.)
 
 How the output was used: Planned first against the reservations controller, DTO and the M-08 audit log page, then added the optional checkInDate query filter (arrivals of one day, combinable with status and from/to) with an e2e test, a controller spec update and the SCHEMA.md line, and built page M-17 with DataTableLayout: guest, reference, stay, rooms, guests and status columns, a read-only detail drawer, filters for status, arriving on (with an "Arriving today" button in the hotel's time zone) and staying between, all kept in the URL, pagination at 10, and empty, error, 403 and inactive-hotel states. Hotel-bookings unit tests (199) and the reservations e2e tests (15) pass, oxlint is clean, and frontend typecheck, lint and build pass. Tested in the browser against the running backend: filters, URL and reload, Clear filters, an invalid range and a hand-edited URL; the shared database has no reservations for the test hotel, so the table, drawer, pagination, phone cards (390px) and the 500, 404 and network error states were checked with mocked API responses in the browser, and fixed a filter layout problem and a count wording slip found that way.
+================================================
+Date: 2026-12-03
 Student: Khaled Waleed Abbas
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-05, BLG-06, BLG-07, GEN-09, GEN-10
@@ -1073,8 +1092,10 @@ How the output was used: Added GET /hotels/:id/rooms/:roomId (the room, deactiva
 Date: 2026-12-09
 Student: Aly Moataz
 Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: Not recorded
 
 Prompt: new branch no upstream, read claude.md and docs mentioned there, then implement #254. use the vercel web guidelines skill
+
 How the output was used: Plan mode used, then implementation
 ================================================
 Date: 2026-12-09
@@ -1085,7 +1106,6 @@ Related Requirement: HTL-04, HTL-06, HTL-08 (with HTL-22, GEN-05)
 Prompt: new branch no upstream, implement #221 (M-15 Rooms and availability, /manage/rooms), add an ai prompts log, use the vercel web guidelines skill. (Follow-up decisions: the availability API had no room-type filter, so add it in the backend too; booked nights link to the reservation, so add ?reference= to the Reservations page.)
 
 How the output was used: Plan mode first, then implementation. Backend: GET /hotels/:id/availability takes an optional roomType and returns roomTypes (every active room type, for the filter), and GET /hotels/:id/reservations takes an optional reference; both with unit and e2e tests (in-memory database). Frontend: the M-15 page inside the data-table layout with Calendar and Room list tabs, a from/to range with previous and next two weeks, a type filter, 10 rooms a page, and a rooms × nights grid (sticky room column, Friday to Sunday tinted, booked runs showing their reference and linking to the reservation, held runs striped amber, blocked runs hatched with their reason, nights without availability dashed, a legend and a text label on every cell). Nights are selected by clicking a first and a last night (mouse, touch and keyboard), then blocked with an optional reason or opened for booking; blocked runs are unblocked from a dialog; refusals such as a night booked meanwhile show inside the dialog. Reservations opens straight on the linked reservation, with a "Show all reservations" link. The design docs record the calendar as a specialised region. Checked against the Vercel web interface guidelines and fixed what they found. Backend lint, build, unit tests and the two e2e suites pass; frontend typecheck, lint, tests and build pass; tested in a headless browser against a fake backend (no shared database) at 1440px and 390px. Reviewed before committing.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Moataz
@@ -1095,7 +1115,6 @@ Related Requirement: HTL-04, HTL-06, HTL-08 (with HTL-22, GEN-02, GEN-16)
 Prompt: /impeccable critique webpage created on this branch, then "run them all" (every fix the critique recommended, P1 to P3, with the toolbar brought back to the approved comp).
 
 How the output was used: The critique (two independent reviews: a design review and an automated detector with browser scans) scored the M-15 page 24/40 and listed the fixes. Applied all of them: a failed block (a guest booking the nights meanwhile) now keeps its dialog readable with a "Choose other nights" button; the selection's action moved to a bar pinned under the grid that is always there, so clicking no longer shifts the grid onto the wrong room; a server/browser date-format difference that broke React hydration was removed; dialogs and toasts state the nights ("3 nights: Tue 15 Dec 2026 to Thu 17 Dec 2026") so ranges can't be read as check-in to check-out; block, unblock and open each offer Undo, and unblock acts at once as on the room's page; the grid has one Tab stop with arrow keys and Shift+arrow to extend; the toolbar is one compact row as in the comp, and works at 390px; today's column, weekend columns, contrast of small labels, long reasons and the Room list links were polished; the Reservations deep link got a way back to Rooms & availability. Frontend typecheck, lint, tests and build pass; each fix was checked in a headless browser against a fake backend (no shared database) at 1440px and 390px. Reviewed before committing.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1105,7 +1124,6 @@ Related Requirement: HTL-04, HTL-06, HTL-08, GEN-16; ticket #221
 Prompt: Implement the approved ticket #221 gap-fix plan on a new local branch without an upstream.
 
 How the output was used: Kept the existing rooms page and fixed stale availability appearing under newly selected dates, refreshes accepting the previous response, and the calendar losing its Tab entry point when its active date disappears. Reused LoadingState, guarded concurrent availability changes including Undo, restored focus after refresh, and added request-identity and keyboard regressions. All six calendar tests, 170 frontend tests, typecheck, lint (existing bundled-tool warnings), and production build pass; the build required network access for Google Fonts. Isolated headless Edge checks with a fake API verified slow and out-of-order responses, keyboard selection, block, unblock, Undo, refresh focus, error/retry, and no page overflow at 320, 390, 768 and 1280 pixels. Impeccable found no issues in the changed UI files. No shared database was used; no commit or push was made.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1115,7 +1133,6 @@ Related Requirement: HTL-04, HTL-06, HTL-08, GEN-16; ticket #221
 Prompt: Fix all P1 and P2 findings from the Rooms & availability Impeccable critique, using harden, adapt and polish as needed.
 
 How the output was used: Reused the shared detail dialog to inspect blocked reasons and exact visible dates before an explicit Unblock action, and to show full booking references with a reservation link. Bounded every calendar run label with intentional truncation, exposed full booking references on focus, preserved invalid range selections with live feedback, and gave phone date fields full rows and 44px controls. Updated the calendar design guidance and selection regressions. Six calendar tests, 170 frontend tests, typecheck, lint and production build pass; lint retains existing bundled-tool warnings. Isolated headless Edge checks at 320/390/768/1280 verified synthesized touch inspection without mutation, explicit unblock, Undo, full reference disclosure, Escape/focus return, mouse and keyboard selection rejection, delayed/out-of-order responses, error/retry, full phone dates, 44px controls and no horizontal page overflow. Physical phones, real screen readers and live backend behavior were not tested. No commit or push was made.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1125,7 +1142,6 @@ Related Requirement: BON-01 (with GEN-05, GEN-16); page M-02, ticket #220
 Prompt: new branch, implement #220, read claude.md / agents.md first (at root) then the corresponding matching documentation. Then read the #220 ticket to know what you're implementing. Use the vercel web guidelines skill as you're working
 
 How the output was used: Built the admin Analytics page (/manage/analytics) on the existing GET /api/admin/analytics endpoint, with no backend change. Filters for period, provider type, booking status and provider are kept in the URL; the period defaults to the last 30 days in Cairo time, the same window as the Overview, and clearing both dates shows all time. The page shows five figure tiles, a stacked bar of paid, pending and cancelled bookings (hatch and words as well as colour, with expired holds shown when the total includes them), and a provider table sorted by revenue kept with inline bars and 10 rows a page. Loading, empty, error-with-retry and no-access states are included. URL rules have unit tests. Typecheck, lint, the frontend tests and the production build pass. A headless browser against a fake backend (no shared database) checked the filters, provider search, pagination, all-time, zero bookings, a failed load and its retry, at 1440px and 390px. Reviewed before committing.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1145,7 +1161,6 @@ How the output was used: The critique (a design review and an automated detector
 - After Try again, focus returns to the figures and each result is announced.
 
 The header bug was real. The traveler header strip clipped its own Account and Notifications menus (overflow hidden on a 72px band), so clicks on lower items like "Sign out" landed on the page underneath. The strip no longer clips. All three shell headers now sit above page sticky bars and dropdowns. A browser check confirmed "Sign out" is clickable after the fix and not before it. Typecheck, lint, the frontend tests and the production build pass; checked in a headless browser against a fake backend (no shared database) at 1440, 1024 and 390px. Reviewed before committing.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1166,15 +1181,15 @@ How the output was used: Built the Choose seats checkout step (/book/flight/[boo
 - Seat-map rules have unit tests.
 
 Typecheck, lint, the frontend tests and the production build pass. A headless browser against a fake backend (no shared database) checked choosing and moving seats, keyboard movement, both flights, a seat taken meanwhile, a retry, an ended hold, a missing booking and a failed load, at 1440px and 390px. Reviewed before committing.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-28 (with GEN-06, GEN-16)
-Prompt: "/impeccable critique webpage created on this branch" for the T-02 Choose seats page, then: fix all P1, P2 and minor findings; move the passengers into a chip row above a full-width map; Back goes to My bookings; no "same seats on return" or "seat us together" helpers.
-How the output was used: The critique (27/40) was saved under .impeccable/critique. Fixes kept in SeatStep.tsx/.module.css: passengers became "Choosing for" chips inside the map card (child's age from the booking's date of birth via the existing ageOn); the cabin was tightened, with an edge fade and a "Later rows" button (desktop); the hold countdown moved into the sticky bar (HoldTimer gained a compact form), with Back to My bookings; page scroll padding keeps focused seats clear of the bar (checked at 390px: 0px covered); party seats lost aria-pressed and say what selecting them does; moving a seated passenger shows a toast with Undo; state screens focus without scrolling; the exit message now points to My bookings. The earlier TransactionShell wide-status change was reverted as unused. The design doc's seat-map entry was updated. Verified with typecheck, lint, npm test (187 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
 
+Prompt: "/impeccable critique webpage created on this branch" for the T-02 Choose seats page, then: fix all P1, P2 and minor findings; move the passengers into a chip row above a full-width map; Back goes to My bookings; no "same seats on return" or "seat us together" helpers.
+
+How the output was used: The critique (27/40) was saved under .impeccable/critique. Fixes kept in SeatStep.tsx/.module.css: passengers became "Choosing for" chips inside the map card (child's age from the booking's date of birth via the existing ageOn); the cabin was tightened, with an edge fade and a "Later rows" button (desktop); the hold countdown moved into the sticky bar (HoldTimer gained a compact form), with Back to My bookings; page scroll padding keeps focused seats clear of the bar (checked at 390px: 0px covered); party seats lost aria-pressed and say what selecting them does; moving a seated passenger shows a toast with Undo; state screens focus without scrolling; the exit message now points to My bookings. The earlier TransactionShell wide-status change was reverted as unused. The design doc's seat-map entry was updated. Verified with typecheck, lint, npm test (187 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1184,7 +1199,6 @@ Related Requirement: ITN-01, ITN-05, ITN-07, ITN-08, ITN-09, ITN-10, ITN-12, ITN
 Prompt: Implement #219 using the Vercel Web Interface Guidelines skill on a new branch without an upstream.
 
 How the output was used: Built W-01 at /trips/[id]/edit using the existing WorkspaceShell, shared controls and backend contracts: editable trip settings, grouped days, drag and keyboard reorder, activities and photos, expenses, transport connectors, budget conversion and rate date, booking links, visibility, read-only preview and PDF export. Exported DayGroups for read-only reuse; added controlled keyboard-accessible workspace panels and honest save-error text while preserving existing shell defaults. Included app tests in the default test command and documented the planner region. All 197 tests, typecheck, lint and production build pass (lint retains existing bundled-tool warnings). Headless Edge checks against the real Nest API and disposable in-memory MongoDB verified saves, photo uploads, server field errors, hotel booking link/unlink, budget/transport, visibility/PDF, day CRUD/reorder, phone panels and no overflow at 320/390/768/1440px. An independent Impeccable finish review identified dirty-dialog dismissal, repeated outline jumps and transport placement/fallback; fixed and verified all three, with a ship verdict limited to those corrections. Test data and uploaded photos were deleted and test services stopped. Physical phones and real screen readers were not tested. No backend contract changes, commit or push.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
@@ -1194,66 +1208,93 @@ Related Requirement: ITN-05, ITN-08, ITN-10, ITN-14, ITN-16, GEN-16; ticket #219
 Prompt: Implement all itinerary-planner critique fixes and run the applicable Impeccable workflows.
 
 How the output was used: Applied distill, clarify, harden, adapt and polish guidance. Replaced repeated maintenance/reorder controls with labeled Options menus that preserve keyboard focus and stay inside their scroll container; made the phone primary action add an activity to the current day and removed duplicate primary actions, including the empty state. Added current-day tracking/aria-current and short outline descriptions, corrected creation/editing titles with day context, and defaulted transport to the next city group and its boundary day (explicit destination placeholder for one-city plans). Named and enlarged the mobile back/panel controls and raised small shell text to the design floor. Added regressions and updated planner guidance. All 200 tests, typecheck, lint and production build pass; full lint retains existing bundled-tool warnings. Isolated headless Edge fixtures verified all five findings at 320/390/768/1440px, keyboard menus/focus return, scrolling/current-day actions, transport payload, empty-state primary action and menu bounds. No shared backend was used for this UI-fix pass. Physical devices and real screen readers were not tested. No commit or push.
-
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-12 (page C-10)
+
 Prompt: "new branch, no upstream, implement ticket #242 / use the vercel web app guidelines skill, refer to agents.md as an index of documentation". Asked how to page the stories and public itineraries (the API shares one page for both lists); chose two tabs, each with its own page.
-How the output was used: Built /authors/[id] (page.tsx, AuthorView.tsx, not-found.tsx, author.module.css) and src/features/authors/domain/author-page.ts with a spec. The server page calls GET /authors/:id once per list page (cached, so one call when the pages match) and GET /countries; tabs switch without refetching and keep the tab in the URL; each list has its own Pagination, past-the-end and empty states, plus a whole-page empty state and a 404 page. StoryCard (exported) and ItineraryCard gained showAuthor; StoryCard gained timeZone so server-rendered dates match the browser; makeCountryName was exported. Reviewed with the web-design-guidelines skill. Verified with typecheck, lint, npm test (191 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
 
+How the output was used: Built /authors/[id] (page.tsx, AuthorView.tsx, not-found.tsx, author.module.css) and src/features/authors/domain/author-page.ts with a spec. The server page calls GET /authors/:id once per list page (cached, so one call when the pages match) and GET /countries; tabs switch without refetching and keep the tab in the URL; each list has its own Pagination, past-the-end and empty states, plus a whole-page empty state and a 404 page. StoryCard (exported) and ItineraryCard gained showAuthor; StoryCard gained timeZone so server-rendered dates match the browser; makeCountryName was exported. Reviewed with the web-design-guidelines skill. Verified with typecheck, lint, npm test (191 pass), check:lib, and a live build against a stub backend at 1440px and 390px.
 ================================================
 Date: 2026-12-09
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-12 (page C-10)
-Prompt: "/impeccable critique webpage created on this branch" for the author page (26/36), then "run them all" with these choices: all P1–P3 fixes, a row of trips above the stories instead of tabs, and a travel-footprint header.
-How the output was used: The author page now leads with "Public itineraries" (with start dates) above "Stories", each with its own page in the URL; the tabs and the ?show parameter were removed. The header has an initials stamp, a "Stories / name" breadcrumb (no overline), "Joined …" and "Has planned trips to …" built from the newest public trips (footprint helper with tests). After a page change focus moves to that section's heading and the range is announced; past-the-end links go to the last page; the newest story leads page 1. Shared fixes: PageHeader titles and breadcrumbs wrap long names, and the md Pagination uses 14px text. Verified with typecheck, lint, npm test, check:lib, and a live build against a stub backend at 1440px and 390px.
 
+Prompt: "/impeccable critique webpage created on this branch" for the author page (26/36), then "run them all" with these choices: all P1–P3 fixes, a row of trips above the stories instead of tabs, and a travel-footprint header.
+
+How the output was used: The author page now leads with "Public itineraries" (with start dates) above "Stories", each with its own page in the URL; the tabs and the ?show parameter were removed. The header has an initials stamp, a "Stories / name" breadcrumb (no overline), "Joined …" and "Has planned trips to …" built from the newest public trips (footprint helper with tests). After a page change focus moves to that section's heading and the range is announced; past-the-end links go to the last page; the newest story leads page 1. Shared fixes: PageHeader titles and breadcrumbs wrap long names, and the md Pagination uses 14px text. Verified with typecheck, lint, npm test, check:lib, and a live build against a stub backend at 1440px and 390px.
 ================================================
 Date: 2026-12-10
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: BLG-01, BLG-02, BLG-03, BLG-04, BLG-05, BLG-06, BLG-07, BLG-09, BLG-12 (pages C-08, C-09, C-10, C-14, W-02)
-Prompt: "create a new branch feat/rendering-modes and for each page, create an unauthored commit ... make each page use the rendering mode specified for it", after agreeing per page: published blog ISR refreshed on edit, lists and searches SSR, author page SSR (its paging lives in the URL query), My stories SSR, the editor SSR + client components, likes and comments as client components. Asked for a docs table of every page and its rendering technique.
-How the output was used: Published stories (/stories/[id]) are now ISR: built on first visit with a 5-minute fallback, fetched with a new cookie-free publicApi, and rebuilt on demand by a storyChanged server action that the editor and My stories call after saving, publishing, unpublishing or deleting. Likes and comments reload in the browser after the page loads, since a shared page can't hold per-user state; a hidden story is now "not found" on its public page for everyone (accepted). The stories search and My stories fetch on the server and re-render on navigation instead of fetching in client effects; server-rendered dates use one fixed time zone to avoid hydration mismatches. Added docs/RENDERING.md and linked it from the page plan and README. Verified with typecheck, lint (0 errors) and the production build route table (/stories/[id] is ISR, the other blog routes are dynamic). Not tested against a live backend.
 
+Prompt: "create a new branch feat/rendering-modes and for each page, create an unauthored commit ... make each page use the rendering mode specified for it", after agreeing per page: published blog ISR refreshed on edit, lists and searches SSR, author page SSR (its paging lives in the URL query), My stories SSR, the editor SSR + client components, likes and comments as client components. Asked for a docs table of every page and its rendering technique.
+
+How the output was used: Published stories (/stories/[id]) are now ISR: built on first visit with a 5-minute fallback, fetched with a new cookie-free publicApi, and rebuilt on demand by a storyChanged server action that the editor and My stories call after saving, publishing, unpublishing or deleting. Likes and comments reload in the browser after the page loads, since a shared page can't hold per-user state; a hidden story is now "not found" on its public page for everyone (accepted). The stories search and My stories fetch on the server and re-render on navigation instead of fetching in client effects; server-rendered dates use one fixed time zone to avoid hydration mismatches. Added docs/RENDERING.md and linked it from the page plan and README. Verified with typecheck, lint (0 errors) and the production build route table (/stories/[id] is ISR, the other blog routes are dynamic). Not tested against a live backend.
 ================================================
 Date: 2026-12-10
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ITN-21, ITN-01, ITN-05 (pages C-06, C-07, W-01)
-Prompt: "lets work on iteneraries, go ahead. plan mode incase theres anything important i neede to decide. Dont forget the ai prompts", after discussing that the public itinerary should not be ISR because a cached copy could keep showing a trip its owner made private.
-How the output was used: The public itinerary (/itineraries/[id]) stays server-rendered per request so the backend checks visibility every time; only reference data is cached, through a new reference.server.ts (countries and city names, a day, via publicApi with revalidate). The itinerary search now runs on the server: URL correction and past-the-end pages redirect on the server, and the loading skeleton and plane loader follow the navigation instead of a client fetch. The planner (/trips/[id]/edit) receives the trip and its city names from the server, so it opens filled in and shows 403/404 without a spinner; edits still save and refetch in the browser. RENDERING.md now lists every route's current and target mode; the page plan and the frontend agent guide tell agents to follow it and when to use serverApi or publicApi. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
 
+Prompt: "lets work on iteneraries, go ahead. plan mode incase theres anything important i neede to decide. Dont forget the ai prompts", after discussing that the public itinerary should not be ISR because a cached copy could keep showing a trip its owner made private.
+
+How the output was used: The public itinerary (/itineraries/[id]) stays server-rendered per request so the backend checks visibility every time; only reference data is cached, through a new reference.server.ts (countries and city names, a day, via publicApi with revalidate). The itinerary search now runs on the server: URL correction and past-the-end pages redirect on the server, and the loading skeleton and plane loader follow the navigation instead of a client fetch. The planner (/trips/[id]/edit) receives the trip and its city names from the server, so it opens filled in and shows 403/404 without a spinner; edits still save and refetch in the browser. RENDERING.md now lists every route's current and target mode; the page plan and the frontend agent guide tell agents to follow it and when to use serverApi or publicApi. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
 ================================================
 Date: 2026-12-10
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: FLT-11, FLT-12, FLT-15, FLT-17, FLT-23, FLT-25, FLT-26, FLT-28, HTL-11, HTL-12, HTL-20, HTL-21, HTL-23, PAY-03 (pages C-02, C-03, C-04, C-12, C-13)
-Prompt: "now flights, hotels and bookings, lets discuss ... Suggest why one *wouldn't* be ssr", then "ok go ahead, plan mode for any decisions". Decided in plan mode: keep the checkout steps (T-01 to T-05) as a server role check plus client components, and don't cache airline baggage and cancellation policies on flight details.
-How the output was used: Flight and hotel search are server-rendered with streamed results: the page starts the search without awaiting it, the client reads the promise with use() inside Suspense so the form shows at once, and later searches run as transitions that keep the last results on screen; hotel past-the-end pages and retries follow the server. Flight details, My bookings and both booking-details pages load their data on the server (with a sign-in redirect for an ended session and server redirects for past-the-end pages); retries, cancellation quotes, cancelling and reviews stay in the browser. Added useViewerZone so hold-expiry times print the same on the server and in the browser before switching to the viewer's zone. RENDERING.md records every mode, including why checkout stays client-side. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
 
+Prompt: "now flights, hotels and bookings, lets discuss ... Suggest why one *wouldn't* be ssr", then "ok go ahead, plan mode for any decisions". Decided in plan mode: keep the checkout steps (T-01 to T-05) as a server role check plus client components, and don't cache airline baggage and cancellation policies on flight details.
+
+How the output was used: Flight and hotel search are server-rendered with streamed results: the page starts the search without awaiting it, the client reads the promise with use() inside Suspense so the form shows at once, and later searches run as transitions that keep the last results on screen; hotel past-the-end pages and retries follow the server. Flight details, My bookings and both booking-details pages load their data on the server (with a sign-in redirect for an ended session and server redirects for past-the-end pages); retries, cancellation quotes, cancelling and reviews stay in the browser. Added useViewerZone so hold-expiry times print the same on the server and in the browser before switching to the viewer's zone. RENDERING.md records every mode, including why checkout stays client-side. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table. Not tested against a live backend.
 ================================================
 Date: 2026-12-10
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: ACC-02, ACC-04, ACC-05, ACC-07, ACC-07a, ACC-10, BON-02, GEN-01 (pages A-01 to A-05, C-01, C-15, C-16, C-17)
-Prompt: "now the accounts ... sign in, register, verify email, forgot password, reset password. OBVIOUS all SSR. right? ... /favourites - I dont see why not ISR ... cant we just check before serving the cached response that the user is logged in?", then "ok go ahead, plan mode obviously".
-How the output was used: Learned that the auth pages have no data, so they should be static rather than SSR, and that ISR for /favourites or /notifications would share one user's cached page with every visitor (being signed in is not the same as being that user). Sign-in, verify-email and reset-password are now static: the query is read in the browser inside Suspense, with the form (sign-in) or a loading state (the token pages) in the static HTML. Saved and Notifications load each view on the server (sign-in redirect for an ended session, server redirect for past-the-end pages, cached country names for saved itineraries); removing, undoing and marking as read still run and refetch in the browser. Notification times take the viewer's zone from useViewerZone so server and browser render the same first. RENDERING.md records each mode and why. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table (auth pages and home static; saved, notifications and settings dynamic). Not tested against a live backend.
 
+Prompt: "now the accounts ... sign in, register, verify email, forgot password, reset password. OBVIOUS all SSR. right? ... /favourites - I dont see why not ISR ... cant we just check before serving the cached response that the user is logged in?", then "ok go ahead, plan mode obviously".
+
+How the output was used: Learned that the auth pages have no data, so they should be static rather than SSR, and that ISR for /favourites or /notifications would share one user's cached page with every visitor (being signed in is not the same as being that user). Sign-in, verify-email and reset-password are now static: the query is read in the browser inside Suspense, with the form (sign-in) or a loading state (the token pages) in the static HTML. Saved and Notifications load each view on the server (sign-in redirect for an ended session, server redirect for past-the-end pages, cached country names for saved itineraries); removing, undoing and marking as read still run and refetch in the browser. Notification times take the viewer's zone from useViewerZone so server and browser render the same first. RENDERING.md records each mode and why. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build route table (auth pages and home static; saved, notifications and settings dynamic). Not tested against a live backend.
 ================================================
 Date: 2026-12-10
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: GEN-09, GEN-10 (management pages M-01 to M-18, page C-09)
+
 Prompt: "now the management pages, lets discuss / is there even anything to change?", then "ok go ahead, plan mode for any decisions". Chose to refresh every cached story page when a comment is moderated, since a report only carries the comment's id.
+
 How the output was used: Kept the client-loaded staff pages (accounts, all bookings, providers, content reports, audit logs, policies, provider profile, reviews, room edit and the create forms) as a server role check plus client components on purpose: they are internal, interactive and partly built on browser-side use-cases, and every page already checks the role on the server. Found that content reports (M-07) was built but didn't refresh the cached story pages, so a hidden or deleted story stayed visible for up to 5 minutes; resolving a story report as hidden or deleted now calls storyChanged, and a comment report calls a new admin-only allStoriesChanged server action. RENDERING.md lists every management page, corrects the old "M-07 not built" note and marks the unbuilt M-12 manifest. Verified with typecheck, lint (0 errors), npm test (194 pass) and the production build (/stories/[id] still ISR). Not tested against a live backend.
 ================================================
 Date: 2026-12-11
 Student: Aly Mekkawy
 Tool: Claude Code (Claude Opus 5.5)
 Related Requirement: Project-Wide
+
 Prompt: revise the swaggerAPI documentation. don't assume correction at ALL. ensure whats in the CODE is whats in the SWAGGER contract
+
 How the output was used: Revised swagger documenation.
+================================================
+Date: 2026-12-11
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: Project-Wide (AI_PROMPTS.txt)
+
+Prompt: create a bash script to normalize the syntax of AI_PROMPTS.txt so each entry follows the same format (entries with several prompts: put the === breaker above any Date line, check if that observation is right), then a very lightweight parser page at /ai-prompts with basic filtering, display and sorting that uses AI_PROMPTS.txt.
+
+How the output was used: Checked the observation against the file first: 121 Date lines and 139 Prompt lines, so a separator above Date is right for most entries, but 11 entries hold extra prompts with no Date line (they start at Student:, Related Requirement: or Prompt:, plus one unlabelled "Follow-up prompt"). Generated scripts/normalize-ai-prompts.sh (awk inside bash; --check mode; keeps LF or CRLF; no wording changed, only separators, one entry per prompt with the date, student and tool copied from the entry above, and "Not recorded" for three missing fields, which it lists), verified lossless (only the relabelled follow-up line differs), idempotent and 139 entries, then ran it on the file. Generated src/features/ai-prompts/parse.ts (parser, filter, sort) with 5 unit tests, and the static page app/(consumer)/ai-prompts (search by words, student, tool, date range, sort, 10 per page, filters in the URL, native details to expand each prompt); it reads the file at build time and the first 10 prompts are in the HTML. Documented in docs/RENDERING.md. Reviewed before keeping.
+================================================
+Date: 2026-12-11
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: Project-Wide (AI_PROMPTS.txt)
+
+Prompt: can you add a timeline graph that visualizes each prompt?
+
+How the output was used: Used the dataviz skill's procedure. Chose one mark per prompt, stacked in a column per day on a continuous date axis, because the job is showing every prompt by date. Colours had to be the project's own tokens (no new hex values), so I ran the skill's palette validator: four tool colours failed (the brand green reads as grey, scarf and beak orange are too close), so the marks are grouped into two (Claude Code: sky blue circles; other tools: scarf orange diamonds, shape as the second channel), which passes all checks. Generated src/features/ai-prompts parse.ts additions (toolGroup, buildTimeline with tests) and the Timeline component (inline SVG, no library): marks that match the filters stay solid and the rest fade, pressing a day column filters to that day (keyboard works), a tooltip names the prompt under the pointer, and a narrow screen scrolls the chart sideways. Looked at screenshots and fixed an axis-label overlap. Reviewed before keeping.
