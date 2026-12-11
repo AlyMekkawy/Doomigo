@@ -65,8 +65,9 @@ export class CreateCabinDto {
 
   @ApiProperty({
     example: 23,
+    minimum: 0.1,
     maximum: MAX_BAG_WEIGHT_KG,
-    description: 'Maximum weight per bag in kg (> 0)',
+    description: 'Maximum weight per bag in kg (0.1 or more)',
   })
   @IsNumber(
     { allowNaN: false, allowInfinity: false },

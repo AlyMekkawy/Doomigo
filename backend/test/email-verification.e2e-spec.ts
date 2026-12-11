@@ -269,11 +269,41 @@ describe('Email verification (ACC-02, e2e)', () => {
   });
 
   describe('POST /api/auth/verify-email/resend', () => {
-    it('requires a login', async () => {
+    const resendTo = (email: string) => resend().send({ email });
+    // The signed-out path answers before the mail goes out.
+    const settle = () => new Promise((done) => setTimeout(done, 300));
+
+    it('without a session, requires an email', async () => {
       const res = await resend();
 
-      expect(res.status).toBe(401);
+      expect(res.status).toBe(400);
+      expect(res.body.details.email).toBeDefined();
       expect(sendSpy).not.toHaveBeenCalled();
+    });
+
+    it('without a session, sends a new link to the email given', async () => {
+      await register();
+      await shiftLink('jane@example.com', {
+        sentAt: new Date(Date.now() - 61_000),
+      });
+
+      const res = await resendTo(' Jane@Example.com ');
+      await settle();
+
+      expect(res.status).toBe(204);
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      expect((await verify(tokenFromMail(1))).status).toBe(204);
+    });
+
+    it('without a session, answers the same for unknown, cooling-down and verified emails, sending nothing', async () => {
+      await register(); // cooling down
+      expect((await resendTo('jane@example.com')).status).toBe(204);
+      expect((await resendTo('nobody@example.com')).status).toBe(204);
+      await verify(tokenFromMail());
+      expect((await resendTo('jane@example.com')).status).toBe(204);
+      await settle();
+
+      expect(sendSpy).toHaveBeenCalledTimes(1); // only the registration mail
     });
 
     it('refuses a second link within the cooldown, with the wait time', async () => {

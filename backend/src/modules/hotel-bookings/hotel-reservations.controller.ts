@@ -39,7 +39,7 @@ export class HotelReservationsController {
   @ApiOperation({
     summary: "View your hotel's reservations: guest, dates, status (HTL-22)",
     description:
-      'Only reservations that were booked: CONFIRMED, COMPLETED and CANCELLED (a Pending Payment or Expired hold is never shown). Optionally one `status`, and `from` / `to` to keep stays with a night in that range (check-in on or before `to`, check-out after `from`), and `checkInDate` to keep only the arrivals of that day. Soonest check-in first, paginated (GEN-05). The guest is shown by name only.',
+      'Only reservations that were booked: CONFIRMED, COMPLETED and CANCELLED (a Pending Payment or Expired hold is never shown). Optionally one `status`, and `from` / `to` to keep stays with a night in that range (check-in on or before `to`, check-out after `from`), `checkInDate` to keep only the arrivals of that day, and `reference` to find one booking reference (6 letters or digits, any case). Soonest check-in first, paginated (GEN-05). The guest is shown by name only.',
   })
   @ApiParam({ name: 'id', description: 'Hotel id' })
   @ApiOkResponse({
@@ -47,9 +47,12 @@ export class HotelReservationsController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: a status other than CONFIRMED, COMPLETED or CANCELLED, an invalid date (`from`, `to` or `checkInDate`), `to` before `from`, a page or limit out of range, or an unknown field.',
+      'VALIDATION_FAILED: a status other than CONFIRMED, COMPLETED or CANCELLED, an invalid date (`from`, `to` or `checkInDate`), `to` before `from`, a `reference` that is not 6 letters or digits, a page or limit out of range, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them (ACC-11).',

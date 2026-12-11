@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useTransition } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
-import { ButtonLink, Card, Icon, SegmentedControl, StatusBadge, Tabs, stretchedLink } from "@/src/components/ui";
+import { ButtonLink, Card, Icon, routeText, SegmentedControl, StatusBadge, Tabs, stretchedLink, useAirports } from "@/src/components/ui";
 import { ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
 import { emptyCopy, GROUPS, PAGE_SIZE, plural, TYPES, viewHref, type Row, type View } from "./bookings";
@@ -82,6 +82,7 @@ export function MyBookings({ view, result }: { view: View; result: BookingsResul
 }
 
 function BookingRow({ row }: { row: Row }) {
+  const airports = useAirports();
   const ref = row.item.bookingReference;
   let href: string, icon: "plane" | "hotel", title: string, dates: string, detail: string;
   if (row.kind === "flight") {
@@ -90,7 +91,7 @@ function BookingRow({ row }: { row: Row }) {
     const round = row.item.tripType === "ROUND_TRIP";
     href = `/bookings/flight/${row.item.id}`;
     icon = "plane";
-    title = `${out.originAirportId} ${round ? "⇄" : "→"} ${out.destinationAirportId}`;
+    title = `${routeText(airports, out.originAirportId, out.destinationAirportId)}${round ? ", return" : ""}`;
     dates = `${formatDate(out.departure.local)} · ${formatLocalTime(out.departure.local)}${round && segments[1] ? ` · back ${formatDate(segments[1].flight.departure.local)}` : ""}`;
     detail = `${out.airline.name} · ${plural(passengers.length, "passenger")}`;
   } else {

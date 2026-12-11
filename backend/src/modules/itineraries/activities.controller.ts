@@ -20,12 +20,16 @@ import {
   ApiOperation,
   ApiTags,
   ApiUnauthorizedResponse,
+  ApiForbiddenResponse,
 } from '@nestjs/swagger';
 
 import { ImageUpload } from '../../common/media/image-upload.decorator';
 import { ACCESS_COOKIE_NAME } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { UpdateActivityDto } from './dto/update-activity.dto';
 import { ItinerariesService } from './itineraries.service';
@@ -39,7 +43,9 @@ const NOT_FOUND =
 @ApiTags('itineraries')
 @ApiCookieAuth(ACCESS_COOKIE_NAME)
 @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid session.' })
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.TRAVELER)
+@ApiForbiddenResponse({ description: 'FORBIDDEN: not a traveler account (only travelers plan itineraries; ACC-04).' })
 @Controller('activities')
 export class ActivitiesController {
   constructor(private readonly itinerariesService: ItinerariesService) {}
@@ -52,7 +58,7 @@ export class ActivitiesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: no field sent (details.body), a blank or too long title (100) or description (2000), startTime not HH:mm, or an invalid cost (amountMinor above 1000000000000, or details["cost.currency"] for an unsupported currency).',
+      'VALIDATION_FAILED: no field sent (details.body), a null, blank or too long title (100) or a too long description (2000), startTime not HH:mm, or an invalid cost (amountMinor not a whole number from 0 to 1000000000000, currency not 3 uppercase letters, or details["cost.currency"] for an unsupported currency).',
   })
   @ApiNotFoundResponse({ description: NOT_FOUND })
   update(

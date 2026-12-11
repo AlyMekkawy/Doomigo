@@ -270,7 +270,7 @@ export function NewModeratorForm() {
               id={FIELD_IDS.provider}
               name="provider"
               label={kindLabel}
-              placeholder={`Start typing ${kind === "hotel" ? "a hotel" : "an airline"} name`}
+              placeholder={`Choose or type ${kind === "hotel" ? "a hotel" : "an airline"}`}
               help={`Only active ${kind}s are listed.`}
               value={draft.provider}
               error={errors.provider}

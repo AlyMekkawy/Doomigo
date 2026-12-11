@@ -61,7 +61,8 @@ export class ReferenceDataController {
     type: AirportResponseDto,
   })
   @ApiNotFoundResponse({
-    description: 'Airport not found for the provided IATA code.',
+    description:
+      'NOT_FOUND: no predefined airport has this code (any value that is not 3 letters is also a 404, never a 400).',
   })
   findOne(@Param('iataCode') iataCode: string): Promise<AirportReference> {
     return this.referenceDataService.findAirportById(iataCode);

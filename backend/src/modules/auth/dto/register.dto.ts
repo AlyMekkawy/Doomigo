@@ -48,7 +48,12 @@ const normalizeEmail = ({ value }: { value: unknown }) =>
 
 // ACC-01: registration form. Never accepts role or any other account field.
 export class RegisterDto {
-  @ApiProperty({ example: 'Jane Traveler', maxLength: MAX_USER_NAME_LENGTH })
+  @ApiProperty({
+    example: 'Jane Traveler',
+    minLength: 1,
+    maxLength: MAX_USER_NAME_LENGTH,
+    description: 'Trimmed; must not be blank',
+  })
   @Transform(trim)
   @IsString({ message: 'Name is required' })
   @IsNotEmpty({ message: 'Name is required' })
@@ -57,7 +62,11 @@ export class RegisterDto {
   })
   name: string;
 
-  @ApiProperty({ example: 'jane@example.com' })
+  @ApiProperty({
+    example: 'jane@example.com',
+    format: 'email',
+    description: 'Trimmed and lower-cased before use',
+  })
   @Transform(normalizeEmail)
   @IsEmail({}, { message: 'Enter a valid email address' })
   email: string;

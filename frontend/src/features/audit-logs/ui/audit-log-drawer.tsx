@@ -67,6 +67,7 @@ export function AuditLogDrawer({ entry, onClose }: AuditLogDrawerProps) {
             <dt>Target</dt>
             <dd>
               {formatTargetTypeLabel(entry.targetType)}
+              {entry.targetName ? ` · ${entry.targetName}` : ""}
               {entry.targetId ? (
                 <>
                   {" · "}

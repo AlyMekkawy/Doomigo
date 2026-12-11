@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, NoAccess, PageHeader } from "@/src/components/layouts";
-import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, StatusBadge, buttonClassName, useToast } from "@/src/components/ui";
+import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, RouteName, routeText, StatusBadge, buttonClassName, useAirports, useToast } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
@@ -81,9 +81,10 @@ function Loaded({ bookingId, initial }: { bookingId: string; initial: FlightBook
 function Details({ booking, seats, traveler, onChange }: { booking: FlightBooking; seats: SeatsView | null; traveler: boolean; onChange: (b: FlightBooking) => void }) {
   const { status, price, segments } = booking;
   const money = (minor: number) => formatMoney(minor, price.currency);
+  const airports = useAirports();
   const first = segments[0].flight;
   const last = segments[segments.length - 1].flight;
-  const title = `${first.originAirportId} ${segments.length === 2 ? "⇄" : "→"} ${segments.length === 2 ? first.destinationAirportId : last.destinationAirportId}`;
+  const title = `${routeText(airports, first.originAirportId, segments.length === 2 ? first.destinationAirportId : last.destinationAirportId)}${segments.length === 2 ? ", return" : ""}`;
   const ref = booking.bookingReference ?? "Not confirmed yet";
   const hasTicket = status === "CONFIRMED" || status === "COMPLETED";
 
@@ -233,7 +234,7 @@ function Details({ booking, seats, traveler, onChange }: { booking: FlightBookin
             <Card key={s.direction} className={styles.block}>
               <div className={styles.route}>
                 <span className="dg-overline">{DIRECTION_LABEL[s.direction]}</span>
-                <strong>{s.flight.originAirportId} → {s.flight.destinationAirportId}</strong>
+                <strong><RouteName from={s.flight.originAirportId} to={s.flight.destinationAirportId} /></strong>
                 <span>{formatDate(s.flight.departure.local)} · {formatLocalTime(s.flight.departure.local)} → {formatLocalTime(s.flight.arrival.local)}</span>
                 <span>{s.flight.airline.name} · {s.flight.flightNumber} · {CABIN_LABEL[s.cabin.cabinClass] ?? s.cabin.cabinClass}</span>
               </div>

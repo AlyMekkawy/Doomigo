@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent } from "react";
-import { Alert, Button, Dialog, IconButton, Select, TextField, type SelectOption } from "@/src/components/ui";
+import { Alert, Button, Dialog, IconButton, RadioGroup, Select, TextField, type SelectOption } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
 import styles from "./trips.module.css";
@@ -43,7 +43,7 @@ const checkTitle = (title: string) => {
 };
 const checkCountries = (codes: string[]) => (codes.length ? undefined : "Choose at least one country");
 const checkStartDate = (date: string) => {
-  if (!date) return "Choose the day the trip starts";
+  if (!date) return "Choose the day the itinerary starts";
   if (date < today()) return "Choose today or a later day";
   return undefined;
 };
@@ -56,8 +56,8 @@ type Row = { key: number; code: string };
 export type NewTripDialogProps = {
   open: boolean;
   onClose: () => void;
-  /** The trip was saved. */
-  onCreated: (id: string, title: string) => void;
+  /** The itinerary was saved. `stillPrivate`: Public was chosen, but publishing it failed. */
+  onCreated: (id: string, title: string, stillPrivate: boolean) => void;
   /** null while loading. */
   countries: Country[] | null;
   countriesFailed: boolean;
@@ -65,7 +65,7 @@ export type NewTripDialogProps = {
 };
 
 /**
- * C-11 · "New trip" (ITN-01): title, countries and start date → POST /api/itineraries, then back to the
+ * C-11 · "New itinerary" (ITN-01): title, countries and start date → POST /api/itineraries, then back to the
  * list (the planner, W-01, isn't built yet). The country picker is one shared <Select> per country, fed by the page's single
  * /countries request; a country chosen in one row is disabled in the others, so none repeats.
  */
@@ -76,6 +76,7 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
   const [title, setTitle] = useState("");
   const [rows, setRows] = useState<Row[]>([{ key: 0, code: "" }]);
   const [startDate, setStartDate] = useState("");
+  const [visibility, setVisibility] = useState<"PRIVATE" | "PUBLIC">("PRIVATE");
   const [errors, setErrors] = useState<Errors>({});
   const [summary, setSummary] = useState(false);
   const [formError, setFormError] = useState<string>();
@@ -167,7 +168,7 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
     const countriesMissing = countries ? undefined : checkCountries(countryIds) === undefined ? undefined : "missing";
     if (showErrors({ title: checkTitle(title), countryIds: countriesMissing ? undefined : checkCountries(countryIds), startDate: checkStartDate(startDate) })) return;
     if (countriesMissing) {
-      setFormError(countriesFailed ? "The country list didn't load. Choose Try again above, then create the trip." : "The country list is still loading. Try again in a moment.");
+      setFormError(countriesFailed ? "The country list didn't load. Choose Try again above, then create the itinerary." : "The country list is still loading. Try again in a moment.");
       if (countriesFailed) requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("fieldset button")?.focus());
       return;
     }
@@ -175,15 +176,18 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
     setBusy(true);
     try {
       const trip = await api<{ id: string }>("/itineraries", { body: { title: title.trim(), countryIds, startDate } });
+      // ITN-20: creating takes no visibility, so a public one is published right after (PATCH).
+      const stillPrivate = visibility === "PUBLIC" && (await api(`/itineraries/${trip.id}`, { method: "PATCH", body: { visibility: "PUBLIC" } }).then(() => false, () => true));
       setBusy(false);
       // A fresh form for the next trip.
       setTitle("");
       setRows([{ key: 0, code: "" }]);
       setStartDate("");
+      setVisibility("PRIVATE");
       setErrors({});
       setSummary(false);
       rejected.current = {};
-      onCreated(trip.id, title.trim());
+      onCreated(trip.id, title.trim(), stillPrivate);
     } catch (err) {
       setBusy(false);
       if (signedOut(err)) return goToSignIn(err);
@@ -220,23 +224,23 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
       open={open}
       onClose={close}
       dismissible={!busy}
-      title="New trip"
+      title="New itinerary"
       description="Name it and choose where you're going. You can add days and change everything later."
       footer={
         <>
           <Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
-          <Button variant="primary" type="submit" form={FORM_ID} loading={busy} loadingLabel="Creating…">Create trip</Button>
+          <Button variant="primary" type="submit" form={FORM_ID} loading={busy} loadingLabel="Creating…">Create itinerary</Button>
         </>
       }
     >
       {/* Rendered only while open: nothing hidden in the server HTML, and "today" is read in the browser. */}
       {open ? (
         <form id={FORM_ID} ref={formRef} className={styles.form} noValidate onSubmit={submit}>
-          {formError ? <Alert tone="danger" title="We couldn't create the trip">{formError}</Alert> : null}
+          {formError ? <Alert tone="danger" title="We couldn't create the itinerary">{formError}</Alert> : null}
 
           {summary && listed.length >= 2 ? (
             <div ref={summaryRef} tabIndex={-1} className={styles.summary}>
-              <Alert tone="danger" title="Fix these to create the trip">
+              <Alert tone="danger" title="Fix these to create the itinerary">
                 <ul className={styles.summaryList}>
                   {listed.map((field) => (
                     <li key={field}>
@@ -299,7 +303,7 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
             >
               Add another country
             </Button>
-            {rows.length >= MAX_COUNTRIES ? <p className={styles.note}>A trip can have up to {MAX_COUNTRIES} countries.</p> : null}
+            {rows.length >= MAX_COUNTRIES ? <p className={styles.note}>An itinerary can have up to {MAX_COUNTRIES} countries.</p> : null}
           </fieldset>
 
           {/* One date, so a plain date field: DateRangePicker's single mode puts a legend above its own label. */}
@@ -312,6 +316,17 @@ export function NewTripDialog({ open, onClose, onCreated, countries, countriesFa
             error={errors.startDate}
             onChange={(e) => changeStartDate(e.target.value)}
             onBlur={() => blurCheck("startDate", startDate, checkStartDate(startDate))}
+          />
+
+          <RadioGroup
+            legend="Who can see it"
+            name="visibility"
+            value={visibility}
+            onChange={setVisibility}
+            options={[
+              { value: "PRIVATE", label: "Private", description: "Only you can see it." },
+              { value: "PUBLIC", label: "Public", description: "Listed in Browse itineraries as soon as it's created, before you add any days. Anyone can read and copy it. You can make it private again at any time." },
+            ]}
           />
         </form>
       ) : null}

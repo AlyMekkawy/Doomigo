@@ -8,7 +8,7 @@ import type { Appearance, Stripe } from "@stripe/stripe-js";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { LoadingState, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, ButtonLink, Skeleton, SkeletonGroup } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, routeText, Skeleton, SkeletonGroup, useAirports } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatMoney, formatTime } from "@/src/lib/format";
 import { HoldTimer, useHoldRemaining } from "./HoldTimer";
@@ -372,6 +372,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   const router = useRouter();
   const stripe = useStripe();
   const elements = useElements();
+  const airports = useAirports();
   const what = bookingKind(target.type) === "flight" ? "seats" : "rooms";
   const [ready, setReady] = useState(false);
   const [formFailed, setFormFailed] = useState(false);
@@ -391,7 +392,7 @@ function PayForm({ target, booking, payment, onRecheck, onReload }: { target: Ta
   });
 
   const amount = formatMoney(payment.amountMinor, payment.currency.toUpperCase());
-  const trip = tripSummary(booking, formatDate);
+  const trip = tripSummary(booking, formatDate, (from, to) => routeText(airports, from, to));
   const until = formatTime(payment.holdExpiresAt, viewerZone());
   const review = backTo(target);
 

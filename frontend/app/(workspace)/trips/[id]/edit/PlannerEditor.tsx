@@ -150,7 +150,7 @@ export function PlannerEditor({
       }
       if (kind === "day") {
         if (!city) {
-          setErrors({ cityId: "Choose a city in one of your trip's countries." });
+          setErrors({ cityId: "Choose a city in one of your itinerary's countries." });
           requestAnimationFrame(() => focusFirstError(form.current));
           return;
         }
@@ -252,7 +252,7 @@ export function PlannerEditor({
           {kind === "trip" || kind === "activity" ? (
             <TextField
               name="title"
-              label={kind === "trip" ? "Trip title" : "Activity name"}
+              label={kind === "trip" ? "Itinerary title" : "Activity name"}
               autoComplete="off"
               maxLength={100}
               value={draft.title}
@@ -517,7 +517,7 @@ export function PlannerEditor({
                 onChange={(e) => set("bookingId", e.target.value)}
               />
               <p className={styles.muted}>
-                Its flight departure or hotel check-in must fall on one of your trip days. Pending and
+                Its flight departure or hotel check-in must fall on one of your itinerary days. Pending and
                 cancelled bookings can?t be linked.
               </p>
               <div className={styles.actions}>

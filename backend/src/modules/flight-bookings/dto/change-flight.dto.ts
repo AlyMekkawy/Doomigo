@@ -37,6 +37,8 @@ export class ChangeFlightQueryDto {
 export class ChangeFlightDto extends ChangeFlightQueryDto {
   @ApiProperty({
     example: 4500,
+    minimum: -MAX_AMOUNT_MINOR * 100,
+    maximum: MAX_AMOUNT_MINOR * 100,
     description:
       'The differenceMinor shown by GET /api/flight-bookings/:id/change-flight (negative: a refund). If it no longer applies, nothing changes (409 PRICE_CHANGED).',
   })

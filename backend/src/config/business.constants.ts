@@ -1,6 +1,6 @@
 import { CabinClass } from '../common/enums/shared.enums';
 
-export const DEFAULT_BOOKING_CURRENCY = 'USD'; // TODO(VERIFY-1)
+export const DEFAULT_BOOKING_CURRENCY = 'EGP'; // TODO(VERIFY-1)
 
 // Read lazily: schema files load before ConfigModule has applied .env.
 export const getBookingCurrency = (): string =>

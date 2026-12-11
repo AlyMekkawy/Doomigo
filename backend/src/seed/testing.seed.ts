@@ -288,7 +288,7 @@ const seedPrivateTrip = async (
       countryIds: ['EG'],
       startDate: addDays(utcDateString(new Date()), 21),
       visibility: Visibility.PRIVATE,
-      displayCurrency: 'USD',
+      displayCurrency: 'EGP',
       days: [{ cityId: 'cairo', notes: 'Seeded private day.' }],
     },
     report,
@@ -335,14 +335,14 @@ const seedFlights = async (
   const items = Array.from({ length: BUSY_FLIGHTS }, (_, i) =>
     // Hours and prices run in different orders, so each sort gives a different list (FLT-15).
     flight(`DG${7001 + i}`, at(busyDay, 8 + i), [
-      cabin(CabinClass.ECONOMY, 150, 12000 + ((i * 7) % 12) * 1500, 1, 23),
+      cabin(CabinClass.ECONOMY, 150, 600000 + ((i * 7) % 12) * 75000, 1, 23),
     ]),
   );
   // One seat per cabin: two travellers race for it (FLT-22).
   items.push(
     flight('DG7099', at(addDays(today, 8), 9), [
-      cabin(CabinClass.ECONOMY, 1, 15000, 1, 23),
-      cabin(CabinClass.BUSINESS, 1, 60000, 2, 32),
+      cabin(CabinClass.ECONOMY, 1, 750000, 1, 23),
+      cabin(CabinClass.BUSINESS, 1, 3000000, 2, 32),
     ]),
   );
   // Yesterday's flight: never searchable, editable or bookable (FLT-30).
@@ -350,7 +350,7 @@ const seedFlights = async (
     flight(
       'DG7098',
       at(addDays(today, -1), 6),
-      [cabin(CabinClass.ECONOMY, 150, 18000, 1, 23)],
+      [cabin(CabinClass.ECONOMY, 150, 900000, 1, 23)],
       FlightStatus.DEPARTED,
     ),
   );

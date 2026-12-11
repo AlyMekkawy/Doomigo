@@ -37,6 +37,7 @@ export class AirlineCancellationTierDto {
   @ApiProperty({
     example: 7,
     minimum: 0,
+    maximum: 3650,
     description:
       'Whole days before departure from which this tier applies; unique within the list',
   })
@@ -45,7 +46,12 @@ export class AirlineCancellationTierDto {
   @Max(3650, { message: 'daysBeforeDeparture must be at most 3650' })
   daysBeforeDeparture: number;
 
-  @ApiProperty({ example: 50, minimum: 0, maximum: 100 })
+  @ApiProperty({
+    example: 50,
+    minimum: 0,
+    maximum: 100,
+    description: 'Whole percentage of the amount paid that is refunded',
+  })
   @IsInt({ message: 'refundPercent must be an integer' })
   @Min(0, { message: 'refundPercent must be at least 0' })
   @Max(100, { message: 'refundPercent must be at most 100' })
@@ -56,6 +62,7 @@ export class AirlineCancellationTierDto {
 export class UpdateCancellationPolicyDto {
   @ApiProperty({
     type: [AirlineCancellationTierDto],
+    maxItems: MAX_CANCELLATION_TIERS,
     description:
       'Replaces the whole cancellation policy (FLT-09). Cancelling at least daysBeforeDeparture days before departure refunds refundPercent; the tier with the highest threshold not above the days remaining applies, and none means no refund. An empty list means no refunds.',
   })

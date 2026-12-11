@@ -32,7 +32,7 @@ import { FlightManifestService } from './flight-manifest.service';
 import type { AirlineFlightBookingsView } from './flight-manifest.service';
 
 const FORBIDDEN =
-  'FORBIDDEN: not an airline moderator, or the flight belongs to another airline (ACC-11).';
+  'FORBIDDEN: not an airline moderator, not assigned to an airline, or the flight belongs to another airline (ACC-11).';
 
 // FLT-29: an airline moderator's bookings and passenger list of one of their flights. Served by
 // flight-bookings (under /flights, as the FLT-06 cancel route) because the bookings and seats
@@ -54,13 +54,15 @@ export class FlightManifestController {
   @ApiParam({ name: 'id', description: 'Flight id' })
   @ApiOkResponse({
     description:
-      'Returns { flight (as GET /api/flights/:id), seatsRemaining: [{ cabinId, cabinClass, capacity, seatsRemaining }], items: [{ id, bookingReference, status, direction, cabin: { id, cabinClass }, passengers: [{ id, fullName, passengerType, seat, ticketNumber }], confirmedAt, cancelledAt, cancelledBy }], page, limit, total }.',
+      'Returns { flight (the FlightResponse, as POST /api/flights returns it; not the details of GET /api/flights/:id), seatsRemaining: [{ cabinId, cabinClass, capacity, seatsRemaining }], items: [{ id, bookingReference, status, direction, cabin: { id, cabinClass }, passengers: [{ id, fullName, passengerType, seat, ticketNumber }], confirmedAt, cancelledAt, cancelledBy }], page, limit, total }.',
   })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: a status other than CONFIRMED, COMPLETED or CANCELLED, a page or limit out of range, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({ description: FORBIDDEN })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
   listBookings(
@@ -85,7 +87,9 @@ export class FlightManifestController {
       'The CSV (text/csv), as an attachment named passengers-<flightNumber>-<departure date>.csv.',
     schema: { type: 'string', format: 'binary' },
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({ description: FORBIDDEN })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
   async exportPassengers(

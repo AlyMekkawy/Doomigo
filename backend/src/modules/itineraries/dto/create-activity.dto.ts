@@ -31,6 +31,7 @@ export const isSet = (_object: object, value: unknown) =>
 export class ActivityCostDto {
   @ApiProperty({
     example: 70000,
+    minimum: 0,
     maximum: MAX_AMOUNT_MINOR,
     description: 'Amount in minor units, e.g. piastres or cents',
   })
@@ -43,7 +44,8 @@ export class ActivityCostDto {
 
   @ApiProperty({
     example: 'EGP',
-    description: 'ISO 4217 currency code from the supported currency list (GEN-12)',
+    description:
+      'ISO 4217 currency code in uppercase (not converted to uppercase), from the supported currency list (GEN-12)',
   })
   @Transform(trim)
   @IsString({ message: 'Cost currency must be a currency code' })

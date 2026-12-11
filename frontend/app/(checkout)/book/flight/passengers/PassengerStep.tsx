@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, LoadingState, StepGroup, StepLayout } from "@/src/components/layouts";
 import { TransactionShell, TransactionSummary } from "@/src/components/shells";
-import { Alert, Button, ButtonLink, ConfirmDialog, Icon, NumberStepper, TextField } from "@/src/components/ui";
+import { Alert, Button, ButtonLink, ConfirmDialog, Icon, NumberStepper, RouteName, TextField } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney } from "@/src/lib/format";
 import {
@@ -353,7 +353,7 @@ function PassengerFormStep({ selection, legs, initial, storageKey }: { selection
             <li key={direction}>
               <strong>
                 {roundTrip ? `${DIRECTION_LABEL[direction]}: ` : ""}
-                {flight.originAirport.code} → {flight.destinationAirport.code}
+                <RouteName from={flight.originAirport.code} to={flight.destinationAirport.code} />
               </strong>
               <span>
                 <span className="dg-mono">{flight.flightNumber}</span> · {flight.airline.name}

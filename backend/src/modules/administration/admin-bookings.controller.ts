@@ -36,13 +36,13 @@ export class AdminBookingsController {
   })
   @ApiOkResponse({
     description:
-      "Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email }, providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt; flight items also: travelStartLocal, travelStartTimeZone, travelStartUtcOffset, travelEndLocal, travelEndTimeZone, travelEndUtcOffset (the first departure in its origin airport's local time and the last arrival in its destination airport's, GEN-06) }], page, limit, total }, newest booking first.",
+      "Returns { items: [{ id, type: FLIGHT|HOTEL, reference (null until confirmed), user: { id, name, email } (null if the account no longer exists), providers: [{ id, name }] (airlines or hotel), travelStart, travelEnd (flight: ISO instants of first departure / last arrival; hotel: check-in / check-out dates), amount: { totalMinor, currency }, status, bookedAt; flight items also: travelStartLocal, travelStartTimeZone, travelStartUtcOffset, travelEndLocal, travelEndTimeZone, travelEndUtcOffset (the first departure in its origin airport's local time and the last arrival in its destination airport's, GEN-06) }], page, limit, total }, newest booking first.",
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: invalid page, limit (1-100), type, status, from/to (YYYY-MM-DD), or to before from.',
+      'VALIDATION_FAILED: invalid page, limit (1-100), type, status, from/to (YYYY-MM-DD), to before from, an unknown parameter, or page × limit over 10000 (details.page; narrow the filters instead).',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   listBookings(
     @Query() query: ListAdminBookingsQueryDto,

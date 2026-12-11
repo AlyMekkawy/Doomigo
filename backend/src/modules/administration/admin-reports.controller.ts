@@ -37,7 +37,7 @@ import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { ReportTargetType, ResolutionAction } from './administration.enums';
 import { ContentReportsService } from './content-reports.service';
-import type { ReportView } from './content-reports.service';
+import type { AdminReportView } from './content-reports.service';
 import { ListReportsQueryDto } from './dto/list-reports-query.dto';
 import { HideContentDto, ResolveReportDto } from './dto/resolve-report.dto';
 
@@ -62,15 +62,15 @@ export class AdminReportsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, targetType, targetId, targetOwnerId, targetExcerpt, reason, details, status, reporterUserId, resolutionAction, resolutionNote, reviewedBy, reviewedAt, createdAt }], page, limit, total }, newest first.',
+      'Returns { items: [{ id, targetType, targetId, targetOwnerId, targetOwnerName, targetExcerpt, reason, details, status, reporterUserId, reporterName, resolutionAction, resolutionNote, reviewedBy, reviewerName, reviewedAt, createdAt }], page, limit, total }, newest first. Names are null for a user that no longer exists.',
   })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: invalid page, limit, status or targetType.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
-  list(@Query() query: ListReportsQueryDto): Promise<Paginated<ReportView>> {
+  list(@Query() query: ListReportsQueryDto): Promise<Paginated<AdminReportView>> {
     return this.reportsService.listReports(query);
   }
 
@@ -81,15 +81,15 @@ export class AdminReportsController {
   })
   @ApiOkResponse({
     description:
-      'Returns the resolved report. HIDDEN and DELETED also resolve the other open reports on the same item with the same action, write the audit trail and notify the content owner.',
+      'Returns the resolved report, with the same fields as a GET /api/admin/reports item (status "RESOLVED", resolutionAction, resolutionNote, reviewedBy, reviewerName, reviewedAt set). HIDDEN and DELETED also resolve the other open reports on the same item with the same action, write the audit trail and notify the content owner. If the content no longer exists, the report is resolved as DELETED whatever action was sent.',
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: action is not DISMISSED, HIDDEN or DELETED, or note is over 500 characters.',
+      'VALIDATION_FAILED: action is not DISMISSED, HIDDEN or DELETED, note is not a string or over 500 characters, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
-  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown report.' })
+  @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed report id.' })
   @ApiConflictResponse({
     description:
       'INVALID_STATE_TRANSITION: the report is already resolved, or it hides or deletes an itinerary its owner has since made private (ACC-11: such a report can only be dismissed).',
@@ -99,7 +99,7 @@ export class AdminReportsController {
     @Body() body: ResolveReportDto,
     @CurrentUser() admin: AuthenticatedUser,
     @Req() req: Request,
-  ): Promise<ReportView> {
+  ): Promise<AdminReportView> {
     return this.reportsService.resolveReport(
       { id: admin.id, ip: req.ip ?? null },
       id,
@@ -116,16 +116,18 @@ export class AdminReportsController {
   })
   @ApiParam(TYPE_PARAM)
   @ApiNoContentResponse({
-    description: 'Hidden. Open reports on it are resolved as HIDDEN.',
+    description:
+      'Hidden. Open reports on it are resolved as HIDDEN; the owner is notified.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: unknown type or reason over 500 characters.',
+    description:
+      'VALIDATION_FAILED: unknown type, reason not a string or over 500 characters, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: no such item, or a private itinerary (ACC-11: admins never act on one).',
+      'NOT_FOUND: no such item, a malformed id, or a private itinerary (ACC-11: admins never act on one).',
   })
   @ApiConflictResponse({
     description: 'INVALID_STATE_TRANSITION: already hidden.',
@@ -157,11 +159,11 @@ export class AdminReportsController {
       'Deleted (a post takes its comments and likes with it). Open reports on it are resolved as DELETED; the owner is notified.',
   })
   @ApiBadRequestResponse({ description: 'VALIDATION_FAILED: unknown type.' })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({ description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.' })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiNotFoundResponse({
     description:
-      'NOT_FOUND: no such item, or a private itinerary (ACC-11: admins never act on one).',
+      'NOT_FOUND: no such item, a malformed id, or a private itinerary (ACC-11: admins never act on one).',
   })
   async remove(
     @Param('type', new ParseEnumPipe(ReportTargetType)) type: ReportTargetType,

@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import { MyTrips } from "./MyTrips";
 
-export const metadata: Metadata = { title: "My trips | Doomigo" };
+export const metadata: Metadata = { title: "My itineraries | Doomigo" };
 
 /**
- * C-11 · My trips (ITN-01, ITN-03). Signed-in only: proxy.ts sends guests to sign in and back.
+ * C-11 · My itineraries (ITN-01, ITN-03). Signed-in only: proxy.ts sends guests to sign in and back.
  * The page number lives in the URL (?page=2) so Back and shared links keep the same page.
  */
 export default async function TripsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {

@@ -1,4 +1,6 @@
 .wrap { position: relative; }
+/* Room for the dropdown chevron, as on Select. */
+.control { padding-right: 44px; }
 
 .list,
 .message {

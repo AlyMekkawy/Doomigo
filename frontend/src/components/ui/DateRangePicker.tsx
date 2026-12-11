@@ -1,5 +1,6 @@
 "use client";
 
+import { useToday } from "@/src/lib/useToday";
 import { TextField } from "./Field";
 import styles from "./DateRangePicker.module.css";
 
@@ -27,9 +28,6 @@ export type DateRangePickerProps = {
   className?: string;
 };
 
-/** Today in the viewer's calendar, as "YYYY-MM-DD" (en-CA formats dates that way). */
-const today = () => new Date().toLocaleDateString("en-CA");
-
 /**
  * F-04 · Start and end dates with "prevent first" rules (09-components): no past dates unless
  * allowed, and the end can't be before the start. Native date inputs: keyboard, screen reader
@@ -39,7 +37,8 @@ export function DateRangePicker({
   legend, startLabel = "Start date", endLabel = "End date", value, onChange,
   single, startOptional, endOptional, allowPast, max, errors = {}, className,
 }: DateRangePickerProps) {
-  const min = allowPast ? undefined : today();
+  const today = useToday();
+  const min = allowPast ? undefined : today || undefined;
 
   return (
     <fieldset className={[styles.group, className].filter(Boolean).join(" ")}>

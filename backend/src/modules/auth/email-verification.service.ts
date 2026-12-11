@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Types } from 'mongoose';
@@ -94,6 +94,20 @@ export class EmailVerificationService {
     if (!replaced) await this.explainRejectedResend(state._id, now);
 
     await this.sendLink(state, token);
+  }
+
+  // Signed out (just registered): unknown, verified, suspended and cooling-down emails must all look
+  // the same, so nothing is awaited or reported back.
+  async resendByEmail(email: string): Promise<void> {
+    const user = await this.usersService.findByEmailForLogin(email);
+    if (!user) return;
+    this.resend(user._id.toString()).catch((error: unknown) => {
+      if (error instanceof HttpException) return; // verified, suspended or still cooling down
+      this.logger.error(
+        `Could not resend the verification email to ${email}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    });
   }
 
   // The conditional update matched nothing: verified meanwhile, or still cooling down.

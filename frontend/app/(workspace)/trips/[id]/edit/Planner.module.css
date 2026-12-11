@@ -238,3 +238,6 @@
     padding: var(--dg-space-4);
   }
 }
+
+/* ITN-20 status beside its action: quiet, never a button. */
+.visibility { display: inline-flex; align-items: center; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); white-space: nowrap; }

@@ -134,13 +134,6 @@ export function summarizeCabinSeats(cabins: readonly CabinInventory[]): FlightSe
   return { totalAvailable, totalCapacity, byCabin };
 }
 
-/** Formats origin -> destination airport IATA codes cleanly. */
-export function formatFlightRoute(
-  flight: Pick<AirlineFlight, "originAirportId" | "destinationAirportId">,
-): string {
-  return `${flight.originAirportId} → ${flight.destinationAirportId}`;
-}
-
 /** Formats the airport-local clock offset badge, e.g. "Africa/Cairo (UTC+02:00)". */
 export function formatAirportTimeLabel(timeZone: string, utcOffset: string): string {
   return `${timeZone} (UTC${utcOffset})`;

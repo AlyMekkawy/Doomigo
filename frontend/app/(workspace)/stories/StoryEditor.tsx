@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { WorkspaceShell } from "@/src/components/shells";
 import {
-  Alert, Badge, Button, ButtonLink, ConfirmDialog, IconButton, ImageUploader, MenuList, Popover, Select, TextArea, TextField, useToast,
+  Alert, Badge, Button, ButtonLink, ConfirmDialog, IconButton, ImageUploader, MenuList, PhotoActions, Popover, Select, TextArea, TextField, openPhotoMenu, useToast,
 } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
+import { moveItem } from "@/src/lib/move";
 import { storyChanged } from "@/src/lib/revalidate";
 import styles from "./editor.module.css";
 
@@ -87,6 +88,8 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
   const [showRestored, setShowRestored] = useState(Boolean(restored));
   const [newImages, setNewImages] = useState<File[]>([]);
   const [removedImageIds, setRemovedImageIds] = useState<string[]>([]);
+  // BLG-10: the order the author chose (image ids); the first image is the story's thumbnail.
+  const [imageOrder, setImageOrder] = useState<string[] | null>(null);
   const [errors, setErrors] = useState<Partial<Record<"title" | "body" | "tags", string>>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"DRAFT" | "PUBLISHED" | null>(null);
@@ -98,8 +101,10 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
   const focusFirstError = () =>
     requestAnimationFrame(() => canvas.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
 
-  const keptImages = (post?.images ?? []).filter((img) => !removedImageIds.includes(img.id));
-  const dirty = !sameFields(fields, baseline) || newImages.length > 0 || removedImageIds.length > 0;
+  const savedKept = (post?.images ?? []).filter((img) => !removedImageIds.includes(img.id));
+  const keptImages = imageOrder ? imageOrder.map((id) => savedKept.find((img) => img.id === id)).filter((img) => img !== undefined) : savedKept;
+  const reordered = keptImages.map((img) => img.id).join() !== savedKept.map((img) => img.id).join();
+  const dirty = !sameFields(fields, baseline) || newImages.length > 0 || removedImageIds.length > 0 || reordered;
   const published = post?.status === "PUBLISHED";
 
   // Leaving with unsaved work asks first (the text survives a reload, chosen images don't).
@@ -181,6 +186,13 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
         }
       }
       setNewImages(remaining);
+      // New images arrive last; the chosen order goes first, then anything not in it.
+      if (imageOrder) {
+        const ids = current.images.map((img) => img.id);
+        const wanted = [...imageOrder.filter((imgId) => ids.includes(imgId)), ...ids.filter((imgId) => !imageOrder.includes(imgId))];
+        if (wanted.join() !== ids.join()) current = await api<EditablePost>(`/posts/${id}/images/order`, { method: "PATCH", body: { imageIds: wanted } });
+      }
+      setImageOrder(null);
 
       if (fields.itineraryId !== current.itineraryId) {
         step = "itinerary";
@@ -237,7 +249,7 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
       }
       setSaveError(
         err instanceof ApiError && err.status === 404 && step === "itinerary"
-          ? "That trip no longer exists. Choose another one, or remove the link, and save again."
+          ? "That itinerary no longer exists. Choose another one, or remove the link, and save again."
           : err instanceof ApiError && err.status === 404 && post
             ? "This story no longer exists. It may have been deleted in another tab."
             : Object.keys(known).length
@@ -320,10 +332,18 @@ export function StoryEditor({ userId, post: initialPost }: { userId: string; pos
             {keptImages.length ? (
               <ul className={styles.images} aria-label="Images on this story">
                 {keptImages.map((img, i) => (
-                  <li key={img.id}>
+                  <li key={img.id} onContextMenu={openPhotoMenu}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- backend upload through the /uploads rewrite */}
                     <img src={img.url} alt={`Image ${i + 1} on this story`} />
-                    <IconButton icon="close" size="sm" label={`Remove image ${i + 1}`} className={styles.removeImage} onClick={() => setRemovedImageIds((ids) => [...ids, img.id])} />
+                    {i === 0 && keptImages.length > 1 ? <Badge tone="info" className={styles.thumbTag}>Thumbnail</Badge> : null}
+                    <PhotoActions
+                      label={`image ${i + 1}`}
+                      index={i}
+                      count={keptImages.length}
+                      className={styles.removeImage}
+                      onMove={(to) => setImageOrder(moveItem(keptImages.map((k) => k.id), i, to))}
+                      onRemove={() => setRemovedImageIds((ids) => [...ids, img.id])}
+                    />
                   </li>
                 ))}
               </ul>
@@ -450,7 +470,7 @@ function TagInput({ tags, onChange, error }: { tags: string[]; onChange: (tags: 
   );
 }
 
-/** BLG-13: link one of your own itineraries. It shows on the story only while the trip is public. */
+/** BLG-13: link one of your own itineraries. It shows on the story only while the itinerary is public. */
 function ItineraryPicker({ value, onChange }: { value: string | null; onChange: (id: string | null) => void }) {
   const [trips, setTrips] = useState<ItinerarySummary[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -478,17 +498,17 @@ function ItineraryPicker({ value, onChange }: { value: string | null; onChange: 
   const options = [
     ...(trips ?? []).map((t) => ({ value: t.id, label: t.visibility === "PUBLIC" ? t.title : `${t.title} (private)` })),
     // A linked trip that isn't in your list (someone else's public one) still shows as chosen.
-    ...(value && trips && !chosen ? [{ value, label: "A trip linked earlier" }] : []),
+    ...(value && trips && !chosen ? [{ value, label: "An itinerary linked earlier" }] : []),
   ];
 
   if (failed) {
-    return <Alert tone="warning" title="Your trips didn't load">You can still save the story and link a trip later.</Alert>;
+    return <Alert tone="warning" title="Your itineraries didn't load">You can still save the story and link an itinerary later.</Alert>;
   }
   if (trips && trips.length === 0 && !value) {
     return (
       <div className={styles.group}>
         <span className={styles.label}>Linked itinerary <span className={styles.muted}>(optional)</span></span>
-        <p className={styles.muted}>You have no trips yet. <ButtonLink href="/trips" variant="ghost">Plan a trip</ButtonLink></p>
+        <p className={styles.muted}>You have no itineraries yet. <ButtonLink href="/trips" variant="ghost">Start an itinerary</ButtonLink></p>
       </div>
     );
   }
@@ -496,12 +516,12 @@ function ItineraryPicker({ value, onChange }: { value: string | null; onChange: 
     <Select
       label="Linked itinerary"
       optional
-      placeholder={trips ? "No itinerary" : "Loading your trips…"}
+      placeholder={trips ? "No itinerary" : "Loading your itineraries…"}
       options={options}
       value={value ?? ""}
       onChange={(e) => onChange(e.target.value || null)}
       disabled={!trips}
-      help={chosen?.visibility === "PRIVATE" ? "This trip is private, so readers won't see it until you make it public." : "Readers see it on your story while the trip is public."}
+      help={chosen?.visibility === "PRIVATE" ? "This itinerary is private, so readers won't see it until you make it public." : "Readers see it on your story while the itinerary is public."}
     />
   );
 }

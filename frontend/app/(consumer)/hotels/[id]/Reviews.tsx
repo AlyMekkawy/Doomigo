@@ -6,6 +6,7 @@ import { EmptyState } from "@/src/components/brand";
 import { Pagination } from "@/src/components/layouts";
 import { Alert, Badge, Button, ButtonLink, Dialog, Icon, RadioGroup, Skeleton, SkeletonGroup, SkeletonText, TextArea, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
+import { ModerateContent } from "@/src/features/content-reports/ui/moderate-content";
 import { formatDate } from "@/src/lib/format";
 import { PAGE_SIZE, signInHref, type Hotel, type Page, type Review, type Viewer } from "./stay";
 import styles from "./hotel.module.css";
@@ -88,7 +89,7 @@ export function Reviews({ hotel, viewer, stayHref }: { hotel: Hotel; viewer: Vie
       <ol className={styles.reviewList}>
         {current.data.items.map((review) => (
           <li key={review.id}>
-            <ReviewItem review={review} hotelName={hotel.name} viewer={viewer} signInNext={`${stayHref}#reviews`} onReport={() => report(review)} />
+            <ReviewItem onModerated={() => setReload((n) => n + 1)} review={review} hotelName={hotel.name} viewer={viewer} signInNext={`${stayHref}#reviews`} onReport={() => report(review)} />
           </li>
         ))}
       </ol>
@@ -136,7 +137,7 @@ export function Reviews({ hotel, viewer, stayHref }: { hotel: Hotel; viewer: Vie
   );
 }
 
-function ReviewItem({ review, hotelName, viewer, signInNext, onReport }: { review: Review; hotelName: string; viewer: Viewer; signInNext: string; onReport: () => void }) {
+function ReviewItem({ review, hotelName, viewer, signInNext, onReport, onModerated }: { review: Review; hotelName: string; viewer: Viewer; signInNext: string; onReport: () => void; onModerated: () => void }) {
   const titleId = `review-${review.id}`;
   const reportLabel = `Report the review by ${review.authorName}`;
   return (
@@ -165,11 +166,12 @@ function ReviewItem({ review, hotelName, viewer, signInNext, onReport }: { revie
         </div>
       ))}
       <div className={styles.reviewActions}>
-        {viewer ? (
+        {viewer?.role === "TRAVELER" ? (
           <Button variant="ghost" iconStart="flag" aria-label={reportLabel} onClick={onReport}>Report</Button>
-        ) : (
+        ) : viewer ? null : (
           <ButtonLink variant="ghost" iconStart="flag" aria-label={reportLabel} href={signInHref(signInNext)}>Report</ButtonLink>
         )}
+        <ModerateContent type="REVIEW" id={review.id} hidden={review.isHidden} onDone={onModerated} />
       </div>
     </article>
   );

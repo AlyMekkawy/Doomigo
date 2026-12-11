@@ -38,7 +38,7 @@ export class HotelSearchController {
       'Returns { items: [{ id, name, address, cityId, countryCode, starRating, amenities, image, checkInTime, checkOutTime, avgRating, reviewCount, freeRoomCount, pricePerNightMinor, currency }], page, limit, total }. total counts the hotels left after every filter. An empty items list means no hotels found.',
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: neither or both of cityId and countryCode, an unknown city or country, invalid dates, check-out not after check-in, check-in in the past, guests not 1-${MAX_GUESTS_PER_SEARCH}, rooms not 1-${MAX_ROOMS_PER_RESERVATION} or more than guests, a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, maxPriceMinor below minPriceMinor (reported on maxPriceMinor), minRating not a number from ${MIN_REVIEW_RATING} to ${MAX_REVIEW_RATING}, an unknown sortBy or sortOrder, or invalid page or limit.`,
+    description: `VALIDATION_FAILED: neither or both of cityId and countryCode, an unknown city or country, invalid dates, check-out not after check-in, check-in already past in every time zone (a hotel where it has passed locally is just left out), guests not 1-${MAX_GUESTS_PER_SEARCH}, rooms not 1-${MAX_ROOMS_PER_RESERVATION} or more than guests, a price bound that is not a whole number from 0 to MAX_AMOUNT_MINOR, maxPriceMinor below minPriceMinor (reported on maxPriceMinor), minRating not a number from ${MIN_REVIEW_RATING} to ${MAX_REVIEW_RATING}, an unknown sortBy or sortOrder, invalid page or limit, or an unknown query parameter.`,
   })
   search(
     @Query() query: SearchHotelsQueryDto,

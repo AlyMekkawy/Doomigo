@@ -84,3 +84,6 @@
     min-width: 820px;
   }
 }
+
+/* Ids are shown whole (admins copy them); they may wrap. */
+.fullId { overflow-wrap: anywhere; }

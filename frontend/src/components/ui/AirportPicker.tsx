@@ -14,14 +14,14 @@ export type Airport = {
 };
 
 const searchAirports = (q: string) =>
-  api<{ items: Airport[] }>("/airports", { query: { q, limit: 8 } }).then((r) => r.items);
+  api<{ items: Airport[] }>("/airports", { query: { q, limit: 100 } }).then((r) => r.items);
 const airportLabel = (a: Airport) => `${a.name} (${a.iataCode})`;
 const airportKey = (a: Airport) => a.iataCode;
 
 export type AirportPickerProps = Omit<ComboboxProps<Airport>, "search" | "optionKey" | "optionLabel" | "renderOption">;
 
 /** F-04 · Airport autocomplete over GET /api/airports?q= (matches the IATA code or airport name). */
-export function AirportPicker({ placeholder = "Airport name or code, like CAI", ...props }: AirportPickerProps) {
+export function AirportPicker({ placeholder = "Choose or type an airport, like CAI", ...props }: AirportPickerProps) {
   return (
     <Combobox
       {...props}

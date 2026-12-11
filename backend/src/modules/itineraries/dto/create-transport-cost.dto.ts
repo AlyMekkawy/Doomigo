@@ -38,7 +38,10 @@ export class CreateTransportCostDto {
   @IsNotEmpty({ message: 'To city is required' })
   toCityId: string;
 
-  @ApiProperty({ description: 'Id of the day (days[].id) the trip is taken on' })
+  @ApiProperty({
+    example: '6730b1f2a1b2c3d4e5f60001',
+    description: 'Id of the day (days[].id) the trip is taken on',
+  })
   @Transform(trim)
   @IsMongoId({ message: 'Day must be a day id' })
   dayId: string;
@@ -62,6 +65,7 @@ export class CreateTransportCostDto {
 
   @ApiProperty({
     example: 2500,
+    minimum: 0,
     maximum: MAX_AMOUNT_MINOR,
     description: 'Amount in minor units (e.g. cents)',
   })
@@ -73,7 +77,7 @@ export class CreateTransportCostDto {
   amountMinor: number;
 
   @ApiProperty({
-    example: 'USD',
+    example: 'EGP',
     description: 'ISO 4217 code from the supported currency list (GEN-12)',
   })
   @Transform(upper)

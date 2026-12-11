@@ -1,34 +1,66 @@
-# Doomigo frontend
+# Doomigo Frontend
 
-For the repository documentation index, see the [root README](../README.md#documentation). Agents start with [frontend/AGENTS.md](AGENTS.md), which points to the existing product, design and working instructions.
+For the repository documentation index and task-specific reading paths, see the [root README](../README.md#documentation) and [frontend agent guide](AGENTS.md).
 
-Next.js App Router application with TypeScript. Requires Node.js 20.9+.
+Web app for Doomigo, a travel planning and booking platform. Next.js (App Router) with TypeScript, talking to the NestJS backend in `../backend`.
 
-From this directory:
+## Getting started
 
-```powershell
-npm.cmd install
-npm.cmd run dev
+Requires Node.js 22.18+ (the unit tests run TypeScript directly) and the backend running on port 3000 (see the [backend README](../backend/README.md)).
+
+```bash
+npm install
+npm run dev
 ```
 
-Open http://localhost:3001 to see the Doomigo landing page. The backend uses port 3000.
+Open <http://localhost:3001>. On Windows PowerShell with script restrictions, use `npm.cmd` instead of `npm`.
 
-The homepage uses the approved Riso Postcard design system, official Wingo assets,
-and shared consumer shell. It renders without the backend. Feature, account, and
-help links use the established navigation destinations; those pages are not
-implemented by this landing-page task. The main Explore Doomigo action jumps to
-the homepage's feature section.
+## How it reaches the backend
 
-```powershell
-npm.cmd run lint
-npm.cmd run typecheck
-npm.cmd run build
-npm.cmd start
+The browser never calls the backend directly. `next.config.ts` rewrites `/api/*` and `/uploads/*` to the backend, so requests stay same-origin and the session's httpOnly cookies are sent with them (ACC-19). Server Components call the backend through `src/lib/api.server.ts`.
+
+| Variable | Required | Default | Notes |
+|---|---|---|---|
+| `BACKEND_URL` | No | `http://localhost:3000` | Where `/api` and `/uploads` are forwarded. |
+
+Stripe's publishable key comes from the backend with each payment, so the frontend needs no Stripe settings.
+
+## Scripts
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Development server on port 3001 |
+| `npm run build` | Production build; its route list shows each page's rendering mode |
+| `npm start` | Serve the production build on port 3001 |
+| `npm run typecheck` | TypeScript check |
+| `npm run lint` | ESLint |
+| `npm test` | Unit tests (`src/**/*.spec.ts`, Node's test runner) |
+| `npm run check:lib` | Self-checks for the shared helpers in `src/lib` |
+
+The first build downloads Google Fonts, so it needs network access.
+
+## Project layout
+
+```text
+app/
+  (auth)/        # sign in, register, verify email, password reset (static)
+  (consumer)/    # public pages and the traveler's own: search, stories, itineraries, bookings, account
+  (checkout)/    # booking and payment steps
+  (workspace)/   # itinerary planner and story editor
+  (manage)/      # moderator and admin console under /manage
+src/
+  components/    # shared UI, layouts, shells and brand assets
+  features/      # self-contained features (domain, application, infrastructure, ui)
+  lib/           # API clients, session, formatting
+  config/        # navigation for every shell and role
+  styles/        # design tokens
+proxy.ts         # sends guests from signed-in areas to sign in and back
 ```
 
-`start` serves the production build on port 3001. The homepage is `app/(consumer)/page.tsx`,
-with its shell and hero in `app/(consumer)/layout.tsx`. Shared UI, brand assets,
-and tokens live under `src/` and `public/brand/`; read `.agents/design/GUIDELINES.md`
-before making UI changes. The existing Google Fonts setup needs network access
-on a build without cached fonts.
-Use `npm ci` for reproducible installs from the lockfile. On systems without PowerShell script restrictions, `npm` works in place of `npm.cmd`.
+How each page renders (static, ISR, server-rendered or client) is listed in [docs/RENDERING.md](../docs/RENDERING.md).
+
+## Before you contribute
+
+- Read the [frontend working instructions](.agents/AGENTS.md), then the [product](.agents/PRODUCT.md) and [design](.agents/DESIGN.md) context before UI work.
+- Page specifications are in [FRONTEND_PAGES.md](../docs/FRONTEND_PAGES.md); the manual test checklist is [TESTING.md](../docs/TESTING.md).
+- Don't invent endpoints or fields: the backend's Swagger docs (<http://localhost:3000/api/docs>) are the contract.

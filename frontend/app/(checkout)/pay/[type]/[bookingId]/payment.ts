@@ -47,12 +47,13 @@ export type PaymentView = {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function tripSummary(booking: Booking, formatDate: (value: string) => string): { title: string; meta: string; line: string } {
+/** `route` names the airports (from, to); the codes are all a flight booking carries. */
+export function tripSummary(booking: Booking, formatDate: (value: string) => string, route: (from: string, to: string) => string): { title: string; meta: string; line: string } {
   if (booking.type !== "hotel") {
     const { segments, passengers } = booking.data;
     const [{ flight }] = segments;
     return {
-      title: `${flight.originAirportId} ${segments.length === 2 ? "⇄" : "→"} ${flight.destinationAirportId}`,
+      title: `${route(flight.originAirportId, flight.destinationAirportId)}${segments.length === 2 ? ", return" : ""}`,
       meta: `${formatDate(flight.departure.local)} · ${plural(passengers.length, "passenger")}`,
       line: booking.type === "flight-change" ? "Fare difference" : segments.length === 2 ? "Round-trip flights" : "Flight",
     };

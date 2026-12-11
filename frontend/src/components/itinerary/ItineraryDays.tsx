@@ -14,13 +14,14 @@ export type ItineraryDaysProps = {
   transportCosts: TransportCost[];
   /** City id → display name; unknown ids fall back to the id. */
   cityNames: Record<string, string>;
+  converted?: { currency: string; byCityGroup: { fromDay: number; totalMinor: number }[] } | null;
 };
 
 /**
  * Read-only day blocks (C-07, and the planner's preview): days grouped by city on the dashed
  * flight-path timeline (DESIGN signature 3), with the travel between consecutive cities.
  */
-export function ItineraryDays({ days, cityGroups, transportCosts, cityNames }: ItineraryDaysProps) {
+export function ItineraryDays({ days, cityGroups, transportCosts, cityNames, converted }: ItineraryDaysProps) {
   const name = (cityId: string) => cityNames[cityId] ?? cityId;
   const byNumber = new Map(days.map((d) => [d.dayNumber, d]));
 
@@ -34,7 +35,11 @@ export function ItineraryDays({ days, cityGroups, transportCosts, cityNames }: I
         const transfers = next ? transportCosts.filter((t) => t.fromCityId === group.cityId && t.toCityId === next.cityId) : [];
         const headingId = `city-${i}`;
         // The same maths as the page total, so a city's figure always adds up to it.
-        const cityTotal = summariseBudget({ days: groupDays, transportCosts: [] }).totals;
+        // One converted figure when rates are available (ITN-18), else each currency as entered.
+        const subtotal = converted?.byCityGroup.find((g) => g.fromDay === group.fromDay)?.totalMinor;
+        const cityTotal = converted
+          ? subtotal ? [{ currency: converted.currency, amountMinor: subtotal }] : []
+          : summariseBudget({ days: groupDays, transportCosts: [] }).totals;
         return (
           <section key={`${group.cityId}-${group.fromDay}`} aria-labelledby={headingId} className={styles.group}>
             <div className={styles.groupHead}>

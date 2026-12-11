@@ -57,10 +57,16 @@ export class BookingPoliciesController {
     description:
       "Airline: cancellation tiers and baggage (extra-bag price and maximum, and each flight's free allowance). Hotel: cancellation tiers and check-in/check-out times. They are the policies in force when the seats or rooms were held, so a later change by the provider never alters them. No tiers means non-refundable. accepted / policyAcceptedAt show whether the checkbox was ticked.",
   })
-  @ApiParam({ name: 'type', enum: ['FLIGHT', 'HOTEL'] })
+  @ApiParam({
+    name: 'type',
+    enum: ['FLIGHT', 'HOTEL'],
+    description: 'Case-insensitive; anything else is 404',
+  })
   @ApiParam({ name: 'id', description: 'Booking or reservation id' })
   @ApiOkResponse({ description: `Returns ${FLIGHT_VIEW} or ${HOTEL_VIEW}.` })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: only travelers book.' })
   @ApiNotFoundResponse({
     description:
@@ -85,7 +91,11 @@ export class BookingPoliciesController {
     description:
       'The acceptance checkbox: body { accepted: true }. Stores the acceptance with its timestamp (policyAcceptedAt) on your own booking while it is Pending Payment inside its hold; payment (POST /api/payments) is refused with 409 POLICIES_NOT_ACCEPTED until then. Accepting again keeps the first timestamp. It never confirms the booking: only a payment verified by Stripe does.',
   })
-  @ApiParam({ name: 'type', enum: ['FLIGHT', 'HOTEL'] })
+  @ApiParam({
+    name: 'type',
+    enum: ['FLIGHT', 'HOTEL'],
+    description: 'Case-insensitive; anything else is 404',
+  })
   @ApiParam({ name: 'id', description: 'Booking or reservation id' })
   @ApiOkResponse({
     description: `Returns the policies, now with accepted: true and policyAcceptedAt: ${FLIGHT_VIEW} or ${HOTEL_VIEW}.`,
@@ -94,7 +104,9 @@ export class BookingPoliciesController {
     description:
       'VALIDATION_FAILED: accepted is not true, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book.',

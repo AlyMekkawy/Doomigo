@@ -1,0 +1,35 @@
+.page {
+  max-width: var(--dg-container-public);
+  margin-inline: auto;
+  padding: var(--dg-space-12) clamp(16px, 4vw, 40px) var(--dg-space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dg-space-6);
+}
+
+.filters { display: flex; flex-direction: column; gap: var(--dg-space-4); }
+.row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--dg-space-4); align-items: start; }
+
+.count { margin: 0; color: var(--dg-text-secondary); font-size: var(--dg-fs-body-sm); }
+
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--dg-space-4); }
+
+.entry { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2) var(--dg-space-4); }
+.date { font-weight: var(--dg-fw-semibold); font-variant-numeric: tabular-nums; }
+.who { color: var(--dg-text-secondary); }
+.requirement { color: var(--dg-text-secondary); font-size: var(--dg-fs-body-sm); overflow-wrap: anywhere; }
+
+.details > summary { cursor: pointer; list-style-position: outside; }
+.preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.details[open] .preview { display: none; }
+
+.label { margin: var(--dg-space-4) 0 var(--dg-space-1); font-size: var(--dg-fs-body-sm); font-weight: var(--dg-fw-semibold); color: var(--dg-text-secondary); }
+/* The text keeps the file's line breaks, so bullet lists stay readable. */
+.text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dg-lh-normal); max-width: 75ch; }

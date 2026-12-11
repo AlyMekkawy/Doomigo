@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { PageHeader } from "@/src/components/layouts";
-import { Alert, ButtonLink, Card, Icon, StatusBadge, type IconName } from "@/src/components/ui";
+import { Alert, ButtonLink, Card, Icon, RouteName, StatusBadge, type IconName } from "@/src/components/ui";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
 import type { BookingStatus } from "@/src/lib/status";
 import styles from "./overview.module.css";
@@ -259,7 +259,7 @@ export function AirlineOverviewView({ next, scheduledTotal }: { next: Flight[] |
               {next.map((f) => (
                 <tr key={f.id}>
                   <td data-label="Flight"><span className={styles.mono}>{f.flightNumber}</span></td>
-                  <td data-label="Route"><span className={styles.mono}>{f.originAirportId}</span> to <span className={styles.mono}>{f.destinationAirportId}</span></td>
+                  <td data-label="Route"><RouteName from={f.originAirportId} to={f.destinationAirportId} /></td>
                   <td data-label="Departs" className={styles.nowrap}>{formatDate(f.departureLocal)} · {formatLocalTime(f.departureLocal)}</td>
                   <td data-label="Arrives" className={styles.nowrap}>{formatLocalTime(f.arrivalLocal)}</td>
                   <td data-label=""><Link href={`/manage/flights/${f.id}/bookings`}>Passengers<span className="dg-sr-only"> on {f.flightNumber}</span></Link></td>

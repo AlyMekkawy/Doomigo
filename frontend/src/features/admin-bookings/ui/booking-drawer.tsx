@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Badge, Button, Dialog, SkeletonGroup, SkeletonText, StatusBadge } from "@/src/components/ui";
+import { Alert, Badge, Button, Dialog, RouteName, SkeletonGroup, SkeletonText, StatusBadge } from "@/src/components/ui";
 import { ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney, formatTime } from "@/src/lib/format";
 import { STATUS_DISPLAY } from "@/src/lib/status";
@@ -136,7 +136,7 @@ export function BookingDrawer({ booking, onClose, load }: BookingDrawerProps) {
                             <span className="dg-mono">{s.flightNumber}</span>
                             <span>{s.airline}</span>
                           </span>
-                          <span className="dg-mono">{s.origin} → {s.destination}</span>
+                          <span><RouteName from={s.origin} to={s.destination} /></span>
                           <span className={styles.subLine}>
                             {localWhen(s.departureLocal)} → {localWhen(s.arrivalLocal)} (local times)
                           </span>

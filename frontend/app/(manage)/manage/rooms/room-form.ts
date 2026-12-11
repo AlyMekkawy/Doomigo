@@ -6,11 +6,11 @@ import { formatDateRange } from "@/src/lib/format";
 export const MAX_RANGE_NIGHTS = 366;
 
 /** What room prices are saved in: the backend's BOOKING_CURRENCY default. No endpoint returns it, so change both together. */
-export const PRICE_CURRENCY = "USD";
+export const PRICE_CURRENCY = "EGP";
 
 /**
  * "1250", "1,250" or "1250.5" → minor units (125000, 125000, 125050), or null when it isn't a price.
- * Commas only group thousands: "99,50" is refused, not read as 9,950. Assumes two decimals, as USD has.
+ * Commas only group thousands: "99,50" is refused, not read as 9,950. Assumes two decimals, as EGP has.
  */
 export function parsePriceMinor(text: string): number | null {
   const clean = text.replace(/\s/g, "");

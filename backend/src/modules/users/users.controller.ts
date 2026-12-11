@@ -84,7 +84,7 @@ export class UsersController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: provide at least one of name, phone or displayCurrency and ensure every supplied field is valid; displayCurrency must be one of GET /api/currencies.',
+      'VALIDATION_FAILED: no profile field sent (details.body), a supplied field is null, blank or invalid (details.name, details.phone, details.displayCurrency; displayCurrency must be one of GET /api/currencies), or an unknown field such as email or role.',
   })
   @ApiUnauthorizedResponse({
     description:

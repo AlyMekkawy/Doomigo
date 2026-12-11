@@ -7,7 +7,7 @@ import type {
   ResolutionAction,
 } from "../domain/content-report.types.ts";
 
-/** ReportView from backend/src/modules/administration/content-reports.service.ts. Dates arrive as ISO strings. */
+/** AdminReportView from backend/src/modules/administration/content-reports.service.ts. Dates arrive as ISO strings. */
 export type ReportViewDto = {
   id: string;
   targetType: ReportTargetType;
@@ -18,6 +18,9 @@ export type ReportViewDto = {
   details?: string | null;
   status: ContentReportStatus;
   reporterUserId: string;
+  reporterName?: string | null;
+  targetOwnerName?: string | null;
+  reviewerName?: string | null;
   resolutionAction?: ResolutionAction | null;
   resolutionNote?: string | null;
   reviewedBy?: string | null;
@@ -43,6 +46,9 @@ export function mapReportDto(dto: ReportViewDto): ContentReport {
     details: dto.details ?? null,
     status: dto.status,
     reporterUserId: dto.reporterUserId,
+    reporterName: dto.reporterName ?? null,
+    targetOwnerName: dto.targetOwnerName ?? null,
+    reviewerName: dto.reviewerName ?? null,
     resolutionAction: dto.resolutionAction ?? null,
     resolutionNote: dto.resolutionNote ?? null,
     reviewedBy: dto.reviewedBy ?? null,

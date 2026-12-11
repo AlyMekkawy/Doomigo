@@ -5,6 +5,8 @@ import { IsNotEmpty, IsString, Matches, MaxLength } from 'class-validator';
 export class VerifyEmailDto {
   @ApiProperty({
     example: 'Qm9vay1hLWZsaWdodC10b2tlbi1leGFtcGxlLTEyMzQ1Njc4',
+    maxLength: 128,
+    pattern: '^[A-Za-z0-9_-]+$',
     description: 'The token query parameter of the verification link',
   })
   @IsString({ message: 'Verification token is required' })

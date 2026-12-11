@@ -6,7 +6,6 @@ import {
   MAX_FLIGHTS_LIMIT,
   extractFlightSearchParam,
   formatAirportTimeLabel,
-  formatFlightRoute,
   isFlightEditable,
   matchesFlightNumber,
   normalizeAirlineFlightsQuery,
@@ -88,11 +87,7 @@ describe("summarizeCabinSeats", () => {
 });
 
 describe("flight display and search helpers", () => {
-  it("formats flight route and airport timezone label", () => {
-    assert.equal(
-      formatFlightRoute({ originAirportId: "CAI", destinationAirportId: "LHR" }),
-      "CAI → LHR",
-    );
+  it("formats the airport timezone label", () => {
     assert.equal(
       formatAirportTimeLabel("Africa/Cairo", "+02:00"),
       "Africa/Cairo (UTC+02:00)",

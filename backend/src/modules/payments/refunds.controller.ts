@@ -41,9 +41,11 @@ export class RefundsController {
   @ApiParam({ name: 'id', description: 'Refund id' })
   @ApiOkResponse({
     description:
-      'Returns { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt, bookingType, bookingId, paymentId }.',
+      'Returns { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason: USER_CANCELLATION | PROVIDER_CANCELLATION | ADMIN | LATE_PAYMENT_NO_INVENTORY | DUPLICATE_PAYMENT | FLIGHT_CHANGE, failureReason, createdAt, updatedAt, bookingType, bookingId, paymentId }.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have refunds.',
   })

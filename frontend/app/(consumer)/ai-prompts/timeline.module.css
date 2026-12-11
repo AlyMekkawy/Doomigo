@@ -1,0 +1,53 @@
+.card { display: flex; flex-direction: column; gap: var(--dg-space-3); }
+
+.head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--dg-space-2) var(--dg-space-6); }
+.title { margin: 0; font-size: var(--dg-fs-h3); }
+.legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2) var(--dg-space-5); font-size: var(--dg-fs-body-sm); }
+.legend li { display: inline-flex; align-items: center; gap: var(--dg-space-2); }
+.muted { color: var(--dg-text-secondary); font-variant-numeric: tabular-nums; }
+.summary { margin: 0; color: var(--dg-text-secondary); font-size: var(--dg-fs-body-sm); }
+
+.frame { position: relative; }
+/* A narrow screen scrolls the chart sideways rather than shrinking the marks. */
+.scroll { overflow-x: auto; }
+.chart { display: block; min-width: 100%; height: auto; }
+
+/* The two series: Claude Code in the brand blue, everything else in the brand orange (palette checked with the dataviz validator). */
+.main { fill: var(--dg-sky-700); }
+.other { fill: var(--dg-scarf-500); }
+/* A 2px ring in the card colour keeps overlapping marks apart. */
+.mark { stroke: var(--dg-card); stroke-width: 2; paint-order: stroke; transition: opacity var(--dg-dur-base) var(--dg-ease-out); }
+.mark[data-faded] { opacity: 0.18; }
+
+.grid { stroke: var(--dg-ink-200); stroke-width: 1; }
+.axis { stroke: var(--dg-ink-300); stroke-width: 1; }
+.tick { fill: var(--dg-text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.picked { fill: var(--dg-sky-100); }
+
+/* The whole column is the target: a day's marks are small, the column is not. */
+.hit { fill: transparent; cursor: pointer; }
+.hit:hover { fill: var(--dg-ink-100); fill-opacity: 0.6; }
+.hit:focus-visible { outline: 3px solid var(--dg-focus); outline-offset: -2px; }
+
+.tip {
+  position: absolute;
+  z-index: var(--dg-z-dropdown);
+  transform: translate(12px, 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: max-content;
+  max-width: min(320px, 80vw);
+  padding: var(--dg-space-3);
+  background: var(--dg-color-surface);
+  border: 1px solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-md);
+  box-shadow: var(--dg-shadow-2);
+  font-size: var(--dg-fs-body-sm);
+  pointer-events: none;
+}
+.tipValue { color: var(--dg-text-primary); }
+.tipLine { color: var(--dg-text-secondary); overflow-wrap: anywhere; }
+.tipText { margin-top: var(--dg-space-1); overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) { .mark { transition: none; } }

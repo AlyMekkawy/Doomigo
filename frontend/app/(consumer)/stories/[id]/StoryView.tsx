@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DetailLayout, DetailSection, PageHeader } from "@/src/components/layouts";
 import { Alert, Badge, Button, ButtonLink, Card, ConfirmDialog, Icon, TextArea, stretchedLink, useToast } from "@/src/components/ui";
 import { ApiError, api, fieldErrors } from "@/src/lib/api";
+import { ModerateContent } from "@/src/features/content-reports/ui/moderate-content";
 import { cx } from "@/src/lib/cx";
 import { formatDate } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
@@ -55,6 +57,7 @@ function problem(err: unknown, fallback: string): string {
 export function StoryView({ post }: { post: PostDetail }) {
   const { user } = useSession();
   const { toast } = useToast();
+  const router = useRouter();
   const signInHref = `/sign-in?next=${encodeURIComponent(`/stories/${post.id}`)}`;
   const isAuthor = Boolean(user && user.id === post.author.id);
   const open = !post.isHidden; // GEN-10: a hidden story can't be liked, commented on or reported.
@@ -169,14 +172,19 @@ export function StoryView({ post }: { post: PostDetail }) {
       {editLink}
       {user === null ? (
         <ButtonLink href={signInHref} iconStart="heart">{likeLabel}</ButtonLink>
+      ) : user && user.role !== "TRAVELER" ? (
+        <span className={styles.likeCount}><Icon name="heart" size={20} />{plural(likeCount, "like", "likes")}</span>
       ) : (
         <Button iconStart="heart" aria-pressed={liked} onClick={toggleLike} disabled={user === undefined || !fresh} className={cx(liked && styles.liked)}>
           {likeLabel}
         </Button>
       )}
-      {user && !isAuthor ? (
+      {user?.role === "TRAVELER" && !isAuthor ? (
         <Button variant="ghost" iconStart="flag" onClick={() => setReport({ targetType: "BLOG_POST", targetId: post.id, label: "story" })}>Report</Button>
+      ) : user === null ? (
+        <ButtonLink href={signInHref} variant="ghost" iconStart="flag">Report</ButtonLink>
       ) : null}
+      <ModerateContent type="BLOG_POST" id={post.id} onDone={() => router.push("/stories")} />
     </>
   ) : (
     <>
@@ -242,7 +250,13 @@ export function StoryView({ post }: { post: PostDetail }) {
                   key={c.id}
                   comment={c}
                   mine={Boolean(user && c.author.id === user.id)}
-                  canReport={Boolean(user) && open && !c.isHidden}
+                  canReport={user?.role === "TRAVELER" && open && !c.isHidden}
+                  reportSignInHref={user === null && open && !c.isHidden ? signInHref : undefined}
+                  onModerated={(action) => {
+                    if (action === "hide") return setComments((list) => list.map((x) => (x.id === c.id ? { ...x, isHidden: true } : x)));
+                    setComments((list) => list.filter((x) => x.id !== c.id));
+                    setTotal((n) => Math.max(0, n - 1));
+                  }}
                   onUpdated={(updated) => setComments((list) => list.map((x) => (x.id === updated.id ? updated : x)))}
                   onDelete={() => { setDeleteError(null); setDeleting(c); }}
                   onReport={() => setReport({ targetType: "COMMENT", targetId: c.id, label: "comment" })}
@@ -265,7 +279,7 @@ export function StoryView({ post }: { post: PostDetail }) {
               <p>Sign in to like this story and join the conversation.</p>
               <ButtonLink href={signInHref} variant="primary">Sign in</ButtonLink>
             </div>
-          ) : user ? (
+          ) : user?.role === "TRAVELER" ? (
             <CommentForm
               postId={post.id}
               onAdded={(c) => {
@@ -333,11 +347,13 @@ function CharacterCount({ length, max }: { length: number; max: number }) {
 }
 
 function CommentItem({
-  comment, mine, canReport, onUpdated, onDelete, onReport,
+  comment, mine, canReport, reportSignInHref, onModerated, onUpdated, onDelete, onReport,
 }: {
   comment: StoryComment;
   mine: boolean;
   canReport: boolean;
+  reportSignInHref?: string;
+  onModerated: (action: "hide" | "delete") => void;
   onUpdated: (c: StoryComment) => void;
   onDelete: () => void;
   onReport: () => void;
@@ -414,13 +430,13 @@ function CommentItem({
       ) : (
         <>
           <p className={styles.commentBody}>{comment.body}</p>
-          {mine || canReport ? (
-            <div className={styles.row}>
+          <div className={styles.row}>
               {mine && !comment.isHidden ? <Button variant="ghost" iconStart="pen" onClick={() => setEditing(true)}>Edit</Button> : null}
               {mine ? <Button variant="ghost" iconStart="close" onClick={onDelete}>Delete</Button> : null}
               {!mine && canReport ? <Button variant="ghost" iconStart="flag" onClick={onReport}>Report</Button> : null}
-            </div>
-          ) : null}
+              {reportSignInHref ? <ButtonLink href={reportSignInHref} variant="ghost" iconStart="flag">Report</ButtonLink> : null}
+              <ModerateContent type="COMMENT" id={comment.id} hidden={comment.isHidden} onDone={onModerated} />
+          </div>
         </>
       )}
     </li>

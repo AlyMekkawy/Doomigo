@@ -34,10 +34,10 @@ export class TagsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount }], page, limit, total }. An unused tag returns an empty page.',
+      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount, excerpt }], page, limit, total }, as GET /api/posts does. An unused tag returns an empty page.',
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: tag over ${MAX_TAG_LENGTH} characters, or invalid page or limit (1-100).`,
+    description: `VALIDATION_FAILED: tag over ${MAX_TAG_LENGTH} characters, invalid page or limit (1-100), or an unknown query parameter (q is not accepted here).`,
   })
   listPosts(
     @Param() { tag }: TagParamDto,

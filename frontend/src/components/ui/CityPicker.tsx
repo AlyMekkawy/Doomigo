@@ -16,9 +16,9 @@ export type CityPickerProps = Omit<ComboboxProps<City>, "search" | "optionKey" |
 };
 
 /** F-04 · City autocomplete over GET /api/cities?q=&countryCode= (itinerary city groups, hotel search). */
-export function CityPicker({ countryCode, placeholder = "Start typing a city", ...props }: CityPickerProps) {
+export function CityPicker({ countryCode, placeholder = "Choose or type a city", ...props }: CityPickerProps) {
   const search = useCallback(
-    (q: string) => api<{ items: City[] }>("/cities", { query: { q, countryCode, limit: 8 } }).then((r) => r.items),
+    (q: string) => api<{ items: City[] }>("/cities", { query: { q, countryCode, limit: 100 } }).then((r) => r.items),
     [countryCode],
   );
   return <Combobox {...props} placeholder={placeholder} search={search} optionKey={cityKey} optionLabel={cityLabel} />;

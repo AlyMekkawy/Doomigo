@@ -870,7 +870,7 @@ describe('HotelsService', () => {
         _id: roomId,
         hotelId: hotelObjectId,
         ...dto,
-        currency: 'USD',
+        currency: 'EGP',
         status: RoomStatus.ACTIVE,
         createdAt: now,
         updatedAt: now,
@@ -881,14 +881,14 @@ describe('HotelsService', () => {
       expect(roomModel.create).toHaveBeenCalledWith({
         hotelId: hotelObjectId,
         ...dto,
-        currency: 'USD',
+        currency: 'EGP',
         images: [],
       });
       expect(room).toEqual({
         id: roomId.toString(),
         hotelId,
         ...dto,
-        currency: 'USD',
+        currency: 'EGP',
         images: [],
         status: RoomStatus.ACTIVE,
         createdAt: now,

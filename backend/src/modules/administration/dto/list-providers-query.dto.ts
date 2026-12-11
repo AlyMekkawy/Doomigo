@@ -17,8 +17,9 @@ export class ListProvidersQueryDto extends PaginationQueryDto {
   status?: 'ACTIVE' | 'INACTIVE';
 
   @ApiPropertyOptional({
-    description: 'Search by name (case-insensitive substring)',
+    description: 'Search by name (case-insensitive substring). Blank is ignored.',
     example: 'nile',
+    maxLength: 100,
   })
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

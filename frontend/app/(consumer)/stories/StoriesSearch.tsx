@@ -8,6 +8,7 @@ import { ErrorState, FilterGroup, SearchLayout, type ActiveFilter } from "@/src/
 import { Alert, Button, ButtonLink, Card, Icon, Skeleton, SkeletonGroup, SkeletonText, TextField, stretchedLink } from "@/src/components/ui";
 import { ApiError, fieldErrors } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
+import { PAGE_SIZE, type Filters } from "./stories-query";
 import styles from "./stories.module.css";
 
 // GET /api/posts (blog.controller.ts). The limits mirror the backend's ListPostsQueryDto.
@@ -25,26 +26,14 @@ export type PostListItem = {
 };
 type Paginated<T> = { items: T[]; page: number; limit: number; total: number };
 
-export const PAGE_SIZE = 10;
 const MAX_QUERY_LENGTH = 100;
 const MAX_TAG_CHIPS = 12;
 
-export type Filters = { q: string; tag: string; page: number };
 /** What the server's search returned: the page of stories, or the error as plain data (it crosses to the client). */
 export type StoriesResult = { data: Paginated<PostListItem> } | { error: { status: number; code: string; message: string; details?: unknown } };
 
 // Server-rendered, so dates print in one fixed zone (the platform's, Egypt) on the server and in the browser.
 const TIME_ZONE = "Africa/Cairo";
-
-export function readFilters(params: Record<string, string | string[] | undefined>): Filters {
-  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
-  const page = Number.parseInt(one(params.page), 10);
-  return {
-    q: one(params.q).trim(),
-    tag: one(params.tag).trim().toLowerCase(),
-    page: Number.isFinite(page) && page > 1 ? page : 1,
-  };
-}
 
 function storiesHref(pathname: string, { q, tag, page }: Filters): string {
   const params = new URLSearchParams();

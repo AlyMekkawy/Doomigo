@@ -4,8 +4,14 @@
 .compact { position: sticky; top: 0; z-index: var(--dg-z-overlay); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-6); min-height: 72px; padding: 0 clamp(16px, 4vw, 40px) 14px; box-sizing: border-box; max-width: calc(var(--dg-container-app) + 80px); margin: 0 auto; padding-top: 14px; }
 .left { display: flex; align-items: center; gap: var(--dg-space-8); min-width: 0; }
-.nav { display: flex; gap: var(--dg-space-6); }
-.navLink { color: var(--dg-text-on-brand) !important; text-decoration: none !important; font-weight: var(--dg-fw-medium); padding: 10px 0; border-bottom: 2px solid transparent; }
+.nav { display: flex; align-items: center; gap: var(--dg-space-5); }
+/* Two groups: a traveler's own things, then booking and ideas; a hairline divides them. */
+.navGroup { display: flex; gap: var(--dg-space-5); }
+.navGroup + .navGroup { padding-left: var(--dg-space-5); border-left: 1px solid rgba(31, 42, 74, .2); }
+.bar a, .bar button { touch-action: manipulation; }
+/* While the session is unknown, hold the account area's place so nothing jumps when it fills in. */
+.accountPending { display: inline-block; width: 140px; height: var(--dg-tap-min); }
+.navLink { color: var(--dg-text-on-brand) !important; text-decoration: none !important; font-weight: var(--dg-fw-medium); padding: 10px 0; border-bottom: 2px solid transparent; white-space: nowrap; }
 .navLink:hover { border-bottom-color: var(--dg-midnight-800); }
 .navActive { font-weight: var(--dg-fw-semibold); border-bottom-color: var(--dg-scarf-500); }
 .actions { display: flex; align-items: center; gap: var(--dg-space-1); }
@@ -22,8 +28,12 @@
 .tabs { display: none; }
 .mobileMenu { display: none; }
 .mobileNav { display: flex; flex-direction: column; gap: var(--dg-space-3); }
-.mobileNav > a { display: flex; align-items: center; gap: var(--dg-space-3); min-height: var(--dg-tap-min); padding-inline: var(--dg-space-4); }
+.mobileNav section { display: flex; flex-direction: column; gap: var(--dg-space-1); }
+.mobileNav h2 { margin: 0 0 var(--dg-space-1); padding-inline: var(--dg-space-4); }
+.mobileNav a { display: flex; align-items: center; gap: var(--dg-space-3); min-height: var(--dg-tap-min); padding-inline: var(--dg-space-4); }
 @media (max-width: 1023px) { .nav { display: none; } .mobileMenu { display: inline-flex; } }
+/* Six links need more room than four: the traveler's header moves to the menu button sooner. */
+@media (max-width: 1279px) { .navWide .nav { display: none; } .navWide .mobileMenu { display: inline-flex; } }
 @media (max-width: 767px) {
   .hideSm { display: none !important; }
   .bar { min-height: 56px; gap: var(--dg-space-2); }

@@ -1,5 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsInt, Min, ValidateIf } from 'class-validator';
+import {
+  IsArray,
+  IsIn,
+  IsInt,
+  IsMongoId,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 import { RoomStatus } from '../hotels.enums';
 
@@ -45,4 +52,14 @@ export class UpdateRoomDto {
   @ValidateIf(isProvided)
   @IsIn([RoomStatus.INACTIVE], { message: 'status can only be INACTIVE' })
   status?: RoomStatus.INACTIVE;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      "Ids of all the room's photos, each exactly once, in the order to show them; the first is the cover. Cannot be sent with status. Photos are only added when the room is created.",
+  })
+  @ValidateIf(isProvided)
+  @IsArray({ message: 'Photo order must be a list' })
+  @IsMongoId({ each: true, message: 'Each photo id must be valid' })
+  photoOrder?: string[];
 }

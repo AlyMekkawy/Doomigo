@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { DetailLayout, DetailSection, ErrorState, LoadingState, PageHeader } from "@/src/components/layouts";
-import { Alert, Badge, ButtonLink, Card, RadioGroup, RouteLine } from "@/src/components/ui";
+import { Alert, Badge, ButtonLink, Card, RadioGroup, RouteLine, RouteName } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
@@ -78,7 +78,6 @@ function Details({ flight, baggage, travelers }: { flight: Flight; baggage: Bagg
   const [chosen, setChosen] = useState<string | null>(null);
   const cabin = flight.cabins.find((c) => c.id === (chosen ?? firstFit?.id));
 
-  const route = `${flight.originAirport.code} → ${flight.destinationAirport.code}`;
   const bookHref = cabin ? `/book/flight/passengers?${bookQuery(flight.id, cabin.id, travelers)}` : null;
   // A guest reads the page freely; booking asks them to sign in and brings them back here (ACC-10).
   const href = bookHref && user === null ? `/sign-in?next=${encodeURIComponent(bookHref)}` : bookHref;
@@ -124,7 +123,7 @@ function Details({ flight, baggage, travelers }: { flight: Flight; baggage: Bagg
           <PageHeader
             breadcrumbs={[{ label: "Flights", href: "/flights" }, { label: flight.flightNumber }]}
             overline={flight.airline.name}
-            title={<span className="dg-mono">{route}</span>}
+            title={<RouteName from={flight.originAirport.code} to={flight.destinationAirport.code} />}
             meta={<span className={styles.badges}><span className="dg-mono">{flight.flightNumber}</span>{flight.status !== "SCHEDULED" ? <Badge tone="danger" icon="close">{flight.status === "CANCELLED" ? "Cancelled" : "Departed"}</Badge> : null}</span>}
           />
         }

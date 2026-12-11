@@ -128,3 +128,6 @@
 @media (min-width: 768px) {
   .page { padding-inline: var(--dg-space-8); }
 }
+
+/* The card's main action sits at the bottom, lined up across a row of cards. */
+.open { margin-top: auto; align-self: flex-start; }
