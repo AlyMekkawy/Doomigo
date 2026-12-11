@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -55,6 +56,8 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
+import { OptionalJwtAuthGuard } from './guards/optional-jwt-auth.guard';
 import { PasswordResetDto } from './dto/password-reset.dto';
 import { EmailVerificationService } from './email-verification.service';
 import { PasswordResetService } from './password-reset.service';
@@ -334,17 +337,19 @@ export class AuthController {
 
   @Post('verify-email/resend')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
-    summary: 'Email a new verification link to the logged-in user (ACC-02)',
+    summary: 'Email a new verification link (ACC-02)',
+    description:
+      'With a session, the link goes to the signed-in user. Without one (registering does not sign in), send { email }: the answer is then always 204, whether or not that email has an account waiting to be verified.',
   })
   @ApiNoContentResponse({
     description:
-      'A new link was emailed; earlier links no longer work.',
+      'Signed in: a new link was emailed; earlier links no longer work. Signed out: always.',
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: log in first.',
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: no session and no email, or not an email address (details.email).',
   })
   @ApiConflictResponse({
     description: 'EMAIL_ALREADY_VERIFIED: nothing to do.',
@@ -354,8 +359,18 @@ export class AuthController {
       'VERIFICATION_RECENTLY_SENT: a link was sent less than 60 seconds ago; details.retryAfterSeconds says how long to wait.',
   })
   async resendVerification(
-    @CurrentUser() current: AuthenticatedUser,
+    @Body() dto: ResendVerificationDto,
+    @CurrentUser() current?: AuthenticatedUser,
   ): Promise<void> {
-    await this.emailVerification.resend(current.id);
+    if (current) return this.emailVerification.resend(current.id);
+    if (!dto.email) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: { email: ['Email is required'] },
+      });
+    }
+    await this.emailVerification.resendByEmail(dto.email);
   }
 }

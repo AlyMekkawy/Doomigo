@@ -61,6 +61,11 @@ Don't ever commit `.env`.
 | `npm run build` | Compile to `dist/` |
 | `npm run start:prod` | Run the compiled build |
 | `npm run seed` | Load reference data, the admin and demo data (refuses to run with `NODE_ENV=production`) |
+| `npm run seed:testing` | The above plus the extra data `docs/TESTING.md` needs |
+| `npm run seed:evaluation -- --date=YYYY-MM-DD` | The evaluation Seed List for day D, through the real services and Stripe test payments. Needs an empty database (or `--reset`), `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Writes `seed/evaluation-files/` (summary, IMG test files) |
+| `npm run seed:evaluation:reset -- --date=YYYY-MM-DD` | Drops the database, then runs the evaluation seed |
+| `npm run seed:evaluation:refresh` | Right before the slot: U4 lock, S1 idle session (prints its cookies), HOLD-F5 |
+| `npm run seed:evaluation -- --fx-fail` / `--fx-restore` | FXF: delete the cached exchange rates / fetch them again |
 | `npm run lint` | Lint with oxlint |
 | `npm test` | Run unit tests |
 | `npm run test:cov` | Run unit tests with coverage |

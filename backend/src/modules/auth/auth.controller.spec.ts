@@ -25,6 +25,7 @@ import { AuthService } from './auth.service';
 import { EmailVerificationService } from './email-verification.service';
 import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from './guards/optional-jwt-auth.guard';
 
 describe('AuthController', () => {
   let controller: AuthController;
@@ -66,6 +67,8 @@ describe('AuthController', () => {
       ],
     })
       .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(OptionalJwtAuthGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -272,7 +275,7 @@ describe('AuthController', () => {
   it('verify-email/resend sends a new link for the logged-in user (ACC-02)', async () => {
     emailVerification.resend.mockResolvedValue(undefined);
 
-    await controller.resendVerification({ id: 'u1', role: 'TRAVELER' as never, sessionId: 's' });
+    await controller.resendVerification({}, { id: 'u1', role: 'TRAVELER' as never, sessionId: 's' });
     expect(emailVerification.resend).toHaveBeenCalledWith('u1');
   });
 
