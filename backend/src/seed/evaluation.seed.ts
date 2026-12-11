@@ -271,6 +271,9 @@ async function cancel(ctx: Ctx, type: 'FLIGHT' | 'HOTEL', bookingId: string, use
 // ---------- The Seed List ----------
 
 async function seed(ctx: Ctx, D: string, password: string) {
+  // Against a remote database this takes several minutes: say where it is.
+  const started = Date.now();
+  const step = (label: string) => log(`[${Math.round((Date.now() - started) / 1000)}s] ${label}`);
   const report = new SeedReport();
   const notes: string[] = [];
   const subs: string[] = [];
@@ -311,6 +314,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   const usdSupported = await ctx.reference.isSupportedCurrency('USD');
   if (!usdSupported) subs.push('USD is not a supported currency in this reference data: I5 uses EUR for its activity instead.');
 
+  step('1/9 accounts');
   // ----- Accounts -----
   const passwordHash = await hash(password, 12);
   const traveler = async (local: string, name: string) => {
@@ -331,6 +335,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   // A1 suspends U3 through the admin console's own handler: also the first LOG1 entry.
   await ctx.accounts.suspend(U3, { reason: 'Evaluation seed: suspended account (ACC-S03)' }, admin(adminId), req);
 
+  step('2/9 airlines, hotels, moderators and policies');
   // ----- Providers (each creation is a PROVIDER_CREATED audit entry, LOG1) -----
   const actor = { id: adminId, ip: '127.0.0.1' };
   const AL1 = (await ctx.flights.createAirline({ name: 'Nile Wings', code: 'NW', description: 'Main evaluation airline (AL1).' }, photo(0), actor)).id as string;
@@ -370,6 +375,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
     await ctx.hotels.updateHotelPolicies(h, mod, { cancellationTiers: tiers.map((t) => ({ daysBeforeCheckIn: t.days, refundPercent: t.pct })) });
   }
 
+  step('3/9 flights');
   // ----- Flights -----
   type Port = { _id: string; timeZone: string };
   const flight = async (mod: string, number: string, from: Port, to: Port, date: string, time: string, cabins: [string, number, number, number, number][]) => {
@@ -399,6 +405,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   const F10 = await flight(M2, 'DS110', Y, CAI, d(5), '09:30', standard);
   const F11 = await flight(M2, 'DS111', CAI, Y, d(8), '18:30', standard);
 
+  step('4/9 flight bookings (real Stripe payments, about 2 minutes)');
   const passenger = (name: string) => ({ fullName: name, dateOfBirth: '1990-05-17', documentNumber: `P${Math.floor(1e7 + Math.random() * 9e7)}`, passengerType: 'ADULT' });
   const holdFlight = async (userId: string, f: { id: string; economy: string }, name: string) =>
     (await ctx.flightCheckout.book(userId, { tripType: 'ONE_WAY', segments: [{ direction: 'OUTBOUND', flightId: f.id, cabinId: f.economy }], passengers: [passenger(name)] })).id as string;
@@ -446,6 +453,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   // NOT1: a schedule change on F4 (30 minutes later, same day) notifies U1 (FB1) and U2 (FB3).
   await ctx.flights.updateFlight(F4.id, { departureLocal: `${d(5)}T13:30`, arrivalLocal: `${d(5)}T15:30` }, M1);
 
+  step('5/9 rooms and hotel bookings');
   // ----- Hotels and rooms -----
   const room = async (h: string, mod: string, number: string, price: number, photos = 0) => {
     const created = await ctx.hotels.createRoom(h, mod, { roomNumber: number, roomType: 'Double', bedCount: 1, maxOccupancy: 2, basePriceMinor: price }, Array.from({ length: photos }, (_, i) => photo(i + 4)));
@@ -479,6 +487,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   await ctx.m.HotelBooking.updateOne({ _id: HB3 }, { $set: { holdExpiresAt: new Date(Date.now() - 15 * 60_000) } });
   await ctx.hotelCheckout.expireBooking(HB3);
 
+  step('6/9 past stays and reviews (12 Stripe payments, a few minutes)');
   // HB1 and the RV1 stays: booked on R107 far ahead, then moved to distinct past nights.
   await ctx.hotels.createRoomAvailability(H1, R[107], M3, { startDate: d(200), endDate: d(240) });
   const pastStay = async (userId: string, index: number) => {
@@ -507,11 +516,15 @@ async function seed(ctx: Ctx, D: string, password: string) {
   }
   report.add('reviews', { inserted: reviewIds.length });
 
+  step('7/9 itineraries (the 60-day one is slow)');
   // ----- Itineraries -----
   const itinerary = async (owner: string, title: string, countryIds: string[], startDate: string, cities: string[], notes?: (i: number) => string) => {
     const created = await ctx.itineraries.create(owner, { title, countryIds, startDate });
     let detail: any;
-    for (let i = 0; i < cities.length; i++) detail = await ctx.itineraries.addDay(owner, created.id, { cityId: cities[i], notes: notes?.(i) });
+    for (let i = 0; i < cities.length; i++) {
+      detail = await ctx.itineraries.addDay(owner, created.id, { cityId: cities[i], notes: notes?.(i) });
+      if (cities.length > 10 && (i + 1) % 10 === 0) log(`      ${title}: ${i + 1}/${cities.length} days`);
+    }
     report.add('itineraries', { inserted: 1 });
     return { id: created.id as string, days: (detail?.days ?? []) as { id: string }[] };
   };
@@ -549,6 +562,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   const I7 = await itinerary(U2, 'Cairo food crawl', ['EG'], d(22), [cairo]);
   await ctx.itineraries.update(U2, I7.id, { visibility: 'PUBLIC' });
 
+  step('8/9 blog posts, likes and reports');
   // ----- Blog -----
   const post = async (author: string, title: string, tags: string[], status: string, images = 0) => {
     const created = await ctx.blog.create(author, { title, body: `${title}. A short travel story written for the evaluation seed.`, tags, status });
@@ -583,6 +597,7 @@ async function seed(ctx: Ctx, D: string, password: string) {
   await report4(U2, 'REVIEW', reviewIds[3]); // REP3 on a review in RV1
   await report4(U6, 'ITINERARY', I7.id); // REP4 on I7
 
+  step('9/9 exchange rates, test files and checks');
   // ----- FX1 -----
   const rates = await ctx.fx.getRates(new Date()).catch(() => null);
   if (!rates) notes.push('FX1: the exchange-rate API could not be reached; run npm run seed:evaluation -- --fx-restore once online.');

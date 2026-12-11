@@ -60,7 +60,8 @@ export function Dialog({
           <h2 id={titleId} className={styles.title}>{title}</h2>
           {!hideCloseButton ? <IconButton icon="close" label="Close" onClick={onClose} disabled={!dismissible} /> : null}
         </header>
-        {description ? <p id={descId} className={styles.description}>{description}</p> : null}
+        {/* A div, not a p: callers pass lists and fields, which a paragraph cannot contain. */}
+        {description ? <div id={descId} className={styles.description}>{description}</div> : null}
         {children ? <div className={styles.body}>{children}</div> : null}
         {footer ? <footer className={styles.footer}>{footer}</footer> : null}
       </div>
