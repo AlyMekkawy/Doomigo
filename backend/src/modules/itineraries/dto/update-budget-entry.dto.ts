@@ -40,7 +40,7 @@ export class UpdateBudgetEntryDto {
   })
   amountMinor?: number;
 
-  @ApiPropertyOptional({ example: 'USD', description: 'ISO 4217 code from the supported list (GEN-12)' })
+  @ApiPropertyOptional({ example: 'EGP', description: 'ISO 4217 code from the supported list (GEN-12)' })
   @Transform(upper)
   @ValidateIf(isProvided)
   @IsString({ message: 'Currency must be a currency code' })

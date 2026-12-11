@@ -107,7 +107,7 @@ export const seedCommunity = async (
       startDate: addDays(utcDateString(new Date()), 14),
       visibility: Visibility.PUBLIC,
       publishedAt: new Date(),
-      displayCurrency: 'USD',
+      displayCurrency: 'EGP',
       days: [
         {
           cityId: 'cairo',

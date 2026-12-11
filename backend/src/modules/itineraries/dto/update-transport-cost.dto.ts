@@ -67,7 +67,7 @@ export class UpdateTransportCostDto {
   })
   amountMinor?: number;
 
-  @ApiPropertyOptional({ example: 'USD' })
+  @ApiPropertyOptional({ example: 'EGP' })
   @Transform(upper)
   @ValidateIf(isProvided)
   @Matches(CURRENCY_REGEX, { message: 'Currency must be a 3-letter code' })

@@ -23,7 +23,7 @@
 | Official dataset id | `string`                                             | preserved verbatim from the dataset                    |                   |
 
 ### 0.3 Booking currency
-- All flight and hotel inventory prices are stored in **one platform booking currency**, `BOOKING_CURRENCY` (env, default `USD`). **[VERIFY-1]**
+- All flight and hotel inventory prices are stored in **one platform booking currency**, `BOOKING_CURRENCY` (env, default `EGP`). **[VERIFY-1]**
 - The service rejects any inventory price in a different currency.
 - Itinerary budgets may use any currency; they are converted when displayed (§8).
 - Minor-unit exponent: use a lookup `CURRENCY_EXPONENT` (default 2; JPY = 0; KWD/BHD/OMR/JOD/TND = 3). This matters for Stripe amounts and display.

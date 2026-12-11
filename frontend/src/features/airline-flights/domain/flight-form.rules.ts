@@ -15,8 +15,8 @@ export const MAX_CABIN_SEATS = 1000;
 export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
 export const MAX_FREE_BAGS = 10;
 export const MAX_BAG_WEIGHT_KG = 100;
-/** Fares are saved in the backend's BOOKING_CURRENCY, USD by default; change both together (as rooms' PRICE_CURRENCY). */
-export const FARE_CURRENCY = "USD";
+/** Fares are saved in the backend's BOOKING_CURRENCY, EGP by default; change both together (as rooms' PRICE_CURRENCY). */
+export const FARE_CURRENCY = "EGP";
 
 export type FlightFormField =
   | "flightNumber"

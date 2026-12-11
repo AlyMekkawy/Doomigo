@@ -22,7 +22,7 @@ const HOTELS = [
     address: '1 Corniche El Nil, Cairo',
     starRating: 4,
     amenities: ['wifi', 'pool', 'breakfast'],
-    nightlyMinor: 9000,
+    nightlyMinor: 450000,
   },
   {
     key: 'dubai',
@@ -30,7 +30,7 @@ const HOTELS = [
     address: '10 Marina Walk, Dubai',
     starRating: 5,
     amenities: ['wifi', 'pool', 'gym', 'parking'],
-    nightlyMinor: 21000,
+    nightlyMinor: 1050000,
   },
   {
     key: 'paris',
@@ -38,7 +38,7 @@ const HOTELS = [
     address: '5 Rue de Seine, Paris',
     starRating: 3,
     amenities: ['wifi', 'breakfast'],
-    nightlyMinor: 14000,
+    nightlyMinor: 700000,
   },
 ];
 

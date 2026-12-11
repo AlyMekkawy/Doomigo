@@ -11,7 +11,7 @@ import { UsersService } from '../users/users.service';
 import { AdminBookingType } from './administration.enums';
 import { AdministrationService } from './administration.service';
 
-const amount = { totalMinor: 100, currency: 'USD' };
+const amount = { totalMinor: 100, currency: 'EGP' };
 
 const flight = (id: string, createdAt: string, userId = 'u1'): AdminFlightBookingRow => ({
   id,

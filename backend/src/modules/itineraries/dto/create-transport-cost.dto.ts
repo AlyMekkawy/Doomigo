@@ -73,7 +73,7 @@ export class CreateTransportCostDto {
   amountMinor: number;
 
   @ApiProperty({
-    example: 'USD',
+    example: 'EGP',
     description: 'ISO 4217 code from the supported currency list (GEN-12)',
   })
   @Transform(upper)

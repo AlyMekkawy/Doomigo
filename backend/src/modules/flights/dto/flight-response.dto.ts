@@ -33,7 +33,7 @@ export class CabinInventoryResponseDto {
   @ApiProperty({ type: CabinFaresResponseDto })
   fares: CabinFaresResponseDto;
 
-  @ApiProperty({ example: 'USD' })
+  @ApiProperty({ example: 'EGP' })
   currency: string;
 
   @ApiProperty({ example: 1 })
