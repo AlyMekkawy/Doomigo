@@ -8,8 +8,6 @@
 .side { display: flex; flex-direction: column; min-width: 0; }
 .top { display: flex; justify-content: flex-end; padding: var(--dg-space-5) var(--dg-space-6); font-size: var(--dg-fs-body-sm); }
 .main { flex: 1; display: flex; align-items: center; justify-content: center; padding: var(--dg-space-6); }
-.legal { display: flex; justify-content: center; gap: var(--dg-space-5); padding: var(--dg-space-5); font-size: var(--dg-fs-caption); }
-.legal a { color: var(--dg-text-secondary); }
 @media (max-width: 1023px) { .shell { grid-template-columns: 320px 1fr; } .wingo { display: none; } .tagline { font-size: var(--dg-fs-h1); } }
 @media (max-width: 767px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }

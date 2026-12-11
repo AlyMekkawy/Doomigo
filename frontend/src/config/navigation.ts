@@ -41,7 +41,7 @@ export const CONSUMER_TABS: NavItem[] = [
   { href: "/trips", label: "Itineraries", icon: "itinerary" },
   { href: "/favourites", label: "Saved", icon: "heart" },
   { href: "/notifications", label: "Inbox", icon: "bell", countKey: "notifications" },
-  { href: "/account", label: "Account", icon: "user" },
+  { href: "/account/settings", label: "Account", icon: "user" },
 ];
 
 /** S1 Consumer — account menu. "Open management" is added for non-traveler roles. */
