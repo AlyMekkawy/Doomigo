@@ -4,11 +4,18 @@ import { PageHeader } from "@/src/components/layouts";
 import { Alert, Badge, Card } from "@/src/components/ui";
 import { initials, type SessionUser } from "@/src/lib/auth";
 import { formatDate, formatDateRange, formatMoney } from "@/src/lib/format";
-import { BUDGET_LINE_LABEL, summariseBudget, type PublicItinerary } from "@/src/lib/itinerary";
+import { BUDGET_LINE_LABEL, summariseBudget, type BudgetLine, type ConvertedBudget, type PublicItinerary } from "@/src/lib/itinerary";
 import { CopyBlock, ItineraryHeaderActions } from "./ItineraryActions";
 import styles from "./page.module.css";
 
+// The API's budget categories, as this page names them.
+const CONVERTED_LINE: Record<string, BudgetLine> = {
+  FOOD: "FOOD", ACCOMMODATION: "ACCOMMODATION", LOCAL_TRANSPORT: "LOCAL_TRANSPORT", ACTIVITY: "ACTIVITIES", TRANSPORT: "TRAVEL",
+};
+
 export type PublicItineraryViewProps = {
+  /** GET /itineraries/public/:id/budget-summary, or null when rates are unavailable. */
+  converted: ConvertedBudget | null;
   itinerary: PublicItinerary;
   viewer: SessionUser | null;
   cityNames: Record<string, string>;
@@ -16,14 +23,23 @@ export type PublicItineraryViewProps = {
 };
 
 /** C-07 · The page body, kept free of data loading so it renders the same from any source. */
-export function PublicItineraryView({ itinerary, viewer, cityNames, countries }: PublicItineraryViewProps) {
+export function PublicItineraryView({ itinerary, viewer, cityNames, countries, converted }: PublicItineraryViewProps) {
   const days = [...itinerary.days].sort((a, b) => a.dayNumber - b.dayNumber);
   const first = days[0]?.date ?? itinerary.startDate;
   const last = days[days.length - 1]?.date ?? itinerary.startDate;
   const countryNames = itinerary.countryIds.map((c) => countries.find((x) => x.code === c)?.name ?? c).join(", ");
   const activityCount = days.reduce((n, d) => n + d.activities.length, 0);
-  const budget = summariseBudget(itinerary);
-  // Bars compare lines in the main currency only; other currencies are listed, never converted.
+  // ITN-18: every amount converted into one currency and totalled. Without rates, each currency as entered.
+  const entered = summariseBudget(itinerary);
+  const budget = converted
+    ? {
+        totals: converted.totalMinor ? [{ currency: converted.currency, amountMinor: converted.totalMinor }] : [],
+        lines: converted.byCategory
+          .filter((c) => c.amountMinor > 0)
+          .map((c) => ({ line: CONVERTED_LINE[c.category], amounts: [{ currency: converted.currency, amountMinor: c.amountMinor }] })),
+      }
+    : entered;
+  // Bars compare lines in the main currency only.
   const main = budget.totals[0]?.currency;
   const mainMax = Math.max(1, ...budget.lines.map((l) => l.amounts.find((a) => a.currency === main)?.amountMinor ?? 0));
   const totalText = budget.totals.length ? budget.totals.map((m) => formatMoney(m.amountMinor, m.currency)).join(" + ") : null;
@@ -64,11 +80,12 @@ export function PublicItineraryView({ itinerary, viewer, cityNames, countries }:
       <div className={styles.layout}>
         <div className={styles.days}>
           {days.length ? (
-            <ItineraryDays days={days} cityGroups={itinerary.cityGroups} transportCosts={itinerary.transportCosts} cityNames={cityNames} />
+            <ItineraryDays converted={converted} days={days} cityGroups={itinerary.cityGroups} transportCosts={itinerary.transportCosts} cityNames={cityNames} />
           ) : (
             <Card><p className={styles.muted}>The author hasn&apos;t added any days yet.</p></Card>
           )}
-          <CopyBlock itineraryId={itinerary.id} here={`/itineraries/${itinerary.id}`} signedIn={Boolean(viewer)} isAuthor={isAuthor} total={totalText} />
+          {/* Staff accounts have no itineraries of their own, so there's nothing to copy into. */}
+          {viewer && viewer.role !== "TRAVELER" ? null : <CopyBlock itineraryId={itinerary.id} here={`/itineraries/${itinerary.id}`} signedIn={Boolean(viewer)} isAuthor={isAuthor} total={totalText} />}
         </div>
 
         <aside className={styles.aside} aria-label="Trip summary">
@@ -78,7 +95,9 @@ export function PublicItineraryView({ itinerary, viewer, cityNames, countries }:
               <>
                 <p className={styles.total}>{totalText}</p>
                 <p className={styles.muted}>
-                  {budget.totals.length > 1 ? "Amounts stay in the currency the author used." : "Planned by the author."} Your own copy can use your currency.
+                  {converted
+                    ? `Planned by the author, converted to ${converted.currency} at the rates of ${formatDate(converted.rateDate)}.`
+                    : "We couldn't convert these amounts just now, so each currency is listed as the author entered it."}
                 </p>
                 <ul className={styles.lines}>
                   {budget.lines.map((l) => {

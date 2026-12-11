@@ -16,6 +16,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -31,6 +32,9 @@ import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import { SearchPublicItinerariesQueryDto } from './dto/search-public-itineraries-query.dto';
 import type { ItineraryDetail } from './itineraries.service';
+import { BudgetSummaryQueryDto } from './dto/budget-summary-query.dto';
+import type { BudgetSummary } from './budget-summary';
+import { ItineraryBudgetService } from './itinerary-budget.service';
 import { PublicItinerariesService } from './public-itineraries.service';
 import type {
   PublicItineraryDetail,
@@ -53,6 +57,7 @@ const CLONE_NOT_FOUND = `${PUBLIC_NOT_FOUND} Also a hidden itinerary (never clon
 export class PublicItinerariesController {
   constructor(
     private readonly publicItinerariesService: PublicItinerariesService,
+    private readonly budgetService: ItineraryBudgetService,
   ) {}
 
   // Declared before public/:id so "search" is not read as an id.
@@ -75,6 +80,30 @@ export class PublicItinerariesController {
     @Query() query: SearchPublicItinerariesQueryDto,
   ): Promise<Paginated<PublicItinerarySummary>> {
     return this.publicItinerariesService.search(query);
+  }
+
+  @Get('public/:id/budget-summary')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({
+    summary: "A public itinerary's budget converted to one currency (ITN-14, ITN-18)",
+    description:
+      "No login required. Every activity cost, budget entry and transport cost is converted and totalled: into ?currency, else the signed-in viewer's preferred currency, else the platform currency. Same visibility as GET /api/itineraries/public/:id; linked bookings never count.",
+  })
+  @ApiOkResponse({ description: 'The same shape as GET /api/itineraries/:id/budget-summary.' })
+  @ApiBadRequestResponse({
+    description: 'VALIDATION_FAILED: currency is not a 3-letter code, or an unknown parameter. INVALID_CURRENCY: the currency is not supported.',
+  })
+  @ApiNotFoundResponse({ description: PUBLIC_VIEW_NOT_FOUND })
+  @ApiServiceUnavailableResponse({
+    description: 'FX_UNAVAILABLE: no exchange rate for a currency in use; details.totalsByCurrency has the unconverted totals.',
+  })
+  async getPublicBudget(
+    @Param('id') id: string,
+    @Query() query: BudgetSummaryQueryDto,
+    @CurrentUser() viewer?: AuthenticatedUser,
+  ): Promise<BudgetSummary> {
+    const detail = await this.publicItinerariesService.getPublic(id, viewer);
+    return this.budgetService.summarizePublic(detail, viewer?.id, query.currency);
   }
 
   @Get('public/:id')

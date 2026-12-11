@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 
 import type { CurrencyAmount } from './itineraries.service';
+import { getBookingCurrency } from '../../config/business.constants';
 import { FxService } from '../fx/fx.service';
 import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersService } from '../users/users.service';
@@ -15,7 +16,7 @@ import {
   totalsByCurrency,
 } from './budget-summary';
 import type { BudgetSummary } from './budget-summary';
-import { ItinerariesService } from './itineraries.service';
+import { ItinerariesService, type OwnerItineraryDetail } from './itineraries.service';
 
 const invalidCurrency = (currency: string) =>
   new BadRequestException({
@@ -80,8 +81,30 @@ export class ItineraryBudgetService {
     return summary;
   }
 
+  /**
+   * The same converted budget for a public itinerary, which the caller already read (so its
+   * visibility rules applied). The currency: `requested`, else the viewer's preferred currency,
+   * else the platform currency (guests). Linked bookings are the owner's own and never count.
+   */
+  async summarizePublic(
+    detail: Omit<OwnerItineraryDetail, 'linkedBookings'>,
+    viewerId: string | undefined,
+    requested?: string,
+    now = new Date(),
+  ): Promise<BudgetSummary> {
+    const currency = await this.targetCurrency(viewerId, getBookingCurrency(), requested);
+    const full = { ...detail, linkedBookings: [] };
+    const fx = await this.fxService.getRates(now);
+    if (!fx) throw fxUnavailable(totalsByCurrency(collectBudgetLines(full)));
+    const summary = buildBudgetSummary(full, currency, fx);
+    if ('missingCurrencies' in summary) {
+      throw fxUnavailable(totalsByCurrency(collectBudgetLines(full)), summary.missingCurrencies);
+    }
+    return summary;
+  }
+
   private async targetCurrency(
-    userId: string,
+    userId: string | undefined,
     itineraryCurrency: string,
     requested: string | undefined,
   ): Promise<string> {
@@ -91,7 +114,7 @@ export class ItineraryBudgetService {
       }
       return requested;
     }
-    const preferred = await this.usersService.findDisplayCurrency(userId);
+    const preferred = userId ? await this.usersService.findDisplayCurrency(userId) : null;
     if (
       preferred &&
       (await this.referenceDataService.isSupportedCurrency(preferred))

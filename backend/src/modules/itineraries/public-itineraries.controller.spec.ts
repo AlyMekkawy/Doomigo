@@ -7,6 +7,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { PublicItinerariesController } from './public-itineraries.controller';
+import { ItineraryBudgetService } from './itinerary-budget.service';
 import { PublicItinerariesService } from './public-itineraries.service';
 
 describe('PublicItinerariesController', () => {
@@ -16,6 +17,7 @@ describe('PublicItinerariesController', () => {
     getPublic: jest.fn(),
     clone: jest.fn(),
   };
+  const budgetService = { summarizePublic: jest.fn() };
   const user = { id: 'user-id', role: Role.TRAVELER, sessionId: 'session-id' };
 
   beforeEach(async () => {
@@ -27,6 +29,7 @@ describe('PublicItinerariesController', () => {
           provide: PublicItinerariesService,
           useValue: publicItinerariesService,
         },
+        { provide: ItineraryBudgetService, useValue: budgetService },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -45,6 +48,16 @@ describe('PublicItinerariesController', () => {
 
     await expect(controller.search(query)).resolves.toBe(page);
     expect(publicItinerariesService.search).toHaveBeenCalledWith(query);
+  });
+
+  it("converts a public itinerary's budget for the viewer, after the visibility check (ITN-18)", async () => {
+    const detail = { id: 'itinerary-id' };
+    publicItinerariesService.getPublic.mockResolvedValue(detail);
+    budgetService.summarizePublic.mockResolvedValue({ totalMinor: 5 });
+
+    await expect(controller.getPublicBudget('itinerary-id', {}, user)).resolves.toEqual({ totalMinor: 5 });
+    expect(publicItinerariesService.getPublic).toHaveBeenCalledWith('itinerary-id', user);
+    expect(budgetService.summarizePublic).toHaveBeenCalledWith(detail, 'user-id', undefined);
   });
 
   it('opens a public itinerary (ITN-21)', async () => {

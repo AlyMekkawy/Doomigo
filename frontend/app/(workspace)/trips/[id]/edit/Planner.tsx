@@ -406,6 +406,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
           />
         ) : null}
         <DayGroups
+          converted={summary?.key === summaryKey ? summary.data : null}
           trip={trip}
           cities={cities}
           edit={failure?.committed ? undefined : openEditor}
@@ -760,7 +761,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
         {trip ? (
           <div className={styles.preview}>
             <h2>{trip.title}</h2>
-            <DayGroups trip={trip} cities={cities} />
+            <DayGroups trip={trip} cities={cities} converted={summary?.key === summaryKey ? summary.data : null} />
           </div>
         ) : null}
       </Dialog>
