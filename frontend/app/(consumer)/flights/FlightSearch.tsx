@@ -11,6 +11,7 @@ import {
 import { api, ApiError } from "@/src/lib/api";
 import { formatDate, formatDuration, formatLocalTime, formatMoney, minutesBetween } from "@/src/lib/format";
 import { useSession } from "@/src/lib/session";
+import { useToday } from "@/src/lib/useToday";
 import { bookQuery } from "./[id]/flight";
 import {
   CABIN_LABEL, CABINS, cabinTotal, countValue, daysLater, isRoundTrip, isRunnable, PAGE_SIZE, plural, searchHref, SORTS, travelersLabel, validate,
@@ -78,6 +79,7 @@ function Searching({ search, picks, onPick, focusAfterRef, outcome }: SearchingP
   const [draft, setDraft] = useState<Search>(search);
   const [from, setFrom] = useState<Airport | null>(null);
   const [to, setTo] = useState<Airport | null>(null);
+  const today = useToday();
   const [roundTrip, setRoundTrip] = useState(Boolean(search.ret));
   const [touched, setTouched] = useState(false);
 
@@ -141,8 +143,8 @@ function Searching({ search, picks, onPick, focusAfterRef, outcome }: SearchingP
         <div className={styles.grid}>
           <AirportPicker label="From" value={from} error={errors.from} onChange={(a) => { setFrom(a); set({ from: a?.iataCode ?? "" }); }} />
           <AirportPicker label="To" value={to} error={errors.to} onChange={(a) => { setTo(a); set({ to: a?.iataCode ?? "" }); }} />
-          <TextField label="Depart" type="date" min={new Date().toLocaleDateString("en-CA")} value={draft.depart} error={errors.depart} onChange={(e) => set({ depart: e.target.value, ret: draft.ret && e.target.value > draft.ret ? "" : draft.ret })} />
-          {roundTrip ? <TextField label="Return" type="date" min={draft.depart || new Date().toLocaleDateString("en-CA")} value={draft.ret} error={errors.ret ?? (touched && needsReturn ? "Choose a return date, or switch to one way." : undefined)} onChange={(e) => set({ ret: e.target.value })} /> : null}
+          <TextField label="Depart" type="date" min={today || undefined} value={draft.depart} error={errors.depart} onChange={(e) => set({ depart: e.target.value, ret: draft.ret && e.target.value > draft.ret ? "" : draft.ret })} />
+          {roundTrip ? <TextField label="Return" type="date" min={draft.depart || today || undefined} value={draft.ret} error={errors.ret ?? (touched && needsReturn ? "Choose a return date, or switch to one way." : undefined)} onChange={(e) => set({ ret: e.target.value })} /> : null}
         </div>
         <div className={styles.grid}>
           <div className={styles.counts}>

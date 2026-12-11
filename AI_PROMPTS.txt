@@ -1298,3 +1298,12 @@ Related Requirement: Project-Wide (AI_PROMPTS.txt)
 Prompt: can you add a timeline graph that visualizes each prompt?
 
 How the output was used: Used the dataviz skill's procedure. Chose one mark per prompt, stacked in a column per day on a continuous date axis, because the job is showing every prompt by date. Colours had to be the project's own tokens (no new hex values), so I ran the skill's palette validator: four tool colours failed (the brand green reads as grey, scarf and beak orange are too close), so the marks are grouped into two (Claude Code: sky blue circles; other tools: scarf orange diamonds, shape as the second channel), which passes all checks. Generated src/features/ai-prompts parse.ts additions (toolGroup, buildTimeline with tests) and the Timeline component (inline SVG, no library): marks that match the filters stay solid and the rest fade, pressing a day column filters to that day (keyboard works), a tooltip names the prompt under the pointer, and a narrow screen scrolls the chart sideways. Looked at screenshots and fixed an axis-label overlap. Reviewed before keeping.
+================================================
+Date: 2026-12-11
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Sonnet 5.5)
+Related Requirement: Non-functional (reliability)
+
+Prompt: Go through all client components ensuring they don't fail hydration (pasted error: server rendered the home hero header, client expected the strip header at /sign-in).
+
+How the output was used: Audited all 148 client components for render-time browser-only values (window, Date, Math.random, locale formatting, storage); most already render only after a fetch or in effects. Fixed the reported error structurally: the home page now has its own (home) route group and layout, so the hero header comes from the layout and not usePathname(), which can change mid-hydration. Fixed the two real risks, the date min attributes in FlightSearch and DateRangePicker, with a new useSyncExternalStore hook (useToday). Typecheck, 206 tests and the production build pass; / is still static. Reviewed before keeping.
