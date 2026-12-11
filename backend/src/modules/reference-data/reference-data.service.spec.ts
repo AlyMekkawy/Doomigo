@@ -359,7 +359,7 @@ describe('ReferenceDataService', () => {
     it('always includes the booking currency, even with no countries seeded', async () => {
       countryModel.distinct.mockReturnValue(chainOf([]));
 
-      await expect(service.findSupportedCurrencies()).resolves.toEqual(['USD']);
+      await expect(service.findSupportedCurrencies()).resolves.toEqual(['EGP']);
     });
 
     it("accepts a seeded country's currency and the booking currency, nothing else", async () => {

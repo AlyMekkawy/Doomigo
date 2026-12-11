@@ -41,7 +41,10 @@ export class HotelRoomDeletionController {
     summary: 'Delete a room that has never been reserved (HTL-06)',
   })
   @ApiNoContentResponse({ description: 'The room was deleted.' })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',

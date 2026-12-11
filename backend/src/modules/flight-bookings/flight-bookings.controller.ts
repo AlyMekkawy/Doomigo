@@ -65,7 +65,7 @@ const CHANGE_VALIDATION_ERRORS =
 const CHANGE_CONFLICTS =
   'INVALID_STATE_TRANSITION: the booking is not Confirmed. FLIGHT_DEPARTED: the flight being changed has departed. FLIGHT_CANCELLED_BY_AIRLINE: a flight of the booking was cancelled (refunded in full automatically). FLIGHT_NOT_BOOKABLE: the new flight is not Scheduled or has departed. INSUFFICIENT_INVENTORY: not enough seats left in that cabin.';
 
-const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, a malformed id, a missing or invalid passenger field (fullName, dateOfBirth, documentNumber, passengerType), a passengerType that does not match the age on the departure date, no adult, more infants than adults, more than ${MAX_PASSENGERS_PER_BOOKING} passengers, extra bags over the airline's maximum (FLT-08) or over the cabin's weight per bag (FLT-04), an extra-bags direction the trip does not have, a round trip whose return does not go back the same way after the outbound arrives, or an unknown field.`;
+const REQUEST_ERRORS = `VALIDATION_FAILED: segments that do not match tripType, a malformed id, a missing or invalid passenger field (fullName, dateOfBirth, documentNumber, passengerType), a dateOfBirth in the future or after the departure date, a passengerType that does not match the age on the departure date, no adult, more infants than adults, more than ${MAX_PASSENGERS_PER_BOOKING} passengers, extra bags over the airline's maximum (FLT-08) or over the cabin's weight per bag (FLT-04), an extra-bags direction the trip does not have or listed twice for one passenger, a round trip whose return does not go back the same way after the outbound arrives, or an unknown field.`;
 
 // FLT-19 (passenger details), FLT-21 (summary) and FLT-22 (proceed to payment). Booking is for
 // travelers; moderators and admins are rejected by RolesGuard.
@@ -84,10 +84,13 @@ const ProceedToPayment = (summary: string, alias: string) =>
     }),
     ApiCreatedResponse({
       description:
-        'Returns the summary plus { id, status: "PENDING_PAYMENT", holdExpiresAt, createdAt }.',
+        'Returns the booking details, as GET /api/flight-bookings/:id: status PENDING_PAYMENT, holdExpiresAt set, every other booking field (reference, tickets, cancellation, refund, pendingChange) null, refunds [].',
     }),
     ApiBadRequestResponse({ description: REQUEST_ERRORS }),
-    ApiUnauthorizedResponse({ description: 'No valid session.' }),
+    ApiUnauthorizedResponse({
+      description:
+        'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+    }),
     ApiForbiddenResponse({
       description:
         'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers book flights.',
@@ -124,10 +127,12 @@ export class FlightBookingsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { tripType, segments: [{ direction, flight: { id, flightNumber, airline, originAirportId, destinationAirportId, departure, arrival }, cabin }], passengers, passengerCounts, price: { currency, lines, totalMinor } }. departure/arrival are { utc, local, timeZone, utcOffset } (GEN-06).',
+      'Returns { tripType, segments: [{ direction, flight: { id, flightNumber, airline: { id, name, code }, originAirportId, destinationAirportId, departure, arrival }, cabin: { id, cabinClass } }], passengers: [{ fullName, passengerType, dateOfBirth, documentNumber, extraBags: [{ direction, count, weightKgPerBag }] }], passengerCounts: { adults, children, infants }, price: { currency, lines: [{ kind: FARE | EXTRA_BAG, direction, passengerType (FARE only), unitMinor, quantity, totalMinor }], totalMinor } }. departure/arrival are { utc, local, timeZone, utcOffset } (GEN-06).',
   })
   @ApiBadRequestResponse({ description: REQUEST_ERRORS })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers book flights.',
   })
@@ -189,7 +194,9 @@ export class FlightBookingsController {
     description:
       'VALIDATION_FAILED: an unknown group, a page or limit out of range, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })
@@ -214,9 +221,11 @@ export class FlightBookingsController {
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
     description:
-      'Returns the summary plus { id, status, holdExpiresAt, createdAt, bookingReference, confirmedAt, paymentStatus, passengers[].ticketNumber, cancelledAt, cancelledBy: USER | AIRLINE | ADMIN | SYSTEM, cancellationReason, refundDueMinor (all null unless Cancelled; FLT-06), refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (PAY-03) }.',
+      'Returns the summary plus { id, status, holdExpiresAt, createdAt, bookingReference, confirmedAt, paymentStatus, passengers[].ticketNumber, cancelledAt, cancelledBy: USER | AIRLINE | ADMIN | SYSTEM, cancellationReason, refundDueMinor (all null unless Cancelled; FLT-06), refund: { id, amountMinor, currency, status: PENDING | REFUNDED | FAILED, reason, failureReason, createdAt, updatedAt } | null (the latest; PAY-03), refunds: the same objects, newest first, pendingChange: a FLT-27 change waiting for payment (as change in PATCH /api/flight-bookings/:id/change-flight) | null }.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       "FORBIDDEN: a moderator (they see their own airline's bookings through FLT-29 instead).",
@@ -248,7 +257,9 @@ export class FlightBookingsController {
     description:
       'Returns { bookingId, cancellable, reason: null | NOT_CONFIRMED | DEPARTED | FLIGHT_CANCELLED, paidMinor, currency, refundMinor, refundPercent, flatFeeMinor, hoursBeforeDeparture, policy: { airlineId, airlineName, refundable, tiers: [{ daysBeforeDeparture, refundPercent, flatFeeMinor }] } }.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })
@@ -277,13 +288,15 @@ export class FlightBookingsController {
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
     description:
-      'Returns the booking details, as GET /api/flight-bookings/:id: status CANCELLED, cancelledBy USER, refundDueMinor, refund.',
+      'Returns the booking details, as GET /api/flight-bookings/:id: status CANCELLED, cancelledBy USER, refundDueMinor, refund, refunds.',
   })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: confirm is not true, expectedRefundMinor missing or not a whole number >= 0, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })
@@ -318,7 +331,9 @@ export class FlightBookingsController {
       'Returns { bookingId, direction, from, to: { ...flight, seatsAvailable }, oldLegMinor, newLegMinor, differenceMinor, newTotalMinor, currency, airlineChanged, policies: { airlineId, airlineName, cancellation: { refundable, tiers }, baggage: { extraBagPriceMinor, maxExtraBagsPerPassenger } } | null, pendingChange }. from/to are { direction, flight: { id, flightNumber, airline, originAirportId, destinationAirportId, departure, arrival }, cabin } (GEN-06 times).',
   })
   @ApiBadRequestResponse({ description: CHANGE_VALIDATION_ERRORS })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })
@@ -353,7 +368,9 @@ export class FlightBookingsController {
   @ApiBadRequestResponse({
     description: `${CHANGE_VALIDATION_ERRORS} Also expectedDifferenceMinor missing or not a whole number, acceptPolicies not a boolean, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: only travelers have flight bookings. EMAIL_NOT_VERIFIED (ACC-02).',
@@ -363,7 +380,7 @@ export class FlightBookingsController {
       "NOT_FOUND: unknown, malformed, or someone else's booking (ACC-11); an unknown new flight or one whose airline is deactivated (ACC-15).",
   })
   @ApiConflictResponse({
-    description: `${CHANGE_CONFLICTS} PRICE_CHANGED: the difference is not expectedDifferenceMinor (new quote in details.quote), nothing changed. POLICIES_NOT_ACCEPTED: another airline without acceptPolicies: true. CONFLICT: the flight was busy; nothing changed, retry.`,
+    description: `${CHANGE_CONFLICTS} INVALID_STATE_TRANSITION also when the booking changed while the request ran (cancelled, completed or changed again). PRICE_CHANGED: the difference is not expectedDifferenceMinor (new quote in details.quote), nothing changed. POLICIES_NOT_ACCEPTED: another airline without acceptPolicies: true. CONFLICT: the flight was busy; nothing changed, retry.`,
   })
   change(
     @Param('id') id: string,
@@ -383,7 +400,7 @@ export class FlightBookingsController {
     summary:
       'Download the e-ticket of a confirmed or completed flight booking (FLT-23, GEN-11)',
     description:
-      'The PDF shows the booking reference, every flight with its local departure and arrival times (GEN-06), and each passenger with their ticket number, document, seat (FLT-28) and extra bags, and the total paid. Built from the booking as it was confirmed; never stored.',
+      'The PDF shows the booking reference, every flight with its local departure and arrival times (GEN-06), and each passenger with their ticket number, document, seat (FLT-28) and extra bags, and the total paid. Built on each request from the booking as it is now (its flight times follow FLT-05 schedule changes and FLT-27 flight changes); never stored.',
   })
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({
@@ -391,7 +408,9 @@ export class FlightBookingsController {
       'The PDF (application/pdf), as an attachment named e-ticket-<reference>.pdf.',
     schema: { type: 'string', format: 'binary' },
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })

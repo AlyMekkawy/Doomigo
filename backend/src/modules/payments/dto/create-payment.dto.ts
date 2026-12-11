@@ -13,6 +13,7 @@ export class CreatePaymentDto {
   bookingType: BookingType;
 
   @ApiProperty({
+    example: '6650f1c2a1b2c3d4e5f60718',
     description:
       'The Pending Payment booking or reservation id, or the pending flight change id (FLIGHT_CHANGE, FLT-27)',
   })

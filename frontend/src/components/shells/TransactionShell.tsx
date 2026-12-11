@@ -33,16 +33,15 @@ export type TransactionShellProps = {
   exitMessage?: string;
   /** Wide steps (seat map) hide the rail on desktop. */
   wide?: boolean;
-  helpHref?: string;
 };
 
 /**
  * S3 · Transaction shell — booking, payment and booking changes. No global nav, footer or Wingo.
- * Minimal bar (wordmark · stepper · secure cue · help) · step column · persistent summary rail.
+ * Minimal bar (wordmark · stepper · secure cue) · step column · persistent summary rail.
  */
 export function TransactionShell({
   children, steps, current, summary, summaryLine, mobileTotal, mobileAction, status, backHref,
-  guardExit = false, exitMessage = "Your progress and any held seats will be released.", wide = false, helpHref = "/help/booking",
+  guardExit = false, exitMessage = "Your progress and any held seats will be released.", wide = false,
 }: TransactionShellProps) {
   const router = useRouter();
   const [confirmExit, setConfirmExit] = useState(false);
@@ -62,7 +61,6 @@ export function TransactionShell({
           <span className={styles.stepLabel} aria-hidden="true">Step {current + 1} of {steps.length}<strong>{steps[current]}</strong></span>
         </div>
         <span className={styles.secure}><Icon name="lock" size={16} />Secure checkout</span>
-        <Link href={helpHref} className={styles.help} aria-label="Booking help" target="_blank"><Icon name="help" /></Link>
       </header>
 
       {summary && summaryLine ? (

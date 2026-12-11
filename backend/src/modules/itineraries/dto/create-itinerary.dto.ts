@@ -55,7 +55,10 @@ export class CreateItineraryDto {
   @ApiProperty({
     type: [String],
     example: ['EG', 'AE'],
-    description: 'Country codes from the reference list; at least one',
+    minItems: 1,
+    maxItems: MAX_ITINERARY_COUNTRIES,
+    description:
+      'Country codes from the reference list (case-insensitive; duplicates are merged); 1 to 20',
   })
   @Transform(normalizeCountryIds)
   @IsArray({ message: 'Countries must be a list' })
@@ -67,7 +70,7 @@ export class CreateItineraryDto {
   @IsNotEmpty({ each: true, message: 'Country codes cannot be blank' })
   countryIds: string[];
 
-  @ApiProperty({ example: '2026-12-01', description: 'Calendar date, YYYY-MM-DD' })
+  @ApiProperty({ example: '2026-12-01', format: 'date', description: 'Calendar date, YYYY-MM-DD' })
   @IsString({ message: 'Start date is required' })
   @IsCalendarDate()
   startDate: string;

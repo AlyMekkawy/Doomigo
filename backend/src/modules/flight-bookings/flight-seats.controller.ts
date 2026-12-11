@@ -54,7 +54,9 @@ export class FlightSeatsController {
   })
   @ApiParam({ name: 'id', description: 'Booking id' })
   @ApiOkResponse({ description: SEATS_VIEW })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have flight bookings.',
   })
@@ -86,7 +88,9 @@ export class FlightSeatsController {
     description:
       "VALIDATION_FAILED: a malformed or missing passengerId, direction or seat, an unknown field, a direction the booking does not have (direction), an infant (passengerId), or a seat that is not in the cabin's seat map or is beyond its capacity (seat).",
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers have flight bookings.',

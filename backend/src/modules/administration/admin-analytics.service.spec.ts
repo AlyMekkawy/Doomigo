@@ -120,12 +120,12 @@ describe('AdministrationService.getAnalytics (BON-01)', () => {
       paidBookings: 8,
       cancelledBookings: 2,
       pendingBookings: 0,
-      revenue: { totalMinor: 250_000, currency: 'USD' },
+      revenue: { totalMinor: 250_000, currency: 'EGP' },
     });
     expect(res.items[2]).toMatchObject({
       providerId: 'a2',
       totalBookings: 0,
-      revenue: { totalMinor: 0, currency: 'USD' },
+      revenue: { totalMinor: 0, currency: 'EGP' },
     });
     expect(res.total).toBe(3);
   });
@@ -150,7 +150,7 @@ describe('AdministrationService.getAnalytics (BON-01)', () => {
       paidBookings: 1,
       cancelledBookings: 0,
       pendingBookings: 0,
-      totalRevenue: { totalMinor: 10_000, currency: 'USD' },
+      totalRevenue: { totalMinor: 10_000, currency: 'EGP' },
     });
     expect(hotelBookingsService.getAnalytics).not.toHaveBeenCalled();
   });

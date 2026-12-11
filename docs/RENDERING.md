@@ -61,6 +61,12 @@ A private itinerary has no read-only page: it opens in the planner (W-01), and `
 | C-16 | `/notifications` | SSR + CC | SSR + CC, not ISR (same reason; the system also adds notifications at any time). Marking as read runs in the browser; times use `useViewerZone()` | done |
 | C-17 | `/account/settings` | SSR + CC | SSR + CC | done |
 
+### Project documentation
+
+| Page | Route | Now | Target | Status |
+|---|---|---|---|---|
+| (none) | `/ai-prompts` | Static | Static: reads `AI_PROMPTS.txt` at build time (read on each request in development). The first 10 prompts are in the HTML; search, filters and sort run in the browser and live in the address bar | done |
+
 ### Management
 
 Every page checks the role on the server (`requireRole`) before rendering; the backend checks it again on every call.
@@ -70,7 +76,7 @@ Every page checks the role on the server (`requireRole`) before rendering; the b
 | M-01 | `/manage` | SSR | SSR | done |
 | M-02 | `/manage/analytics` | SSR + CC | SSR + CC | done |
 | M-09, M-10, M-11, M-15, M-17 | settings, flights, flight edit, rooms calendar, reservations | SSR + CC | SSR + CC | done |
-| M-12 | `/manage/flights/[id]/bookings` | not built | not decided | — |
+| M-12 | `/manage/flights/[id]/bookings` | SSR + CC | SSR + CC: the server loads each status and page from the URL | done |
 | M-03, M-05, M-06, M-07, M-08, M-13, M-14, M-16, M-18 | accounts, all bookings, providers, content reports, audit logs, policies, provider profile, room edit, reviews | Server role check + CC | Server role check + Client Components, **deliberately**: internal, low-traffic tools that are highly interactive (drawers, keyboard navigation, inline confirms), several built on browser-side use-cases in `src/features/*`. A server first load would only remove a spinner | done |
 | M-04, M-06 new, M-11 new, M-16 new | new moderator, new provider, new flight, new room | Server role check + CC | Server role check + CC: forms with little or no data | done |
 

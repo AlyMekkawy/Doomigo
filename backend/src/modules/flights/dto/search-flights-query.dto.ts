@@ -153,7 +153,12 @@ export class SearchFlightsQueryDto extends PaginationQueryDto {
   })
   cabinClass?: CabinClass;
 
-  @ApiProperty({ minimum: 1, example: 1, description: 'Adults (12+)' })
+  @ApiProperty({
+    minimum: 1,
+    maximum: MAX_PASSENGERS_PER_BOOKING,
+    example: 1,
+    description: `Adults (12+); adults + children + infants at most ${MAX_PASSENGERS_PER_BOOKING}`,
+  })
   @Type(() => Number)
   @IsInt({ message: 'adults must be a whole number' })
   @Min(1, { message: 'At least one adult is required' })
@@ -162,6 +167,7 @@ export class SearchFlightsQueryDto extends PaginationQueryDto {
 
   @ApiPropertyOptional({
     minimum: 0,
+    maximum: MAX_PASSENGERS_PER_BOOKING,
     default: 0,
     description: 'Children (2-11)',
   })
@@ -173,8 +179,9 @@ export class SearchFlightsQueryDto extends PaginationQueryDto {
 
   @ApiPropertyOptional({
     minimum: 0,
+    maximum: MAX_PASSENGERS_PER_BOOKING,
     default: 0,
-    description: 'Infants (under 2); no more than adults',
+    description: 'Infants (under 2, on a lap: no seat); no more than adults',
   })
   @Type(() => Number)
   @IsInt({ message: 'infants must be a whole number' })

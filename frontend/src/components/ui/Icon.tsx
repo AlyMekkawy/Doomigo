@@ -49,6 +49,7 @@ export const ICON_PATHS = {
   eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" + C(12, 12, 3),
   check: "M5 12.5l4.5 4.5L19 7.5",
   close: "M18 6 6 18M6 6l12 12",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
   chevronRight: "M9 18l6-6-6-6",
   chevronLeft: "M15 18l-6-6 6-6",
   chevronDown: "M6 9l6 6 6-6",

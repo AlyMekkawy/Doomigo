@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Card } from "@/src/components/ui/Card";
 import { Alert, Button, ButtonLink, Dialog, RadioGroup, TextArea, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
+import { ModerateContent } from "@/src/features/content-reports/ui/moderate-content";
 import styles from "./page.module.css";
 
 type Reason = "SPAM" | "HARASSMENT" | "HATE" | "INAPPROPRIATE" | "MISINFORMATION" | "OTHER";
@@ -25,12 +26,24 @@ const REASONS: { value: Reason; label: string }[] = [
  */
 export function ItineraryHeaderActions({ itineraryId, signedIn, canSave, isAuthor }: { itineraryId: string; signedIn: boolean; canSave: boolean; isAuthor: boolean }) {
   const [reportOpen, setReportOpen] = useState(false);
+  const router = useRouter();
   if (isAuthor) return <ButtonLink href={`/trips/${itineraryId}/edit`} variant="secondary" iconStart="pen">Edit in planner</ButtonLink>;
-  if (!signedIn) return null;
+  // ACC-10: a guest sees both actions and is sent to sign in, then back here.
+  if (!signedIn) {
+    const signIn = `/sign-in?next=${encodeURIComponent(`/itineraries/${itineraryId}`)}`;
+    return (
+      <>
+        <ButtonLink href={signIn} variant="secondary" iconStart="heart">Save</ButtonLink>
+        <ButtonLink href={signIn} variant="ghost" iconStart="flag">Report</ButtonLink>
+      </>
+    );
+  }
+  // canSave means a traveler: only they save and report; staff get moderation instead.
   return (
     <>
       {canSave ? <SaveButton itineraryId={itineraryId} /> : null}
-      <Button variant="ghost" iconStart="flag" onClick={() => setReportOpen(true)}>Report</Button>
+      {canSave ? <Button variant="ghost" iconStart="flag" onClick={() => setReportOpen(true)}>Report</Button> : null}
+      <ModerateContent type="ITINERARY" id={itineraryId} onDone={(action) => (action === "delete" ? router.push("/itineraries") : router.refresh())} />
       <ReportDialog itineraryId={itineraryId} open={reportOpen} onClose={() => setReportOpen(false)} />
     </>
   );
@@ -104,7 +117,7 @@ export function CopyBlock({ itineraryId, here, signedIn, isAuthor, total }: { it
   return (
     <Card as="section" aria-labelledby="copy-title" className={styles.copyBlock}>
       <div className={styles.copyText}>
-        <h2 id="copy-title" className={styles.cardTitle}>Make this trip yours</h2>
+        <h2 id="copy-title" className={styles.cardTitle}>Make this itinerary yours</h2>
         <p className={styles.muted}>
           Copying gives you a private version of every day and cost. Change anything, then book hotels and flights for each city&apos;s dates.
           {total ? <> Planned total: <strong className={styles.copyTotal}>{total}</strong>.</> : null}
@@ -112,7 +125,7 @@ export function CopyBlock({ itineraryId, here, signedIn, isAuthor, total }: { it
       </div>
       <div className={styles.copyActions}>
         {signedIn ? (
-          <Button variant="primary" size="lg" iconStart="plus" loading={copying} loadingLabel="Copying…" onClick={copy}>Copy to my trips</Button>
+          <Button variant="primary" size="lg" iconStart="plus" loading={copying} loadingLabel="Copying…" onClick={copy}>Copy to my itineraries</Button>
         ) : (
           <>
             <ButtonLink href={`/sign-in?next=${encodeURIComponent(here)}`} variant="primary" size="lg" iconStart="plus">Sign in to copy</ButtonLink>

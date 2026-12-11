@@ -38,7 +38,7 @@ export class CreateRoomDto {
     example: 12000,
     minimum: 1,
     description:
-      'Price per night in minor units (e.g. cents) of the booking currency; greater than 0',
+      'Price per night in minor units of the booking currency (EGP by default, so piastres); greater than 0',
   })
   @Transform(toNumber)
   @IsInt({ message: 'Price must be an integer in minor units' })

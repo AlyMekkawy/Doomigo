@@ -15,6 +15,8 @@ import { IsNewPassword } from './register.dto';
 export class ResetPasswordDto {
   @ApiPropertyOptional({
     example: 'Qm9vay1hLWZsaWdodC10b2tlbi1leGFtcGxlLTEyMzQ1Njc4',
+    maxLength: 128,
+    pattern: '^[A-Za-z0-9_-]+$',
     description:
       'ACC-07: the token query parameter of the emailed reset link. Leave it out for ACC-07a (the password_change_token cookie is used then).',
   })

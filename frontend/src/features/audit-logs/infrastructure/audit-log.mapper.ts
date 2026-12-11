@@ -16,6 +16,7 @@ export type AdminAuditLogItemDto = {
   action: AuditAction;
   targetType: string;
   targetId: string | null;
+  targetName?: string | null;
   metadata: Record<string, unknown> | null;
   ip: string | null;
   createdAt: string;
@@ -41,6 +42,7 @@ export function mapAuditLogDto(dto: AdminAuditLogItemDto): AuditLogEntry {
     action: dto.action,
     targetType: dto.targetType,
     targetId: dto.targetId ?? null,
+    targetName: dto.targetName ?? null,
     metadata: dto.metadata ?? null,
     ip: dto.ip ?? null,
     createdAt: dto.createdAt,

@@ -24,8 +24,9 @@ Route groups don't change URLs. Shells are client components; pass server-fetche
 Never mix shells on one page, and never build a sixth shell — propose it first.
 
 ### Shell rules
-- **S1** — header on sky with horizon strip (`hero` prop only on home/section landings); 4 destinations;
-  search, saved, notifications (popover via `notificationsPreview`), account menu (adds "Open management" for
+- **S1** — header on sky with horizon strip (`hero` prop only on home/section landings); signed-in travelers
+  first get "My trips" and "My bookings" (`TRAVELER_NAV`), then the 4 destinations named as actions (`CONSUMER_NAV`);
+  saved, notifications (popover via `notificationsPreview`), account menu (adds "Open management" for
   non-traveler roles); footer band; phones get the 5-item bottom tab bar when signed in.
 - **S2** — brand panel + one centred `AuthCard`. No nav, no footer columns. After sign-in, honour `?next=`.
 - **S3** — no global nav, footer, promos or Wingo. Stepper + persistent `TransactionSummary`; hold timer via

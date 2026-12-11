@@ -24,10 +24,11 @@ export class AuthorsController {
   })
   @ApiOkResponse({
     description:
-      'Returns { id, name, joinedAt, posts: { items, page, limit, total }, itineraries: { items, page, limit, total } }. posts items are as in GET /api/posts; itineraries items are as in GET /api/itineraries/public/search. page and limit apply to both lists. Drafts, hidden posts and private itineraries are left out. The email is never returned.',
+      'Returns { id, name, joinedAt, posts: { items, page, limit, total }, itineraries: { items, page, limit, total } }. posts items are as in GET /api/posts; itineraries items are as in GET /api/itineraries/public/search. page and limit apply to both lists. Both lists are newest first. Drafts, hidden posts, and private or hidden itineraries are left out. The email is never returned.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
+    description:
+      'VALIDATION_FAILED: invalid page or limit (1-100), or an unknown query parameter.',
   })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: unknown or malformed id, or a deactivated author.',

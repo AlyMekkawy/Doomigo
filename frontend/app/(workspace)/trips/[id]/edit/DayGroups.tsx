@@ -22,8 +22,11 @@ export function DayGroups({
   edit,
   remove,
   beforeDay,
+  converted,
 }: {
   trip: Omit<Trip, "linkedBookings"> & { linkedBookings?: Trip["linkedBookings"] };
+  /** ITN-18: the converted budget; without it each currency is shown as entered. */
+  converted?: { currency: string; byCityGroup: { fromDay: number; totalMinor: number }[] } | null;
   cities: Record<string, string>;
   edit?: (target: EditorTarget) => void;
   remove?: (path: string, title: string, body: string) => void;
@@ -88,7 +91,9 @@ export function DayGroups({
                   {formatDate(addDays(trip.startDate, group.toDay - 1))}
                 </p>
                 <p className="dg-tnum">
-                  {group.budgetSubtotals
+                  {(converted
+                    ? [{ currency: converted.currency, amountMinor: converted.byCityGroup.find((g) => g.fromDay === group.fromDay)?.totalMinor ?? 0 }]
+                    : group.budgetSubtotals)
                     .map((money) => formatMoney(money.amountMinor, money.currency))
                     .join(" · ") || "No planned costs yet"}
                 </p>

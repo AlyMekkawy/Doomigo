@@ -7,6 +7,9 @@ import { UsersService } from '../users/users.service';
 import { AdminAuditLogsController } from './admin-audit-logs.controller';
 import { AuditAction, AuditActorRole } from './administration.enums';
 import { AuditService } from './audit.service';
+import { FlightsService } from '../flights/flights.service';
+import { HotelsService } from '../hotels/hotels.service';
+import { ContentReportsService } from './content-reports.service';
 import type { AuditLogRecord } from './audit.service';
 
 // GEN-07: the admin audit log route adds the actor's name and email to each entry.
@@ -14,6 +17,9 @@ describe('AdminAuditLogsController (GEN-07)', () => {
   let controller: AdminAuditLogsController;
   const auditService = { list: jest.fn(), record: jest.fn() };
   const usersService = { findSummariesByIds: jest.fn() };
+  const flightsService = { findNamesByIds: jest.fn() };
+  const hotelsService = { findNamesByIds: jest.fn() };
+  const reportsService = { findExcerptsByIds: jest.fn() };
 
   const at = new Date('2026-11-10T09:00:00.000Z');
   const record = (fields: Partial<AuditLogRecord>): AuditLogRecord => ({
@@ -36,6 +42,9 @@ describe('AdminAuditLogsController (GEN-07)', () => {
       providers: [
         { provide: AuditService, useValue: auditService },
         { provide: UsersService, useValue: usersService },
+        { provide: FlightsService, useValue: flightsService },
+        { provide: HotelsService, useValue: hotelsService },
+        { provide: ContentReportsService, useValue: reportsService },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -66,7 +75,13 @@ describe('AdminAuditLogsController (GEN-07)', () => {
       total: 4,
     });
     usersService.findSummariesByIds.mockResolvedValue(
-      new Map([[admin, { name: 'Ada Admin', email: 'ada@example.com' }]]),
+      new Map([
+        [admin, { name: 'Ada Admin', email: 'ada@example.com' }],
+        [known.targetId!, { name: 'Tom Target', email: 'tom@example.com' }],
+      ]),
+    );
+    reportsService.findExcerptsByIds.mockResolvedValue(
+      new Map([[system.targetId!, 'Reported words']]),
     );
     const query = { page: 1, limit: 10 };
 
@@ -78,6 +93,16 @@ describe('AdminAuditLogsController (GEN-07)', () => {
       admin,
       admin,
       gone,
+      known.targetId,
+      twice.targetId,
+      missing.targetId,
+    ]);
+    // The account's name, an unknown account, and a report named by what it was about.
+    expect(page.items.map((item) => item.targetName)).toEqual([
+      'Tom Target',
+      null,
+      null,
+      'Reported words',
     ]);
     expect(page).toEqual({
       items: [
@@ -92,6 +117,7 @@ describe('AdminAuditLogsController (GEN-07)', () => {
           action: AuditAction.ACCOUNT_SUSPENDED,
           targetType: 'USER',
           targetId: known.targetId,
+          targetName: 'Tom Target',
           metadata: { before: 'ACTIVE', after: 'SUSPENDED' },
           ip: '10.0.0.1',
           createdAt: at,
@@ -127,9 +153,15 @@ describe('AdminAuditLogsController (GEN-07)', () => {
     });
   });
 
-  it('skips the user lookup when no entry has an actor', async () => {
+  it('skips the user lookup when there is no actor and no account target', async () => {
     auditService.list.mockResolvedValue({
-      items: [record({ actorRole: AuditActorRole.SYSTEM })],
+      items: [
+        record({
+          actorRole: AuditActorRole.SYSTEM,
+          targetType: 'BLOG_POST',
+          metadata: { excerpt: 'A post' },
+        }),
+      ],
       page: 1,
       limit: 10,
       total: 1,
@@ -139,6 +171,7 @@ describe('AdminAuditLogsController (GEN-07)', () => {
 
     expect(usersService.findSummariesByIds).not.toHaveBeenCalled();
     expect(page.items[0].actor).toMatchObject({ id: null, name: null });
+    expect(page.items[0].targetName).toBe('A post');
   });
 
   it('never records anything', async () => {

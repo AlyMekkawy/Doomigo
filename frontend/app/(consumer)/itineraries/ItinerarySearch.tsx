@@ -239,8 +239,8 @@ export function ItinerarySearch({ query, countries, city, outcome: served }: Iti
         <EmptyState
           scene="noTrips"
           title="No shared itineraries yet"
-          description="When travelers make their trips public, they show here."
-          actions={<ButtonLink href="/trips">Plan a trip</ButtonLink>}
+          description="When travelers make their itineraries public, they show here."
+          actions={<ButtonLink href="/trips">Start an itinerary</ButtonLink>}
         />
       );
   } else {
@@ -263,7 +263,7 @@ export function ItinerarySearch({ query, countries, city, outcome: served }: Iti
 
   return (
     <div className={styles.page}>
-      <PageHeader title="Itineraries" meta="Day-by-day trips other travelers have shared." />
+      <PageHeader title="Itineraries" meta="Day-by-day itineraries other travelers have shared." />
       <SearchLayout
         summary={<SearchForm q={query.q} error={fieldError("q")} onSearch={(q) => go({ q }, "push")} />}
         filters={filters}

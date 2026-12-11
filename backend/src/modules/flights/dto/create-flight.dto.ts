@@ -11,7 +11,7 @@ export class CreateFlightDto {
   @ApiProperty({
     example: 'MS777',
     description:
-      'Flight number (2–8 uppercase alphanumeric characters, typically starting with airline code)',
+      'Flight number: 2–8 letters or digits, stored uppercase (typically starting with the airline code); unique per airline and local departure date',
   })
   @Transform(toUppercase)
   @IsString({ message: 'flightNumber must be a string' })
@@ -23,7 +23,8 @@ export class CreateFlightDto {
 
   @ApiProperty({
     example: 'CAI',
-    description: 'Origin airport 3-letter uppercase IATA code',
+    description:
+      'Origin airport 3-letter IATA code from the airport list (FLT-02), case-insensitive',
   })
   @Transform(toUppercase)
   @IsString({ message: 'originAirportId must be a string' })
@@ -35,7 +36,8 @@ export class CreateFlightDto {
 
   @ApiProperty({
     example: 'LHR',
-    description: 'Destination airport 3-letter uppercase IATA code',
+    description:
+      'Destination airport 3-letter IATA code from the airport list (FLT-02), case-insensitive; not the origin',
   })
   @Transform(toUppercase)
   @IsString({ message: 'destinationAirportId must be a string' })
@@ -48,7 +50,7 @@ export class CreateFlightDto {
   @ApiProperty({
     example: '2026-11-20T10:00',
     description:
-      'Departure wall-clock date-time in origin airport local time (YYYY-MM-DDTHH:mm)',
+      'Departure wall-clock date-time in origin airport local time (YYYY-MM-DDTHH:mm); must be in the future',
   })
   @Transform(trim)
   @IsString({ message: 'departureLocal must be a string' })
@@ -61,7 +63,7 @@ export class CreateFlightDto {
   @ApiProperty({
     example: '2026-11-20T14:30',
     description:
-      'Arrival wall-clock date-time in destination airport local time (YYYY-MM-DDTHH:mm)',
+      'Arrival wall-clock date-time in destination airport local time (YYYY-MM-DDTHH:mm); after the departure (compared in UTC)',
   })
   @Transform(trim)
   @IsString({ message: 'arrivalLocal must be a string' })

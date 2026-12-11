@@ -29,6 +29,7 @@ export class GetAvailabilityQueryDto extends PaginationQueryDto {
   // M-15's type filter: rooms of this type only, matched as typed on the room (trimmed).
   @ApiPropertyOptional({
     example: 'DOUBLE',
+    maxLength: 100,
     description:
       "Only rooms of this type (exact, case-sensitive, as in the response's roomTypes)",
   })

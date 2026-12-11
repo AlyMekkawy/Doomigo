@@ -61,6 +61,13 @@ export interface ReportView {
   createdAt: Date;
 }
 
+// GEN-10: the admin queue names the people involved; their ids stay for the audit trail.
+export interface AdminReportView extends ReportView {
+  reporterName: string | null;
+  targetOwnerName: string | null;
+  reviewerName: string | null;
+}
+
 interface StoredReport {
   _id: Types.ObjectId;
   targetType: ReportTargetType;
@@ -224,10 +231,22 @@ export class ContentReportsService {
     }
   }
 
+  // GEN-07: what each report was about, to name it in the audit log.
+  async findExcerptsByIds(ids: string[]): Promise<Map<string, string>> {
+    const rows = await this.reportModel
+      .find(
+        { _id: { $in: ids.filter((id) => isValidObjectId(id)) } },
+        { targetExcerpt: 1 },
+      )
+      .lean<{ _id: Types.ObjectId; targetExcerpt: string }[]>()
+      .exec();
+    return new Map(rows.map((row) => [row._id.toString(), row.targetExcerpt]));
+  }
+
   // GEN-10: open reports by default, newest first.
   async listReports(
     query: ListReportsQueryDto,
-  ): Promise<Paginated<ReportView>> {
+  ): Promise<Paginated<AdminReportView>> {
     const filter: Record<string, unknown> = { status: query.status };
     if (query.targetType) filter.targetType = query.targetType;
 
@@ -242,7 +261,7 @@ export class ContentReportsService {
       this.reportModel.countDocuments(filter).exec(),
     ]);
     return {
-      items: rows.map(toView),
+      items: await this.withNames(rows.map(toView)),
       page: query.page,
       limit: query.limit,
       total,
@@ -256,7 +275,7 @@ export class ContentReportsService {
     reportId: string,
     action: ResolutionAction,
     note?: string,
-  ): Promise<ReportView> {
+  ): Promise<AdminReportView> {
     if (!isValidObjectId(reportId)) throw notFound('Report not found');
 
     const { view, afterCommit, notifyOwner } = await withTransaction(
@@ -360,7 +379,26 @@ export class ContentReportsService {
     );
 
     await this.finish(afterCommit, notifyOwner, view.targetType);
-    return view;
+    const [named] = await this.withNames([view]);
+    return named;
+  }
+
+  private async withNames(views: ReportView[]): Promise<AdminReportView[]> {
+    const users = await this.usersService.findSummariesByIds(
+      views.flatMap((v) => [
+        v.reporterUserId,
+        v.targetOwnerId,
+        v.reviewedBy ?? '',
+      ]),
+    );
+    const name = (id: string | null) =>
+      id ? (users.get(id)?.name ?? null) : null;
+    return views.map((v) => ({
+      ...v,
+      reporterName: name(v.reporterUserId),
+      targetOwnerName: name(v.targetOwnerId),
+      reviewerName: name(v.reviewedBy),
+    }));
   }
 
   // GEN-10: an admin hides or deletes any item directly, with or without a report.

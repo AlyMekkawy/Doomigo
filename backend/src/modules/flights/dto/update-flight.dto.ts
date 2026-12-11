@@ -32,7 +32,7 @@ export class UpdateFlightDto {
   @ApiPropertyOptional({
     example: 'CAI',
     description:
-      'Origin airport 3-letter IATA code (cannot be changed if bookings exist)',
+      'Origin airport 3-letter IATA code from the airport list, case-insensitive (cannot be changed while seats are booked or held)',
   })
   @Transform(toUppercase)
   @IsOptional()
@@ -45,7 +45,7 @@ export class UpdateFlightDto {
   @ApiPropertyOptional({
     example: 'LHR',
     description:
-      'Destination airport 3-letter IATA code (cannot be changed if bookings exist)',
+      'Destination airport 3-letter IATA code from the airport list, case-insensitive (cannot be changed while seats are booked or held)',
   })
   @Transform(toUppercase)
   @IsOptional()
@@ -57,7 +57,8 @@ export class UpdateFlightDto {
 
   @ApiPropertyOptional({
     example: '2026-11-20T11:00',
-    description: 'Updated departure local time (YYYY-MM-DDTHH:mm)',
+    description:
+      'Updated departure in the origin airport local time (YYYY-MM-DDTHH:mm); must be in the future',
   })
   @Transform(trim)
   @IsOptional()
@@ -69,7 +70,8 @@ export class UpdateFlightDto {
 
   @ApiPropertyOptional({
     example: '2026-11-20T15:30',
-    description: 'Updated arrival local time (YYYY-MM-DDTHH:mm)',
+    description:
+      'Updated arrival in the destination airport local time (YYYY-MM-DDTHH:mm); after the departure',
   })
   @Transform(trim)
   @IsOptional()
@@ -81,8 +83,10 @@ export class UpdateFlightDto {
 
   @ApiPropertyOptional({
     type: [UpdateFlightCabinItemDto],
+    minItems: 1,
+    maxItems: 4,
     description:
-      'Price and/or seat-count changes, one entry per cabin (at most one per cabin class)',
+      'Price and/or seat-count changes, one entry per cabin; each entry needs capacity or priceMinor',
   })
   @IsOptional()
   @IsArray({ message: 'cabins must be a list' })

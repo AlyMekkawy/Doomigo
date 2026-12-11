@@ -10,7 +10,7 @@ import type {
 /** Mirrors MAX_USER_NAME_LENGTH and the password's 72-byte bcrypt limit in the backend. */
 export const MAX_NAME_LENGTH = 100;
 export const MAX_PASSWORD_BYTES = 72;
-export const PROVIDER_SEARCH_LIMIT = 8;
+export const PROVIDER_SEARCH_LIMIT = 100;
 
 export const ROLE_LABELS: Record<ModeratorRole, string> = {
   HOTEL_MODERATOR: "Hotel moderator",

@@ -21,26 +21,32 @@ export type NavGroup = {
   items: NavItem[];
 };
 
-/** S1 Consumer — primary destinations (desktop header). */
+/** S1 Consumer — what anyone can do: book, or find ideas. Labels say the action, not the section. */
 export const CONSUMER_NAV: NavItem[] = [
-  { href: "/flights", label: "Flights", icon: "plane" },
-  { href: "/hotels", label: "Hotels", icon: "hotel" },
-  { href: "/itineraries", label: "Itineraries", icon: "itinerary" },
+  { href: "/flights", label: "Book a flight", icon: "plane" },
+  { href: "/hotels", label: "Book a hotel", icon: "hotel" },
+  { href: "/itineraries", label: "Browse itineraries", icon: "globe" },
   { href: "/stories", label: "Stories", icon: "blog" },
+];
+
+/** S1 Consumer — a traveler's own things, shown before CONSUMER_NAV once signed in. */
+export const TRAVELER_NAV: NavItem[] = [
+  { href: "/trips", label: "My itineraries", icon: "itinerary" },
+  { href: "/bookings", label: "My bookings", icon: "ticket" },
 ];
 
 /** S1 Consumer — phone bottom tab bar (signed in). */
 export const CONSUMER_TABS: NavItem[] = [
   { href: "/", label: "Explore", icon: "search" },
-  { href: "/trips", label: "Trips", icon: "itinerary" },
+  { href: "/trips", label: "Itineraries", icon: "itinerary" },
   { href: "/favourites", label: "Saved", icon: "heart" },
   { href: "/notifications", label: "Inbox", icon: "bell", countKey: "notifications" },
-  { href: "/account", label: "Account", icon: "user" },
+  { href: "/account/settings", label: "Account", icon: "user" },
 ];
 
 /** S1 Consumer — account menu. "Open management" is added for non-traveler roles. */
 export const ACCOUNT_MENU: NavItem[] = [
-  { href: "/trips", label: "My trips", icon: "itinerary" },
+  { href: "/trips", label: "My itineraries", icon: "itinerary" },
   { href: "/bookings", label: "Bookings", icon: "ticket" },
   { href: "/favourites", label: "Saved", icon: "heart" },
   { href: "/stories/mine", label: "My stories", icon: "blog" },
@@ -67,8 +73,8 @@ export const MANAGEMENT_NAV: Record<ManagementRole, NavGroup[]> = {
   AIRLINE_MODERATOR: [
     { label: "{provider}", items: [
       { href: "/manage", label: "Overview", icon: "chart" },
-      { href: "/manage/flights", label: "Flights", icon: "plane" },
-      { href: "/manage/flight-bookings", label: "Bookings & manifests", icon: "ticket" },
+      // Each flight in the list links to its manifest (M-12), so bookings live there too.
+      { href: "/manage/flights", label: "Flights & manifests", icon: "plane" },
     ] },
     { label: "Airline", items: [
       { href: "/manage/policies", label: "Policies", icon: "file" },
@@ -103,4 +109,17 @@ export const ROLE_LABEL: Record<Role, string> = {
 export function isActive(pathname: string, href: string): boolean {
   if (href === "/" || href === "/manage") return pathname === href;
   return pathname === href || pathname.startsWith(href + "/");
+}
+
+// Staff accounts belong to a company, not a traveler (ACC-04 lists the roles apart): they can read
+// public pages, but a traveler's own areas send them to their management equivalent.
+const TRAVELER_AREAS = ["/trips", "/bookings", "/favourites", "/stories/mine", "/stories/new"];
+
+/** Where a signed-in staff account goes instead of `pathname`, or null if it may stay. UX only: the API decides. */
+export function staffDestination(pathname: string): string | null {
+  if (pathname === "/") return "/manage";
+  if (isActive(pathname, "/notifications")) return "/manage/notifications";
+  if (isActive(pathname, "/account")) return "/manage/settings";
+  if (TRAVELER_AREAS.some((area) => isActive(pathname, area)) || /^\/stories\/[^/]+\/edit$/.test(pathname)) return "/manage";
+  return null;
 }

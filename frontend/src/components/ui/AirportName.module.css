@@ -1,0 +1,4 @@
+.airport { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.35em; }
+.flag { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.code { font-family: var(--dg-font-mono); font-size: 0.8em; font-weight: 500; color: var(--dg-text-secondary); }
+.route { display: inline; }

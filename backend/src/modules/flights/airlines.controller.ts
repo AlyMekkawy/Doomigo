@@ -47,7 +47,7 @@ import {
   UpdateAirlineDto,
   UpdateAirlineRequestBody,
 } from './dto/update-airline.dto';
-import { FlightResponseDto } from './dto/flight-response.dto';
+import { FlightPageDto } from './dto/flight-response.dto';
 import { ListAirlineFlightsQueryDto } from './dto/list-airline-flights-query.dto';
 import { UpdateBaggagePolicyDto } from './dto/update-baggage-policy.dto';
 import { UpdateCancellationPolicyDto } from './dto/update-cancellation-policy.dto';
@@ -72,23 +72,27 @@ export class AirlinesController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.AIRLINE_MODERATOR, Role.ADMIN)
   @ApiOperation({
-    summary: "An airline's own flights for its console: Scheduled soonest departure first, otherwise newest first (FLT-03, FLT-30)",
+    summary:
+      "An airline's own flights for its console, optionally one status (FLT-03, FLT-30)",
     description:
-      'Every flight of the airline, whatever its status, with times in each airport’s local time zone (GEN-06). Airline moderators may list only their assigned airline; admins any.',
+      'Every flight of the airline (any status unless status is given), with times in each airport’s local time zone (GEN-06). A Scheduled flight past its departure time is listed and shown as DEPARTED. With status=SCHEDULED: soonest departure first; otherwise (no status, CANCELLED or DEPARTED): latest departure first. Airline moderators may list only their assigned airline; admins any (a deactivated airline included).',
   })
   @ApiParam({ name: 'id', description: 'Airline ObjectId' })
   @ApiOkResponse({
     description:
-      'One page (page and limit, 10 by default, GEN-05): { items: FlightResponse[], page, limit, total }.',
-    type: FlightResponseDto,
-    isArray: true,
+      'One page (page from 1, limit 10 by default and at most 100, GEN-05): { items: FlightResponse[], page, limit, total }.',
+    type: FlightPageDto,
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: unknown status, invalid page or limit, or an unknown parameter.',
+    description:
+      'VALIDATION_FAILED: unknown status, invalid page or limit, or an unknown parameter.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid active session' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
-    description: 'FORBIDDEN: not an airline moderator or admin, or another airline’s moderator',
+    description:
+      'FORBIDDEN: not an airline moderator or admin, a moderator not assigned to an airline, or another airline’s moderator.',
   })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: Airline not found' })
   listFlights(
@@ -113,7 +117,9 @@ export class AirlinesController {
     type: AirlineResponseDto,
   })
   @ApiBadRequestResponse({ description: LOGO_ERRORS })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({ description: 'FORBIDDEN: caller is not an admin.' })
   @ApiConflictResponse({
     description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
@@ -169,7 +175,9 @@ export class AirlinesController {
   @ApiBadRequestResponse({
     description: `${LOGO_ERRORS} Also when nothing to change is sent.`,
   })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
@@ -178,7 +186,8 @@ export class AirlinesController {
     description: 'NOT_FOUND: unknown, malformed or inactive airline.',
   })
   @ApiConflictResponse({
-    description: 'AIRLINE_CODE_TAKEN: another airline already uses the code.',
+    description:
+      "AIRLINE_CODE_TAKEN: another airline already uses the code. AIRLINE_LOGO_CHANGED: the airline's logo was replaced by a parallel request; nothing was saved, try again.",
   })
   @ApiPayloadTooLargeResponse({
     description: 'FILE_TOO_LARGE: the logo is over 5 MB.',
@@ -209,9 +218,11 @@ export class AirlinesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: extraBagPriceMinor not a whole number > 0, maxExtraBagsPerPassenger not a whole number >= 0, a value over its maximum, a missing or unknown field.',
+      'VALIDATION_FAILED: extraBagPriceMinor not a whole number from 1 to MAX_AMOUNT_MINOR (1000000000000), maxExtraBagsPerPassenger not a whole number from 0 to 10, a missing or unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',
@@ -253,7 +264,7 @@ export class AirlinesController {
   @ApiOperation({
     summary: "Set your airline's cancellation tiers (FLT-09)",
     description:
-      'Replaces the whole policy and increments its version. Each tier has a unique whole number of days before departure (>= 0) and a refund percentage (0-100). A cancellation refunds the percentage of the tier with the highest threshold not above the days remaining; if none applies, nothing is refunded. An empty list means no refunds. New bookings keep the policy they were made under.',
+      'Replaces the whole policy and increments its version. At most 20 tiers; each has a unique whole number of days before departure (0-3650) and a whole refund percentage (0-100). A cancellation refunds the percentage of the tier with the highest threshold not above the days remaining; if none applies, nothing is refunded. An empty list means no refunds. New bookings keep the policy they were made under.',
   })
   @ApiParam({ name: 'id', description: 'Airline id' })
   @ApiOkResponse({
@@ -262,9 +273,11 @@ export class AirlinesController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: cancellationTiers missing or not a list, a threshold that is not a whole number from 0 or repeats, a refund percentage that is not a whole number from 0 to 100, too many tiers, or an unknown field.',
+      'VALIDATION_FAILED: cancellationTiers missing or not a list, a daysBeforeDeparture that is not a whole number from 0 to 3650 or repeats, a refundPercent that is not a whole number from 0 to 100, more than 20 tiers, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid active session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not an airline moderator, or not the moderator of this airline.',

@@ -36,11 +36,11 @@ export class HotelDetailsController {
       'No login required. GEN-10: a review hidden by an admin is left out of the reviews, except for admins (every hidden review) and its own reviewer, who see it flagged isHidden: true.',
   })
   @ApiOkResponse({
-    description: `Returns the hotel with houseRules, cancellationPolicy (or null), reviews as { items: [${HOTEL_REVIEW_DOC}], page, limit, total } newest first, and availableRooms: null without dates, otherwise one page of the rooms free for every night of the stay, { items: [{ ..., nightCount, totalMinor, nights: [{ localDate, priceMinor }] }], page, limit, total } (roomsPage / roomsLimit, 10 per page by default, GEN-05; page / limit page the reviews).`,
+    description: `Returns the hotel (as POST /api/hotels returns it) with houseRules, cancellationPolicy: { version, updatedAt, refundable, tiers: [{ minHoursBefore, refundPercent, flatFeeMinor }], description } (or null; tiers in hours, unlike PUT /api/hotels/:id/policies), reviews as { items: [${HOTEL_REVIEW_DOC}], page, limit, total } newest first, and availableRooms: null without dates, otherwise one page of the rooms free for every night of the stay, { items: [same items as GET /api/hotels/:id/rooms/available], page, limit, total } (roomsPage / roomsLimit, 10 per page by default, GEN-05; page / limit page the reviews).`,
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: only one stay date, invalid dates, check-out not after check-in, check-in in the past, or invalid page or limit.',
+      "VALIDATION_FAILED: only one stay date, invalid dates, check-out not after check-in, check-in before today in the hotel's time zone, invalid page, limit, roomsPage or roomsLimit, or an unknown query parameter.",
   })
   @ApiNotFoundResponse({
     description: 'NOT_FOUND: malformed or unknown id, or an inactive hotel.',

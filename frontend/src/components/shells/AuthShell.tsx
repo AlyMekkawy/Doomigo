@@ -35,9 +35,6 @@ export function AuthShell({ children, tagline = "Every trip starts on paper.", b
       <div className={styles.side}>
         <div className={styles.top}><Link href={backHref}>← Back to Doomigo</Link></div>
         <main id="main" tabIndex={-1} className={`${shell.main} ${styles.main}`}>{children}</main>
-        <footer className={styles.legal}>
-          <Link href="/terms">Terms</Link><Link href="/privacy">Privacy</Link><Link href="/accessibility">Accessibility</Link>
-        </footer>
       </div>
     </div>
   );

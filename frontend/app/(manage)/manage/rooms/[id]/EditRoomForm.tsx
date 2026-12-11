@@ -4,10 +4,11 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react";
 import { EmptyState } from "@/src/components/brand";
 import { ErrorState, FormSection, LoadingState, ManagementFormLayout, NoAccess, PageHeader, type FormSectionStatus } from "@/src/components/layouts";
-import { Alert, Button, ButtonLink, ConfirmDialog, DateRangePicker, Dialog, IconButton, NumberStepper, StatusBadge, TextArea, TextField, useToast } from "@/src/components/ui";
+import { Alert, Badge, Button, ButtonLink, ConfirmDialog, DateRangePicker, Dialog, IconButton, NumberStepper, PhotoActions, StatusBadge, TextArea, TextField, openPhotoMenu, useToast } from "@/src/components/ui";
 import { api, ApiError, fieldErrors } from "@/src/lib/api";
 import { focusFirstError } from "@/src/lib/auth";
 import { formatDate, formatDateRange, formatMoney } from "@/src/lib/format";
+import { moveItem } from "@/src/lib/move";
 import type { RoomNightStatus, RoomStatus } from "@/src/lib/status";
 import { checkPrice, checkRanges, parsePriceMinor, PRICE_CURRENCY, priceText, rangeNights, splitRange, type DraftRange, type RangeErrors } from "../room-form";
 import styles from "../RoomForm.module.css";
@@ -126,6 +127,22 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
   const leaving = useRef(false);
 
   const [room, setRoom] = useState(initial);
+  const [ordering, setOrdering] = useState(false);
+
+  // HTL-01: the first photo is the room's cover. Photos only come with a new room, so moving one
+  // is the only change here, and it saves at once.
+  async function movePhoto(from: number, to: number) {
+    setOrdering(true);
+    try {
+      const saved = await api<{ images: ManagedRoom["images"] }>(path, { method: "PATCH", body: { photoOrder: moveItem(room.images, from, to).map((img) => img.id) } });
+      setRoom((r) => ({ ...r, images: saved.images }));
+      toast({ tone: "success", title: to === 0 ? "Cover photo changed" : "Photo moved" });
+    } catch (err) {
+      toast({ tone: "danger", title: "The photos weren't reordered", description: err instanceof ApiError ? err.message : "Try again in a moment." });
+    } finally {
+      setOrdering(false);
+    }
+  }
   const [beds, setBeds] = useState(initial.bedCount ?? 1);
   const [bedsTouched, setBedsTouched] = useState(false); // a room with no bed count shows 1, which is still a choice to save
   const [guests, setGuests] = useState(initial.maxOccupancy);
@@ -615,14 +632,20 @@ function EditRoomForm({ hotelId, initial }: { hotelId: string; initial: ManagedR
             </>
           )}
 
-          <FormSection id="photos-section" title="Photos" description="Photos can only be added when a room is created.">
+          <FormSection id="photos-section" title="Photos" description="Photos can only be added when a room is created. The first is the cover: use … on a photo, or right-click it, to make it the cover or move it.">
             {room.images.length ? (
               <ul className={styles.photos}>
                 {room.images.map((image, i) => (
-                  <li key={image.id}>
+                  <li key={image.id} className={styles.photoItem} onContextMenu={openPhotoMenu}>
                     {/* Backend uploads come through the /uploads rewrite; next/image is not set up for them. */}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={image.url} alt={`Room ${room.roomNumber}, photo ${i + 1}`} loading="lazy" className={styles.photo} />
+                    {room.images.length > 1 ? (
+                      <span className={styles.photoBar}>
+                        {i === 0 ? <Badge tone="info">Cover</Badge> : <span />}
+                        <PhotoActions label={`photo ${i + 1}`} index={i} count={room.images.length} onMove={(to) => void movePhoto(i, to)} disabled={ordering || inactive} />
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

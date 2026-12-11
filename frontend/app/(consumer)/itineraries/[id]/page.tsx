@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { ConvertedBudget } from "@/src/lib/itinerary";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { ApiError } from "@/src/lib/api";
@@ -40,6 +41,10 @@ export default async function PublicItineraryPage({ params }: Props) {
     getSession(),
     getCountries(),
   ]);
-  const cityNames = await getCityNames(itinerary.countryIds);
-  return <PublicItineraryView itinerary={itinerary} viewer={viewer} cityNames={cityNames} countries={countries ?? []} />;
+  const [cityNames, converted] = await Promise.all([
+    getCityNames(itinerary.countryIds),
+    // ITN-18: totals in the viewer's preferred currency; without rates the page lists each currency.
+    serverApi<ConvertedBudget>(`/itineraries/public/${encodeURIComponent(id)}/budget-summary`).catch(() => null),
+  ]);
+  return <PublicItineraryView converted={converted} itinerary={itinerary} viewer={viewer} cityNames={cityNames} countries={countries ?? []} />;
 }

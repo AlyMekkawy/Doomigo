@@ -32,7 +32,7 @@ const loadCountries = cache(async (): Promise<Country[] | null> => {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const author = await getAuthor((await params).id, 1);
   if (!author) return { title: "Author not found | Doomigo" };
-  return { title: `${author.name} | Doomigo`, description: `Travel stories and public trips by ${author.name} on Doomigo.` };
+  return { title: `${author.name} | Doomigo`, description: `Travel stories and public itineraries by ${author.name} on Doomigo.` };
 }
 
 // C-10 · BLG-12. The API pages both lists with one `page`, so each list asks for its own page.

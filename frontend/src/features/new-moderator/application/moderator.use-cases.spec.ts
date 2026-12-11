@@ -28,6 +28,6 @@ describe("searchProviders use case", () => {
       },
     });
     await search("AIRLINE_MODERATOR", "  doom ");
-    assert.deepEqual(calls[0], ["airline", "doom", 8]);
+    assert.deepEqual(calls[0], ["airline", "doom", 100]);
   });
 });

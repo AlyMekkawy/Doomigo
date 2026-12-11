@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx";
 import { Field } from "./Field";
+import { Icon } from "./Icon";
 import field from "./Field.module.css";
 import styles from "./Combobox.module.css";
 
@@ -20,26 +21,26 @@ export type ComboboxProps<T> = {
   value: T | null;
   onChange: (value: T | null) => void;
   onBlur?: () => void;
-  /** Options for the typed text. Called after `debounceMs` once `minChars` are typed. */
+  /** Options for the typed text; an empty query lists every option, shown when the field opens. */
   search: (query: string) => Promise<T[]>;
   optionKey: (option: T) => string;
   /** Text shown in the input once chosen, and the option's accessible name. */
   optionLabel: (option: T) => string;
   /** Richer option content (defaults to optionLabel). */
   renderOption?: (option: T) => ReactNode;
-  minChars?: number;
   debounceMs?: number;
 };
 
 /**
- * Autocomplete over a server search (ARIA 1.2 combobox: listbox popup, aria-activedescendant).
- * Keyboard: ↓/↑ move, Enter picks, Escape closes. Base for AirportPicker and CityPicker
+ * Dropdown with type-to-filter over a server search (ARIA 1.2 combobox: listbox popup,
+ * aria-activedescendant). Opening it lists every option; typing narrows the list.
+ * Keyboard: ↓/↑ open and move, Enter picks, Escape closes. Base for AirportPicker and CityPicker
  * ("prevent first": the user can only pick a real option, 09-components).
  */
 export function Combobox<T>({
   label, help, error, optional, hint, placeholder, className, id, name,
   value, onChange, onBlur, search, optionKey, optionLabel, renderOption,
-  minChars = 1, debounceMs = 250,
+  debounceMs = 250,
 }: ComboboxProps<T>) {
   const listId = useId();
   const [typed, setTyped] = useState("");
@@ -55,29 +56,36 @@ export function Combobox<T>({
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
+  function load(query: string, delay: number) {
+    clearTimeout(timer.current);
+    const ticket = ++latest.current; // older searches still in flight are ignored
+    const chosen = value ? optionKey(value) : null;
+    setStatus("loading");
+    timer.current = setTimeout(() => {
+      search(query.trim())
+        .then((found) => {
+          if (ticket !== latest.current) return;
+          setOptions(found);
+          // Reopening a filled field starts on the current choice.
+          setActive(found.length ? Math.max(0, found.findIndex((o) => optionKey(o) === chosen)) : -1);
+          setStatus("idle");
+        })
+        .catch(() => ticket === latest.current && setStatus("error"));
+    }, delay);
+  }
+
   function type(next: string) {
     setTyped(next);
     setOpen(true);
     if (value) onChange(null);
-    clearTimeout(timer.current);
-    const query = next.trim();
-    const ticket = ++latest.current; // older searches still in flight are ignored
-    if (query.length < minChars) {
-      setOptions([]);
-      setStatus("idle");
-      return;
-    }
-    setStatus("loading");
-    timer.current = setTimeout(() => {
-      search(query)
-        .then((found) => {
-          if (ticket !== latest.current) return;
-          setOptions(found);
-          setActive(found.length ? 0 : -1);
-          setStatus("idle");
-        })
-        .catch(() => ticket === latest.current && setStatus("error"));
-    }, debounceMs);
+    load(next, debounceMs);
+  }
+
+  // A filled field lists everything, not just the one option matching its label.
+  function openList() {
+    if (open) return;
+    setOpen(true);
+    load(value ? "" : typed, 0);
   }
 
   function pick(option: T) {
@@ -89,7 +97,7 @@ export function Combobox<T>({
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setOpen(true);
+      if (!open) return openList();
       if (!options.length) return;
       const step = e.key === "ArrowDown" ? 1 : -1;
       setActive((i) => (i + step + options.length) % options.length);
@@ -102,7 +110,7 @@ export function Combobox<T>({
     }
   }
 
-  const showList = open && !value && text.trim().length >= minChars;
+  const showList = open;
   const optionId = (i: number) => `${listId}-opt-${i}`;
   const message =
     status === "loading" ? "Searching…" :
@@ -116,7 +124,7 @@ export function Combobox<T>({
           <input
             id={inputId}
             name={name}
-            className={field.control}
+            className={cx(field.control, styles.control)}
             type="text"
             role="combobox"
             autoComplete="off"
@@ -130,13 +138,15 @@ export function Combobox<T>({
             placeholder={placeholder}
             value={text}
             onChange={(e) => type(e.target.value)}
-            onFocus={() => setOpen(true)}
+            onFocus={openList}
+            onClick={openList}
             onBlur={() => {
               setOpen(false);
               onBlur?.();
             }}
             onKeyDown={onKeyDown}
           />
+          <Icon name="chevronDown" size={20} className={field.chevron} />
           <ul id={listId} role="listbox" aria-label={typeof label === "string" ? label : undefined} className={cx(styles.list, !showList && styles.hidden)}>
             {showList && !message
               ? options.map((option, i) => (

@@ -9,6 +9,7 @@ import { ApiError, api } from "@/src/lib/api";
 import { formatDate } from "@/src/lib/format";
 import { storyChanged } from "@/src/lib/revalidate";
 import styles from "./mine.module.css";
+import { pageHref } from "./my-stories-query";
 
 // GET /api/posts/mine (blog.controller.ts): your own posts, drafts included, newest first.
 type MyStory = {
@@ -26,9 +27,7 @@ type Page = { items: MyStory[]; page: number; limit: number; total: number };
 /** What the server loaded for this page: the stories, or the error as plain data (it crosses to the client). */
 export type MyStoriesResult = { data: Page } | { error: { status: number; code: string; message: string } };
 
-export const PAGE_SIZE = 10;
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
-export const pageHref = (page: number) => (page > 1 ? `/stories/mine?page=${page}` : "/stories/mine");
 // Server-rendered, so dates print in one fixed zone (the platform's, Egypt) on the server and in the browser.
 const TIME_ZONE = "Africa/Cairo";
 

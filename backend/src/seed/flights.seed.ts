@@ -43,9 +43,9 @@ const AIRLINES = [
     ...policies(
       [
         { minHoursBefore: 72, refundPercent: 100, flatFeeMinor: 0 },
-        { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 2500 },
+        { minHoursBefore: 24, refundPercent: 50, flatFeeMinor: 125000 },
       ],
-      5000,
+      250000,
     ),
   },
   {
@@ -53,8 +53,8 @@ const AIRLINES = [
     name: 'Test Sky Airlines',
     description: 'Seeded test airline.',
     ...policies(
-      [{ minHoursBefore: 168, refundPercent: 80, flatFeeMinor: 5000 }],
-      6500,
+      [{ minHoursBefore: 168, refundPercent: 80, flatFeeMinor: 250000 }],
+      325000,
     ),
   },
 ];
@@ -68,8 +68,8 @@ const ROUTES = [
     to: 'DXB',
     hourUtc: 6,
     minutes: 210,
-    economy: 18000,
-    business: 72000,
+    economy: 900000,
+    business: 3600000,
   },
   {
     airline: 'DG',
@@ -78,8 +78,8 @@ const ROUTES = [
     to: 'LHR',
     hourUtc: 8,
     minutes: 300,
-    economy: 32000,
-    business: 125000,
+    economy: 1600000,
+    business: 6250000,
   },
   {
     airline: 'DG',
@@ -88,8 +88,8 @@ const ROUTES = [
     to: 'LHR',
     hourUtc: 10,
     minutes: 450,
-    economy: 41000,
-    business: 160000,
+    economy: 2050000,
+    business: 8000000,
   },
   {
     airline: 'ZT',
@@ -98,8 +98,8 @@ const ROUTES = [
     to: 'JFK',
     hourUtc: 12,
     minutes: 480,
-    economy: 48000,
-    business: 210000,
+    economy: 2400000,
+    business: 10500000,
   },
   {
     airline: 'ZT',
@@ -108,8 +108,8 @@ const ROUTES = [
     to: 'FRA',
     hourUtc: 7,
     minutes: 75,
-    economy: 9000,
-    business: 35000,
+    economy: 450000,
+    business: 1750000,
   },
   {
     airline: 'ZT',
@@ -118,8 +118,8 @@ const ROUTES = [
     to: 'DXB',
     hourUtc: 14,
     minutes: 660,
-    economy: 65000,
-    business: 280000,
+    economy: 3250000,
+    business: 14000000,
   },
 ];
 

@@ -18,3 +18,6 @@
 .page { box-sizing: border-box; max-width: var(--dg-container-app); margin-inline: auto; padding: var(--dg-space-12) var(--dg-space-4); }
 .policy { display: flex; flex-direction: column; gap: var(--dg-space-2); font-size: var(--dg-fs-body-sm); }
 .policy p { margin: 0; }
+
+/* HTL-23: edit, delete and save buttons for your own review. */
+.reviewActions { display: flex; flex-wrap: wrap; gap: var(--dg-space-3); }

@@ -73,7 +73,7 @@ export function AnalyticsFilters({ query, chosenProvider, today, onApply }: Anal
 
   // Every provider, active or not: a deactivated one still has history in the period.
   const searchProviders = (q: string) =>
-    api<ProvidersDto>("/admin/providers", { query: { q: q.trim(), type: query.type?.toLowerCase(), limit: 8 } }).then((r) =>
+    api<ProvidersDto>("/admin/providers", { query: { q: q.trim(), type: query.type?.toLowerCase(), limit: 100 } }).then((r) =>
       r.items.map((p) => ({ id: p.id, name: p.isActive ? p.name : `${p.name} (inactive)` })),
     );
 

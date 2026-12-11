@@ -213,10 +213,6 @@ export function formatTargetTypeLabel(targetType: string): string {
 
 export function formatAuditActorPrimary(actor: AuditActor): string {
   if (actor.role === "SYSTEM") return "System";
-  return actor.name || actor.email || (actor.id ? `User ${actor.id.slice(-6)}` : "Unknown actor");
+  return actor.name || actor.email || (actor.id ? `User ${actor.id}` : "Unknown actor");
 }
 
-export function formatShortObjectId(id: string | null): string {
-  if (!id) return "—";
-  return id.length > 8 ? `…${id.slice(-6)}` : id;
-}

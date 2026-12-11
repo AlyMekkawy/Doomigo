@@ -40,9 +40,12 @@ export class HotelAvailabilityController {
   })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: missing or invalid date, endDate before startDate, or more than 366 nights.',
+      'VALIDATION_FAILED: missing or invalid date, endDate before startDate, more than 366 nights, roomType over 100 characters, invalid page or limit, or an unknown query parameter.',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description:
+      'UNAUTHENTICATED: no session, a malformed or forged token, or an account that is no longer active. SESSION_EXPIRED: the session ended, was revoked (logout) or was idle too long.',
+  })
   @ApiForbiddenResponse({
     description:
       'FORBIDDEN: caller is not a hotel moderator, or the hotel is not the one assigned to them.',

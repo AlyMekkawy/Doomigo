@@ -239,7 +239,17 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
 
         {status === "COMPLETED" ? (
           <DetailSection id="review" title="Your review">
-            {booking.review ? <ReviewView review={booking.review} /> : isTraveler ? <ReviewForm bookingId={booking.id} onSaved={(review) => { onChange({ ...booking, review }); toast({ tone: "success", title: "Review posted", description: "Thanks. Other travelers can read it on the hotel's page." }); }} /> : null}
+            {booking.review ? (
+              <ReviewView
+                bookingId={booking.id}
+                review={booking.review}
+                canChange={isTraveler}
+                onSaved={(review) => { onChange({ ...booking, review }); toast({ tone: "success", title: "Review updated" }); }}
+                onDeleted={() => { onChange({ ...booking, review: null }); toast({ tone: "success", title: "Review deleted" }); }}
+              />
+            ) : isTraveler ? (
+              <ReviewForm bookingId={booking.id} onSaved={(review) => { onChange({ ...booking, review }); toast({ tone: "success", title: "Review posted", description: "Thanks. Other travelers can read it on the hotel's page." }); }} />
+            ) : null}
           </DetailSection>
         ) : null}
       </DetailLayout>
@@ -278,19 +288,52 @@ function Details({ booking, onChange }: { booking: HotelBooking; onChange: (b: H
   );
 }
 
-function ReviewView({ review }: { review: Review }) {
+/** HTL-23: the traveler's review, which they can later edit or delete. A hidden one can't be edited. */
+function ReviewView({ bookingId, review, canChange, onSaved, onDeleted }: { bookingId: string; review: Review; canChange: boolean; onSaved: (review: Review) => void; onDeleted: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string>();
+
+  if (editing) return <ReviewForm bookingId={bookingId} existing={review} onCancel={() => setEditing(false)} onSaved={(saved) => { setEditing(false); onSaved(saved); }} />;
+
   return (
     <Card id="your-review" tabIndex={-1} className={`${styles.block} ${styles.focusable}`}>
       <h3>{review.rating} out of 5</h3>
       {review.text ? <p>{review.text}</p> : <p className={styles.note}>No written review.</p>}
       {review.isHidden ? <Alert tone="warning" title="This review is hidden">It was hidden after a report, so other travelers can&apos;t see it.</Alert> : null}
+      {canChange ? (
+        <div className={styles.reviewActions}>
+          {review.isHidden ? null : <Button variant="secondary" iconStart="pen" onClick={() => setEditing(true)}>Edit review</Button>}
+          <Button variant="ghost" iconStart="trash" onClick={() => { setError(undefined); setConfirming(true); }}>Delete review</Button>
+        </div>
+      ) : null}
+      <ConfirmDialog
+        open={confirming}
+        tone="destructive"
+        title="Delete your review?"
+        body="Your rating and review are removed, and the hotel's average is recalculated. You can write a new one afterwards."
+        confirmLabel="Delete review"
+        cancelLabel="Keep review"
+        busyLabel="Deleting…"
+        error={error}
+        onCancel={() => setConfirming(false)}
+        onConfirm={async () => {
+          try {
+            await api(`/reviews/${review.id}`, { method: "DELETE" });
+            setConfirming(false);
+            onDeleted();
+          } catch (err) {
+            setError(toError(err).message);
+          }
+        }}
+      />
     </Card>
   );
 }
 
-function ReviewForm({ bookingId, onSaved }: { bookingId: string; onSaved: (review: Review) => void }) {
-  const [rating, setRating] = useState("");
-  const [text, setText] = useState("");
+function ReviewForm({ bookingId, existing, onCancel, onSaved }: { bookingId: string; existing?: Review; onCancel?: () => void; onSaved: (review: Review) => void }) {
+  const [rating, setRating] = useState(existing ? String(existing.rating) : "");
+  const [text, setText] = useState(existing?.text ?? "");
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -307,7 +350,9 @@ function ReviewForm({ bookingId, onSaved }: { bookingId: string; onSaved: (revie
     setErrors({});
     setNotice(null);
     try {
-      onSaved(await api<Review>(`/hotel-bookings/${bookingId}/review`, { body: { rating: Number(rating), ...(text.trim() ? { text: text.trim() } : {}) } }));
+      onSaved(existing
+        ? await api<Review>(`/reviews/${existing.id}`, { method: "PATCH", body: { rating: Number(rating), text: text.trim() || null } })
+        : await api<Review>(`/hotel-bookings/${bookingId}/review`, { body: { rating: Number(rating), ...(text.trim() ? { text: text.trim() } : {}) } }));
     } catch (err) {
       const failure = toError(err);
       const fields = fieldErrors(failure);
@@ -326,7 +371,10 @@ function ReviewForm({ bookingId, onSaved }: { bookingId: string; onSaved: (revie
         options={["5", "4", "3", "2", "1"].map((n) => ({ value: n, label: `${n} out of 5` }))}
       />
       <TextArea label="Tell others about it" optional hint={`Up to ${MAX_REVIEW_LENGTH} characters`} value={text} maxLength={MAX_REVIEW_LENGTH} error={errors.text} onChange={(e) => setText(e.target.value)} />
-      <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Submit review</Button></div>
+      <div className={styles.reviewActions}>
+        <Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">{existing ? "Save review" : "Submit review"}</Button>
+        {onCancel ? <Button variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button> : null}
+      </div>
     </form>
   );
 }

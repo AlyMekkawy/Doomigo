@@ -38,7 +38,7 @@ export function AuthorView({ author, posts, itineraries, countries, query, footp
   const countryName = makeCountryName(countries);
   const places = footprint.codes.map(countryName);
   const where = places.length
-    ? `Has planned trips to ${footprint.more ? `${places.join(", ")} and more` : new Intl.ListFormat("en-GB", { type: "conjunction" }).format(places)}`
+    ? `Has planned itineraries in ${footprint.more ? `${places.join(", ")} and more` : new Intl.ListFormat("en-GB", { type: "conjunction" }).format(places)}`
     : null;
 
   // After a page change, take the reader to that list's heading and say what's showing (focus would otherwise sit on the pager).

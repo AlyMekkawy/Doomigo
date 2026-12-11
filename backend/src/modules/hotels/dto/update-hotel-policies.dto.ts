@@ -41,13 +41,18 @@ export class CancellationTierDto {
     example: 7,
     minimum: 0,
     description:
-      'Whole days before check-in from which this tier applies; unique within the list',
+      'Whole days before check-in from which this tier applies (0 or more, no upper limit); unique within the list',
   })
   @IsInt({ message: 'daysBeforeCheckIn must be an integer' })
   @Min(0, { message: 'daysBeforeCheckIn must be at least 0' })
   daysBeforeCheckIn: number;
 
-  @ApiProperty({ example: 50, minimum: 0, maximum: 100 })
+  @ApiProperty({
+    example: 50,
+    minimum: 0,
+    maximum: 100,
+    description: 'Whole percent of the total refunded',
+  })
   @IsInt({ message: 'refundPercent must be an integer' })
   @Min(0, { message: 'refundPercent must be at least 0' })
   @Max(100, { message: 'refundPercent must be at most 100' })

@@ -30,7 +30,7 @@ Stays are `[checkInDate, checkOutDate)`; staff availability operations include b
 
 ## Money and budgets
 
-Amounts are integer minor units plus currency. Booking currency defaults to USD through getBookingCurrency; display currency is separate. Hotel search price is the cheapest fully available room's current base price, not a total quote for all requested rooms.
+Amounts are integer minor units plus currency. Booking currency defaults to EGP through getBookingCurrency; display currency is separate. Hotel search price is the cheapest fully available room's current base price, not a total quote for all requested rooms.
 
 `collectBudgetLines` includes day entries, activity cost, transport costs and linked bookings with a valid day. `buildBudgetSummary` converts/rounds each line once and sums those values. ItineraryBudgetService selects explicit supported currency, else supported user preference, else itinerary currency. Missing FX becomes `503 FX_UNAVAILABLE` with unconverted totals. FX cache is database state; fetch sharing/backoff is process memory.
 

@@ -1,7 +1,7 @@
 /** Pure helpers for M-13 policies: number parsing, the tier checks and the refund preview. */
 
 /** What extra-bag prices are saved in: the backend's BOOKING_CURRENCY default. No endpoint returns it, so change both together. */
-export const PRICE_CURRENCY = "USD";
+export const PRICE_CURRENCY = "EGP";
 /** Backend MAX_FREE_BAGS: the most extra bags per passenger (FLT-08). */
 export const MAX_EXTRA_BAGS = 10;
 /** Backend MAX_CANCELLATION_TIERS and the airline DTO's day limit (FLT-09). The hotel DTO sets neither. */
@@ -10,7 +10,7 @@ export const AIRLINE_MAX_DAYS = 3650;
 
 /**
  * "1250", "1,250" or "1250.5" → minor units (125000, 125000, 125050), or null when it isn't a price.
- * Commas only group thousands: "99,50" is refused, not read as 9,950. Assumes two decimals, as USD has.
+ * Commas only group thousands: "99,50" is refused, not read as 9,950. Assumes two decimals, as EGP has.
  * The same rule as the room price (M-16).
  */
 export function parsePriceMinor(text: string): number | null {

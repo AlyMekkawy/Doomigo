@@ -4,6 +4,7 @@ import type { OpenAPIObject } from '@nestjs/swagger';
 
 import {
   ACCESS_COOKIE_NAME,
+  MAX_PAGE_LIMIT,
   PASSWORD_CHANGE_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
 } from './config/business.constants';
@@ -23,8 +24,11 @@ itineraries and the blog. Each operation names the requirement IDs it implements
 3. \`GET /api/auth/me\` shows who you are; \`POST /api/auth/logout\` ends the session.
 
 **Errors** always use one envelope: \`{ statusCode, code, message, details? }\`. \`details\` maps a field to its
-messages for a 400 \`VALIDATION_FAILED\` (GEN-02). Lists are paged with \`page\` and \`limit\` (10 by default, GEN-05)
-and return \`{ items, page, limit, total }\`. Money is in minor units (\`amountMinor\`, \`totalMinor\`).`;
+messages for a 400 \`VALIDATION_FAILED\` (GEN-02); some other errors carry details too (for example
+\`details.lockedUntil\` on 423 \`ACCOUNT_LOCKED\`). Unknown body or query fields are rejected with \`VALIDATION_FAILED\`.
+Lists are paged with \`page\` and \`limit\` (10 by default, at most ${MAX_PAGE_LIMIT}, GEN-05) and return
+\`{ items, page, limit, total }\`; only short fixed lists (\`GET /api/currencies\`, \`GET /api/countries\`) are plain
+arrays. Money is in minor units (\`amountMinor\`, \`totalMinor\`).`;
 
 const TAGS: [string, string][] = [
   [
@@ -34,11 +38,14 @@ const TAGS: [string, string][] = [
   ['users', 'Your own account: profile, deactivation (ACC-09, ACC-11, ACC-12)'],
   [
     'admin',
-    'Accounts, moderators, providers, bookings, reports, content and the audit log (ACC-07a, ACC-13..17, GEN-07, GEN-10)',
+    'Accounts, moderators, providers, bookings, analytics, reports, content and the audit log (ACC-07a, ACC-13..17, BON-01, GEN-07, GEN-10)',
   ],
   ['reports', 'Report a post, comment, review or itinerary (GEN-09)'],
   ['notifications', 'In-app notifications (GEN-01)'],
-  ['Reference Data', 'Airports, currencies (FLT-02, GEN-12)'],
+  [
+    'Reference Data',
+    'Airports, countries, cities and currencies (FLT-02, ITN-01, HTL-11, GEN-12)',
+  ],
   ['airlines', 'Airline profiles and policies (FLT-01, FLT-08, FLT-09)'],
   [
     'flights',

@@ -4,7 +4,6 @@ import {
   contextHref,
   REASON_LABELS,
   RESOLUTION_DISPLAY,
-  shortId,
   TARGET_TYPE_LABELS,
 } from "../domain/content-report.rules";
 import type { ContentReport } from "../domain/content-report.types";
@@ -16,9 +15,16 @@ function when(instant: string): string {
 
 function Id({ value }: { value: string }) {
   return (
-    <span className="dg-mono" title={value}>
-      {shortId(value)}
-    </span>
+    <span className="dg-mono">{value}</span>
+  );
+}
+
+/** The person's name first; the id stays beside it for cross-checking in Accounts. */
+function Person({ name, id }: { name: string | null; id: string }) {
+  return (
+    <>
+      {name ?? "Deleted account"} <span className={styles.personId}><Id value={id} /></span>
+    </>
   );
 }
 
@@ -75,9 +81,9 @@ export function ReportDetail({ report, onBack }: { report: ContentReport; onBack
         <dt>Reported</dt>
         <dd className="dg-tnum">{when(report.createdAt)}</dd>
         <dt>Reporter</dt>
-        <dd><Id value={report.reporterUserId} /></dd>
+        <dd><Person name={report.reporterName} id={report.reporterUserId} /></dd>
         <dt>Content owner</dt>
-        <dd><Id value={report.targetOwnerId} /></dd>
+        <dd><Person name={report.targetOwnerName} id={report.targetOwnerId} /></dd>
         <dt>{typeLabel} id</dt>
         <dd><Id value={report.targetId} /></dd>
         {report.reviewedAt ? (
@@ -85,7 +91,7 @@ export function ReportDetail({ report, onBack }: { report: ContentReport; onBack
             <dt>Resolved</dt>
             <dd className="dg-tnum">{when(report.reviewedAt)}</dd>
             <dt>Resolved by</dt>
-            <dd>{report.reviewedBy ? <Id value={report.reviewedBy} /> : "System (the content was removed by its author)"}</dd>
+            <dd>{report.reviewedBy ? <Person name={report.reviewerName} id={report.reviewedBy} /> : "System (the content was removed by its author)"}</dd>
           </>
         ) : null}
         {report.status === "RESOLVED" ? (

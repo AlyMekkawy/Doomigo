@@ -8,7 +8,12 @@ const normalizeEmail = ({ value }: { value: unknown }) =>
 // ACC-07: request a reset link. Only the format is checked; whether the email belongs to
 // an account is never revealed.
 export class ForgotPasswordDto {
-  @ApiProperty({ example: 'jane@example.com' })
+  @ApiProperty({
+    example: 'jane@example.com',
+    format: 'email',
+    maxLength: 254,
+    description: 'Trimmed and lower-cased before use',
+  })
   @Transform(normalizeEmail)
   @IsString({ message: 'Email is required' })
   @IsNotEmpty({ message: 'Email is required' })

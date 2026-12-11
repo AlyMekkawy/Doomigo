@@ -5,8 +5,6 @@
 .progress { flex: 1; max-width: 620px; margin: 0 auto; min-width: 0; }
 .stepLabel { display: none; }
 .secure { display: inline-flex; align-items: center; gap: 6px; font-size: var(--dg-fs-body-sm); color: var(--dg-text-secondary); white-space: nowrap; }
-.help { width: var(--dg-tap-min); height: var(--dg-tap-min); display: inline-flex; align-items: center; justify-content: center; color: var(--dg-text-primary) !important; border-radius: 999px; }
-.help:hover { background: var(--dg-ink-100); }
 .body { flex: 1; width: 100%; max-width: 1040px; margin: 0 auto; padding: var(--dg-space-8) clamp(16px, 3vw, 32px) var(--dg-space-16); box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--dg-space-8); align-items: start; }
 .single { grid-template-columns: minmax(0, 1fr); max-width: 1200px; }
 .sticky { position: sticky; top: 92px; display: flex; flex-direction: column; gap: var(--dg-space-3); }

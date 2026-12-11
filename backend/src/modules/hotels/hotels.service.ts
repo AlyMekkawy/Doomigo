@@ -23,6 +23,7 @@ import type { Paginated } from '../../common/dto/pagination-query.dto';
 import { CancellationPolicy } from '../../common/schemas/cancellation-policy.schema';
 import { Image, ImageMimeType } from '../../common/schemas/image.schema';
 import { detectImageType } from '../../common/media/detect-image-type';
+import { orderImages } from '../../common/media/photo-order';
 import {
   imageLimitReached,
   imageTooLarge,
@@ -820,12 +821,13 @@ export class HotelsService {
     moderatorUserId: string,
     dto: UpdateRoomDto,
   ): Promise<UpdatedRoomResponse> {
-    const { bedCount, maxOccupancy, basePriceMinor, status } = dto;
+    const { bedCount, maxOccupancy, basePriceMinor, status, photoOrder } = dto;
     if (
       bedCount === undefined &&
       maxOccupancy === undefined &&
       basePriceMinor === undefined &&
-      status === undefined
+      status === undefined &&
+      photoOrder === undefined
     ) {
       throw validationFailed(
         'body',
@@ -836,7 +838,8 @@ export class HotelsService {
       status !== undefined &&
       (bedCount !== undefined ||
         maxOccupancy !== undefined ||
-        basePriceMinor !== undefined)
+        basePriceMinor !== undefined ||
+        photoOrder !== undefined)
     ) {
       throw validationFailed(
         'status',
@@ -852,11 +855,26 @@ export class HotelsService {
     }
 
     const changes: Partial<
-      Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor'>
+      Pick<Room, 'bedCount' | 'maxOccupancy' | 'basePriceMinor' | 'images'>
     > = {};
     if (bedCount !== undefined) changes.bedCount = bedCount;
     if (maxOccupancy !== undefined) changes.maxOccupancy = maxOccupancy;
     if (basePriceMinor !== undefined) changes.basePriceMinor = basePriceMinor;
+    if (photoOrder !== undefined) {
+      const current = await this.roomModel
+        .findById(roomId)
+        .select({ images: 1 })
+        .lean<Pick<Room, 'images'>>()
+        .exec();
+      const ordered = orderImages(current?.images ?? [], photoOrder);
+      if (!ordered) {
+        throw validationFailed(
+          'photoOrder',
+          "List each of the room's photos exactly once",
+        );
+      }
+      changes.images = ordered;
+    }
 
     const room = await this.roomModel
       .findOneAndUpdate(
@@ -1344,6 +1362,7 @@ export class HotelsService {
       starRating,
       amenities,
       removePhotoIds = [],
+      photoOrder,
     } = dto;
     if (
       photos.length === 0 &&
@@ -1389,16 +1408,26 @@ export class HotelsService {
         'Each photo to remove must belong to this hotel',
       );
     }
-    const keptImages = currentImages.filter(
+    const remaining = currentImages.filter(
       (image) => !removedIds.has(image._id.toString()),
     );
+    const keptImages =
+      photoOrder === undefined ? remaining : orderImages(remaining, photoOrder);
+    if (!keptImages) {
+      throw validationFailed(
+        'photoOrder',
+        "List each of the hotel's remaining photos exactly once",
+      );
+    }
+    const reordered = keptImages.some((image, i) => image !== remaining[i]);
 
     const sniffedPhotos = this.sniffPhotos(photos);
     if (keptImages.length + sniffedPhotos.length > MAX_IMAGES_PER_ENTITY) {
       throw imageLimitReached(MAX_IMAGES_PER_ENTITY);
     }
 
-    const photosChange = sniffedPhotos.length > 0 || removedIds.size > 0;
+    const photosChange =
+      sniffedPhotos.length > 0 || removedIds.size > 0 || reordered;
     const stored: StoredFile[] = [];
     let updated: HotelDocument | null;
     try {

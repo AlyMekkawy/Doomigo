@@ -37,6 +37,8 @@ export type AuditLogEntry = {
   action: AuditAction;
   targetType: string;
   targetId: string | null;
+  /** The account or provider's name, or an excerpt of the content. */
+  targetName: string | null;
   metadata: Record<string, unknown> | null;
   ip: string | null;
   createdAt: string;

@@ -32,11 +32,15 @@ import {
   MAX_BLOG_BODY_LENGTH,
   MAX_COMMENT_BODY_LENGTH,
   MAX_BLOG_TITLE_LENGTH,
+  MAX_POST_SEARCH_LENGTH,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_POST,
 } from '../../config/business.constants';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '../../common/enums/shared.enums';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
 import type {
@@ -54,28 +58,39 @@ import { ListPostsQueryDto } from './dto/list-posts-query.dto';
 import { LinkPostItineraryDto } from './dto/link-post-itinerary.dto';
 import { UpdatePostDto } from './dto/update-post.dto';
 
+const UNAUTHENTICATED =
+  'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.';
+// Writing routes are traveler-only (RolesGuard); staff accounts are read-only.
+const STAFF_FORBIDDEN =
+  'FORBIDDEN: the account is not a traveler (staff accounts are read-only).';
+const OWNER_FORBIDDEN =
+  'FORBIDDEN: the account is not a traveler (staff accounts are read-only), or the post belongs to another user.';
+const POST_VIEW_FIELDS =
+  '{ id, authorUserId, title, slug, body, status, publishedAt, tags, images: [{ id, url, mimeType, sizeBytes, uploadedAt }], likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }';
+const ITINERARY_NOT_LINKABLE =
+  "NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else's private or moderation-hidden one, or its owner is deactivated).";
+
 @ApiTags('posts')
 @Controller('posts')
 export class BlogController {
   constructor(private readonly blogService: BlogService) {}
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.CREATED)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary: 'Create a blog post as draft or published (BLG-01)',
   })
   @ApiCreatedResponse({
-    description:
-      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated.',
+    description: `Returns ${POST_VIEW_FIELDS}. status defaults to DRAFT; publishedAt is set only when published. Tags are stored trimmed, lowercased and de-duplicated. images starts empty and itineraryId null.`,
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: title or body missing or too long (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field (images are added with BLG-10).`,
+    description: `VALIDATION_FAILED: title or body missing or too long (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), tags not an array of strings, more than ${MAX_TAGS_PER_POST} distinct tags, a blank tag or one over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, or an unknown field (images are added with BLG-10, itineraryId with PATCH).`,
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: STAFF_FORBIDDEN })
   create(
     @Body() dto: CreatePostDto,
     @CurrentUser() current: AuthenticatedUser,
@@ -85,7 +100,8 @@ export class BlogController {
 
   // Declared before any parameterized `posts/:x` route so `mine` is not read as an id.
   @Get('mine')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
@@ -96,11 +112,11 @@ export class BlogController {
       'Returns { items: [{ id, slug, title, status, publishedAt, createdAt, likeCount, commentCount, isHidden }], page, limit, total }. publishedAt is null for drafts; isHidden is true when moderation hid the post.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid page or limit.',
+    description:
+      'VALIDATION_FAILED: invalid page or limit (1-100), or an unknown query parameter.',
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: STAFF_FORBIDDEN })
   mine(
     @Query() query: PaginationQueryDto,
     @CurrentUser() user: AuthenticatedUser,
@@ -110,22 +126,18 @@ export class BlogController {
 
   // BLG-04: the author loads one of their own posts (draft or hidden too) to edit it.
   @Get('mine/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
       'Open one of your own posts, including drafts and hidden posts, to edit it (BLG-04)',
   })
   @ApiOkResponse({
-    description:
-      'Returns { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, createdAt, updatedAt }, as POST /api/posts does.',
+    description: `Returns ${POST_VIEW_FIELDS}, as POST /api/posts does.`,
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
-  @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the post belongs to another user.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: OWNER_FORBIDDEN })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
   mineOne(
     @Param('id') id: string,
@@ -144,11 +156,10 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount, excerpt }], page, limit, total }. excerpt is the start of the body (whitespace collapsed, at most 200 characters, "…" when cut). Drafts, hidden posts and posts by deactivated authors are left out.',
+      'Returns { items: [{ id, slug, title, author: { id, name }, publishedAt, tags, thumbnail, likeCount, commentCount, excerpt }], page, limit, total }. thumbnail is the URL of the first image (the author picks it with PATCH /api/posts/:id/images/order), or null. excerpt is the start of the body (whitespace collapsed, at most 200 characters, "…" when cut). Drafts, hidden posts and posts by deactivated authors are left out.',
   })
   @ApiBadRequestResponse({
-    description:
-      'VALIDATION_FAILED: invalid page, limit (1-100), tag, or q (over 100 characters).',
+    description: `VALIDATION_FAILED: invalid page or limit (1-100), tag over ${MAX_TAG_LENGTH} characters, q over ${MAX_POST_SEARCH_LENGTH} characters, a repeated tag or q, or an unknown query parameter.`,
   })
   list(@Query() query: ListPostsQueryDto): Promise<Paginated<PostListItem>> {
     return this.blogService.listPublished(query);
@@ -166,10 +177,11 @@ export class BlogController {
   })
   @ApiOkResponse({
     description:
-      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, isHidden, itinerary: { id, title } | null, likedByMe, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt, isHidden }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. commentCount counts visible comments only. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC and its owner is active, otherwise null. likedByMe (BLG-06) is whether the signed-in viewer has liked the post; false for guests.',
+      'Returns { id, slug, title, body, author: { id, name }, publishedAt, tags, images: [{ url }], likeCount, commentCount, isHidden, itinerary: { id, title } | null, likedByMe, comments: { items: [{ id, author: { id, name }, body, createdAt, editedAt, isHidden }], page, limit, total } }. Comments are oldest first; page and limit apply to comments. commentCount counts visible comments only. A deactivated commenter is shown as { id: null, name: "Deleted user" } (ACC-12). itinerary (BLG-13) is the linked itinerary while it is PUBLIC, not hidden by moderation and its owner is active, otherwise null. likedByMe (BLG-06) is whether the signed-in viewer has liked the post; false for guests.',
   })
   @ApiBadRequestResponse({
-    description: 'VALIDATION_FAILED: invalid page or limit (1-100).',
+    description:
+      'VALIDATION_FAILED: invalid page or limit (1-100), or an unknown query parameter.',
   })
   @ApiNotFoundResponse({
     description:
@@ -184,31 +196,24 @@ export class BlogController {
   }
 
   @Patch(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary:
       'Edit your own post: title, body, tags, status or linked itinerary (BLG-04, BLG-13)',
     description:
-      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept. itineraryId links an itinerary (bonus BLG-13): one of your own, or a PUBLIC one whose owner is active; null unlinks it.',
+      'Only the fields sent change. status PUBLISHED publishes a draft, DRAFT unpublishes. publishedAt is set on the first publish and never changes; the slug is kept. itineraryId links an itinerary (bonus BLG-13): one of your own, or a PUBLIC, not hidden one whose owner is active; null unlinks it.',
   })
   @ApiOkResponse({
-    description:
-      'Returns the updated post, as POST /api/posts does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
+    description: `Returns the updated post, as POST /api/posts does: ${POST_VIEW_FIELDS}.`,
   })
   @ApiBadRequestResponse({
-    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), more than ${MAX_TAGS_PER_POST} distinct tags or a tag over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, an itineraryId that is not an id or null, or an unknown field.`,
+    description: `VALIDATION_FAILED: no field sent (details.body), a blank or too long title or body (title ${MAX_BLOG_TITLE_LENGTH}, body ${MAX_BLOG_BODY_LENGTH} characters), tags not an array of strings, more than ${MAX_TAGS_PER_POST} distinct tags, a blank tag or one over ${MAX_TAG_LENGTH} characters, status not DRAFT or PUBLISHED, an itineraryId that is not an id or null, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
-  @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the post belongs to another user.',
-  })
-  @ApiNotFoundResponse({
-    description:
-      "NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else's private one, or its owner is deactivated).",
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: OWNER_FORBIDDEN })
+  @ApiNotFoundResponse({ description: ITINERARY_NOT_LINKABLE })
   update(
     @Param('id') id: string,
     @Body() dto: UpdatePostDto,
@@ -238,31 +243,24 @@ export class BlogController {
   // Project Description §8.9: PATCH /api/posts/:id/itinerary (BLG-13, bonus). The same update as
   // itineraryId on PATCH /api/posts/:id: the same ownership and linkability rules, one call.
   @Patch(':id/itinerary')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
     summary: 'Link or unlink an itinerary on your own post (BLG-13)',
     description:
-      'The same operation as itineraryId on PATCH /api/posts/:id: one of your own itineraries, or a PUBLIC one whose owner is active; null unlinks it.',
+      'The same operation as itineraryId on PATCH /api/posts/:id: one of your own itineraries, or a PUBLIC, not hidden one whose owner is active; null unlinks it.',
   })
   @ApiOkResponse({
-    description:
-      'Returns the updated post, as PATCH /api/posts/:id does: { id, authorUserId, title, slug, body, status, publishedAt, tags, likeCount, commentCount, isHidden, itineraryId, createdAt, updatedAt }.',
+    description: `Returns the updated post, as PATCH /api/posts/:id does: ${POST_VIEW_FIELDS}.`,
   })
   @ApiBadRequestResponse({
     description:
       'VALIDATION_FAILED: itineraryId missing, not an id and not null, or an unknown field.',
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
-  @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the post belongs to another user.',
-  })
-  @ApiNotFoundResponse({
-    description:
-      "NOT_FOUND: unknown or malformed post id, or an itinerary you cannot link (missing, someone else's private one, or its owner is deactivated).",
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: OWNER_FORBIDDEN })
+  @ApiNotFoundResponse({ description: ITINERARY_NOT_LINKABLE })
   linkItinerary(
     @Param('id') id: string,
     @Body() dto: LinkPostItineraryDto,
@@ -274,7 +272,8 @@ export class BlogController {
   }
 
   @Delete(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
@@ -283,12 +282,8 @@ export class BlogController {
       "Permanent. Also deletes the post's comments, likes and image files. The frontend asks the user to confirm first.",
   })
   @ApiNoContentResponse({ description: 'Deleted.' })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
-  @ApiForbiddenResponse({
-    description: 'FORBIDDEN: the post belongs to another user.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: OWNER_FORBIDDEN })
   @ApiNotFoundResponse({ description: 'NOT_FOUND: unknown or malformed id.' })
   remove(
     @Param('id') id: string,
@@ -299,7 +294,8 @@ export class BlogController {
 
   // BLG-05: comment on a published post. Comments are listed oldest first on GET /api/posts/:id.
   @Post(':id/comments')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.CREATED)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Comment on a published post (BLG-05)' })
@@ -310,9 +306,8 @@ export class BlogController {
   @ApiBadRequestResponse({
     description: `VALIDATION_FAILED: body missing, not a string, empty or whitespace only, over ${MAX_COMMENT_BODY_LENGTH} characters, or an unknown field.`,
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: STAFF_FORBIDDEN })
   @ApiNotFoundResponse({
     description:
       'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
@@ -327,7 +322,8 @@ export class BlogController {
 
   // BLG-06: like a post once; repeating the request is idempotent and returns 200 unchanged.
   @Post(':id/like')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({
@@ -337,9 +333,8 @@ export class BlogController {
     description:
       'Returns { postId, liked: true, likeCount }. Liking a post you already liked is idempotent: no new like is stored and likeCount is unchanged.',
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: STAFF_FORBIDDEN })
   @ApiNotFoundResponse({
     description:
       'NOT_FOUND: unknown or malformed id, draft, hidden post, or deactivated author.',
@@ -354,7 +349,8 @@ export class BlogController {
   // BLG-06: remove your like. This works even if the post was hidden, unpublished or its
   // author deactivated after you liked it; removing a like that does not exist changes nothing.
   @Delete(':id/like')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.TRAVELER)
   @HttpCode(HttpStatus.OK)
   @ApiCookieAuth(ACCESS_COOKIE_NAME)
   @ApiOperation({ summary: 'Remove your like from a post (BLG-06)' })
@@ -362,9 +358,8 @@ export class BlogController {
     description:
       'Returns { postId, liked: false, likeCount }. likeCount is decremented only if you had liked the post. Your like is removed even if the post has since been hidden, unpublished, or its author deactivated.',
   })
-  @ApiUnauthorizedResponse({
-    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
-  })
+  @ApiUnauthorizedResponse({ description: UNAUTHENTICATED })
+  @ApiForbiddenResponse({ description: STAFF_FORBIDDEN })
   @ApiNotFoundResponse({
     description:
       'NOT_FOUND: you have no like on the post and it is unknown, malformed, a draft, hidden, or by a deactivated author.',

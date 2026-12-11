@@ -1,4 +1,10 @@
-import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isValidObjectId } from 'mongoose';
 
@@ -7,6 +13,7 @@ import {
   type UploadedImageFile,
 } from '../../common/media/image-upload.service';
 import { imageLimitReached } from '../../common/media/media.errors';
+import { orderImages } from '../../common/media/photo-order';
 import { StorageService } from '../../common/media/storage.service';
 import { MAX_IMAGES_PER_ENTITY } from '../../config/business.constants';
 import {
@@ -117,6 +124,52 @@ export class BlogImagesService {
     // Another request removed it (or the post) first.
     if (!updated) throw imageNotFound();
     await this.deleteStoredFiles([image.storageKey]);
+    return this.blogService.getMine(authorId, postId);
+  }
+
+  // BLG-10: the author picks the thumbnail (the first image) and the order. The write only
+  // matches while the post still has exactly these images, so a parallel upload or removal
+  // makes this a 409 instead of losing that change.
+  async reorderImages(
+    authorId: string,
+    postId: string,
+    imageIds: string[],
+  ): Promise<BlogPostView> {
+    const owned = await this.findOwnedImages(authorId, postId);
+    const current = await this.postModel
+      .findById(owned._id)
+      .select({ images: 1 })
+      .lean<Pick<BlogPost, 'images'>>()
+      .exec();
+    const images = current?.images ?? [];
+    const ordered = orderImages(images, imageIds);
+    if (!ordered) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: { imageIds: ["List each of the post's images exactly once"] },
+      });
+    }
+    const updated = await this.postModel
+      .findOneAndUpdate(
+        {
+          _id: owned._id,
+          authorUserId: owned.authorUserId,
+          images: { $size: images.length },
+          'images._id': { $all: images.map((image) => image._id) },
+        },
+        { $set: { images: ordered } },
+        { returnDocument: 'after' },
+      )
+      .exec();
+    if (!updated) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'CONFLICT',
+        message: 'The images changed at the same time; reload and try again',
+      });
+    }
     return this.blogService.getMine(authorId, postId);
   }
 

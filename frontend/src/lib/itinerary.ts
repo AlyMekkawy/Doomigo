@@ -70,8 +70,17 @@ export const BUDGET_LINE_LABEL: Record<BudgetLine, string> = {
   FOOD: "Food",
 };
 
+/** The API's converted budget (ITN-18), only the fields shown. */
+export type ConvertedBudget = {
+  currency: string;
+  rateDate: string;
+  totalMinor: number;
+  byCategory: { category: string; amountMinor: number }[];
+  byCityGroup: { fromDay: number; totalMinor: number }[];
+};
+
 export type BudgetSummary = {
-  /** One total per currency, largest first. Never converted: the public view has no exchange rates. */
+  /** One total per currency, largest first, as entered (converted figures come from the API). */
   totals: Money[];
   /** Per line, the amount in each currency; lines with nothing are left out. */
   lines: { line: BudgetLine; amounts: Money[] }[];

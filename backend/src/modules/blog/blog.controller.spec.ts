@@ -2,6 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { Role } from '../../common/enums/shared.enums';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/guards/jwt-auth.guard';
@@ -68,7 +71,9 @@ describe('BlogController', () => {
       )!.value as object;
       expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
         JwtAuthGuard,
+        RolesGuard,
       ]);
+      expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([Role.TRAVELER]);
       expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/itinerary');
     });
 

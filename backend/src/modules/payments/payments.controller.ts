@@ -21,6 +21,7 @@ import {
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiHeader,
+  ApiInternalServerErrorResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -43,10 +44,10 @@ import { PaymentsService } from './payments.service';
 import type { PaymentStartView, PaymentView } from './payments.service';
 
 const START_VIEW =
-  '{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status: "PENDING", holdExpiresAt, clientSecret, publishableKey }';
+  '{ id, bookingType, bookingId, attemptNumber, amountMinor, currency, status: "PENDING", holdExpiresAt, clientSecret, publishableKey }. amountMinor and currency are the booking\'s own total (e.g. EGP, the default BOOKING_CURRENCY); publishableKey is STRIPE_PUBLISHABLE_KEY, or null when it is not set';
 
-// PAY-01: paying for a Pending Payment flight booking or hotel reservation with Stripe (test
-// mode). Payers are travelers; moderators and admins are rejected by RolesGuard.
+// PAY-01: paying for a Pending Payment flight booking, hotel reservation or flight change
+// (FLT-27) with Stripe (test mode). Payers are travelers; moderators and admins are rejected by RolesGuard.
 @ApiTags('payments')
 @Controller('payments')
 export class PaymentsController {
@@ -61,31 +62,35 @@ export class PaymentsController {
   @ApiOperation({
     summary: 'Start paying for a Pending Payment booking (PAY-01)',
     description:
-      "Creates a Stripe PaymentIntent (test mode) for the booking's own total (never sent by the client) and returns its client secret for Stripe Elements; card details never reach this API. Only for your own booking, while it is PENDING_PAYMENT and inside its hold. The booking is confirmed only when Stripe's webhook reports the payment succeeded.",
+      "Creates a Stripe PaymentIntent (test mode) for the booking's own total, or a flight change's fare difference (bookingType FLIGHT_CHANGE, FLT-27), never sent by the client, and returns its client secret for Stripe Elements; card details never reach this API. Only for your own booking, while it is PENDING_PAYMENT, inside its hold and (FLIGHT, HOTEL) with its policies accepted (PAY-02). A FAILED previous attempt has its PaymentIntent cancelled first. The booking is confirmed only when Stripe's webhook reports the payment succeeded.",
   })
   @ApiCreatedResponse({ description: `Returns ${START_VIEW}.` })
   @ApiBadRequestResponse({
     description:
-      'VALIDATION_FAILED: bookingType not FLIGHT or HOTEL, a malformed bookingId, or an unknown field (an amount is never accepted).',
+      'VALIDATION_FAILED: bookingType not FLIGHT, HOTEL or FLIGHT_CHANGE, a missing or malformed bookingId, or an unknown field (an amount is never accepted).',
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description:
       'EMAIL_NOT_VERIFIED: the email is not verified yet (ACC-02). FORBIDDEN: only travelers pay.',
   })
   @ApiNotFoundResponse({
-    description: "NOT_FOUND: an unknown or someone else's booking (ACC-11).",
+    description:
+      "NOT_FOUND: an unknown or someone else's booking, reservation or flight change (ACC-11).",
   })
   @ApiConflictResponse({
     description:
-      'HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: the booking is not Pending Payment. PAYMENT_IN_PROGRESS: another attempt is pending, processing or already succeeded (details.paymentId); retry a pending one, or wait for the booking to be confirmed.',
+      "HOLD_EXPIRED: the hold has ended (or the flight change is no longer awaiting payment). INVALID_STATE_TRANSITION: the booking is not Pending Payment, or the flight change is already applied. POLICIES_NOT_ACCEPTED: the provider's policies were not accepted yet (POST /api/bookings/:type/:id/accept-policies). PAYMENT_IN_PROGRESS: another attempt is pending, processing or already succeeded (details.paymentId), Stripe reports the failed attempt it tried to cancel as processing or succeeded, or a parallel start won (no details); retry a pending one, or wait for the booking to be confirmed.",
   })
   @ApiBadGatewayResponse({
     description:
       'PAYMENT_PROVIDER_ERROR: Stripe could not be reached; the attempt is FAILED and nothing was charged.',
   })
   @ApiServiceUnavailableResponse({
-    description: 'PAYMENTS_UNAVAILABLE: Stripe is not configured.',
+    description:
+      'PAYMENTS_UNAVAILABLE: Stripe (or the booking type) is not configured.',
   })
   start(
     @Body() dto: CreatePaymentDto,
@@ -103,7 +108,7 @@ export class PaymentsController {
   @ApiOperation({
     summary: 'Stripe webhook (Stripe only) (PAY-01, FLT-23, HTL-17)',
     description:
-      "Called by Stripe, never by the frontend: no session; Stripe authenticates with the Stripe-Signature header, checked against the raw body. Each event is processed once (a repeated delivery is acknowledged and skipped). The PaymentIntent is re-read from Stripe; a success confirms the booking only if Stripe recorded it within the booking's hold.",
+      "Called by Stripe, never by the frontend: no session; Stripe authenticates with the Stripe-Signature header, checked against the raw body. Each event is processed once (a repeated delivery of an event already processed is acknowledged and skipped; one whose earlier delivery failed or never finished is processed again). The PaymentIntent or Refund is re-read from Stripe; a success confirms the booking only if Stripe recorded it within the booking's hold, otherwise the payment is refunded in full (PAY-03). Other event types are acknowledged and ignored.",
   })
   @ApiHeader({
     name: 'stripe-signature',
@@ -138,6 +143,10 @@ export class PaymentsController {
   @ApiBadRequestResponse({
     description: 'INVALID_STRIPE_SIGNATURE: the signature is missing or wrong.',
   })
+  @ApiInternalServerErrorResponse({
+    description:
+      'INTERNAL_ERROR: processing the event failed; it is recorded as FAILED and Stripe delivers it again.',
+  })
   @ApiServiceUnavailableResponse({
     description:
       'PAYMENTS_UNAVAILABLE: Stripe or its webhook secret is not configured.',
@@ -161,7 +170,9 @@ export class PaymentsController {
   })
   @ApiParam({ name: 'id', description: 'Payment id' })
   @ApiCreatedResponse({ description: `Returns ${START_VIEW}.` })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'EMAIL_NOT_VERIFIED (ACC-02). FORBIDDEN: only travelers pay.',
   })
@@ -171,14 +182,15 @@ export class PaymentsController {
   })
   @ApiConflictResponse({
     description:
-      'HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: not the latest attempt, a SUCCEEDED or EXPIRED payment, or a booking that is not Pending Payment. PAYMENT_IN_PROGRESS: Stripe is processing the payment (or it already succeeded), or a parallel retry won.',
+      "HOLD_EXPIRED: the hold has ended. INVALID_STATE_TRANSITION: not the latest attempt, a SUCCEEDED or EXPIRED payment, a booking that is not Pending Payment, or a flight change already applied. POLICIES_NOT_ACCEPTED: the provider's policies were not accepted (PAY-02). PAYMENT_IN_PROGRESS: Stripe is processing the payment (or it already succeeded), or a parallel retry won.",
   })
   @ApiBadGatewayResponse({
     description:
       'PAYMENT_PROVIDER_ERROR: Stripe could not be reached; the new attempt is FAILED.',
   })
   @ApiServiceUnavailableResponse({
-    description: 'PAYMENTS_UNAVAILABLE: Stripe is not configured.',
+    description:
+      'PAYMENTS_UNAVAILABLE: Stripe (or the booking type) is not configured.',
   })
   retry(
     @Param('id') id: string,
@@ -200,9 +212,11 @@ export class PaymentsController {
   @ApiParam({ name: 'id', description: 'Payment id' })
   @ApiOkResponse({
     description:
-      'Returns { id, bookingType, bookingId, attemptNumber, amountMinor, currency, status, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } }.',
+      "Returns { id, bookingType, bookingId, attemptNumber, amountMinor, currency, status: PENDING | PROCESSING | SUCCEEDED | FAILED | CANCELED | EXPIRED, failureReason, verifiedAt, createdAt, updatedAt, booking: { status, bookingReference } | null }. bookingReference is null until the booking is confirmed; for FLIGHT_CHANGE, booking is the change (CONFIRMED once applied) with the changed booking's reference. booking is null if it no longer exists.",
   })
-  @ApiUnauthorizedResponse({ description: 'No valid session.' })
+  @ApiUnauthorizedResponse({
+    description: 'UNAUTHENTICATED or SESSION_EXPIRED: no valid active session.',
+  })
   @ApiForbiddenResponse({
     description: 'FORBIDDEN: only travelers have payments.',
   })

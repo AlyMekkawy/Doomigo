@@ -565,7 +565,7 @@ export function EditFlightForm({ flight }: { flight: FlightDetails }) {
                   autoComplete="off"
                   value={departureLocal}
                   error={flightErrors.departureLocal}
-                  help={originAirport ? `Local clock in ${originAirport.iataCode} (${originAirport.timeZone})` : "Pick a departure airport to confirm its time zone."}
+                  help={originAirport ? `Local clock at ${originAirport.name} (${originAirport.iataCode}, ${originAirport.timeZone})` : "Pick a departure airport to confirm its time zone."}
                   onChange={(e) => {
                     setDepartureLocal(e.target.value);
                     if (flightErrors.departureLocal) setFlightErrors((prev) => ({ ...prev, departureLocal: undefined }));
@@ -579,7 +579,7 @@ export function EditFlightForm({ flight }: { flight: FlightDetails }) {
                   autoComplete="off"
                   value={arrivalLocal}
                   error={flightErrors.arrivalLocal}
-                  help={destAirport ? `Local clock in ${destAirport.iataCode} (${destAirport.timeZone})` : "Pick an arrival airport to confirm its time zone."}
+                  help={destAirport ? `Local clock at ${destAirport.name} (${destAirport.iataCode}, ${destAirport.timeZone})` : "Pick an arrival airport to confirm its time zone."}
                   onChange={(e) => {
                     setArrivalLocal(e.target.value);
                     if (flightErrors.arrivalLocal) setFlightErrors((prev) => ({ ...prev, arrivalLocal: undefined }));
