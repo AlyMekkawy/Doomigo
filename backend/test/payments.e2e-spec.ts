@@ -1876,8 +1876,9 @@ describe('Payments (e2e, PAY-01, FLT-23, HTL-17)', () => {
         expect(text).toContain(reference);
         expect(text).toContain(`${reference}-1`);
         expect(text).toContain(`${reference}-2`);
-        expect(text).toContain('CAI to DXB');
-        expect(text).toContain('Africa/Cairo');
+        expect(text).toContain('CAI');
+        expect(text).toContain('DXB');
+        expect(text).toContain('Flight times are local to each airport');
       } finally {
         await parser.destroy();
       }

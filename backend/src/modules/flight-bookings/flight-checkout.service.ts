@@ -61,6 +61,7 @@ import type {
 import { BookingType, RefundReason } from '../payments/payments.enums';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
+import { ReferenceDataService } from '../reference-data/reference-data.service';
 import { UsersService } from '../users/users.service';
 import type { RefundView } from '../payments/refunds.service';
 import { canTransition } from './booking-lifecycle';
@@ -529,7 +530,11 @@ export interface CancellationQuote {
     airlineId: string;
     airlineName: string;
     refundable: boolean;
-    tiers: { daysBeforeDeparture: number; refundPercent: number; flatFeeMinor: number }[];
+    tiers: {
+      daysBeforeDeparture: number;
+      refundPercent: number;
+      flatFeeMinor: number;
+    }[];
   };
 }
 
@@ -680,6 +685,8 @@ export class FlightCheckoutService
     // FLT-27: a cancellation releases the booking's flight change waiting for payment, and its
     // refund also comes from the changes' payments.
     private readonly changeHolds: FlightChangeHolds,
+    // FLT-23: the airports' names on the e-ticket.
+    private readonly referenceDataService: ReferenceDataService,
   ) {}
 
   // PAY-01: payments reaches flight bookings through this handler; this module imports
@@ -1127,6 +1134,12 @@ export class FlightCheckoutService
         segment.direction,
       ]),
     );
+    const airports = await this.referenceDataService.findAirportsByCodes(
+      booking.segments.flatMap(({ flightSnapshot }) => [
+        flightSnapshot.originAirportId,
+        flightSnapshot.destinationAirportId,
+      ]),
+    );
     const reference = booking.bookingReference;
     const content = buildETicketContent({
       bookingReference: reference,
@@ -1137,10 +1150,12 @@ export class FlightCheckoutService
           direction: segment.direction,
           cabinClass: segment.cabinClass,
           airlineName: snapshot.airlineName,
-          airlineCode: snapshot.airlineCode,
           flightNumber: snapshot.flightNumber,
           originAirportId: snapshot.originAirportId,
+          originAirportName: airports.get(snapshot.originAirportId)?.name,
           destinationAirportId: snapshot.destinationAirportId,
+          destinationAirportName: airports.get(snapshot.destinationAirportId)
+            ?.name,
           departure: toLocalFlightTime(
             snapshot.departureUtc,
             snapshot.originTimeZone,

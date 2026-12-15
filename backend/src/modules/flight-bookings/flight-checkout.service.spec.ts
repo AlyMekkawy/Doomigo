@@ -141,6 +141,7 @@ describe('FlightCheckoutService (FLT-19, FLT-21, FLT-22)', () => {
       refundsService as never,
       { registerDeactivationHandler: jest.fn() } as never,
       changeHolds as never,
+      { findAirportsByCodes: jest.fn() } as never,
     );
     refundsService.listForBooking.mockResolvedValue([]);
     changeHolds.expireDue.mockResolvedValue(0);

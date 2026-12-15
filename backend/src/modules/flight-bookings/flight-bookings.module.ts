@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { FlightsModule } from '../flights/flights.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
+import { ReferenceDataModule } from '../reference-data/reference-data.module';
 import { FlightBookingsController } from './flight-bookings.controller';
 import { FlightCancellationController } from './flight-cancellation.controller';
 import { FlightManifestController } from './flight-manifest.controller';
@@ -35,6 +36,8 @@ import {
     FlightsModule,
     NotificationsModule,
     PaymentsModule,
+    // FLT-23: airport names on the e-ticket.
+    ReferenceDataModule,
     MongooseModule.forFeature([
       { name: FlightBooking.name, schema: FlightBookingSchema },
       // FLT-28: which passenger holds which seat.

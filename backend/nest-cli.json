@@ -8,6 +8,10 @@
       {
         "include": "modules/itineraries/fonts/**/*",
         "watchAssets": true
+      },
+      {
+        "include": "modules/flight-bookings/e-ticket-images/**/*",
+        "watchAssets": true
       }
     ]
   }

@@ -1307,3 +1307,12 @@ Related Requirement: Non-functional (reliability)
 Prompt: Go through all client components ensuring they don't fail hydration (pasted error: server rendered the home hero header, client expected the strip header at /sign-in).
 
 How the output was used: Audited all 148 client components for render-time browser-only values (window, Date, Math.random, locale formatting, storage); most already render only after a fetch or in effects. Fixed the reported error structurally: the home page now has its own (home) route group and layout, so the hero header comes from the layout and not usePathname(), which can change mid-hydration. Fixed the two real risks, the date min attributes in FlightSearch and DateRangePicker, with a new useSyncExternalStore hook (useToday). Typecheck, 206 tests and the production build pass; / is still static. Reviewed before keeping.
+================================================
+Date: 2026-12-15
+Student: Aly Mekkawy
+Tool: Claude Code (Claude Opus 5.5)
+Related Requirement: FLT-23
+
+Prompt: our e-tickets output a pdf file that has no product design or anything. its just raw test and looks garbage. make one that is better using the design skill impeccable (follow-ups: it has too much visual noise, initially is good though; yes build it into the project)
+
+How the output was used: Designed the ticket on a canvas from the project's own design system, simplified it after feedback, then rebuilt the pdfkit renderer in e-ticket-pdf.ts to match: ticket-stub flights, a passenger table, airport names from reference data, wrapping for long names, and extra pages for large bookings. Checked rendered PDFs for one-way, round-trip and nine-passenger bookings with Latin, Arabic, Greek and Cyrillic names.
