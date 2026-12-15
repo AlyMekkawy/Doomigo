@@ -208,6 +208,40 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--dg-space-4);
 }
+/* Paper, not card: the plane's own background is paper, so it has to sit on it. */
+.exporting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dg-space-2);
+  margin-bottom: var(--dg-space-4);
+  padding: var(--dg-space-8) var(--dg-space-4);
+  border: var(--dg-border-w) solid var(--dg-border-subtle);
+  border-radius: var(--dg-radius-lg);
+  text-align: center;
+}
+.exporting p {
+  margin: 0;
+}
+.published {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dg-space-4) var(--dg-space-6);
+  margin-bottom: var(--dg-space-4);
+}
+.publishedText {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.publishedText h2 {
+  margin: 0;
+  font-size: var(--dg-fs-h3);
+}
+.publishedText p {
+  margin: var(--dg-space-2) 0 var(--dg-space-4);
+  color: var(--dg-text-secondary);
+}
 .notice {
   margin-bottom: var(--dg-space-4);
 }

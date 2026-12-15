@@ -13,6 +13,7 @@ Assets: `public/brand/wingo/*.png` (print-style, from the official expression sh
 4. **Serious moments are Wingo-free:** payment, checkout, passenger forms, cancellations with fees,
    refunds, account suspension, legal text, any dialog, validation errors, permission errors,
    admin tables/dashboards/audit logs.
+   One exception inside checkout: the booking-confirmed screen, once payment has succeeded (`happy`).
 5. **Lives on paper.** On paper/cards: `frame="none"`. On a sky band: inside a postcard
    (`frame="postcard"` or `<WingoHero>`). Never cut out on sky or midnight.
 6. **Sizes:** hero 280–440 (full body, public only) · spot 120–160 · avatar 40 (system notifications).

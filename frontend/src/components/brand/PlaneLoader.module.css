@@ -4,7 +4,13 @@
 .md .orbit { width: 96px; height: 96px; }
 .ring { position: absolute; inset: 0; border-radius: 50%; border: 2px dashed var(--dg-ink-300); }
 .spinner { position: absolute; inset: 0; animation: dg-orbit 1.6s linear infinite; }
-.plane { position: absolute; left: 50%; top: -12px; margin-left: -12px; transform: rotate(90deg); color: var(--dg-midnight-800); background: var(--dg-color-bg); border-radius: 50%; }
+/* The part already flown: a solid line that fades out behind the plane, over the dashed ring. */
+.spinner::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(transparent 250deg, var(--dg-midnight-800));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+}
+.plane { position: absolute; left: 50%; top: -12px; margin-left: -12px; transform: rotate(45deg); color: var(--dg-midnight-800); background: var(--dg-color-bg); border-radius: 50%; }
 .center { position: relative; }
 .message { margin: 0; font-size: var(--dg-fs-body); color: var(--dg-text-primary); text-align: center; max-width: 32ch; }
 @keyframes dg-orbit { to { transform: rotate(360deg); } }

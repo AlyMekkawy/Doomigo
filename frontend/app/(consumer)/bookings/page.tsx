@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { ApiError } from "@/src/lib/api";
 import { serverApi } from "@/src/lib/api.server";
 import { MyBookings, type BookingsResult } from "./MyBookings";
-import { flightRows, hotelRows, MAX_LIMIT, mergeRows, PAGE_SIZE, parseView, viewHref, type FlightItem, type HotelItem, type Row, type View } from "./bookings";
+import { flightRows, hotelRows, MAX_LIMIT, mergeRows, nextUp, PAGE_SIZE, parseView, viewHref, type FlightItem, type HotelItem, type Row, type View } from "./bookings";
 
 export const metadata: Metadata = { title: "My bookings | Doomigo" };
 
@@ -25,7 +25,11 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
     const last = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     if (view.page > last) redirect(viewHref({ ...view, page: last }));
   }
-  return <MyBookings view={view} result={result} />;
+  // shortcut: "now" is Cairo time for every airport, so the card can be a few hours early or late to move on
+  // elsewhere; compare departure instants if the list API starts returning them.
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Africa/Cairo" }).replace(" ", "T").slice(0, 16);
+  const next = "rows" in result && view.group === "UPCOMING" && view.page === 1 ? nextUp(result.rows, now) : null;
+  return <MyBookings view={view} result={result} next={next} />;
 }
 
 /** One page of rows. A single kind pages on the server; "all" merges both lists and pages here. */

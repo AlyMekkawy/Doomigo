@@ -92,7 +92,7 @@ Every `F-xx` is merged, so no page waits on a foundation. This is what each page
 | `app/(checkout)` | Signed in only, plus the verify banner | **its own `<TransactionShell steps current summary …>`**, because the steps differ per page |
 | `app/(workspace)` | Signed in only | **its own `<WorkspaceShell title saveStatus actions …>`** |
 
-Every group has a `loading.tsx` and an `error.tsx`. Wingo appears in the consumer and workspace areas, not in checkout or management.
+Every group has a `loading.tsx` and an `error.tsx`. Wingo appears in the consumer and workspace areas, not in checkout (except the booking-confirmed screen) or management (except the empty reports queue).
 
 ### F-04 · Shared inputs (exported from `@/src/components/ui`)
 - `DateRangePicker`: `{ legend, value: {start, end}, onChange, single?, endOptional?, allowPast?, max?, errors? }`. It uses native date inputs. Past dates and an end before the start are blocked unless `allowPast` is set.
@@ -274,7 +274,7 @@ API paths are written without the `/api` prefix. Confirm request and response sh
 - **Route:** `app/(consumer)/bookings/page.tsx` · A4 · signed in
 - **Requirements:** FLT-25, HTL-20
 - **API:** `GET /flight-bookings?group=`, `GET /hotel-bookings?group=`
-- **Build:** tabs Upcoming, Past and Cancelled, plus a type filter (all, flights, hotels). Rows show reference, what, dates, total and status badge, and open C-13.
+- **Build:** tabs Upcoming, Past and Cancelled, plus a type filter (all, flights, hotels). Upcoming opens with a "Next up" card for the soonest departure or check-in. Rows show reference, what, dates, total and status badge, and open C-13.
 
 ### C-13 · Booking details
 - **Route:** `app/(consumer)/bookings/flight/[id]/page.tsx` and `…/hotel/[id]/page.tsx` · A5 · signed in

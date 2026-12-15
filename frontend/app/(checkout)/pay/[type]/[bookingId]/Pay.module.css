@@ -35,3 +35,5 @@
 .trip { font-size: var(--dg-fs-h3); font-weight: var(--dg-fw-semibold); line-height: 1.25; overflow-wrap: anywhere; }
 .meta { color: var(--dg-text-secondary); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--dg-space-3); }
+/* The confirmed screen is centred under Wingo; every other outcome stays plain and left-aligned. */
+.celebrate { align-items: center; justify-content: center; text-align: center; }

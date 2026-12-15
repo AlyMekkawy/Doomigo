@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { WorkspaceShell, type SaveStatus, type WorkspacePanel } from "@/src/components/shells/WorkspaceShell";
-import { EmptyState } from "@/src/components/brand";
+import { EmptyState, PlaneLoader, Wingo } from "@/src/components/brand";
 import { LoadingState, NoAccess } from "@/src/components/layouts";
 import {
   Alert,
   AirportPicker,
   Button,
   ButtonLink,
+  Card,
   ConfirmDialog,
   CurrencySelect,
   Dialog,
@@ -78,6 +79,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [justPublished, setJustPublished] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
   const { toast } = useToast();
   const [summary, setSummary] = useState<{ key: string; data?: Summary; error?: ApiError } | null>(null);
@@ -88,6 +90,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
   const [destination, setDestination] = useState<Airport | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [slowExport, setSlowExport] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const summaryKey = `${revision}:${currency}`;
   const base = `/itineraries/${id}`;
@@ -264,6 +267,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
   async function exportPdf() {
     setExporting(true);
     setExportError(null);
+    const slow = setTimeout(() => setSlowExport(true), 2000); // 07-motion: the plane loader is for waits over 2s
     try {
       const response = await fetch(`/api${base}/pdf`, { credentials: "include" });
       if (!response.ok) {
@@ -279,6 +283,8 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
     } catch (err) {
       setExportError(asError(err));
     } finally {
+      clearTimeout(slow);
+      setSlowExport(false);
       setExporting(false);
     }
   }
@@ -306,6 +312,13 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
       </Button>
     </>
   ) : null;
+  const shareActions = (
+    <>
+      <ButtonLink href={`/itineraries/${id}`} variant="secondary">View public page</ButtonLink>
+      <Button variant="ghost" onClick={() => void copyLink()}>Copy link</Button>
+    </>
+  );
+  const shareText = "Anyone can find it in Browse itineraries, read it and copy it. Linked bookings and their references stay private.";
   let content;
   if (loadError?.status === 403) content = <NoAccess description="You can only edit your own itineraries." />;
   else if (loadError?.status === 404)
@@ -345,22 +358,29 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
             Itinerary settings
           </Button>
         </div>
-        {trip.visibility === "PUBLIC" ? (
-          <div className={styles.notice}>
-            <Alert
-              tone="info"
-              title="Share your itinerary"
-              action={
-                <>
-                  <ButtonLink href={`/itineraries/${id}`} variant="secondary">View public page</ButtonLink>
-                  <Button variant="ghost" onClick={() => void copyLink()}>Copy link</Button>
-                </>
-              }
-            >
-              Anyone can find it in Browse itineraries, read it and copy it. Linked bookings and their references stay private.
-            </Alert>
+        {slowExport ? (
+          <div className={styles.exporting}>
+            {/* One Wingo per screen: an itinerary without days already shows one below. */}
+            <PlaneLoader message="Building your PDF…" mascot={trip.days.length > 0} />
+            <p className={styles.muted}>You can keep editing while you wait.</p>
           </div>
         ) : null}
+        {trip.visibility !== "PUBLIC" ? null : justPublished && trip.days.length > 0 && !slowExport ? (
+          <Card className={styles.published}>
+            <Wingo mood="happy" size={160} />
+            <div role="status" className={styles.publishedText}>
+              <h2>Your itinerary is public</h2>
+              <p>{shareText}</p>
+              <div className={styles.actions}>{shareActions}</div>
+            </div>
+          </Card>
+        ) : (
+          <div className={styles.notice}>
+            <Alert tone="info" title="Share your itinerary" action={shareActions}>
+              {shareText}
+            </Alert>
+          </div>
+        )}
         {failure ? (
           <div className={styles.notice}>
             <Alert
@@ -391,6 +411,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
         ) : null}
         {!trip.days.length ? (
           <EmptyState
+            scene="noTrips"
             title="Where will your first day take you?"
             description="Add a city to start shaping your itinerary. You can move days later."
             actions={
@@ -752,6 +773,7 @@ export function Planner({ id, initialCurrency, initial }: { id: string; initialC
               await api(base, { method: "PATCH", body: { visibility: "PUBLIC" } });
             });
             setPublishing(false);
+            setJustPublished(true);
           } catch (err) {
             setPublishError(asError(err));
           }

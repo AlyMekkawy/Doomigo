@@ -324,7 +324,7 @@ export function ContentReportsView({ query }: { query: ListContentReportsQuery }
         actions={<Button onClick={() => goTo({ ...shownQuery, targetType: undefined, page: 1 })}>Show all content</Button>}
       />
     ) : shownQuery.status === "OPEN" ? (
-      <EmptyState compact icon="check" title="No open reports" description="When travelers report a story, comment, review or itinerary, it appears here." />
+      <EmptyState scene="emptyQueue" title="No open reports" description="When travelers report a story, comment, review or itinerary, it appears here." />
     ) : (
       <EmptyState compact icon="flag" title="No resolved reports yet" description="Reports you resolve are kept here." />
     );

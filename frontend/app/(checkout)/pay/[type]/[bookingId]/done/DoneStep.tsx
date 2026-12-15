@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { PlaneLoader } from "@/src/components/brand";
+import { PlaneLoader, Wingo } from "@/src/components/brand";
 import { LoadingState } from "@/src/components/layouts";
 import { TransactionShell } from "@/src/components/shells";
 import { Button, ButtonLink, buttonClassName, Icon, routeText, StatusBadge, TicketCard, useAirports } from "@/src/components/ui";
 import { api, ApiError } from "@/src/lib/api";
+import { cx } from "@/src/lib/cx";
 import { formatDate, formatMoney } from "@/src/lib/format";
 import {
   bookingKind, FAILED_GRACE_MS, outcomeOf, paymentType, POLL_FOR_MS, POLL_MS, SETTLED, tripSummary,
@@ -163,7 +164,8 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
   if (outcome === "confirmed") {
     return shell(
       <div className={styles.done}>
-        <div className={styles.doneHead} role="status">
+        <div className={cx(styles.doneHead, styles.celebrate)} role="status">
+          <Wingo mood="happy" size={140} />
           <h1 className={styles.doneTitle}>{change ? "Your flight is changed" : "Your booking is confirmed"}</h1>
           <p>We&apos;ve sent the details to your notifications.</p>
         </div>
@@ -181,7 +183,7 @@ function Watch({ type, bookingId, paymentId }: Target & { paymentId: string | nu
             {amount ? <p>Paid <strong className="dg-tnum">{amount}</strong></p> : null}
           </div>
         </TicketCard>
-        <div className={styles.actions}>
+        <div className={cx(styles.actions, styles.celebrate)}>
           <ButtonLink href={booking} variant="primary">View booking</ButtonLink>
           {kind === "flight" ? (
             // A file download from the API, not a page: a plain link with the session cookie.

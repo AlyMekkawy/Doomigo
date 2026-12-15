@@ -68,6 +68,23 @@ export function mergeRows(rows: Row[], group: Group): Row[] {
   return [...rows].sort((a, b) => sign * key(a).localeCompare(key(b)));
 }
 
+export type NextUp = { kind: "flight"; item: FlightItem; segment: FlightItem["segments"][number]; at: string } | { kind: "hotel"; item: HotelItem; at: string };
+
+/**
+ * The soonest departure or check-in still ahead. A stay in progress, or a round trip already flown out,
+ * is still "Upcoming" to the API, so the first row isn't always the next trip.
+ * `now` is a local "YYYY-MM-DDTHH:mm"; a check-in has only a date, so it counts as
+ * the end of that day: today's still shows, and a flight the same day comes first.
+ */
+export function nextUp(rows: Row[], now: string): NextUp | null {
+  const starts = rows.flatMap((row): NextUp[] =>
+    row.kind === "flight"
+      ? row.item.segments.map((segment) => ({ kind: "flight", item: row.item, segment, at: segment.flight.departure.local }))
+      : [{ kind: "hotel", item: row.item, at: `${row.item.checkInDate}T23:59` }],
+  );
+  return starts.filter((s) => s.at >= now).sort((a, b) => a.at.localeCompare(b.at))[0] ?? null;
+}
+
 export function parseView(params: Record<string, string | string[] | undefined>): View {
   const { tab, type, page } = params;
   return {

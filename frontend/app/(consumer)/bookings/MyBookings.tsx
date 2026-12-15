@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useTransition } from "react";
-import { EmptyState } from "@/src/components/brand";
+import { EmptyState, Wingo } from "@/src/components/brand";
 import { CollectionLayout, ErrorState, LoadingState, NoAccess, PageHeader, Pagination } from "@/src/components/layouts";
-import { ButtonLink, Card, Icon, routeText, SegmentedControl, StatusBadge, Tabs, stretchedLink, useAirports } from "@/src/components/ui";
+import { buttonClassName, ButtonLink, Card, Icon, routeText, SegmentedControl, StatusBadge, Tabs, stretchedLink, useAirports } from "@/src/components/ui";
 import { ApiError } from "@/src/lib/api";
 import { formatDate, formatDateRange, formatLocalTime, formatMoney } from "@/src/lib/format";
-import { emptyCopy, GROUPS, PAGE_SIZE, plural, TYPES, viewHref, type Row, type View } from "./bookings";
+import { emptyCopy, GROUPS, PAGE_SIZE, plural, TYPES, viewHref, type NextUp, type Row, type View } from "./bookings";
 import styles from "./Bookings.module.css";
 
 /** What the server page loaded (page.tsx): one page of rows, or the error as plain data. */
@@ -19,7 +19,7 @@ type Shown = { rows: Row[]; total: number; error?: never } | { error: ApiError; 
  * C-12 · My bookings (FLT-25, HTL-20). The tab, type filter and page live in the URL.
  * Dynamic SSR (docs/RENDERING.md): the server loads each view; a change of tab, filter or page re-renders it.
  */
-export function MyBookings({ view, result }: { view: View; result: BookingsResult }) {
+export function MyBookings({ view, result, next }: { view: View; result: BookingsResult; next: NextUp | null }) {
   const router = useRouter();
   const [loading, startTransition] = useTransition();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -53,7 +53,12 @@ export function MyBookings({ view, result }: { view: View; result: BookingsResul
       />
     );
   } else {
-    body = <ul className={styles.list} aria-label="Bookings">{shown.rows.map((row) => <BookingRow key={`${row.kind}-${row.item.id}`} row={row} />)}</ul>;
+    body = (
+      <>
+        {next ? <NextUpCard next={next} /> : null}
+        <ul className={styles.list} aria-label="Bookings">{shown.rows.map((row) => <BookingRow key={`${row.kind}-${row.item.id}`} row={row} />)}</ul>
+      </>
+    );
   }
 
   return (
@@ -78,6 +83,39 @@ export function MyBookings({ view, result }: { view: View; result: BookingsResul
         <div ref={contentRef} tabIndex={-1} className={styles.content} aria-busy={!shown || undefined}>{body}</div>
       </CollectionLayout>
     </div>
+  );
+}
+
+/** The one trip coming up next, with Wingo packed and ready (08-mascot: upcoming-trip card). It stays in the list below too. */
+function NextUpCard({ next }: { next: NextUp }) {
+  const airports = useAirports();
+  const day = formatDate(next.at);
+  let title: string, line: string;
+  if (next.kind === "flight") {
+    const to = next.segment.flight.destinationAirportId;
+    title = `${airports?.get(to)?.city.name ?? to} on ${day}`;
+    line = `Your flight leaves at ${formatLocalTime(next.at)}.`;
+  } else {
+    title = next.item.hotel.name ?? "Your stay";
+    line = `Check-in is ${day}, for ${plural(next.item.nightCount, "night")}.`;
+  }
+  return (
+    <Card as="section" aria-labelledby="next-up" className={styles.next}>
+      <div className={styles.nextText}>
+        <span className="dg-overline">Next up</span>
+        <h2 id="next-up" className={styles.nextTitle}>{title}</h2>
+        <p className={styles.nextLine}>{line}</p>
+        {next.kind === "flight" ? <span className="dg-mono">{next.segment.flight.originAirportId} → {next.segment.flight.destinationAirportId}</span> : null}
+        <div className={styles.nextActions}>
+          <ButtonLink href={`/bookings/${next.kind}/${next.item.id}`} variant="primary">View booking</ButtonLink>
+          {next.kind === "flight" ? (
+            // A file download from the API, not a page: a plain link with the session cookie.
+            <a className={buttonClassName({ variant: "secondary" })} href={`/api/flight-bookings/${next.item.id}/e-ticket`} download>Download e-ticket</a>
+          ) : null}
+        </div>
+      </div>
+      <Wingo mood="ready" size={160} />
+    </Card>
   );
 }
 
